@@ -574,3 +574,65 @@ start_envoy`,
     });
   });
 }
+
+// until_true keeps its Docker poll context in locals while it waits. An exit from inside it, at its
+// deadline or on a signal between two polls, runs the teardown in that scope, whose removals are no
+// poll: the client must still receive them.
+for (const [ending, wait, code] of [
+  [
+    "at until_true's deadline",
+    'unset -f sleep\nuntil_true 1 "Postgres" rig_docker exec cid pg_isready',
+    1,
+  ],
+  [
+    "on TERM between two polls",
+    `sleep() { [ -e "$STATE/termed" ] || { : >"$STATE/termed"; kill -TERM "$$"; }; }
+until_true 300 "Postgres" rig_docker exec cid pg_isready`,
+    143,
+  ],
+] as const) {
+  test(`the exit trap's teardown removes the Postgres container when the run ends ${ending}`, () => {
+    const dir = scene(`case "$1 $2" in
+  "exec cid") exit 1 ;;
+  "container inspect") echo "Error response from daemon: No such container: $3" >&2; exit 1 ;;
+esac`);
+    const stubs = [
+      "retire_airlock_guard",
+      "stop_agents",
+      "stop_runner",
+      "remove_run_github",
+      "stop_pid",
+      "stop_marked_processes",
+      "github_read_back",
+      "release_nats_host",
+    ];
+    const ran = run(
+      dir,
+      singleNodeScript(
+        dir,
+        `${untilTrue}
+${["teardown", "remove_postgres", "remove_container", "remove_envoy", "cleanup"].map(singleNodeFunctions).join("\n")}
+${stubs.map((name) => `${name}() { :; }`).join("\n")}
+teardown_done= teardown_status= secrets=$work/secrets profile_agent=$work/agent ok= tree_stop_owed= check=wait timeout_hook=
+trap cleanup EXIT
+trap 'exit 143' TERM
+${wait}`,
+        "8"
+      )
+    );
+    expect({
+      code: ran.code,
+      polls: ran.lines.filter((line) => line === "docker exec cid pg_isready").length > 0,
+      removal: ran.lines.filter((line) => /^docker (rm|container) /.test(line)),
+      teardownFailed: ran.stderr.includes("FAIL (teardown"),
+    }).toEqual({
+      code,
+      polls: true,
+      removal: ["docker rm -f -v cid", "docker container inspect cid"],
+      teardownFailed: false,
+    });
+    if (code === 143)
+      expect(ran.lines.filter((line) => line === "docker exec cid pg_isready")).toHaveLength(1);
+    else expect(ran.lines).toContainEqual(expect.stringMatching(/^fail: timed out after 1s /));
+  });
+}

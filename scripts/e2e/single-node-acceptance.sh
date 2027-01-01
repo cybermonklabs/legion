@@ -357,6 +357,9 @@ remove_envoy() {
 
 teardown() {
   local failed=0 attempt swept
+  # An exit inside until_true (rig.sh) runs this with its poll context still set, and docker_call
+  # then refuses each call as a poll's: the removals below are no poll.
+  rig_docker_registration_file='' rig_docker_poll_id='' rig_docker_poll_result_file='' rig_docker_registration_error_fd=''
   [ -z "$teardown_done" ] || return "$teardown_status"
   teardown_done=1
   rm -f "$secrets/agent-model-key" "$secrets/agent-key-header" "$work/store-dsn"
@@ -397,6 +400,8 @@ teardown() {
 cleanup() {
   local status=$? removed=0
   set +e
+  # A second signal would cut the removals short.
+  trap '' HUP INT TERM
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   teardown || removed=$?
   if [ -n "${ok:-}" ] && [ "$removed" = 0 ]; then rm -rf "$work"; else printf "the run's scratch workspace is %s\n" "$work" >&2; fi

@@ -2183,6 +2183,44 @@ until_true 10 "batch query" ready`
     expect(result.stderr).toMatch(/\bdeadline\b/);
     expect(result.stderr).toMatch(/\b137\b/);
   });
+
+  // until_true keeps its Docker poll context in locals while it waits. An exit from inside it, at
+  // its deadline or on a signal between two polls, runs services_down in that scope, whose removal
+  // is no poll: the client must still receive it.
+  for (const [ending, wait, code] of [
+    ["at until_true's deadline", 'until_true 1 "NATS to be ready" container_nats_ready', 1],
+    [
+      "on TERM between two polls",
+      `sleep() { [ -e "$S/termed" ] || { : >"$S/termed"; kill -TERM "$$"; }; }
+until_true 300 "NATS to be ready" container_nats_ready`,
+      143,
+    ],
+  ] as const) {
+    test(`the batch's exit trap removes its containers when the run ends ${ending}`, () => {
+      const { result, seen } = batch(
+        "exit 0",
+        "8",
+        `: >"$S/up"
+batch_containers=1
+on_exit stop_batch
+${e2eLib("until_true")}
+${fn("container_nats_ready")}
+note() { :; }
+evidence=$S timeout_hook= rig_docker_reason_dir=$S
+${wait}`
+      );
+      const polls = seen.filter((line) => line === "docker logs fixture-nats").length;
+      expect({
+        code: result.code,
+        polled: code === 143 ? polls === 1 : polls > 0,
+        removal: seen.slice(polls),
+      }).toEqual({
+        code,
+        polled: true,
+        removal: ["docker rm -fv fixture-nats fixture-pg", "released"],
+      });
+    });
+  }
 });
 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
@@ -3014,10 +3052,7 @@ describe("launch", () => {
     writeFileSync(
       path.join(bin, "pin", "bin", "omp"),
       `#!/bin/sh\nprintf '%s\\0' "$0" "$@" >"${run}/pane-argv"\nif [ -f "${run}/mise-path-prefix" ]; then
-  command -v docker >"${run}/docker-lookup"
-  status=0
-  docker || status=$?
-  printf '%s\\n' "$status" >"${run}/docker-status"
+  printf '%s\\n' "$PATH" >"${run}/pane-path"
 fi\nprintf '%s\\n' 'the first turn'\n`,
       { mode: 0o755 }
     );
@@ -3124,7 +3159,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     mkdirSync(guard, { recursive: true });
     for (const name of ["docker", "docker-compose"])
       writeFileSync(path.join(guard, name), "#!/bin/sh\nexit 126\n", { mode: 0o755 });
-    const { code, read, run, work, stdout, stderr } = launchRun(
+    const { code, read, run, work, bin, stdout, stderr } = launchRun(
       "",
       { LEGION_E2E_DOCKER_GUARD: guard },
       ({ run, bin, profile }) => {
@@ -3143,15 +3178,19 @@ sleep() { open_gate; command sleep 0.05; }`;
       .split("\n")
       .find((line) => line.startsWith("PATH="));
     if (!panePath) throw Error("the launcher passed no PATH to Bubblewrap");
-    expect(panePath).toStartWith(`PATH=${guard}:`);
-    expect(read("docker-lookup").trim()).toBe(`${guard}/docker`);
-    expect(read("docker-status")).toBe("126\n");
+    const sandboxGuard = "/opt/rig/docker-path";
+    expect(panePath).toStartWith(`PATH=${sandboxGuard}:`);
+    // mise x puts its own directories first, here one with a docker: the refusal goes back ahead.
+    expect(read("pane-path")).toStartWith(`${sandboxGuard}:${bin}:`);
     const staged = path.join(work, "commands", path.basename(run), "docker-path");
     const binds = viewOf(read("view")).binds;
-    const mounts = binds.filter(({ dest }) => dest === guard);
-    expect(mounts).toEqual([{ mode: "--ro-bind", source: staged, dest: guard }]);
+    const mounts = binds.filter(({ dest }) => dest === sandboxGuard);
+    expect(mounts).toEqual([{ mode: "--ro-bind", source: staged, dest: sandboxGuard }]);
     expect(readdirSync(staged).sort()).toEqual(["docker", "docker-compose"]);
     expect(existsSync(path.join(run, "docker-path"))).toBe(false);
+    // visible-world.ts reports a checkout's path wherever the pane can read it.
+    for (const file of ["pane-vars", "pane-argv", "pane-path", "bwrap-options"])
+      expect({ file, named: read(file).includes(checkout) }).toEqual({ file, named: false });
     // Replay the generated mount list in order, including the pane's /tmp.
     // This lookup needs no new PID namespace or /proc mount.
     if (process.env.LEGION_TEST_PANE_NAMESPACE === "1") {
@@ -3169,10 +3208,10 @@ sleep() { open_gate; command sleep 0.05; }`;
       const unshare = args.indexOf("--unshare-pid");
       if (unshare !== -1) args.splice(unshare, 1);
       const at = args.indexOf(staged) - 1;
-      expect(args.slice(at, at + 3)).toEqual(["--ro-bind", staged, guard]);
+      expect(args.slice(at, at + 3)).toEqual(["--ro-bind", staged, sandboxGuard]);
       const tempGuard = "/tmp/test-checkout/scripts/e2e/lib/docker-path";
-      for (const dest of [guard, tempGuard]) {
-        const search = `${panePath.slice(5).replace(`${guard}:`, () => `${dest}:`)}:${path.dirname(fallback)}`;
+      for (const dest of [sandboxGuard, tempGuard]) {
+        const search = `${panePath.slice(5).replace(`${sandboxGuard}:`, () => `${dest}:`)}:${path.dirname(fallback)}`;
         for (const mounted of [false, true]) {
           const replay = [...args];
           if (mounted) replay[at + 2] = dest;
@@ -3202,7 +3241,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       }
     }
     // Bubblewrap applies descriptor 3, then descriptor 4, then its command line: read them all.
-    expectRefusalVisible(read("bwrap-options"), guard);
+    expectRefusalVisible(read("bwrap-options"), sandboxGuard);
   });
 
   test("launch still refuses a bind taken from the label checkout", () => {
@@ -3811,6 +3850,103 @@ describe("owner_launch", () => {
         "pane.env": { mode: "600", namesTheURL: true },
       },
     });
+  });
+
+  // A separate-pod pane (scored_session) runs on this host: base_env, pod_standins, the label's
+  // launch answer, whose PATH the daemon starts with its launcher (workerbin.Path), and launch-rpc.sh.
+  test("a script in a separate-pod pane runs the run's docker stand-in, which records the call, and no checkout reaches the pane", () => {
+    const work = freshDir("pod-pane-work");
+    const id = "0123456789abcdef";
+    const R = path.join(work, "runs", id);
+    const co = freshDir("pod-pane-label");
+    const checkout = freshDir("pod-pane-checkout");
+    const guard = path.join(checkout, "scripts/e2e/lib/docker-path");
+    const host = freshDir("pod-pane-host-client");
+    mkdirSync(guard, { recursive: true });
+    for (const name of ["docker", "docker-compose"]) {
+      writeFileSync(path.join(guard, name), "#!/bin/sh\nexit 126\n", { mode: 0o755 });
+      writeFileSync(path.join(host, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    const entry = path.join(co, "packages/pi-legion/scripts/skill-scenarios/label-texts.sh");
+    mkdirSync(path.dirname(entry), { recursive: true });
+    writeFileSync(
+      entry,
+      [
+        "#!/usr/bin/env bash",
+        '[ "$1" = launch ] || exit 1',
+        'rm -f -- "$3"',
+        `jq '{systemPromptFile: "/rig/system.md", env: {LEGION_ROLE: "implementer", PATH: ("/rig/state/launcher:" + .path)}, published: []}' "$2" >"$3"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    const services = path.join(work, "services-env");
+    writeFileSync(
+      services,
+      "ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:1\nENVOY_TOKEN_FILE=/rig/envoy-token\n"
+    );
+    mkdirSync(path.join(work, "profiles/head/home"), { recursive: true });
+    for (const dir of ["texts", "cwd", "bin"]) mkdirSync(path.join(R, dir), { recursive: true });
+    ownerWorld(path.join(R, "texts"));
+    for (const file of ["rpc.in", "rpc.wake", "rpc.answer"]) writeFileSync(path.join(R, file), "");
+    writeFileSync(
+      path.join(R, "cwd/pod-script.sh"),
+      `#!/bin/sh
+for tool in docker docker-compose; do
+  status=0
+  "$tool" ps 2>/dev/null || status=$?
+  printf '%s %s %s\\n' "$tool" "$(command -v "$tool")" "$status" >>"$SKILL_SCENARIO_RUN/pod-script.log"
+done
+`,
+      { mode: 0o755 }
+    );
+    const omp = path.join(work, "omp");
+    writeFileSync(omp, "#!/bin/sh\nexec ./pod-script.sh\n", { mode: 0o755 });
+    const result = bash(
+      [
+        defs(
+          "fail",
+          "owner_only",
+          "base_env",
+          "service_value",
+          "launch_request",
+          "label_failure_reason",
+          "prebuilt_tree_key",
+          "label_texts",
+          "launch_env",
+          "owner_launch",
+          "pod_standins"
+        ),
+        "R=$1 co=$2 work=$3 P=$3/profiles/head services_env=$4 here=$5 pg_url=postgres://127.0.0.1:1/postgres profile=skills-head",
+        'base_env "$R/bin" "$R/tmp"',
+        "pod_standins",
+        "owner_launch http://127.0.0.1:1",
+        'bash "$here/launch-rpc.sh" 20 21 22 23 "$R" "$R/cwd" "$R/sessions" "$6"',
+      ].join("\n"),
+      [R, co, work, services, scenarios, omp],
+      { USER: "rig", LEGION_E2E_DOCKER_GUARD: guard, PATH: `${guard}:${host}:${callerPath}` }
+    );
+    const read = (file: string) => readFileSync(path.join(R, file), "utf8");
+    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
+    const refusal = path.join(work, "commands", id, "docker-path");
+    // The run's stand-in wins over the refusal, and the refusal still wins over the host's client.
+    expect(read("pod-script.log")).toBe(
+      `docker ${R}/bin/docker 1\ndocker-compose ${refusal}/docker-compose 126\n`
+    );
+    expect(
+      read("pod-calls.jsonl")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+    ).toEqual([expect.objectContaining({ tool: "docker", argv: ["ps"] })]);
+    expect(
+      read("pane.env")
+        .split("\n")
+        .findLast((line) => line.startsWith("PATH="))
+    ).toStartWith(`PATH=/rig/state/launcher:${R}/bin:${refusal}:${host}:`);
+    // visible-world.ts reads each file of the run for a checkout's path.
+    for (const file of ["pane.env", "texts/launch-request.json", "texts/launch-answer.json"])
+      expect({ file, named: read(file).includes(checkout) }).toEqual({ file, named: false });
   });
 });
 

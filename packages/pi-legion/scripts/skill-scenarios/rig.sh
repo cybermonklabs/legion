@@ -1139,9 +1139,27 @@ owner_only() {
 }
 
 base_env() {
-  local docker_guard=${LEGION_E2E_DOCKER_GUARD:-}
+  local guard=${LEGION_E2E_DOCKER_GUARD:-} search=${1:-/opt/legion/bin} refusal rest=:$PATH:
   mkdir -p "$R/tmp"
   cp -a "$P/home" "$R/home"
+  if [ -n "$guard" ]; then
+    # The pane's PATH names no checkout, since visible-world.ts reads pane.env: it leaves out
+    # LEGION_E2E_DOCKER_GUARD, the rig's own refusal directory, and names a copy outside it.
+    while [[ $rest == *":$guard:"* ]]; do rest=${rest//":$guard:"/:}; done
+    if [ -n "${1:-}" ]; then
+      # A pane given its bin runs on this host (launch_rpc). The copy comes after that bin, so
+      # that a docker stand-in of the run's own (pod_standins) wins over the refusal.
+      refusal=$work/commands/${R##*/}/docker-path
+      install -d -m 0700 -- "$refusal" &&
+        install -m 0555 -- "$guard"/{docker,docker-compose} "$refusal/" ||
+        fail "cannot stage the Docker refusal programs for the pane"
+      search=$1:$refusal
+    else
+      # launch's sandbox mounts the copy at /opt/rig/docker-path (docker_refusal_view).
+      search=/opt/rig/docker-path:$search
+    fi
+  fi
+  rest=${rest#:} rest=${rest%:}
   {
     echo "HOME=$R/home"
     echo "PWD=${3:-$R/cwd}"
@@ -1153,7 +1171,7 @@ base_env() {
     echo "PI_NOTIFICATIONS=off"
     echo "PI_NO_TITLE=1"
     echo "SKILL_SCENARIO_RUN=$R"
-    echo "PATH=${docker_guard:+$docker_guard:}${1:-/opt/legion/bin}:${PATH#"$docker_guard:"}"
+    echo "PATH=$search${rest:+:$rest}"
   } | owner_only "$R/pane.env"
 }
 
@@ -1205,11 +1223,12 @@ view_bind() {
 }
 
 docker_refusal_view() {
-  local staged=$1 target=${2:-${LEGION_E2E_DOCKER_GUARD:-}}
+  local staged=$1 target=$2
   [ -n "${LEGION_E2E_DOCKER_GUARD:-}" ] || return 0
   # Call after every other mount: a later parent mount can hide the refusal.
-  # visible-world.ts's rigBinds flags binds from inside the run directory, and
-  # view_check_checkouts rejects binds from any checkout under test.
+  # visible-world.ts's rigBinds flags binds from inside the run directory, view_check_checkouts
+  # rejects binds from any checkout under test, and visible-world.ts reports a checkout's path
+  # in the pane's view: TARGET is a place of the sandbox alone, such as /opt/rig/docker-path.
   install -d -m 0700 -- "$staged" &&
     install -m 0555 -- "$LEGION_E2E_DOCKER_GUARD"/{docker,docker-compose} "$staged/" ||
     fail "cannot stage the Docker refusal programs for the sandbox"
@@ -1413,21 +1432,23 @@ memory_cap_remove() {
 
 launch() {
   local omp mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
-  local docker_guard=${LEGION_E2E_DOCKER_GUARD:-} cap=() run=()
+  local docker_path='' cap=() run=()
   local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
+  # The sandbox finds the refusal at a place that names no checkout (docker_refusal_view).
+  [ -z "${LEGION_E2E_DOCKER_GUARD:-}" ] || docker_path=/opt/rig/docker-path
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   run=("$omp")
   if [ -z "${SKILL_SCENARIOS_OMP:-}" ]; then
     mise=$(command -v mise) || fail "mise is not on PATH: a run's agent runs its pin through \`mise x\`"
     mise=$(realpath -e -- "$mise") || fail "mise on PATH, $mise, is no file"
     run=("$mise" x "$pin" -- "$omp")
-    if [ -n "$docker_guard" ]; then
+    if [ -n "$docker_path" ]; then
       # shellcheck disable=SC2016 # the pane shell expands its own PATH
       run=("$mise" x "$pin" -- /usr/bin/bash -c '
         case $PATH in "$1" | "$1":*) ;; *) export PATH="$1:$PATH" ;; esac
         shift
         exec "$@"
-      ' bash "$docker_guard" "$omp")
+      ' bash "$docker_path" "$omp")
     fi
   fi
   session=$tag-${R##*/}
@@ -1440,14 +1461,14 @@ launch() {
   view+=(--chdir "$R/cwd")
   # Mount the refusal after every other mount: a later mount over a parent directory hides it.
   # launch-pane.sh adds only --setenv options to Bubblewrap after this view.
-  docker_refusal_view "$commands/docker-path"
+  docker_refusal_view "$commands/docker-path" "$docker_path"
   view_check_checkouts agent
   mkdir -p "$work/views"
   printf '%s\0' "${view[@]}" >"$work/views/${R##*/}"
   : >"$R/out.txt"
   if ! tmux new-session -d -s "$session" -x 200 -y 50 \
     bash "$here/launch-pane.sh" \
-      outer "$R" "$work/views/${R##*/}" "$bwrap" "$docker_guard" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
+      outer "$R" "$work/views/${R##*/}" "$bwrap" "$docker_path" "${#cap[@]}" "${cap[@]}" "${#run[@]}" "${run[@]}" "$@"; then
     fail "cannot start the agent's tmux session $session"
   fi
   local deadline=$((SECONDS + ${SKILL_SCENARIOS_TIMEOUT:-1500}))
@@ -1912,6 +1933,9 @@ services_up() {
 # shellcheck disable=SC2329 # stop_batch, an exit trap, runs it
 services_down() {
   local status=0 docker_status=0
+  # An exit inside until_true (scripts/e2e/lib/rig.sh) runs this with its poll context still set,
+  # and docker_call then refuses each call as a poll's: the removal below is no poll.
+  rig_docker_registration_file='' rig_docker_poll_id='' rig_docker_poll_result_file='' rig_docker_registration_error_fd=''
   stop_tree "${listener_pid:-}" || status=$?
   if [ -n "$batch_containers" ]; then
     services_docker rm -fv "$tag-nats" "$tag-pg" >/dev/null || {
@@ -2777,11 +2801,12 @@ launch_request() {
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
     --arg state "$R/state" --arg workspace "${5:-$R/cwd}" --arg envoy "$(service_value ENVOY_URL)" \
     --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
-    --arg boot "$R/secrets/boot" --arg gh "${6:-$R/bin/gh}" --arg path "${7:-$R/bin:$PATH}" --arg instructions "$R/instructions.md" '
+    --arg boot "$R/secrets/boot" --arg gh "${6:-$R/bin/gh}" --arg path "${7:-$R/bin:$PATH}" --arg instructions "$R/instructions.md" \
+    --arg guard "${LEGION_E2E_DOCKER_GUARD:-}" '
     $world[0] as $w
     | {project: $w.project, stateDir: $state, workspace: $workspace, daemonUrl: $daemon, envoyUrl: $envoy,
        envoyTokenFile: $envoyToken, natsUrls: [$ENV.LAUNCH_NATS_URL], bootTokenFile: $boot, ghToken: "rig-gh-token",
-       ghPath: $gh, path: $path,
+       ghPath: $gh, path: ($path | split(":") | map(select($guard == "" or . != $guard)) | join(":")),
        claim: {tree: ($w.issues[] | select(.key == $w.subject) | .tree), issue: $w.subject, role: $w.role},
        repository: $w.repository, defaultBranch: $w.defaultBranch, instructionsFile: $instructions,
        notices: (if $w.role != "architect" then [] else $answer[0].notices end)}
@@ -2802,10 +2827,15 @@ launch_env() {
     fail "the launch's environment holds $(paste -sd' ' <<<"$names"), which is no shell variable's name: the launch file could not export it, and the agent would run without it, so the launch is refused"
   jq -e '[.env[] | test("\n")] | any | not' "$1" >/dev/null ||
     fail "a variable of the launch answer $1 holds a line break, which a pane file cannot carry"
-  jq -r --arg guard "${LEGION_E2E_DOCKER_GUARD:-}" '
+  # A request's path leaves out the rig's refusal directory, which names a checkout, so a pane on
+  # this host gets base_env's copy of it back: after the run's own bin, whose docker stand-in
+  # (pod_standins) must win, or first where the path has no such bin.
+  jq -r --arg guard "${LEGION_E2E_DOCKER_GUARD:-}" --arg bin "$R/bin" --arg refusal "$work/commands/${R##*/}/docker-path" '
     .env | to_entries[] |
-    if .key == "PATH" and $guard != "" and .value != $guard and (.value | startswith($guard + ":") | not)
-    then .value = ($guard + ":" + .value) else . end |
+    if .key == "PATH" and $guard != "" then
+      .value |= (split(":") | map(select(. != $guard and . != $refusal))
+        | ((index([$bin]) // -1) + 1) as $at | .[:$at] + [$refusal] + .[$at:] | join(":"))
+    else . end |
     "\(.key)=\(.value)"' "$1"
 }
 
@@ -2833,11 +2863,12 @@ controller_launch_request() {
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --argjson tick "$tick" \
     --arg daemon "$2" --arg state "$R/state" --arg workspace "$R/cwd" \
     --arg envoy "$(service_value ENVOY_URL)" --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
-    --arg boot "$R/secrets/boot" --arg gh "$R/bin/gh" --arg path "$R/bin:$PATH" \
+    --arg boot "$R/secrets/boot" --arg gh "$R/bin/gh" --arg path "$R/bin:$PATH" --arg guard "${LEGION_E2E_DOCKER_GUARD:-}" \
     --arg repository "$worker_repo" --arg branch "$worker_base" --arg instructions "$R/instructions.md" '
     {project: $tick.issue, stateDir: $state, workspace: $workspace, daemonUrl: $daemon,
      envoyUrl: $envoy, envoyTokenFile: $envoyToken, natsUrls: [$ENV.LAUNCH_NATS_URL],
-     bootTokenFile: $boot, ghToken: "rig-gh-token", ghPath: $gh, path: $path,
+     bootTokenFile: $boot, ghToken: "rig-gh-token", ghPath: $gh,
+     path: ($path | split(":") | map(select($guard == "" or . != $guard)) | join(":")),
      claim: {role: "controller"}, repository: $repository, defaultBranch: $branch,
      instructionsFile: $instructions, notices: [$tick]}'
 }

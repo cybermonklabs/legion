@@ -368,7 +368,7 @@ app_pem="$(openssl genrsa 2048 2>/dev/null)"
 envoy_dir="$(cd "$(dirname "$0")/../../envoy" && pwd -P)"
 if [ -z "$server_bin" ]; then
   (cd "$envoy_dir" && flock ./.dispatch-e2e.lock go build -tags testhooks -o ./dispatch-e2e ./cmd/dispatch)
-  server_bin=./dispatch-e2e
+  server_bin=$envoy_dir/dispatch-e2e
 fi
 probed=0
 listed_names=''
