@@ -133,7 +133,7 @@ func (reader eventReader) gets(event plantedEvent, sees bool) bool {
 }
 
 func personReader(t *testing.T, login string) eventReader {
-	return eventReader{name: login, marks: login, request: func(path string) *http.Request {
+	return eventReader{name: login, marks: login, ownOnly: login == apitest.SightRestricted, request: func(path string) *http.Request {
 		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		for name, values := range apitest.AsUser(login) {
 			request.Header[name] = values
@@ -1068,9 +1068,8 @@ func TestAnEventKeepsTheVisibleOneOfTwoDocumentsThatItCites(t *testing.T) {
 // TestAnEventKeepsTheVisibleItemsThatTellNoProject plants on a visible issue an event that cites items by their ids alone, each once of
 // the hidden and once of the visible side: a question on a project's document, the file of an agent and a passage of that file. An
 // outsider, a limited member and an agent on another project get the visible ones alone, from the lists of that issue and from an open
-// socket; the limited member reads the lists alone, since the live socket answers none. Controls: the member on the hidden project's list
-// gets them all, and so does an agent of theirs on it. The file of an agent of whom nothing tells the project or the person stays out
-// for each reader, since nobody may read it.
+// socket. Controls: the member on the hidden project's list gets them all, and so does an agent of theirs on it. The file of an agent of
+// whom nothing tells the project or the person stays out for each reader, since nobody may read it.
 func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -1125,12 +1124,12 @@ func TestAnEventKeepsTheVisibleItemsThatTellNoProject(t *testing.T) {
 			check(path+" as "+reader.name, listed[planted[0].id], want)
 		}
 	}
-	lists(personReader(t, apitest.SightRestricted), seenIDs)
 	for _, row := range []struct {
 		reader eventReader
 		want   []string
 	}{
 		{personReader(t, apitest.SightOutsider), seenIDs},
+		{personReader(t, apitest.SightRestricted), seenIDs},
 		{agentReader(t, f, f.Seen.Key), seenIDs},
 		{personReader(t, apitest.SightControl), everyID},
 		{agentReader(t, f, f.Hidden.Key), everyID},

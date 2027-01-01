@@ -556,10 +556,14 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 	case model.RoleUndeliveredEventType, model.ResultSuperseded.Type():
 		return eventAsked
 	case model.UserAgentStateUpdatedEventType:
-		if ownAgentMark(caller, viewer, event) {
+		switch {
+		case ownAgentMark(caller, viewer, event):
 			return eventSeen
+		case !viewer.Open:
+			return eventHidden
+		default:
+			return eventAsked
 		}
-		return eventAsked
 	}
 	switch {
 	case event.Project == "":

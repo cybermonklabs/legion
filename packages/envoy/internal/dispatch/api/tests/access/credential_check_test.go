@@ -1333,8 +1333,8 @@ func liveUpgradeHeld(t *testing.T, rig *testserver.DocumentSocketTokenRig, calle
 	})
 }
 
-// A sign-in's live socket is checked from its caller gate's resolution on, beside the sight gate's
-// read of the caller's viewer (liveSocketViewer), so a sign-out while that read waits refuses the
+// A sign-in's live socket is checked from its caller gate's resolution on, beside the upgrade's
+// read of what the caller may see (liveSocketViewer), so a sign-out while that read waits refuses the
 // upgrade by the socket's own bound. On B, checkPerson's cookie dials the live socket while the read
 // waits (holdViewerGate); the first check is armed one check after the open, the sign-out commits
 // through A, and B's clock moves a check at a time to the end of B's entry for the sign-in, whose
@@ -1391,8 +1391,8 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 	release()
 }
 
-// A personal token's document upgrade is checked from its caller's resolution, beside the sight
-// gate's read of the caller's viewer (documentSocketViewer), as a live upgrade is, so a token that
+// A personal token's document upgrade is checked from its caller's resolution, beside the
+// upgrade's read of what the caller may see (documentSocketViewer), as a live upgrade is, so a token that
 // expires while that read waits is refused before any 101. B's store reads its clock at at, the
 // token is minted to live 4 s past it and dials B's document socket while the read waits on
 // project_access, as holdViewerGate holds it; the first check is armed one check after the open,
@@ -1400,10 +1400,10 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 // the token, which its 4 s of life end, and whose check refuses it. The upgrade is then refused 401
 // TOKEN_EXPIRED, what a request with the token is answered, while the read still waits.
 //
-// Controls, each a planted edit: the sight gate wrapping the checks' loop (DocumentSocketHandler
-// handing holdUntilPrivate WhileCallerResolves over seenDocumentSocket), so the checks start after
+// Controls, each a planted edit: CarryViewer wrapping the checks' loop (DocumentSocketHandler
+// handing it WhileCallerResolves over seenDocumentSocket), so the checks start after
 // the viewer read, arms no check while the read waits, and the row gives up waiting for the first;
-// the gate refusing with the read's own error (WriteSocketRefusal without the check's end) answers 500
+// the upgrade refused with the read's own error (WriteSocketRefusal without the check's end) answers 500
 // INTERNAL.
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWaits(t *testing.T) {
 	t.Parallel()
@@ -1411,7 +1411,7 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWai
 }
 
 // A personal token's document upgrade is checked too while its admission reads the room's
-// document's project (seenDocumentSocket's RoomReadBy), after the sight gate: the row holds that
+// document's project (seenDocumentSocket's RoomReadBy), after the viewer read: the row holds that
 // read on artifacts, which callerReadsRoom's artifactProject reads and neither the caller's
 // resolution nor the viewer read does, and the token expires while it waits. The check at the end of
 // B's entry for the token refuses it and cancels the read, and the upgrade is refused 401

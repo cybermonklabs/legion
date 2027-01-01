@@ -479,7 +479,7 @@ In every other state they run as the tables' owner, since this build is of step 
 Every other statement runs on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 The document socket (`/ws/doc/{room}`) reads nothing on the request pool.
 Its text is loaded once for all sockets of the document, and each of its other reads decides who may open or write the document, or gives a fact that is the same for every socket.
-The check of an open document runs as the owner, so its statement holds the whole rule: it reads the access of the socket's credential and judges the document's project by it (`socketProjectAccessSQL`).
+The check of an open document runs as the owner, so its statement holds the whole rule: it reads the access of the socket's credential and judges the document by it (`socketProjectAccessSQL`).
 
 The two pools divide the shared pool (`DISPATCH_POOL_SIZE_SHARED`, less `IndexBuildConnections` where the roles include `worker`), so the request pool adds no connection to a process.
 `divideShared` gives the request pool 4 connections where the roles include `api` or `rooms`, fewer in a shared pool of less than 7, and 2 in any other process, and the system pool the rest.

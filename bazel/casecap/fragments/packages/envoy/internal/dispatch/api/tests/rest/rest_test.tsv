@@ -86,7 +86,6 @@
 ["TestAReplaceWithoutItsWithIsRefused"]	300
 ["TestARequestLogsNoValueOfAHeaderThatNamesItsCaller"]	300
 ["TestARerunThatEndsBeforeItsModelCallKeepsNoCalls"]	300
-["TestARestrictedMemberIsRefusedEitherSocket"]	300
 ["TestAResultAtASHA256CommitIsRecordedAndRead"]	300
 ["TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording"]	300
 ["TestARewriteAsksForThinkingDisabledWithNoEffortAndADefineAtEffortLow"]	300
