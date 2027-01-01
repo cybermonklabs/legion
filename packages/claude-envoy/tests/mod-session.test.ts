@@ -547,6 +547,34 @@ test.each(["card", "person's message"] as const)(
   },
 )
 
+test.each([
+  { sentTo: "the session that ends", session: "session-a", ended: "never" },
+  { sentTo: "the session after it", session: "session-b", ended: "taken" },
+])("the end of a session leaves only its own cards behind: $sentTo", async (row) => {
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, requestOptions) {
+        requestOptions?.taken?.(0)
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    sessionId: () => row.session,
+    warn: () => undefined,
+  })
+  session.observe({
+    claudeVersion: "2.1.355",
+    interactive: true,
+    kind: "hello",
+    sessionId: "session-a",
+  })
+  const { end } = await session.show({ content: BLOCKS, text: CARD })
+  session.observe({ kind: "session-end", reason: "clear" })
+  session.observe({ kind: "session-id", sessionId: "session-b" })
+  session.observe({ kind: "rows-read", uuids: ["row-1"] })
+  expect(await Promise.race([end, settled().then(() => "never")])).toBe(row.ended)
+})
+
 test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
   const ends: ModCallResults["session.take-back"]["end"][] = ["not-known", "seen", "withdrawn"]
   const asked: ModCallArguments["session.take-back"][] = []

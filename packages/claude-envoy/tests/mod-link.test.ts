@@ -1188,6 +1188,19 @@ test("a request that the mod took is late only where its limit passed, not where
   expect(error).not.toBeInstanceOf(ModRequestLateError)
 })
 
+test("a request that the mod still works on is asked about again at each limit, until the mod no longer does", async () => {
+  const link = await start(await directory(), "s38")
+  const posts = (route: string, body: unknown) =>
+    call(link.socketPath, "POST", route, body, "mod-one")
+  await posts(MOD_ROUTE_EVENTS, naming("s38"))
+  const atWork = [true, true, false]
+  const isStillAtWork = async (): Promise<boolean> => atWork.shift() === true
+  const answer = outcome(link.request("session.model", undefined, { isStillAtWork, timeoutMs: 20 }))
+  expect(polled(await posts(MOD_ROUTE_REQUESTS, {}))).toHaveLength(1)
+  expect(await answer).toEqual({ error: expect.any(ModRequestLateError) })
+  expect(atWork).toEqual([])
+})
+
 test("a request that a mod took fails once two looks in a row find that mod gone, and not at the first look after a sleep", async () => {
   const { passes } = heldClock({ holdsLooks: true })
   const link = await start(await directory(), "s30")
