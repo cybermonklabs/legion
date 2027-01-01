@@ -80,7 +80,7 @@ const LET_GO = { ...USUAL, start: "the host has let the role go" } as const;
 
 export const BROKEN_STEADY_CLIENTS: Readonly<Record<string, BrokenSteadyClient>> = {
   "looks with each heartbeat at a role that the host has given up": {
-    breaks: keeps((after) => ({ ...after, lookedAt: NEVER })),
+    breaks: keeps((after) => ({ ...after, looked: { ...after.looked, at: NEVER } })),
     steady: { ...LET_GO, answers: { release: ["done"], read: ["nobody, newest"] } },
     fault: "a slow look goes before its time",
   },

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { encodeRoleClaimAnswer, encodeRoleLeaseRead } from "@legion/contracts/envoy-native";
+import { encodeRoleLeaseRead } from "@legion/contracts/envoy-native";
 import { MINUTE, OTHER_SESSION, REVIEWER, SESSION } from "../../test/native/role-bench";
 import {
   epochOf,
@@ -8,7 +8,9 @@ import {
   held,
   heldWithOpen,
   holdOf,
+  LOST,
   newBench,
+  OWN_REFUSAL,
   runTo,
   THIRD_SESSION,
   takeOver,
@@ -16,7 +18,6 @@ import {
   waits,
 } from "../../test/native/role-cases";
 
-const LOST = "reviewer lost to ";
 const lease = (session: string, process: string, epoch: bigint) =>
   encodeRoleLeaseRead({
     result: "lease",
@@ -29,17 +30,6 @@ const lease = (session: string, process: string, epoch: bigint) =>
     },
     holder_epoch: epoch,
   });
-const OWN_REFUSAL = encodeRoleClaimAnswer({
-  result: "refused",
-  reason: "held_by_other",
-  holder: {
-    session: SESSION,
-    client_instance_id: "process-1",
-    holder_state: "live",
-    last_seen: null,
-    handed_back: false,
-  },
-});
 const about = (seconds: readonly number[]) => seconds.map((at) => expect.closeTo(at, 0));
 
 async function heldAfter(session: string, process = "other") {
@@ -288,13 +278,13 @@ describe("a claim by force for which the host names no epoch", () => {
     });
   }
 
-  test("K4: after no_lease it names none", async () => {
+  test("K4: after no_lease a soft claim goes in its place", async () => {
     const bench = newBench();
     bench.start({ roles: [] });
     await bench.run(1);
     bench.program.mail.take(REVIEWER);
     await bench.run(1);
-    expect(bench.asked("claim", "read")).toEqual(["read reviewer", "claim reviewer hard"]);
+    expect(bench.asked("claim", "read")).toEqual(["read reviewer", "claim reviewer soft"]);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });
 });
@@ -379,7 +369,7 @@ describe("the pause after an answer that says nothing new", () => {
     expect(bench.asked("claim", "read")).toEqual([
       "read reviewer",
       "read reviewer",
-      "claim reviewer hard",
+      "claim reviewer soft",
     ]);
     expect(bench.hears()).toEqual(["reviewer held"]);
   });
