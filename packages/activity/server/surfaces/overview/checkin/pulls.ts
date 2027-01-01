@@ -58,6 +58,26 @@ function notMergedReason(
 
 /** What a dependency hold names in place of a prerequisite that a recorded hold withdraws. */
 const withheldPrerequisite = `a prerequisite withheld because ${withheldWords}`;
+const count = new Intl.NumberFormat("en-GB").format;
+
+/**
+ * What a dependency hold says: the prerequisite it names, and how many other open prerequisites
+ * there are, without naming them, with how many of them are withheld.
+ */
+export function dependencyLabel(
+  issueKey: string,
+  blocker: string,
+  more: number,
+  moreWithheld: number
+) {
+  const which =
+    moreWithheld === 0
+      ? ""
+      : `, ${more === 1 ? "" : `${count(moreWithheld)} of them `}withheld because ${withheldWords}`;
+  const others =
+    more > 0 ? ` and ${count(more)} more open prerequisite${more === 1 ? "" : "s"}${which}` : "";
+  return `${issueKey} waits on ${blocker}${others}`;
+}
 
 function dependencyHold(
   db: Database,
@@ -76,20 +96,15 @@ function dependencyHold(
     if (row.hold !== null) continue;
     const edge = row.issueKeys.map((key) => waiting.get(key)).find((found) => found !== undefined);
     if (!edge) continue;
-    const more = edge.others.length;
-    // The label counts the other open prerequisites without naming them, and says how many of
-    // them are withheld.
-    const moreWithheld = edge.others.filter((key) => withheld.has(key)).length;
-    const which =
-      moreWithheld === 0
-        ? ""
-        : `, ${more === 1 ? "" : `${moreWithheld} of them `}withheld because ${withheldWords}`;
-    const others =
-      more > 0 ? ` and ${more} more open prerequisite${more === 1 ? "" : "s"}${which}` : "";
     const blocker = withheld.has(edge.blocker) ? withheldPrerequisite : edge.blocker;
     holds.set(`${row.repo}#${row.number}`, {
       kind: "dependency",
-      label: `${edge.issueKey} waits on ${blocker}${others}`,
+      label: dependencyLabel(
+        edge.issueKey,
+        blocker,
+        edge.others.length,
+        edge.others.filter((key) => withheld.has(key)).length
+      ),
       outcome: null,
       at: iso(edge.linkedAt),
       receivedAt: iso(edge.linkObservedAt),

@@ -460,7 +460,7 @@ export function WorkCards({
 }
 
 /** The chart's accessible name, which ends with the latest point's counts. */
-export function completionsLabel({ done, total }: CompletionPoint) {
+function completionsLabel({ done, total }: CompletionPoint) {
   return `Recorded issue states across the window, ending with ${formatCount(done)} known done of ${formatCount(total)}.`;
 }
 

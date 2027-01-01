@@ -78,7 +78,8 @@ const { render, fireEvent, waitFor, within } = await registerDom("http://activit
 // React DOM checks for a document when it loads, so the components load after the registration.
 const { OverviewPage } = await import("./page");
 const { PagedRows } = await import("./pages");
-const { completionsLabel } = await import("./work");
+// The Work chart is loaded lazily; loading it here keeps that cost out of the chart's test.
+await import("./completions");
 
 function show({ overview, checkin, selection, since }: Page) {
   const { container } = render(
@@ -1214,7 +1215,7 @@ test("a Done figure whose counts are both unknown shows no period, so the window
 
 // Fails if the chart's values or its accessible name write a count of 1,000 or more without the
 // thousands separator that the line above the chart has.
-test("the chart's values and its name format counts of 1,000 or more", () => {
+test("the chart's values and its name format counts of 1,000 or more", async () => {
   const { overview } = pages.ready;
   const history = overview.work.history ?? expect.unreachable();
   const points = history.points.map((point) => ({
@@ -1232,7 +1233,10 @@ test("the chart's values and its name format counts of 1,000 or more", () => {
   );
   expect(values).toHaveLength(points.length);
   for (const value of values) expect(value).toEndWith(": 1,234 done of 2,345 · 1,001 unknown");
-  expect(completionsLabel(points.at(-1) ?? expect.unreachable())).toBe(
+  const chart = await within(container).findByRole("img", {
+    name: /^Recorded issue states across the window/,
+  });
+  expect(chart.getAttribute("aria-label")).toBe(
     "Recorded issue states across the window, ending with 1,234 known done of 2,345."
   );
 });

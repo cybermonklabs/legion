@@ -23,6 +23,7 @@ import {
 } from "./fixture";
 import { checkinMigrations, checkinRefresh, type PullHoldsReader } from "./index";
 import { dispatchLink } from "./links";
+import { dependencyLabel } from "./pulls";
 import { windowSliceMs } from "./storage";
 
 const kept = (observedAt: number): SurfacePreparation => ({
@@ -670,3 +671,30 @@ function recording(db: Database, sql: string[]): Database {
     },
   });
 }
+
+// Fails if a dependency hold writes the count of the further open prerequisites, or of those of
+// them that are withheld, without the thousands separator that the other Overview counts have, or
+// counts one of them in the plural.
+test.each([
+  { more: 0, withheld: 0, says: "OTHER-2 waits on DEMO-1" },
+  {
+    more: 1,
+    withheld: 1,
+    says: "OTHER-2 waits on DEMO-1 and 1 more open prerequisite, withheld because access to a project was withdrawn",
+  },
+  {
+    more: 2,
+    withheld: 1,
+    says: "OTHER-2 waits on DEMO-1 and 2 more open prerequisites, 1 of them withheld because access to a project was withdrawn",
+  },
+  {
+    more: 1_234,
+    withheld: 1_001,
+    says: "OTHER-2 waits on DEMO-1 and 1,234 more open prerequisites, 1,001 of them withheld because access to a project was withdrawn",
+  },
+])(
+  "a dependency hold counts $more more open prerequisites, $withheld withheld",
+  ({ more, withheld, says }) => {
+    expect(dependencyLabel("OTHER-2", "DEMO-1", more, withheld)).toBe(says);
+  }
+);
