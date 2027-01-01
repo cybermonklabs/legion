@@ -805,19 +805,19 @@ test("Show more of the Threads tab is the page's shared control, its last page g
   }
 });
 
-// SLOW(>=2s): it seeds an issue with one live agent, then opens New thread twice at each of two widths.
+// SLOW(>=2s): it seeds an issue with one live agent for each of two widths, then opens New thread twice on each.
 test("New thread writes a message to the agent the reader chooses: it opens that thread, the agent's reply comes back in it, and Close shuts New thread with Message picked, beside the list and on a phone", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
-  await createComment(issue.key, { body: "The mirror's clock setting needs a better name." });
   const target = `session:${THREAD_SESSION.session_id}`;
-  for (const [width, height] of [
-    [1440, 900],
-    [390, 844],
+  for (const [width, height, title] of [
+    [1440, 900, ISSUE_TITLE],
+    [390, 844, "Ledger checkpoint writer stalls on phones"],
   ] as const) {
+    const issue = await createIssue({ project: "CORE", title });
+    await createComment(issue.key, { body: "The mirror's clock setting needs a better name." });
     const alice = await asUser(browser, "alice", { viewport: { height, width } });
     try {
       const page = await alice.newPage();
@@ -875,6 +875,11 @@ test("New thread writes a message to the agent the reader chooses: it opens that
         pane(page).getByText(replyWords),
         `${width} px: the agent's reply comes back in the thread`
       ).toBeVisible();
+      await page.goto(threadsAt(issue.key));
+      await expect(
+        list(page).locator("[data-inbox-row]"),
+        `${width} px: the list holds the comment and one row for the new thread`
+      ).toHaveCount(2);
     } finally {
       await alice.close();
     }

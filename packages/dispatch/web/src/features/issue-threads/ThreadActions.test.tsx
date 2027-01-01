@@ -1028,9 +1028,7 @@ test("a suggestion whose text the pane cannot place in its document shows its re
   expect(diff.getByRole("button", { name: "Reject suggestion" })).toBeTruthy();
 });
 
-test("New thread opens on Comment, Message draws the agent chooser and the message box, and Close shuts it", async () => {
-  const user = userEvent.setup();
-  const onClose = jest.fn();
+function drawNewThread(onClose: () => void): void {
   spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: ISSUE,
@@ -1044,11 +1042,45 @@ test("New thread opens on Comment, Message draws the agent chooser and the messa
       </MemoryRouter>
     </QueryClientProvider>
   );
+}
+
+test("New thread opens on Comment, Message draws the agent chooser and the message box, and Close shuts it", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
   expect(screen.getByRole("button", { name: "Comment" })).toHaveAttribute("aria-pressed", "true");
   expect(screen.queryByRole("listbox", { name: "Agent" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Message" }));
   expect(screen.getByRole("listbox", { name: "Agent" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "Message" })).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+test("Close on New thread with an empty comment shuts it at once", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText("Discard draft?")).toBeNull();
+});
+
+test("Close on New thread with a started comment asks first, as Escape in the comment box does: Keep leaves the words, Discard shuts it", async () => {
+  const user = userEvent.setup();
+  const onClose = jest.fn();
+  drawNewThread(onClose);
+  const box = screen.getByRole("textbox", { name: /comment/i });
+  await user.type(box, "The mirror's clock needs a better name.");
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(await screen.findByText("Discard draft?")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Keep" }));
+  expect(screen.queryByText("Discard draft?")).toBeNull();
+  expect(screen.getByRole("textbox", { name: /comment/i })).toHaveTextContent(
+    "The mirror's clock needs a better name."
+  );
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  await user.click(await screen.findByRole("button", { name: "Discard" }));
   expect(onClose).toHaveBeenCalledTimes(1);
 });

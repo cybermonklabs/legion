@@ -270,11 +270,16 @@ export function NewThreadPane({
   const owner = useMemo(() => ({ issueKey, kind: "issue" as const }), [issueKey]);
   const mutationKey = useMemo(() => ["threads-new", issueKey], [issueKey]);
   const [kind, setKind] = useState<"comment" | "message">("comment");
+  const closeComment = useRef<() => void>(null);
   return (
     <PaneFrame label="New thread">
       <PaneCard>
         <div className="flex min-w-0 flex-col gap-3 p-4" data-issue-threads-new="">
-          <ComposerHeader heading onClose={onClose} title="New thread" />
+          <ComposerHeader
+            heading
+            onClose={() => (closeComment.current ?? onClose)()}
+            title="New thread"
+          />
           <SegmentedControl
             label="Kind of thread"
             onChange={setKind}
@@ -297,6 +302,7 @@ export function NewThreadPane({
             <MentionComposer
               autoFocus
               box="conversation-composer"
+              closeAsk={closeComment}
               closed={issue.data !== undefined && issue.data.closed_at !== null}
               mutationKey={mutationKey}
               onClose={onClose}
