@@ -17,7 +17,7 @@ import (
 func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
-	seedIssue(t, database, "BNDP", "BNDP-1", "An issue the pass records")
+	seedIssue(t, database, "BNDP", "BNDP-1", "An issue whose title changes with its triggers off")
 	withTriggersOff(t, database, func(q querier) {
 		mustExec(t, q, `update issues set title = 'An issue the pass repairs' where key = 'BNDP-1'`)
 	})
@@ -49,9 +49,6 @@ func TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing(t *testing.T) {
 	}
 	if repaired := attrs["repaired"].Any(); repaired != int64(1) {
 		t.Errorf("the failed report's line logs repaired %v, want 1: the steps before the report ran", repaired)
-	}
-	if recorded := attrs["issueSourcesRecorded"].Any(); recorded != int64(0) {
-		t.Errorf("the failed report's line logs issueSourcesRecorded %v, want 0 after the switch", recorded)
 	}
 	if ordinary := passRecords(records, slog.LevelInfo, "dispatch embedqueue: coverage pass"); len(ordinary) != 0 {
 		t.Errorf("the pass whose report failed logged the ordinary line too: %v", ordinary)

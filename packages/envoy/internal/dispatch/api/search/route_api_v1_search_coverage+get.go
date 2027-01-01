@@ -26,12 +26,14 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"The item counts derive from components, artifact_versions, check_results, and handoffs. The session "+
 		"count comes from route_roster, which stores the listener's session list and counts zero before its "+
 		"first answer. All counts read the same snapshot. A not_indexed entry has no current, lacking, or "+
-		"failed fields, and its count is not included in total. With the fleet gate on, the read combines "+
-		"applied coverage counts with committed marks the upkeep worker has not applied. With the gate off "+
-		"and the kept triggers installed, it instead reads the kept base counts and unfolded deltas. Oldest "+
-		"lacking ages use index probes. The read inspects at most one row beyond its %[1]d-row backlog bound, "+
-		"not the corpus. SEARCH_COVERAGE_NOT_FILLED means the new counts have not activated and "+
-		"no kept schema is available. SEARCH_COVERAGE_FOLD_BEHIND returns no counts until the relevant unapplied marks or unfolded deltas are within the bound.",
+		"failed fields, and its count is not included in total. Once the search upkeep is active, the read "+
+		"combines applied coverage counts with committed marks the upkeep worker has not applied. Before the "+
+		"database first switches to it, the older count triggers keep the counts, and the read combines "+
+		"their base counts with the deltas not yet folded into them. Oldest lacking ages use index probes. "+
+		"The read inspects at most one row beyond its %[1]d-row backlog bound, not the corpus. "+
+		"SEARCH_COVERAGE_NOT_FILLED means the search upkeep is not active and the older count triggers no "+
+		"longer work, so no counts are ready. SEARCH_COVERAGE_FOLD_BEHIND returns no counts until the "+
+		"relevant unapplied marks or unfolded deltas are within the bound.",
 		embedqueue.CoverageDeltaBound()),
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: apiMoveServer}).searchCoverage(arg0, arg1)
