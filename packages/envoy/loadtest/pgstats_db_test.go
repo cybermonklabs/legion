@@ -227,8 +227,8 @@ func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testin
 	for i, when := range []time.Time{at.Add(-time.Second), at, at.Add(time.Hour)} {
 		if _, err := database.Pool.Exec(ctx, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters,
 			keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, embed_us, status, http_status, pipeline_version)
-			values (gen_random_uuid(), $1, '/api/v1/search', 'user', 'secret-caller', 'secret-client', 'secret words', false, '{"q": "secret filter"}',
-			false, 20, 0, false, 'words', '{issue}', '{secret-hit}', '[{"name": "embed", "us": 42000, "outcome": "ok", "calls": [{"deployment": "secret-deployment"}]}, {"name": "bm25_read", "us": 9000, "outcome": "ok"}, {"name": "statement_helpers", "us": 66678, "outcome": "ok", "helpers": {"asked": 4, "opened": 3}}]',
+			values (gen_random_uuid(), $1, '/api/v1/search', 'user', 'secret-caller', 'secret-client', '"secret words" OR "INFRA-1" OR "one" or', false, '{"q": "secret filter"}',
+			false, 20, 0, true, 'words', '{issue}', '{secret-hit}', '[{"name": "embed", "us": 42000, "outcome": "ok", "calls": [{"deployment": "secret-deployment"}]}, {"name": "bm25_read", "us": 9000, "outcome": "ok"}, {"name": "statement_helpers", "us": 66678, "outcome": "ok", "helpers": {"asked": 4, "opened": 3}}]',
 			$2, 42000, 'ok', 200, 'v1')`, when, 81000+i); err != nil {
 			t.Fatal(err)
 		}
@@ -242,7 +242,7 @@ func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testin
 	if err := (&pgxStatsDB{conn: conn.Conn()}).searchRecords(ctx, at, at.Add(time.Hour), func(r []string) error { got = append(got, r); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"2026-12-20T07:00:00Z", "/api/v1/search", "words", "ok", "200", "", "81001", "42000", "embed 42000 ok;bm25_read 9000 ok;statement_helpers 66678 ok asked=4 opened=3"}; len(got) != 1 || !slices.Equal(got[0], want) {
+	if want := []string{"2026-12-20T07:00:00Z", "/api/v1/search", "words", "ok", "200", "", "81001", "42000", "embed 42000 ok;bm25_read 9000 ok;statement_helpers 66678 ok asked=4 opened=3", "3", "2", "true", "", "true"}; len(got) != 1 || !slices.Equal(got[0], want) {
 		t.Errorf("the window's search records are %q, want one, %q", got, want)
 	}
 }

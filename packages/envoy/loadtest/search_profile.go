@@ -61,6 +61,7 @@ type searchProfile struct {
 	Joint       []searchProfileRow         `json:"mix_joint_with_words"`
 	Other       []searchProfileRow         `json:"other_word_classes,omitempty"`
 	Projects    []searchProjectWeight      `json:"one_project_searches_by_project_size"`
+	Quotes      *searchQuotes              `json:"quotes,omitempty"`
 }
 
 type searchProfileInput struct {

@@ -54,6 +54,8 @@ type searchRecord struct {
 	Missing            []searchMissing      `json:"missing"`
 	Replacements       []searchReplacement  `json:"replacements,omitempty"`
 	Projects           []searchProjectCount `json:"project_sizes,omitempty"`
+	Quotes             *searchQuotesRecord  `json:"quotes,omitempty"`
+	Times              []searchTimes        `json:"times,omitempty"`
 }
 
 type searchLedger struct {

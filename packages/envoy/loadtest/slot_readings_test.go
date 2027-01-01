@@ -28,7 +28,7 @@ func (r slotRecord) line() string {
 	if source == "" {
 		source = "/api/v1/search"
 	}
-	return strings.Join([]string{slotsFrom.Add(r.after).Format(time.RFC3339Nano), source, r.shape, "ok", "200", "", "1", "", r.steps}, ",")
+	return strings.Join([]string{slotsFrom.Add(r.after).Format(time.RFC3339Nano), source, r.shape, "ok", "200", "", "1", "", r.steps, "0", "0", "false", "", "false"}, ",")
 }
 
 func slotRecordsAt(t *testing.T, step string, lines ...string) {

@@ -37,6 +37,8 @@ type searchPools struct {
 	Source       string
 	PreparationS float64
 	Bytes        int64
+	Phrases      []searchPhrasePool
+	Reading      *searchPhraseReading
 	prepared     bool
 	availability []searchAvailability
 }

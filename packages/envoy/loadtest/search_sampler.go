@@ -20,12 +20,15 @@ type searchDraw struct {
 	Text         string
 	Project      string
 	Key          string
+	Parts        int
+	Or           bool
 }
 
 type searchSampler struct {
 	input          *searchProfileInput
 	pools          *searchPools
 	replaceMissing bool
+	phrases        *searchPhraseUse
 }
 
 func (s *searchSampler) draw(r *rand.Rand, scope string) searchDraw {
