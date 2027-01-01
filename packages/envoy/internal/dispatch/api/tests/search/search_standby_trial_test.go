@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,11 @@ import (
 
 type trialNotes []string
 
-func (n *trialNotes) add(format string, args ...any) { *n = append(*n, fmt.Sprintf(format, args...)) }
+func (n *trialNotes) add(format string, args ...any) {
+	note := fmt.Sprintf(format, args...)
+	*n = append(*n, note)
+	fmt.Fprintf(os.Stderr, "NOTE %s %s\n", time.Now().UTC().Format("15:04:05"), note)
+}
 
 func spread(waits []time.Duration) string {
 	if len(waits) == 0 {

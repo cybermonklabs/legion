@@ -27,9 +27,10 @@ import (
 )
 
 const (
-	lagRows     = 400_000
+	lagRows     = 480_000
+	lagWriters  = 6
 	lagBatches  = 8
-	lagSeedTime = 20 * time.Minute
+	lagSeedTime = 12 * time.Minute
 	lagLimit    = time.Second
 )
 
@@ -77,15 +78,39 @@ func (l *lagTrial) long(sql string, args ...any) error {
 	})
 }
 
-func (l *lagTrial) seed(rows int) {
+func (l *lagTrial) comments(rows int) {
 	l.t.Helper()
 	if err := l.long(`insert into comments (issue_key, author, body, created_at)
 		select case when g % 2 = 0 then 'HOME-1' else 'SIDE-1' end, '{"kind":"user","id":"alice"}',
-		       (select string_agg('w' || floor(power(random(), 3) * 60000 + 0 * w)::int, ' ') from generate_series(1, 60 + g % 120) w) || case when g % 50 = 0 then ' aurora tidewater' else '' end, now()
+		       (select string_agg('w' || floor(power(random(), 3) * 60000 + 0 * w)::int, ' ') from generate_series(1, 60 + g % 120) w) || case when g % 5 = 0 then ' aurora tidewater' else '' end, now()
 		  from generate_series(1, $1::int) g`, rows); err != nil {
 		l.t.Fatalf("insert comments: %v", err)
 	}
 	apitest.DrainSearchItems(l.t, l.t.Context(), l.primary)
+}
+
+func (l *lagTrial) seed(rows int) {
+	l.t.Helper()
+	columns := l.text(l.primary, `select string_agg(quote_ident(attname), ', ' order by attnum) from pg_attribute
+		where attrelid = 'search_items'::regclass and attnum > 0 and not attisdropped and attgenerated = ''`)
+	values := l.text(l.primary, `select string_agg(case attname when 'id' then 'gen_random_uuid()::text' when 'text' then 'b.body' when 'search' then 'to_tsvector(''english'', b.body)' else 'm.' || quote_ident(attname) end, ', ' order by attnum) from pg_attribute
+		where attrelid = 'search_items'::regclass and attnum > 0 and not attisdropped and attgenerated = ''`)
+	var writers sync.WaitGroup
+	failed := make(chan error, lagWriters)
+	for range lagWriters {
+		writers.Go(func() {
+			failed <- l.long(`insert into search_items (`+columns+`) select `+values+`
+				from (select * from search_items where kind = 'comment' order by id limit 1) m,
+				     lateral (select (select string_agg('w' || floor(power(random(), 3) * 60000 + 0 * w)::int, ' ') from generate_series(1, 60 + g % 120) w) as body from generate_series(1, $1::int) g) b`, rows/lagWriters)
+		})
+	}
+	writers.Wait()
+	close(failed)
+	for err := range failed {
+		if err != nil {
+			l.t.Fatalf("insert rows: %v", err)
+		}
+	}
 }
 
 func (l *lagTrial) writeOut() {
@@ -338,6 +363,8 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 	}
 
 	began := time.Now()
+	l.comments(4000)
+	notes.add("4,000 comments written by the worker in %s", time.Since(began).Round(time.Millisecond))
 	for batch := range lagBatches {
 		if time.Since(began) > lagSeedTime {
 			notes.add("the seeding stopped after %d batches, for its time", batch)
