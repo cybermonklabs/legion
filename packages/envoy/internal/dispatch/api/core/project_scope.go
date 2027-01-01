@@ -77,8 +77,6 @@ func (tie ProjectTie) Credential(reader model.Viewer, token *model.Credential) a
 	return access.CredentialOf(token, reader, tie.project)
 }
 
-// boundToItsList reports whether a broker token of this kind is bound to the one project that it
-// lists. A delegated token is: the project scope of its caller is named (oauthwire.BaseProjectScope).
 func boundToItsList(projectScope string, resultsOnly bool) bool {
 	return projectScope == cipheroauth.ProjectScopeNamed || resultsOnly
 }

@@ -35,10 +35,9 @@ func heldToOneProject(caller ciphertoken.Caller) bool {
 }
 
 func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Caller) error {
-	use := store.SessionUse{Session: caller.Session, Person: caller.Person, Projects: caller.Projects, Lost: caller.RefusedProjects(), Broker: true}
-	if heldToOneProject(caller) {
-		use.Project = caller.Projects[0]
-	}
+	actor := BrokerSessionActor(caller)
+	use := namedSessionUse(actor, caller.Session)
+	use.Project, use.Broker = Deref(actor.Project), true
 	return s.recordSessionUse(ctx, use, nil)
 }
 
