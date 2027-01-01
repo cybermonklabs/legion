@@ -84,7 +84,7 @@ describe("a session without an address for the native path", () => {
     expect([silent.trades, told]).toEqual([0, []]);
   });
 
-  test("that is told native says so once, asks every 30 s, and goes on by the relay once it may", async () => {
+  test("that is told native says so once, asks every 30 s, and says once that messages arrive again by the relay", async () => {
     const { named, silent, told, tokens, waiting } = rig([NATIVE, NATIVE, LEGACY]);
     const taken = await waiting();
     await pass(PATH_ASK_EVERY_MS - 1);
@@ -94,6 +94,8 @@ describe("a session without an address for the native path", () => {
     await pass(PATH_ASK_EVERY_MS);
     expect([named.mints, taken]).toEqual([3, ["named-3"]]);
     expect([silent.trades, told.length]).toEqual([0, 1]);
+    for (let at = 0; at < 2; at += 1) tokens.stood?.(await tokens.trade());
+    expect(told.slice(1)).toEqual(["Messages arrive again."]);
   });
 
   test("asks no sooner than that, however often a host that comes back by itself does so", async () => {
