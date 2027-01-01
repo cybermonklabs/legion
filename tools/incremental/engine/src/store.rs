@@ -7,6 +7,7 @@ use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
 use crate::left;
+use crate::links;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, Search};
 use crate::profile::{self, Class, Span};
@@ -17,15 +18,16 @@ use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
+use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A name of this process that no other has, also none on another machine that uses the same store.
@@ -1892,6 +1894,9 @@ impl Store {
     /// files of what one round puts back, before any of them goes out. The compare comes before the name, never after it.
     /// Of a directory, each file in it. One with other bytes goes out of the store's way at once, with one line, and the
     /// unit whose output it is runs. An object that can not be read is left to the restore, which names it.
+    ///
+    /// One that somebody may write never goes out by another name ([`Store::link_object`]), and a copy of it is compared as it is
+    /// written, so it is not read before.
     pub fn sound_all(&self, contents: &[&str]) {
         let mut digests = BTreeSet::new();
         for content in contents {
@@ -1900,7 +1905,7 @@ impl Store {
         let open = |digest: String| {
             let object = self.object_of_any(&digest);
             let there = fs::metadata(&object).ok()?;
-            (!self.is_checked(&digest, &there)).then_some((object, digest))
+            (there.mode() & 0o222 == 0 && !self.is_checked(&digest, &there)).then_some((object, digest))
         };
         let todo: Vec<(PathBuf, String)> = digests.into_iter().filter_map(open).collect();
         let threads =
@@ -1941,6 +1946,20 @@ impl Store {
                 digests.insert(digest.to_owned());
             }
         }
+    }
+
+    /// Puts files at places below `root` at which nothing is, several at a time ([`crate::store::threads`]). Each gets its name only once
+    /// all of it is there with a checked digest, so whoever kills this program leaves no half of one, and nothing is ever replaced.
+    ///
+    /// What can not come in this way is left to [`Store::restore`], which says why it can not come at all, and puts an object with other
+    /// bytes out of the store's way.
+    pub fn fill(&self, root: &Path, files: &[Fill<'_>]) -> Vec<Filled> {
+        let Ok(top) = fs::File::open(root) else { return files.iter().map(|_| Filled::Not).collect() };
+        let dirs: BTreeSet<&Path> = files.iter().filter_map(|file| file.at.strip_prefix(root).ok()?.parent()).collect();
+        // Where one can not be made, no file comes there.
+        dirs.into_iter().for_each(|dir| drop(links::make_without_links(&top, dir)));
+        let stores = [&self.dir].into_iter().chain(&self.others).map(|dir| dir.join("objects")).collect::<Vec<_>>();
+        shared_out(files, |file| fill(&stores, root, &top, file).unwrap_or(Filled::Not), || Filled::Not)
     }
 
     /// Whether the store has the object of this content, without a look at what is in it. A link needs none.
@@ -2075,17 +2094,21 @@ impl Store {
     }
 
     /// Keeps the content of a file of the project before a check gives it another one. Gives where, to be removed once the
-    /// file is as it was.
-    pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<PathBuf> {
+    /// file is as it was. `None` where that of an earlier check is still there: the file was not put back since, and that is the
+    /// only copy of what it was.
+    pub fn keep_original(&self, path: &Path, was: &[u8], made: &[u8]) -> Result<Option<PathBuf>> {
         let name = path.as_os_str().as_bytes();
         let (scratch, place) = (self.scratch(), self.dir.join("originals").join(world::digest(name)));
         fs::create_dir(&scratch).on(scratch.display())?;
         for (part, bytes) in [("path", name), ("was", was), ("made", made)] {
             fs::write(scratch.join(part), bytes).on(scratch.display())?;
         }
-        remove(&place)?;
-        fs::rename(&scratch, &place).on(place.display())?;
-        Ok(place)
+        match fs::rename(&scratch, &place) {
+            Err(error) if matches!(error.kind(), ErrorKind::DirectoryNotEmpty | ErrorKind::AlreadyExists) => {
+                remove(&scratch).map(|()| None)
+            }
+            kept => kept.on(place.display()).map(|()| Some(place)),
+        }
     }
 
     /// Lets one engine at a time begin that shares a project with others. The lock ends with the file that this gives.
@@ -2098,10 +2121,20 @@ impl Store {
     /// Puts the files of this project back that a check changed and that it could not put back, because it was killed. Gives
     /// each that somebody edited since then or removed, with where its old content is, and leaves it alone.
     pub fn put_back(&self, root: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+        // What the killed check had moved from its place is there again then, or beside it.
+        self.clean(root)?;
         let dir = self.dir.join("originals");
         let mut edited = Vec::new();
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let place = entry.on(dir.display())?.path();
+            // It came here whole. So one that lacks a part is one whose removal was cut off, after the file was as it had been.
+            let lacks = |part: &&str| {
+                fs::symlink_metadata(place.join(part)).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            };
+            if ["path", "was", "made"].iter().any(lacks) {
+                remove(&place)?;
+                continue;
+            }
             let read = |part: &str| fs::read(place.join(part)).on(place.display());
             let path = PathBuf::from(OsString::from_vec(read("path")?));
             if !path.starts_with(root) {
@@ -2109,25 +2142,30 @@ impl Store {
             }
             let (was, made) = (read("was")?, read("made")?);
             // The check writes each content whole, so anything else is somebody's.
-            match fs::read(&path) {
-                Ok(now) if now == was => remove(&place)?,
+            let is_back = match fs::read(&path) {
+                Ok(now) if now == was => true,
                 Ok(now) if now == made => {
-                    self.write_whole(&path, &was)?;
-                    remove(&place)?;
+                    let outcome = replace_whole(&self.halves(), &path, &made, &was, None)?;
+                    outcome.beside.iter().for_each(|beside| tell_beside(root, &path, beside));
+                    if outcome.done {
+                        crate::aside::tell(&format!(
+                            "{}: put back as it was before a check that was stopped",
+                            path.strip_prefix(root).unwrap_or(&path).display()
+                        ));
+                    }
+                    outcome.done
                 }
-                _ => edited.push((path, place.join("was"))),
+                _ => false,
+            };
+            match is_back {
+                true => remove(&place)?,
+                false => edited.push((path, place.join("was"))),
             }
         }
         Ok(edited)
     }
 
-    /// Gives a file of the project this content at once: what is at its path is the old content or the new one, also where
-    /// the engine is killed. It keeps its permissions.
-    pub fn write_whole(&self, path: &Path, bytes: &[u8]) -> Result<()> {
-        write_whole(&self.halves(), path, bytes)
-    }
-
-    /// The directory of the notes of halves, which [`Store::clean`] removes.
+    /// The directory of the notes of what the engine moves from its place or builds beside it ([`Note`]).
     pub fn halves(&self) -> PathBuf {
         self.dir.join("halves")
     }
@@ -2310,8 +2348,7 @@ impl Store {
             // the place keeps the output out
             let copied = world::copy_into(&object, path).map_err(|error| Refused { path: object.clone(), error })?;
             let same = copied.map_err(at)? == digest;
-            let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
-            fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
+            fs::File::open(path).and_then(|file| finish(&file, kind)).map_err(at)?;
             if !same {
                 let place = self.set_aside(&object, digest, false);
                 *self.object_damaged.borrow_mut() = Some((object, place));
@@ -2347,6 +2384,98 @@ pub fn damaged_line(was: &Path, now: &Path) -> String {
 
 /// Each part of what [`Store::restore`] built beside its place, by its path, with its stamp. `None` where it could not be asked.
 type Built = Option<Vec<(PathBuf, world::Stamp)>>;
+
+/// A file of the store that is to come to a place at which nothing is ([`Store::fill`]).
+pub struct Fill<'f> {
+    /// Its content.
+    pub content: &'f str,
+    /// The place.
+    pub at: &'f Path,
+}
+
+/// What became of a file that was to come to a place ([`Store::fill`]).
+pub enum Filled {
+    /// It is there. Beside it what the system said of it right after it had its name, and whether nobody had changed it by then.
+    Came(fs::Metadata, bool),
+    /// Something is at the place, a link is on the way, the system refused a step, or the store does not have all of it as it was.
+    Not,
+}
+
+fn fill(stores: &[PathBuf], root: &Path, top: &fs::File, file: &Fill<'_>) -> io::Result<Filled> {
+    let (kind, digest) = world::kind_of(file.content);
+    let (Ok(below), Some(name)) = (file.at.strip_prefix(root), file.at.file_name()) else { return Ok(Filled::Not) };
+    if !matches!(kind, Kind::File | Kind::Program) {
+        return Ok(Filled::Not);
+    }
+    let dir = links::open_without_links(top, below.parent().unwrap_or(Path::new("")))?;
+    let unnamed = open_in(&dir, c".", libc::O_TMPFILE | libc::O_WRONLY)?;
+    let object = stores.iter().map(|objects| objects.join(digest)).find(|object| object.exists());
+    let Some(object) = object else { return Ok(Filled::Not) };
+    if world::copy_object(&object, &unnamed)? != digest {
+        return Ok(Filled::Not);
+    }
+    finish(&unnamed, kind)?;
+    let before = world::Stamp::of(&unnamed.metadata()?);
+    let name = CString::new(name.as_bytes())?;
+    // A thread can have open files of its own.
+    let own = CString::new(format!("/proc/thread-self/fd/{}", unnamed.as_raw_fd()))?;
+    let from = SystemTime::now();
+    let follow = libc::AT_SYMLINK_FOLLOW;
+    if unsafe { libc::linkat(libc::AT_FDCWD, own.as_ptr(), dir.as_raw_fd(), name.as_ptr(), follow) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let to = SystemTime::now();
+    let there = unnamed.metadata()?;
+    let is_as_named = world::is_named_between(&before, &world::Stamp::of(&there), from, to);
+    Ok(Filled::Came(there, is_as_named))
+}
+
+fn open_in(dir: &fs::File, name: &CStr, flags: libc::c_int) -> io::Result<fs::File> {
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, 0o600) };
+    if fd < 0 { Err(io::Error::last_os_error()) } else { Ok(unsafe { fs::File::from_raw_fd(fd) }) }
+}
+
+/// Gives a file that nobody else knows yet its rights, and its content a time from before now: whoever writes in it once it is in its place
+/// moves that time, also in the same tick of the clock ([`crate::clock::right_before`]).
+fn finish(file: &fs::File, kind: Kind) -> io::Result<()> {
+    file.set_modified(crate::clock::right_before(file.metadata()?.modified()?))?;
+    let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
+    file.set_permissions(fs::Permissions::from_mode(mode))
+}
+
+/// How many threads this process gives to work on files.
+pub fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from).min(8)
+}
+
+/// Does this work for each item, on [`threads`]. The items are taken one after the other, so a long one keeps no other waiting. Where
+/// a thread ends early, an item is as `else_` says.
+fn shared_out<N: Sync, T: Send>(items: &[N], work: impl Fn(&N) -> T + Sync, else_: impl Fn() -> T) -> Vec<T> {
+    const AT_ONCE: usize = 4;
+    let next = AtomicUsize::new(0);
+    let works = || {
+        let mut did = Vec::new();
+        loop {
+            let from = next.fetch_add(AT_ONCE, Ordering::Relaxed);
+            let Some(part) = items.get(from..(from + AT_ONCE).min(items.len())).filter(|part| !part.is_empty()) else {
+                return did;
+            };
+            did.extend(part.iter().enumerate().map(|(number, item)| (from + number, work(item))));
+        }
+    };
+    let did = std::thread::scope(|scope| {
+        let others = 1..threads().min(items.len().div_ceil(AT_ONCE));
+        // Where the system gives no more threads, the others do it all.
+        let others: Vec<_> =
+            others.filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, works).ok()).collect();
+        let mut did = works();
+        others.into_iter().for_each(|one| did.extend(one.join().unwrap_or_default()));
+        did
+    });
+    let mut all: Vec<T> = items.iter().map(|_| else_()).collect();
+    did.into_iter().for_each(|(number, one)| all[number] = one);
+    all
+}
 
 /// Where the system refused a step of a restore in the project, and its error.
 #[derive(Debug)]
@@ -3431,26 +3560,40 @@ impl Drop for Apart {
     }
 }
 
-/// [`Store::write_whole`] with the directory of the notes of halves of a store.
-pub fn write_whole(halves: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path.parent().ok_or_else(|| Error::new(format!("{} has no directory", path.display())))?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let beside = parent.join(format!(".{name}.incremental-{}", engine()));
-    remove(&beside)?;
-    // An engine that is killed here leaves a half beside the file. The next one in this project finds it by this note.
-    let note = Note::of(halves, &beside).on(halves.display())?;
-    let write = || {
+/// Gives a file of the project that has the content `was` this one at once: what is at its path is the one or the other, also
+/// where the engine is killed. It keeps its permissions, and gets this time of the last write where one is given. `halves` is
+/// [`Store::halves`].
+///
+/// Where the file has another content as it changes, somebody saved it meanwhile. Then it comes back to its place, and nothing
+/// is done. If it can't come back it lies beside, and this is done: the new content is at the path.
+pub fn replace_whole(
+    halves: &Path,
+    path: &Path,
+    was: &[u8],
+    bytes: &[u8],
+    time: Option<SystemTime>,
+) -> Result<Outcome> {
+    let replace = || {
         let permissions = fs::metadata(path)?.permissions();
-        fs::write(&beside, bytes)?;
-        fs::set_permissions(&beside, permissions)?;
-        fs::rename(&beside, path)
+        let content = |bytes| world::digest(bytes) + if permissions.mode() & 0o100 != 0 { " x" } else { "" };
+        let new = away::private_name(path);
+        let note = Note::of(halves, &new)?;
+        let write = || {
+            fs::write(&new, bytes)?;
+            if let Some(time) = time {
+                fs::File::options().write(true).open(&new)?.set_modified(time)?;
+            }
+            fs::set_permissions(&new, permissions.clone())
+        };
+        if let Err(error) = write() {
+            if remove(&new).is_ok() {
+                note.done();
+            }
+            return Err(error);
+        }
+        note.put_in(path, &Expect { look: None, content: Some(content(was)) }, Other::Back(&content(bytes)))
     };
-    let written = write().on(path.display());
-    if written.is_err() {
-        remove(&beside)?;
-    }
-    note.done();
-    written
+    replace().on(path.display())
 }
 
 /// The answer to the question for an output.

@@ -7,9 +7,10 @@ use crate::place::Below;
 use crate::store::Store;
 use crate::world::{self, Kind, Object};
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
-use std::fs;
+use std::ffi::{CString, OsString};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,41 @@ impl Link {
     pub fn is_older(&self, began: Option<u64>, before: u64) -> bool {
         self.changed.zip(began).is_some_and(|(changed, began)| changed.saturating_add(before) < began)
     }
+}
+
+/// Opens this directory below `root`, a directory that is open, if no link is on the way from there. Whatever is made in what this gives
+/// is in that very directory, also where somebody puts a link in its place meanwhile.
+pub fn open_without_links(root: &File, below: &Path) -> io::Result<File> {
+    const RESOLVE_NO_SYMLINKS: u64 = 4;
+    const RESOLVE_BENEATH: u64 = 8;
+    let name = if below.as_os_str().is_empty() { Path::new(".") } else { below };
+    let name = CString::new(name.as_os_str().as_bytes())?;
+    // The flags, the mode and the rule: `struct open_how`.
+    let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    let how = [u64::from(flags.cast_unsigned()), 0, RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH];
+    let from = root.as_raw_fd();
+    let fd = unsafe { libc::syscall(libc::SYS_openat2, from, name.as_ptr(), how.as_ptr(), size_of_val(&how)) };
+    let fd = i32::try_from(fd).ok().filter(|fd| *fd >= 0).ok_or_else(io::Error::last_os_error)?;
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Makes this directory below `root`, and each above it, where it is not there and no link is on the way.
+pub fn make_without_links(root: &File, below: &Path) -> io::Result<File> {
+    match open_without_links(root, below) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        opened => return opened,
+    }
+    let (Some(parent), Some(name)) = (below.parent(), below.file_name()) else {
+        return Err(ErrorKind::NotFound.into());
+    };
+    let (parent, name) = (make_without_links(root, parent)?, CString::new(name.as_bytes())?);
+    if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o777) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != ErrorKind::AlreadyExists {
+            return Err(error);
+        }
+    }
+    open_without_links(root, below)
 }
 
 /// Each link on the way from this directory to this path below it, and links to which these lead, with where the path is without them. A link

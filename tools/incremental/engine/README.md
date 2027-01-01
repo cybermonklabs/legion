@@ -372,7 +372,39 @@ An edit of an output while its own unit runs, before the line, is taken as the u
 Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.
 Nothing that units write on such a file system is kept, and the engine says so once in each run.
 
-An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
+An output that is put back replaces what the engine found at its path as it decided that, so what you had added by then to a directory that is an output is lost.
+What somebody saves there after that is not lost.
+The output and what is there change places in one step, and only then the engine compares what came out with what it had found.
+Anything else stays beside the output as `<name>.saved-1`, or with the next number that is free, a directory with all that is in it.
+The engine says so, never removes it, and says that you can:
+`<path>: somebody saved something here as the engine replaced this or took it away, or it can't be removed. What was here is <path>.saved-1 now; delete it if you don't need it`.
+A unit that lists the directory sees the new name, so it runs once more, and then it is kept.
+
+Files that come back to places where nothing is come several at a time.
+Each is written without a name and gets its name once all of it is there, so an engine that is killed leaves no part of one.
+A place that is taken by then is not written over: that output comes in the way above, and what somebody saved lies beside it.
+A file that is put back has the time of its last write one nanosecond before that write: so each later write in it shows, also in the same step of the clock.
+
+What the engine takes away, as a file that an older result left, or changes for a check, leaves its place in the same way before it is compared.
+Anything else than it had found comes back there, or lies beside as `<name>.saved-1` where something new came to its place by then.
+
+If an engine is killed in the middle of such a step, nobody can tell whose the thing is that it had moved.
+The next engine in the project puts it back where its place is free, and else gives it the name `<name>.saved-1`, and says which: `<path>: a run was stopped while it replaced this or took it away. ...`.
+An output that had not come to its place yet goes.
+
+Two writes go unnoticed:
+- A program that has the file open since before the engine moved it, or works in the directory that was moved, and writes after the engine's last look at that file, writes into a file that goes.
+  The engine looks at each file of a directory once more right before it removes it, so that is a matter of microseconds.
+- A program that writes as many bytes as were there and then sets the time of the last write back is noticed by the time of the last change, which it can't set back.
+  The step itself moves that time too, so such a write goes unnoticed in the microseconds between the engine's last look and the step, and in a directory that goes while the engine removes it.
+  It also goes unnoticed right after a file was put back, until the clock of its file system moves, 10 ms at most.
+
+If somebody renames a directory on the way to the output within such a step, the engine doesn't find what it had moved there.
+It lies in the renamed directory under its name `.incremental-...`, and a line says that name: `<path>: the engine replaced this or took it away, and what it had moved isn't where it was. If you miss something here, look for a file named .incremental-... in this project; a directory may have been renamed`.
+The next run says it once more, also after a kill.
+If the engine was killed right before it moved the thing or right after it removed it, that line comes too, and nothing is missing.
+If the machine itself goes down within such a step, the disk can lack what the engine noted, so the next engine can take what lies there for a half of its own, or leave it there without a line.
+
 Where a symbolic link is on the way to its place, the engine looks at that link first:
 - A link that somebody made leads on, as where `out` is a link to a directory on another disk.
   What is at its end is the place of the output then, as without a link.
@@ -630,10 +662,14 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   It changes 20 files that only your program itself read, one at a time.
   With each change it asks again all that the records rest on, and prints each answer that changed and does not say that it rests on that file.
   Then it runs each unit again that was kept, and prints each that gives something else.
+  At its end it puts the old text back into each file that it changed.
+  What somebody saves into one of them meanwhile stays, and the command says where the old text is.
+  A file that somebody saves right as it is to be changed is left alone and not checked, and the command says that too.
+  Still edit nothing in the project while it runs: nobody can say then what it checked.
   Each file is once empty and once has one more line, so your program can stop, as it does where the file no longer compiles.
   If it stops with both, the file is not checked: the command says which files these are and ends with 2.
   Give it a copy of your project and a store of its own.
-  If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since.
+  If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since, and says so.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
   Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.
@@ -740,6 +776,18 @@ A unit of which the engine knows that it read what is there in the end is not am
 A unit whose last record read where a unit that runs writes waits for that one, though nobody declared the order.
 Where nothing else can start or end and that one ran twice its last time, at least 30 s (10 minutes where it has no time), the run lets the unit go and says so on standard error: the unit is decided before that one ends, and where that one then changes what the unit read, the unit runs after it, in this run or the next.
 A declared order, `needs` and `after` are never let go; `INCREMENTAL_HOLD_SCALE`, a number above 0 and at most 1, shortens these times for tests.
+
+Somebody can also write a file after the engine looked at it and before the engine reads it: then the new content is in the answer, and the look does not show the write.
+So what an answer rests on is looked at once more after it was read, the first time that a record or a decision asks whether it changed.
+An engine built from f7f95126e545 or before did not do that.
+There a unit could be kept on content that it had never read, where a plug-in named one asker for several units, so that they ran in one request, and two of them read the same file in two ways.
+If somebody wrote the file after the engine had made the record of the first unit and before it read the file for the second, the second record named the new content.
+Whole runs that were made for it, with the write placed at that moment, showed that for one file by its path and through a symbolic link.
+A test of the check alone also showed it for a file and a directory that it is in, so do not count on another shape being safe.
+Where you doubt a result from such an engine, run its unit once with `--force` while your files are in the state that you doubt.
+The record of that run is the newest, and the engine looks at the newest first.
+With your files in another state, an older record can still be the one that holds.
+
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
 Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
@@ -749,6 +797,17 @@ Three things are not seen: what is written through memory while a unit runs and 
 A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
+
+### Edits during a run that are still not noticed
+
+These are known, and each needs an edit at the moment that is named.
+A unit can then be kept although what it rests on is another thing now.
+
+- A read-only file that is replaced and put back while one unit runs: somebody puts another file that nobody may write at its path, as a hard link, and then the first one again.
+- A read-only file with more than one hard link that is changed in place: somebody gives it the right to write, writes another text of the same length into it, sets its time back and takes the right away again.
+  The engine then takes it for a file that only got another link.
+- Under the recorder, a unit rewrites a file that it also reads, and somebody puts the old text back at most 10 ms after the last call of the unit that changed the file.
+  The time of the file can not say then which of the two wrote last, so the unit is kept, and what it had written is not there.
 
 ## Running all again
 

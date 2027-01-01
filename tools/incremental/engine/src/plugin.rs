@@ -179,10 +179,10 @@ pub trait Plugin {
     fn vouch(&mut self, _ended: &[&str]) -> Option<String> {
         None
     }
-    /// Comes where the outputs of a unit are about to be put back in their places, once for the unit, and only where one
-    /// of them is not there. What the plug-in writes beside an output, and that no store holds, belongs here: a run that
+    /// Comes where the outputs of these units are about to be put back in their places, once for each unit, and only where one
+    /// of its outputs is not there. What the plug-in writes beside an output, and that no store holds, belongs here: a run that
     /// is killed after this leaves no outputs in their places without it.
-    fn outputs_come_back(&mut self, _unit: &str) -> Result<()> {
+    fn outputs_come_back(&mut self, _units: &[&str]) -> Result<()> {
         Ok(())
     }
     /// What it says of each output of `unit` that the run would put back in its place, in their order, which is that of

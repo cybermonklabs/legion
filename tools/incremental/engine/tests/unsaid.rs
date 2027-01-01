@@ -6,13 +6,15 @@ mod common;
 use common::*;
 use incremental::aside::tell_by;
 use incremental::drive::{End, drive};
-use incremental::message::{Answer, Asked, Complete, Ended, Given, Own, Question, Ran, Seen, Unit, Used, Why};
+use incremental::message::{
+    Answer, Asked, Complete, Ended, Given, Own, PutAnswer, Question, Ran, Seen, Unit, Used, Why,
+};
 use incremental::place::Below;
 use incremental::world::World;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Duration;
@@ -513,6 +515,61 @@ fn who_writes_over_an_output_that_was_just_put_back_is_found_in_that_run() {
         assert_eq!(scratch.read("out/a"), made, "{name}: {ends:?}");
         let mode = fs::metadata(scratch.path("out/a")).unwrap().permissions().mode();
         assert_eq!(mode & 0o111, 0, "{name}: {ends:?}");
+    }
+}
+
+/// `a` and `b` each have a file in `made/of`, which is gone and comes back. `first` is done as the outputs of a unit are about to
+/// come back. Gives how often all was decided once more, and how each unit ended.
+fn come_back(first: &dyn Fn(&Scratch, &str)) -> (Scratch, usize, BTreeMap<String, End>) {
+    let scratch = Scratch::new();
+    ["a.src", "b.src"].iter().for_each(|name| scratch.write(name, "0"));
+    let run = |name: &str| {
+        let ran = asks(&scratch, name, &file(&format!("{name}.src")));
+        scratch.write(&format!("made/of/{name}"), "made");
+        with_path(ran, "made", &format!("made/of/{name}"))
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+    looks_back(&scratch, &mut plugin);
+    later();
+    looks_back(&scratch, &mut plugin);
+    fs::remove_dir_all(scratch.path("made")).unwrap();
+    later();
+    plugin.before_put = Some(Box::new(|name, puts| {
+        first(&scratch, name);
+        vec![PutAnswer::Put; puts.len()]
+    }));
+    let (rounds, ends) = rounds(&scratch, &mut plugin);
+    drop(plugin);
+    (scratch, rounds, ends)
+}
+
+/// Who writes into an output right after it came back is found by the time of its content, also in the same tick of the clock and
+/// with as many bytes: the unit runs, or all is decided once more. Nothing that was put back has to be read again, in this run or
+/// in the next one.
+#[test]
+fn who_writes_into_an_output_right_after_it_came_back_is_found() {
+    for turn in 0..20 {
+        let (scratch, rounds, ends) = come_back(&|scratch, name| {
+            if name == "b" {
+                fs::write(scratch.path("made/of/a"), "over").unwrap();
+            }
+        });
+        assert!(rounds > 0 || matches!(ends["a"], End::Ran(..)), "{turn}: {ends:?}");
+        assert_eq!(scratch.read("made/of/a"), "made", "{turn}: {ends:?}");
+    }
+    let (scratch, rounds, ends) = come_back(&|_, _| ());
+    assert!(["a", "b"].iter().all(|name| matches!(ends[*name], End::Restored(_))), "{ends:?}");
+    assert_eq!(rounds, 0, "{ends:?}");
+    let stamps = scratch.store().stamps().unwrap();
+    for name in ["a", "b"] {
+        let path = scratch.path(&format!("made/of/{name}"));
+        let (known, there) = (stamps.files.get(&path).expect("what came back is known"), fs::metadata(&path).unwrap());
+        assert_eq!(
+            (known.stamp.file.1, known.stamp.changed),
+            (there.ino(), (there.ctime(), there.ctime_nsec())),
+            "{name}"
+        );
+        assert!(known.content.is_some(), "{name}");
     }
 }
 

@@ -399,14 +399,16 @@ fn a_file_written_right_before_a_file_output_comes_back_in_its_place_stays() {
 
 /// Place 8. `u` made the file `out/p`, which is gone now, and says again what it said then: the file is put back where nothing
 /// is. Right before it comes to its place, somebody makes a file of his own there. That stays, beside the output with a line.
+/// A link comes back with it, so the unit comes back alone. Files that come back side by side have this scene in `together.rs`.
 #[test]
 fn a_file_made_right_before_a_file_output_comes_back_to_a_free_place_stays() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let scratch = Scratch::new();
-    assert_eq!(words(&drive_says(&scratch, &[("u", "out/p = ONE")])), "u ran");
+    assert_eq!(words(&drive_says(&scratch, &[("u", "out/p = ONE, out/l -> p")])), "u ran");
     assert_eq!(words(&drive_says(&scratch, &[("u", "out/q = TWO")])), "u ran");
-    // The engine can have taken it away already, as what the first result left.
+    // The engine can have taken them away already, as what the first result left.
     let _ = fs::remove_file(scratch.path("out/p"));
+    let _ = fs::remove_file(scratch.path("out/l"));
     let armed = Armed {
         at: "/out/p",
         then: |at| {
@@ -414,7 +416,7 @@ fn a_file_made_right_before_a_file_output_comes_back_to_a_free_place_stays() {
         },
         from: false,
     };
-    let (ends, found) = person_stays(&scratch, "out/p = ONE", armed, "PERSON");
+    let (ends, found) = person_stays(&scratch, "out/p = ONE, out/l -> p", armed, "PERSON");
     assert_eq!(words(&ends), "u restored");
     assert_eq!(
         scratch.read("out/p"),

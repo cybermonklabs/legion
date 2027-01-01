@@ -119,6 +119,11 @@ impl Scratch {
         &self.0
     }
 
+    /// The one that another process left there, which goes with this one.
+    pub fn at(dir: PathBuf) -> Self {
+        Self(dir)
+    }
+
     pub fn path(&self, path: &str) -> PathBuf {
         self.0.join("project").join(path)
     }
@@ -614,10 +619,12 @@ impl Plugin for Closures<'_> {
         Ok(self.before_put.as_mut().map(|answer| answer(unit, puts)))
     }
 
-    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
-        self.come_back.borrow_mut().push(unit.to_owned());
-        if let Some((_, does)) = self.comes_back.take_if(|(of, _)| *of == unit) {
-            does();
+    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
+        for unit in units {
+            self.come_back.borrow_mut().push((*unit).to_owned());
+            if let Some((_, does)) = self.comes_back.take_if(|(of, _)| of == unit) {
+                does();
+            }
         }
         Ok(())
     }

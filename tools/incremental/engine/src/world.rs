@@ -27,7 +27,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
 use std::hash::{BuildHasher as _, BuildHasherDefault};
-use std::io::{self, ErrorKind, Read, Write as _};
+use std::io::{self, ErrorKind, Read};
 use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -279,16 +279,25 @@ impl ByPath {
         }
     }
 
-    /// Takes out all that was found at this path, above it or below it: what a write there can change.
-    fn take(&mut self, path: &Path) -> Vec<Seen> {
-        let path = lexical(path);
-        let mut below = path.clone().into_os_string();
-        below.push("/");
-        let is_below = |one: &OsString| one.as_bytes().starts_with(below.as_bytes());
-        let below: Vec<OsString> =
-            self.paths.range(below.clone()..).map(|(one, _)| one.clone()).take_while(is_below).collect();
-        let above = path.ancestors().map(|above| above.as_os_str().to_owned());
-        above.chain(below).filter_map(|one| self.paths.remove(&one)).collect()
+    /// Takes out all that was found at these paths, above them or below them: what a write there can change.
+    fn take(&mut self, paths: &[PathBuf]) -> Vec<Seen> {
+        let (mut taken, mut above) = (Vec::new(), HashSet::new());
+        for path in paths {
+            let path = lexical(path);
+            let mut below = path.clone().into_os_string();
+            below.push("/");
+            let is_below = |one: &OsString| one.as_bytes().starts_with(below.as_bytes());
+            let below: Vec<OsString> =
+                self.paths.range(below.clone()..).map(|(one, _)| one.clone()).take_while(is_below).collect();
+            taken.extend(below.into_iter().filter_map(|one| self.paths.remove(&one)));
+            // What is above a directory that was taken went with it.
+            for one in path.ancestors().take_while(|one| !above.contains(*one)).map(Path::to_owned).collect::<Vec<_>>()
+            {
+                taken.extend(self.paths.remove(one.as_os_str()));
+                above.insert(one);
+            }
+        }
+        taken
     }
 }
 
@@ -592,6 +601,29 @@ impl All {
         all.filter(|one| one.starts_with(path) && *one != path).map(Path::to_owned).collect()
     }
 
+    /// Takes what is at this path now for what each look at it found.
+    fn is_there_now(&mut self, path: &Path) {
+        for follow in [false, true] {
+            if let Some(look) = self.there[usize::from(follow)].get_mut(bytes(path)) {
+                *look = look_at(path, follow);
+            }
+        }
+    }
+
+    /// Takes this for what the engine brought to this path, at which nothing was right before that. Where a look had found
+    /// something there, somebody took it away since then.
+    fn is_filled(&mut self, path: PathBuf, there: &Metadata) {
+        let now = SystemTime::now();
+        let mut went = None;
+        for (follow, looks) in self.there.iter_mut().enumerate() {
+            if follow == 0 || looks.contains_key(bytes(&path)) {
+                let was = looks.insert(bytes(&path).to_vec(), (Ok(there.clone()), now, now));
+                went = went.or(was.filter(|was| was.0.is_ok()).map(|was| was.2));
+            }
+        }
+        self.other.extend(went.map(|then| (path, then)));
+    }
+
     /// Takes what is at this path as left there by the engine, with all below it.
     fn is_left(&mut self, path: &Path, is_first: bool) {
         let look = look_at(path, false);
@@ -627,7 +659,7 @@ pub struct Write {
     /// Where it writes.
     places: Vec<PathBuf>,
     /// The directories that a new entry there changes: each above, up to the first that is there already.
-    dirs: Vec<PathBuf>,
+    dirs: BTreeSet<PathBuf>,
     questions: Vec<Question>,
 }
 
@@ -1296,30 +1328,44 @@ impl World {
     /// Each answer about the entries of a directory in which the engine writes is found anew before and after each write. That
     /// is nothing where nobody asked for the entries of a directory with outputs.
     pub fn begins_to_write(&self, places: Vec<PathBuf>) -> Write {
+        self.begins(places, false)
+    }
+
+    /// As [`World::begins_to_write`], for places at which nothing is, and where the write itself fails if something is there by
+    /// then. So what was there before is not looked at: [`World::filled`] is told what came there.
+    pub fn begins_to_fill(&self, places: Vec<PathBuf>) -> Write {
+        self.begins(places, true)
+    }
+
+    fn begins(&self, places: Vec<PathBuf>, are_free: bool) -> Write {
         let Some(mut all) = self.all.borrow_mut().take() else { return Write::default() };
-        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
         for place in &places {
+            // Of one that is known already, those above that count are too.
             for dir in place.ancestors().skip(1) {
-                dirs.push(dir.to_owned());
-                if fs::symlink_metadata(dir).is_ok() {
+                if !dirs.insert(dir.to_owned()) || fs::symlink_metadata(dir).is_ok() {
                     break;
                 }
             }
         }
+        let written = || places.iter().filter(|_| !are_free);
         let below: Vec<PathBuf> =
-            places.iter().filter(|place| can_be_dir(place)).flat_map(|place| all.below(place)).collect();
-        for path in places.iter().chain(&dirs).chain(&below) {
+            written().filter(|place| can_be_dir(place)).flat_map(|place| all.below(place)).collect();
+        for path in written().chain(&dirs).chain(&below) {
             for follow in [false, true] {
                 if all.there[usize::from(follow)].contains_key(bytes(path)) {
                     all.look(bytes(path).to_vec(), follow, look_at(path, follow));
                 }
             }
         }
+        // A path sorts by its parts, so what is below a path comes right after it.
+        let sorted: BTreeSet<&Path> = places.iter().map(PathBuf::as_path).collect();
         let is_around = |question: &Question| {
             let Some(path) = path_of(question).map(|path| self.place(path)) else { return false };
             let is_of_tree = matches!(question, Question::Tree(_));
             dirs.contains(&path)
-                || places.iter().any(|place| path.starts_with(place) || is_of_tree && place.starts_with(&path))
+                || path.ancestors().any(|above| sorted.contains(above))
+                || is_of_tree && sorted.range(path.as_path()..).next().is_some_and(|place| place.starts_with(&path))
         };
         let questions: Vec<Question> = all.answers.keys().filter(|question| is_around(question)).cloned().collect();
         for question in &questions {
@@ -1332,17 +1378,28 @@ impl World {
 
     /// Takes what is there now as what the engine left there ([`World::begins_to_write`]).
     pub fn wrote(&self, write: Write) {
-        let Some(mut all) = self.all.borrow_mut().take() else { return };
-        for path in write.places.iter().chain(&write.dirs) {
-            for follow in [false, true] {
-                if let Some(look) = all.there[usize::from(follow)].get_mut(bytes(path)) {
-                    *look = look_at(path, follow);
-                }
+        if let Some(all) = &mut *self.all.borrow_mut() {
+            for path in &write.places {
+                all.is_there_now(path);
+                all.is_left(path, true);
             }
         }
-        for place in &write.places {
-            all.is_left(place, true);
+        self.wrote_around(write);
+    }
+
+    /// The same after [`World::begins_to_fill`]. `came` has each place to which the engine was the first to bring something, with what
+    /// that was right after it.
+    pub fn filled(&self, write: Write, came: impl IntoIterator<Item = (PathBuf, Metadata)>) {
+        if let Some(all) = &mut *self.all.borrow_mut() {
+            came.into_iter().for_each(|(path, there)| all.is_filled(path, &there));
         }
+        self.wrote_around(write);
+    }
+
+    /// Takes what the directories around these places are now, and what they hold, as what the engine left there.
+    fn wrote_around(&self, write: Write) {
+        let Some(mut all) = self.all.borrow_mut().take() else { return };
+        write.dirs.iter().for_each(|dir| all.is_there_now(dir));
         for question in write.questions {
             let at = SystemTime::now();
             let answer = self.answer_alone(&question);
@@ -1359,13 +1416,13 @@ impl World {
         answer
     }
 
-    /// The engine puts an output at this path next, while no unit runs, and writes nothing else in the project. So of the
-    /// looks that are kept only those go that are at this path, above it or below it, and the others serve on.
+    /// The engine puts outputs at these paths next, while no unit runs, and writes nothing else in the project. So of the
+    /// looks that are kept only those go that are at these paths, above them or below them, and the others serve on.
     ///
     /// The path does not tell all: a link or a mount can lead to the output by another path. So whoever uses these looks
     /// after this compares each answer once more before the result of the run stands ([`World::end_looks`]). And their moment
     /// is from before the write, so what was put back is a change since then: they serve to keep units, and not one that runs.
-    pub fn puts(&self, at: &Path) {
+    pub fn puts(&self, all_at: &[PathBuf]) {
         let Some(looks) = &mut *self.looks.borrow_mut() else { return };
         let all = &mut *self.all.borrow_mut();
         let mut by_path = looks.by_path.take().unwrap_or_else(|| ByPath::of(self.root(), looks));
@@ -1373,7 +1430,7 @@ impl World {
         // One can lead through this path by a link, which its own path does not tell.
         looks.ways.clear();
         looks.anew.iter_mut().for_each(Map::clear);
-        for Seen { paths, questions } in by_path.take(at) {
+        for Seen { paths, questions } in by_path.take(all_at) {
             for path in paths {
                 for (follow, there) in [false, true].into_iter().zip(&mut looks.there) {
                     if let Some(look) = there.remove(bytes(&path))
@@ -1394,7 +1451,7 @@ impl World {
             }
         }
         looks.by_path = Some(by_path);
-        looks.put.push((looks.number, at.to_owned()));
+        looks.put.extend(all_at.iter().map(|at| (looks.number, at.clone())));
     }
 
     /// Whether the engine put an output in its place since the looks began that are kept.
@@ -2974,6 +3031,21 @@ impl World {
         at == *now
     }
 
+    /// Notes the content of a file that the store has just put at this path, with the stamp that its own write left there
+    /// ([`crate::store::Store::stamps_put`]). The digest is that of the bytes that it wrote, so nobody has to read them again to
+    /// know it, neither in this run nor in the next one.
+    ///
+    /// Only where a write of somebody else can not leave this stamp. In the tick of the clock in which the file came to its place it
+    /// would leave the time of the last change as it is, and so the time of the content has to be from before that tick
+    /// ([`crate::clock::right_before`]): each write moves that one.
+    pub fn knows_put(&self, path: &Path, stamp: Stamp, content: &str) {
+        let is_file = matches!(kind_of(content).0, Kind::File | Kind::Program);
+        if is_file && crate::clock::is_right_before(stamp.modified, stamp.changed) {
+            self.seen.borrow_mut().files.insert(path.to_owned(), Known::content(stamp, content.to_owned()));
+            self.learned.set(true);
+        }
+    }
+
     /// Notes this look at a file in [`World::first`].
     pub(crate) fn see_first(&self, path: &Path, stamp: &Stamp, links: u64, content: Option<&str>) {
         if stamp.mode & 0o222 != 0 {
@@ -3662,12 +3734,24 @@ pub(crate) fn is_still_leased(file: &File) -> bool {
     unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) == libc::c_int::from(libc::F_RDLCK) }
 }
 
-fn copy_from(mut from: impl Read, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+fn copy_from(from: impl Read, to: Option<&Path>, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<String> {
+    copy_through(from, to.map(File::create).transpose()?, see)
+}
+
+/// Copies this file of the store into one that is open for writing, and gives the digest of what it wrote.
+pub fn copy_object(from: &Path, to: &File) -> io::Result<String> {
+    copy_through(File::open(from)?, Some(to), &mut |_| {})
+}
+
+fn copy_through(
+    mut from: impl Read,
+    mut to: Option<impl io::Write>,
+    see: &mut (dyn FnMut(&[u8]) + Send),
+) -> io::Result<String> {
     thread_local! {
         /// Most files are small, and to have so much memory anew for each costs more than to read it.
         static PART: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     }
-    let mut to = to.map(File::create).transpose()?;
     let mut hash = Sha256::new();
     let mut part = PART.take();
     part.resize(1 << 17, 0);
@@ -4025,6 +4109,11 @@ mod tests {
             wrong.push("a lease of a file that somebody has open to write");
         }
         drop(writer);
+        // A process that another test makes has the file open to write too, until its program starts or it ends.
+        let until = Instant::now() + Duration::from_secs(20);
+        while leases(&path) != is_true && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         if leases(&path) != is_true {
             wrong
                 .push("a lease or none, against the file system, of a file that nobody may write or has open to write");
@@ -4542,7 +4631,7 @@ mod tests {
         // The second time, what is found after the first put is known by its path too.
         for _ in 0..2 {
             let number = world.looks_number().unwrap();
-            world.puts(&root.join("out/a"));
+            world.puts(&[root.join("out/a")]);
             assert!(world.has_put() && world.looks_number() != Some(number));
             let mut now: Vec<Question> = world.gone_since(number).unwrap();
             let mut want = gone.to_vec();
@@ -4852,7 +4941,7 @@ mod tests {
         let table: [(&str, bool, Then); 4] = [
             ("nobody says that it was", false, |world, _, asked, _| world.answer(asked)),
             ("the engine put it there", true, |world, at, asked, _| {
-                world.puts(at);
+                world.puts(&[at.to_owned()]);
                 world.answer(asked)
             }),
             ("a unit ended", true, |world, _, asked, _| {
@@ -4978,7 +5067,7 @@ mod tests {
         let table: [(&str, bool, Then); 4] = [
             ("nobody says that it was", false, |_, _, time| time),
             ("the engine put it there", true, |world, at, time| {
-                world.puts(at);
+                world.puts(&[at.to_owned()]);
                 time
             }),
             ("a unit ended", true, |world, _, time| {
@@ -5108,7 +5197,7 @@ mod tests {
         let table: [(&str, bool, Then); 4] = [
             ("nobody says that it changed", false, |_, _, _, ask| ask()),
             ("the engine put it there", true, |world, at, _, ask| {
-                world.puts(at);
+                world.puts(&[at.to_owned()]);
                 ask();
             }),
             ("a unit ended", true, |world, _, _, ask| {

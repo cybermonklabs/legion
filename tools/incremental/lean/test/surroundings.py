@@ -1140,7 +1140,7 @@ CASES = {
         "old",
         write("note", "new"),
         "note",
-        'note"} changed while it ran',
+        '/note changed after the compile read it',
         note="old",
     ),
     "listed-while-renamed": changes_meanwhile(
@@ -1169,7 +1169,7 @@ CASES = {
         "old",
         write("one/note", "new"),
         "one/note",
-        'two/note"} changed while it ran',
+        'two/note changed after the compile read it',
         named="two/note",
         first=[link("two", "one")],
         **{"one/note": "old"},

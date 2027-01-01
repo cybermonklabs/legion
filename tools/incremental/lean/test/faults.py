@@ -142,7 +142,7 @@ FAULTS = {
     ),
     "rights-beside": (
         "nobody notices that another module of the same build changed how a file can be opened, once it is decided who opened it",
-        [("plug.rs", "Question::Own(kind, path) if kind == opens::OPENS => {\n", 'Question::Own(kind, path) if kind == opens::OPENS => {\n                if crate::fault("rights-beside") {\n                    return Given::Answer(opens::answer(&shared.project.root.join(path)));\n                }\n')],
+        [("plug.rs", "Question::Own(kind, path) if kind == opens::OPENS => {\n", 'Question::Own(kind, path) if kind == opens::OPENS => {\n                if crate::fault("rights-beside") {\n                    return resting(opens::answer(&shared.project.root.join(path)), Vec::new());\n                }\n')],
     ),
     "denied": (
         "nothing is said of the files that a compile read by itself, nor of how they can be opened",
@@ -198,6 +198,7 @@ FAULTS = {
             ),
             ("compile.rs", "if is_absent && !began.is_missing_as_before(&name) {", 'if is_absent && !began.is_missing_as_before(&name) && !crate::fault("late") {'),
             ("compile.rs", "if !is_absent && !began.opens_as_before(&name) {", 'if !is_absent && !began.opens_as_before(&name) && !crate::fault("late") {'),
+            ("compile.rs", "if matches!(as_read, Some(AsRead::Other)) {", 'if matches!(as_read, Some(AsRead::Other)) && !crate::fault("late") {'),
             ("engine/engine.rs", '        if !World::answers(question) || crate::fault("during") {\n', '        if !World::answers(question) || crate::fault("during") || crate::fault("late") {\n'),
         ],
     ),
@@ -237,7 +238,7 @@ FAULTS = {
     ),
     "answered": (
         "a module that ran in a build does not start again in it for what the plug-in answers, whatever that rests on",
-        [("engine/engine.rs", "Question::Own(..) => grounds.have(number, &mut others_make),", 'Question::Own(..) => !crate::fault("answered") && grounds.have(number, &mut others_make),')],
+        [("engine/engine.rs", "Question::Own(..) => grounds.have(number, |", 'Question::Own(..) => !crate::fault("answered") && grounds.have(number, |')],
     ),
     "leftover": (
         "what a second compile in one build made counts as what a build from nothing makes, whatever the first one left",

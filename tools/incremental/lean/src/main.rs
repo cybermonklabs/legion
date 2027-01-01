@@ -95,9 +95,12 @@ fn beside(name: &str, variable: &str) -> Result<PathBuf> {
     Ok(here.with_file_name(name))
 }
 
-/// The project as Lake loads it, and the modules that its targets need.
-fn load(lakeside: &Path, root: &Path, cache: &Path) -> Result<(Project, Graph)> {
-    let project = Project::load(lakeside, root, cache)?;
+/// The project as Lake loads it, and the modules that its targets and these named ones need.
+fn load(lakeside: &Path, root: &Path, cache: &Path, named: &[String]) -> Result<(Project, Graph)> {
+    let mut project = Project::load(lakeside, root, cache)?;
+    // No default target has to need a module that somebody names. The engine refuses a name that is no module.
+    let named: Vec<String> = named.iter().filter(|name| project.module(name).is_some()).cloned().collect();
+    project.targets.extend(named);
     let graph = Graph::find(&project, cache)?;
     project.end_lakeside();
     profile::event_at("the project is loaded");
@@ -114,8 +117,8 @@ fn run(options: Options) -> Result<u8> {
     let world = World::new(root.clone());
     let _lock = world.lock()?;
     // Lake loads the project while this thread reads the store. Neither needs anything of the other.
-    let (lakeside, cache) = (beside("lakeside", "LAKESIDE")?, options.cache.clone());
-    let loads = move || load(&lakeside, &root, &cache);
+    let (lakeside, cache, named) = (beside("lakeside", "LAKESIDE")?, options.cache.clone(), options.modules.clone());
+    let loads = move || load(&lakeside, &root, &cache, &named);
     let loading = std::thread::Builder::new().spawn(loads.clone());
     let mut store = Store::open_to_run(&options.store)?;
     for refused in &store.refused {
@@ -164,9 +167,6 @@ fn run(options: Options) -> Result<u8> {
     let modules = before.map(|before| Modules::of(&engine, &ends, &before));
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
-    // The setup file of a module that was put back is written where its outputs come back (`Plugin::outputs_come_back`
-    // of the plug-in), and not here: a run that is killed between the two would leave outputs without their file, and
-    // the next run, which keeps them, writes none. A build where nothing changed writes and reads no setup file.
     let lines: String = ends.iter().map(|(unit, end)| line(unit, end, "") + "\n").collect();
     std::io::stdout().write_all(lines.as_bytes()).on("what became of each module")?;
     let is_for_toolchain = |end: &&End| match end {

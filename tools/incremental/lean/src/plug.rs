@@ -830,9 +830,10 @@ impl Plugin for Lake {
         Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
     }
 
-    fn outputs_come_back(&mut self, unit: &str) -> Result<()> {
-        if let Some(node) = self.shared.node(unit) {
-            locked(&self.shared.heads).made_anew(node);
+    fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
+        let mut heads = locked(&self.shared.heads);
+        for node in units.iter().filter_map(|unit| self.shared.node(unit)) {
+            heads.made_anew(node);
         }
         Ok(())
     }
