@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { processLogFields } from "./process-control";
+import { logFields } from "../scripts/dispatch-log-line";
 
 const captured = (form: "json" | "text") =>
   readFileSync(new URL(`./fixtures/dispatch-listening/${form}.stderr`, import.meta.url), "utf8")
@@ -12,8 +12,8 @@ const slogJson = [
   '{"time":"2026-12-18T17:50:20.86Z","level":"INFO","msg":"dispatch: listening","addr":"127.0.0.1:17431","since_start_ms":40795}',
 ];
 
-test("a process log line is read in each form this tree's server writes", () => {
-  const [registered, listening] = captured("json").map(processLogFields);
+test("a process log line is read in each form a build writes", () => {
+  const [registered, listening] = captured("json").map(logFields);
   expect(registered).toEqual({
     instance: "689c0eef-010c-4d89-b6b3-5fc8aecb2849",
     message: "dispatch: registered this server process",
@@ -22,8 +22,8 @@ test("a process log line is read in each form this tree's server writes", () => 
   });
   expect(listening?.addr).toBe("127.0.0.1:17432");
 
-  const [textRegistered, textListening] = captured("text").map(processLogFields);
-  const [slogRegistered, slogListening] = slogJson.map(processLogFields);
+  const [textRegistered, textListening] = captured("text").map(logFields);
+  const [slogRegistered, slogListening] = slogJson.map(logFields);
   expect(textRegistered).toEqual({
     instance: "360808f3-3ade-4a75-9df4-234061a9fb59",
     message: "dispatch: registered this server process",
@@ -49,6 +49,6 @@ test("a JSON value that is no object, a line of no form and a line still being w
     slogJson[0]?.slice(0, -1) ?? "",
     "",
   ]) {
-    expect(processLogFields(line), line).toBeUndefined();
+    expect(logFields(line), line).toBeUndefined();
   }
 });

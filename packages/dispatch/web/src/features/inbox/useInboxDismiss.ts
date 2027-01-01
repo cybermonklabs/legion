@@ -26,7 +26,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { type KeptSurfaceWrite, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { type KeptEnding, keptNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { withUnreadTaken } from "./one-read";
@@ -100,7 +100,7 @@ export function dismissRefusalText(count: number, restore: boolean, reason: stri
   const what = restore
     ? `move ${threadsOf(count)} back to the Inbox`
     : `dismiss ${threadsOf(count)}`;
-  return `Could not ${what}: ${reason}.`;
+  return `Could not ${what}: ${reason.replace(/\.$/u, "")}.`;
 }
 
 const DISMISS_MADE = "made";
@@ -128,7 +128,7 @@ export function dismissStoppedText(
 
 export function dismissKeptText(
   body: Partial<InboxDismissRequest> | undefined,
-  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">
+  kept: KeptEnding
 ): string {
   return keptNote(kept, dismissalOf(body?.threads?.length, body?.restore === true), DISMISS_MADE);
 }

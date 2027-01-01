@@ -45,12 +45,11 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	m, ok := s.claimHolds(grant)
+	architect, ok := s.claimHolds(grant)
 	if !ok {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return
 	}
-	architect := m.Claim()
 	current := func() error {
 		if _, err := s.grants.Redeem(grant.ID); err != nil {
 			return errTaskTakeActorChanged

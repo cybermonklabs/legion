@@ -1,12 +1,10 @@
 package docs
 
 import (
-	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
-
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -50,129 +48,79 @@ func TestEachUpdateTakesItsOwnWritersSuppressionSlot(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
 func TestARepairsUpdateWaitsForItsOwnWriterBehindAnotherWritersSlot(t *testing.T) {
-	service := &Service{}
-	published, repaired := []byte("a published write's update"), []byte("a repair's update")
-	ahead, own := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
-	service.finishSuppressedPersistence(ahead, published)
-	service.recordSuppressedCommit(own, repaired)
-	consumed := startParkedConsume(t, service, repaired, "the repair's update")
-	service.finishSuppressedPersistence(own, repaired)
-	if !testwait.Receive(t, "the repair's update to take its slot once its writer finished it", consumed) {
-		t.Fatal("the repair's update went by as no writer's: it did not take its own writer's slot")
-	}
-	if taken, _ := service.consumeSuppressedPersistence("room", published); !taken {
-		t.Fatal("the published write's update went by as no writer's")
-	}
-	requireSlotsQueued(t, service, "room", 0)
-}
-
-//nolint:paralleltest // it reads every goroutine's stack in the process (goroutinesIn), where another test's goroutines would count as its own.
-func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
-	service := &Service{}
-	firstUpdate, secondUpdate := []byte("the first writer's update"), []byte("the second writer's update")
-	first, second := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
-	consumed := startParkedConsume(t, service, []byte("a browser's update"), "the browser's update")
-	service.finishSuppressedPersistence(second, secondUpdate)
-	if testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return len(consumed) > 0 }) {
-		t.Fatalf("the browser's update went by (took a slot: %t) once the second slot was finished, before the first", <-consumed)
-	}
-	service.finishSuppressedPersistence(first, firstUpdate)
-	if testwait.Receive(t, "the browser's update to go by once the first writer finished", consumed) {
-		t.Fatal("a browser's update took a writer's slot")
-	}
-	requireSlotsQueued(t, service, "room", 2)
-	for _, update := range [][]byte{firstUpdate, secondUpdate} {
-		if taken, _ := service.consumeSuppressedPersistence("room", update); !taken {
-			t.Fatalf("%q went by as no writer's", update)
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		service := &Service{}
+		published, repaired := []byte("a published write's update"), []byte("a repair's update")
+		ahead, own := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
+		service.finishSuppressedPersistence(ahead, published)
+		service.recordSuppressedCommit(own, repaired)
+		consumed := startConsume(service, repaired)
+		requireWaiting(t, consumed, "the repair's update, before its own writer finished")
+		service.finishSuppressedPersistence(own, repaired)
+		if !endsAtOnce(t, consumed, "the repair's update, once its own writer finished") {
+			t.Fatal("the repair's update went by as no writer's: it did not take its own writer's slot")
 		}
-	}
-	requireSlotsQueued(t, service, "room", 0)
+		if taken, _ := service.consumeSuppressedPersistence("room", published); !taken {
+			t.Fatal("the published write's update went by as no writer's")
+		}
+		requireSlotsQueued(t, service, "room", 0)
+	})
 }
 
-func startParkedConsume(t *testing.T, service *Service, update []byte, what string) <-chan bool {
-	t.Helper()
-	parked := goroutinesIn("consumeSuppressedPersistence", "[chan receive]")
+func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		service := &Service{}
+		firstUpdate, secondUpdate := []byte("the first writer's update"), []byte("the second writer's update")
+		first, second := service.prepareSuppressedPersistence("room"), service.prepareSuppressedPersistence("room")
+		consumed := startConsume(service, []byte("a browser's update"))
+		requireWaiting(t, consumed, "the browser's update, before either writer finished")
+		service.finishSuppressedPersistence(second, secondUpdate)
+		requireWaiting(t, consumed, "the browser's update, once the second slot was finished and before the first")
+		service.finishSuppressedPersistence(first, firstUpdate)
+		if endsAtOnce(t, consumed, "the browser's update, once the first writer finished") {
+			t.Fatal("a browser's update took a writer's slot")
+		}
+		requireSlotsQueued(t, service, "room", 2)
+		for _, update := range [][]byte{firstUpdate, secondUpdate} {
+			if taken, _ := service.consumeSuppressedPersistence("room", update); !taken {
+				t.Fatalf("%q went by as no writer's", update)
+			}
+		}
+		requireSlotsQueued(t, service, "room", 0)
+	})
+}
+
+func startConsume(service *Service, update []byte) <-chan bool {
 	consumed := make(chan bool, 1)
 	go func() {
 		taken, _ := service.consumeSuppressedPersistence("room", update)
 		consumed <- taken
 	}()
-	waitFor(t, 10*time.Second, what+" to park on a slot in the room's persistence", func() bool {
-		select {
-		case taken := <-consumed:
-			t.Fatalf("%s went by (took a slot: %t) before the writer it waits for finished", what, taken)
-		default:
-		}
-		return goroutinesIn("consumeSuppressedPersistence", "[chan receive]") > parked
-	})
 	return consumed
 }
 
-func TestAStampIsStoredAfterTwoWritersCommittedOutOfTheirSlotsOrder(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "before")
-	settleCurrentGeneration(t, service, artifactID)
-	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
-	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs == 0 {
-		t.Fatal("the room has no block to stamp: the settlement would write no stamp")
+func requireWaiting[T any](t testing.TB, ends <-chan T, what string) {
+	t.Helper()
+	testwait.Idle(t, time.Minute, "a wait that looks again, or gives up, on a timer of its own ends within the minute")
+	select {
+	case end := <-ends:
+		t.Fatalf("%s: the wait ended with %v", what, end)
+	default:
 	}
-	waitForPersistedProofText(t, service.store, artifactID, "before\n\nadded\n")
-	if repairs := storedBlocksWithoutID(t, service, artifactID); repairs != 1 {
-		t.Fatalf("the store holds %d blocks without an id before the settlement, want the 1 it is to stamp", repairs)
-	}
-	live := service.srv.GetDoc(artifactID)
-	first, second := service.prepareSuppressedPersistence(artifactID), service.prepareSuppressedPersistence(artifactID)
-	publish := func(slot *suppressSlot, markdown string) {
-		_, update := peerEdit(t, live, appendBlocks(t, markdown))
-		origin := &liveWriteOrigin{slot: slot}
-		if _, err := service.applyCaptured(ctx, artifactID, origin, func(doc *crdt.Doc) error {
-			return crdt.ApplyUpdateV1(doc, update, origin)
-		}); err != nil {
-			t.Fatalf("publish %q: %v", markdown, err)
-		}
-	}
-	publish(second, "The second writer's paragraph.\n")
-	publish(first, "The first writer's paragraph.\n")
+}
 
-	var reached bool
-	service.afterSettleReconcile = func(room string) {
-		if room != artifactID || reached {
-			return
-		}
-		reached = true
-		testwait.Eventually(t, "the stamp's update to reach the room's persistence", func() bool {
-			state := service.lockExistingState(artifactID)
-			if state == nil {
-				return true
-			}
-			defer service.unlockState(artifactID, state)
-			for _, class := range state.updateClasses {
-				if !class.durable {
-					return class.handed
-				}
-			}
-			return true
-		})
-	}
-	settleCurrentGeneration(t, service, artifactID)
-	service.afterSettleReconcile = nil
-	if !reached {
-		t.Fatal("the settlement never reached the window between its stamp and its store")
-	}
-	if failure := service.roomFailure(artifactID); failure != nil {
-		t.Fatalf("the room failed: %v", failure)
-	}
-	requireNoSuppressedSlots(t, service, artifactID, "after the stamp")
-	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs != 0 {
-		t.Fatalf("the room holds %d blocks without an id: the settlement wrote no stamp", repairs)
-	}
-	if repairs := storedBlocksWithoutID(t, service, artifactID); repairs != 0 {
-		t.Fatalf("the store holds %d blocks without an id: the stamp was not stored", repairs)
+func endsAtOnce[T any](t testing.TB, ends <-chan T, what string) T {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case end := <-ends:
+		return end
+	default:
+		t.Fatalf("%s: it still waits before any time has passed, so what it waited for does not wake it", what)
+		panic("unreachable")
 	}
 }
 

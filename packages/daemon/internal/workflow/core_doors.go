@@ -49,7 +49,8 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !written {
 		return err
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: record.CoreObligationControllerNotice, Reason: refusal, Obligation: &owed})
+	return e.enqueue(ctx, tx, issue.Key, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The start of task %s of %s is refused: %s.", task, issue.Key, refusal), Obligation: &owed})
 }
 
 const obligationStepKind = "step"
@@ -334,13 +335,10 @@ func (e *Engine) PutLinkedDecision(ctx context.Context, tx pgx.Tx, repo string, 
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
-func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, recoveredJoin bool) error {
+func (e *Engine) DropDismissedDecisions(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
-	}
-	if recoveredJoin && !s.reviewRoundStands() {
-		return nil
 	}
 	return e.dropDismissedDecisions(ctx, tx, s)
 }

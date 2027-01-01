@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
@@ -28,7 +29,7 @@ type childBlockersRow struct {
 
 func readChildBlockers(t *testing.T, handler http.Handler, target, childKey string) childBlockersRow {
 	t.Helper()
-	answer, _ := readAsAlice[struct {
+	answer, _ := issuestest.ReadAsAlice[struct {
 		Children []childBlockersRow `json:"children"`
 	}](t, handler, target)
 	for _, child := range answer.Children {
@@ -82,7 +83,7 @@ func TestIssueChildrenCarryEachBlockersTitleAndStatus(t *testing.T) {
 
 func TestIssueChildrenBlockersAtACutReadTheCut(t *testing.T) {
 	t.Parallel()
-	handler, database, settle := newIssueAtCutServer(t)
+	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	apitest.CreateTestProject(t, handler, "CBCT")
 	root := apitest.CreateAtCutIssue(t, handler, "CBCT", "Root", nil)
 	child := apitest.CreateAtCutIssue(t, handler, "CBCT", "Child", map[string]any{"parent": root})

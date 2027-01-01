@@ -20,12 +20,16 @@ diff --git a/cmd/ateapi/internal/apivalidation/BUILD.bazel b/cmd/ateapi/internal
 diff --git a/cmd/ateapi/internal/controlapi/BUILD.bazel b/cmd/ateapi/internal/controlapi/BUILD.bazel
 --- a/cmd/ateapi/internal/controlapi/BUILD.bazel
 +++ b/cmd/ateapi/internal/controlapi/BUILD.bazel
-@@ -1,4 +1,12 @@
+@@ -1,4 +1,16 @@
  load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 +
 +exports_files(
 +    [
++        "actor.go",
++        "actor_template.go",
++        "egress_policy.go",
 +        "pagination.go",
++        "preconditions.go",
 +        "validate.go",
 +    ],
 +    visibility = ["@@//packages/atefake:__pkg__"],
@@ -63,6 +67,21 @@ diff --git a/cmd/ateapi/internal/server/BUILD.bazel b/cmd/ateapi/internal/server
  
  go_library(
      name = "server",
+diff --git a/cmd/ateapi/internal/store/BUILD.bazel b/cmd/ateapi/internal/store/BUILD.bazel
+--- a/cmd/ateapi/internal/store/BUILD.bazel
++++ b/cmd/ateapi/internal/store/BUILD.bazel
+@@ -1,4 +1,11 @@
+ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
++
++exports_files(
++    [
++        "store.go",
++    ],
++    visibility = ["@@//packages/atefake:__pkg__"],
++)
+ 
+ go_library(
+     name = "store",
 diff --git a/cmd/ateapi/internal/store/atepg/BUILD.bazel b/cmd/ateapi/internal/store/atepg/BUILD.bazel
 --- a/cmd/ateapi/internal/store/atepg/BUILD.bazel
 +++ b/cmd/ateapi/internal/store/atepg/BUILD.bazel
@@ -126,12 +145,13 @@ diff --git a/internal/egresspolicy/BUILD.bazel b/internal/egresspolicy/BUILD.baz
 diff --git a/internal/preview/BUILD.bazel b/internal/preview/BUILD.bazel
 --- a/internal/preview/BUILD.bazel
 +++ b/internal/preview/BUILD.bazel
-@@ -1,4 +1,11 @@
+@@ -1,4 +1,12 @@
  load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 +
 +exports_files(
 +    [
 +        "preview.go",
++        "request.go",
 +    ],
 +    visibility = ["@@//packages/atefake:__pkg__"],
 +)
@@ -156,11 +176,12 @@ diff --git a/internal/protoredact/BUILD.bazel b/internal/protoredact/BUILD.bazel
 diff --git a/internal/resources/BUILD.bazel b/internal/resources/BUILD.bazel
 --- a/internal/resources/BUILD.bazel
 +++ b/internal/resources/BUILD.bazel
-@@ -1,4 +1,11 @@
+@@ -1,4 +1,12 @@
  load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 +
 +exports_files(
 +    [
++        "resourceref.go",
 +        "validate.go",
 +    ],
 +    visibility = ["@@//packages/atefake:__pkg__"],

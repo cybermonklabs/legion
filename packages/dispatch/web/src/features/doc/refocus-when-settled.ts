@@ -1,3 +1,4 @@
+import { sameEnds, selectionEnds } from "../../components/selection-ends";
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
 import {
   acrossTheBox,
@@ -21,25 +22,10 @@ const CORRECTION_SCROLL_MS = 250;
 
 const STILL_PX = 1;
 
-type SelectionPoints = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
-
-function selectionNow(): SelectionPoints | null {
-  const selection = document.getSelection();
-  if (selection === null) return null;
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-  return { anchorNode, anchorOffset, focusNode, focusOffset };
-}
-
-function sameSelection(a: SelectionPoints | null, b: SelectionPoints | null): boolean {
-  return (
-    a?.anchorNode === b?.anchorNode &&
-    a?.anchorOffset === b?.anchorOffset &&
-    a?.focusNode === b?.focusNode &&
-    a?.focusOffset === b?.focusOffset
-  );
-}
-
-export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): () => void {
+export function refocusWhenSettled(
+  refocus: (theReaderActed: boolean) => void,
+  drawn?: HTMLElement
+): () => void {
   const diagrams = mermaidDrawsWaiting();
   if (!diagrams && drawn === undefined) return () => {};
   let done = false;
@@ -55,6 +41,8 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     if (drawn === undefined) return 0;
     return drawn.getBoundingClientRect().top - scrollportTop(carryingBox());
   };
+  const heightOfTheDocument = (): number => drawn?.getBoundingClientRect().height ?? 0;
+  let height = heightOfTheDocument();
   let left = whereTheReaderIs(carryingBox());
   let leftAcross = acrossTheBox(carryingBox());
   let stood = whereTheDocumentStands();
@@ -64,7 +52,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
     leftAcross = acrossTheBox(box);
     stood = whereTheDocumentStands();
   };
-  let thePagesSelection = selectionNow();
+  let thePagesSelection = selectionEnds();
   const stop = () => {
     if (done) return;
     done = true;
@@ -119,7 +107,8 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       stop();
       return;
     }
-    if (correcting !== undefined || frame !== undefined) {
+    const grewByItself = !theReaderActed && heightOfTheDocument() !== height;
+    if (correcting !== undefined || frame !== undefined || grewByItself) {
       remember(box);
       return;
     }
@@ -128,7 +117,7 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   const selected = () => {
     if (drawn === undefined) return;
     const selection = document.getSelection();
-    if (selection === null || sameSelection(selection, thePagesSelection)) return;
+    if (selection === null || sameEnds(selection, thePagesSelection)) return;
     const { anchorNode, focusNode } = selection;
     if (
       (anchorNode !== null && drawn.contains(anchorNode)) ||
@@ -145,17 +134,17 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
       const box = carryingBox();
       const from = whereTheReaderIs(box);
       const fromAcross = acrossTheBox(box);
-      const selectedBefore = selectionNow();
+      const selectedBefore = selectionEnds();
       if (drawn !== undefined) thePageWillScroll(box);
-      refocus();
+      refocus(theReaderActed);
       if (
         drawn !== undefined &&
         (whereTheReaderIs(box) !== from || acrossTheBox(box) !== fromAcross)
       ) {
         thePageLeftIt(box);
       }
-      const selectedAfter = selectionNow();
-      if (!sameSelection(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
+      const selectedAfter = selectionEnds();
+      if (!sameEnds(selectedBefore, selectedAfter)) thePagesSelection = selectedAfter;
       corrected(box);
     });
   };
@@ -171,9 +160,8 @@ export function refocusWhenSettled(refocus: () => void, drawn?: HTMLElement): ()
   corrected(carryingBox());
   limit = window.setTimeout(stop, LIMIT_MS);
   if (drawn !== undefined) {
-    let height = drawn.getBoundingClientRect().height;
     sizes = new ResizeObserver(() => {
-      const drawnHeight = drawn.getBoundingClientRect().height;
+      const drawnHeight = heightOfTheDocument();
       if (drawnHeight === height) return;
       height = drawnHeight;
       moving();

@@ -107,7 +107,7 @@
 #                     rank_index_build builds and drops its index on the copy, as in cost. The
 #                     caller the copy's instructions name
 #                     (CONTINUATION_COPY_CALLER, one that reads every project) gets a personal agent
-#                     token through POST /api/v1/me/agent-tokens, sent as that person in the identity
+#                     token through POST /api/v2/me/agent-tokens, sent as that person in the identity
 #                     header, as seed-tokens mints the seed's; so does continuation-limited, a login
 #                     the run first makes a restricted member on the access list of the copy's largest
 #                     project alone (copy_limited_caller), the limited caller. Then the same loadgen
@@ -241,8 +241,8 @@
 #   CONTINUATION_RUN=explain-1 CONTINUATION_SQL_BEFORE=gs://<build bucket>/in/infra-7641/<index>.sql \
 #     CONTINUATION_SQL_AFTER=gs://<build bucket>/in/infra-7641/<explain>.sql \
 #     bash continuation-run.sh render cost >"$TMPDIR/infra-7641-explain-1.yaml"
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
-#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7641-<run>.yaml" -o jsonpath='{.spec.managedBy}'
+#   KUBECONFIG=/dev/shm/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7641-<run>.yaml"
 #   # once job-where names the worker that runs the Job and its pod has a node:
 #   CONTINUATION_RUN=<run> KUBECONFIG=<that worker's kubeconfig> bash continuation-run.sh bed <the Job's name>
 #   gcloud storage ls "$CONTINUATION_BUCKET/<run>/"
@@ -1185,9 +1185,9 @@ mint_token() {
   body=$(jq -cn '{name: "INFRA-7641 continuation cost"} + if $ARGS.positional == [] then {} else {projects: $ARGS.positional} end' --args "${@:4}") ||
     fail "could not write the token request of $2"
   answer=$(curl -sf -X POST -H "X-Dispatch-User: $2" -H 'Content-Type: application/json' \
-    -d "$body" "http://127.0.0.1:$1/api/v1/me/agent-tokens") ||
-    fail "POST /api/v1/me/agent-tokens as $2 was refused on the copy"
-  jq -er .token <<<"$answer" >"$3" 2>/dev/null || fail "POST /api/v1/me/agent-tokens as $2 answered no token"
+    -d "$body" "http://127.0.0.1:$1/api/v2/me/agent-tokens") ||
+    fail "POST /api/v2/me/agent-tokens as $2 was refused on the copy"
+  jq -er .token <<<"$answer" >"$3" 2>/dev/null || fail "POST /api/v2/me/agent-tokens as $2 answered no token"
 }
 
 copy_limited=continuation-limited

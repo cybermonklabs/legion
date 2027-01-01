@@ -276,16 +276,16 @@ func (r *nmRig) startWire() {
 		quietLogger(), workflowtest.Core)
 	w := &workflowRuntime{pool: r.pool, dispatch: r.wire, dispatchProject: "LEGION", projectID: "legion", records: r.records,
 		engine: engine, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, r.wire, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, r.wire, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	life, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	queue.life, queue.lifecycleHandlers = life, []intake.Handler{engine}
+	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
+	queue.life, queue.lifecycleHandlers = life, r.admitted
 	w.taskIssues = queue
 	r.queue, r.halt = queue, cancel
-	r.admitted = admit.Handlers(r.records, "LEGION", engine, admit.New(r.records, engine, 1, "LEGION", quietLogger()))
 }
 
 // commitSourceStop stores a person's backlog of nmSource and, in the same commit, the notice

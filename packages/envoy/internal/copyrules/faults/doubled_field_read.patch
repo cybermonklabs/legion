@@ -1,12 +1,12 @@
 --- a/packages/envoy/internal/copyrules/stored_frame.go
 +++ b/packages/envoy/internal/copyrules/stored_frame.go
-@@ -36,9 +36,6 @@
+@@ -38,9 +38,6 @@
+ 		if _, topicErr := roleframe.FieldText("topic", frame.Topic); topicErr != nil {
  			return StoredFrame{}, ForgedTopic
  		}
- 		if _, topicErr := roleframe.FieldText("topic", frame.Topic); topicErr != nil {
+-		if roleframe.SingleEnvelopeFields(data) != nil {
 -			return StoredFrame{}, ForgedTopic
 -		}
--		if roleframe.SingleEnvelopeFields(data) != nil {
- 			return StoredFrame{}, ForgedTopic
- 		}
  	}
+ 	name, marked, refusal := StoredRole(subject, frame.TopicText, frame.MarkText)
+ 	if refusal != "" {

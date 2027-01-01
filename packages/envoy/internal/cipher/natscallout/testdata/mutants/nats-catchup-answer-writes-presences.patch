@@ -1,0 +1,17 @@
+# nats-catchup-answer-writes-presences: the answering login's grant publishes the keys of the presence bucket, which the storage login alone writes.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+# must fail: TestNoAnswerOfTheReadServiceReachesAStore
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -53,7 +53,7 @@
+ 		subscribe = append(subscribe, native.CatchupPrefix+verb+".session.*.* "+CatchupQueue)
+ 	}
+ 	return built(Permissions{
+-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject},
++		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", LoginSubject, kvSubjects + native.PresenceBucket + ".>"},
+ 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
+ 	})
+ }

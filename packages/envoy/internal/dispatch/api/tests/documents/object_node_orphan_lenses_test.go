@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,8 +20,8 @@ type lensedDocument struct {
 	settle   testserver.SettleRig
 	document model.Artifact
 	address  string
-	lo, lp   api.LensInvokedForTest
-	fo       api.LensFindingForTest
+	lo, lp   issues.LensInvokedForTest
+	fo       issues.LensFindingForTest
 }
 
 func newLensedDocument(t *testing.T, name string) lensedDocument {
