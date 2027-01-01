@@ -379,6 +379,7 @@ func (state *startupState) planShutdown(repairWorkers *sync.WaitGroup, deregiste
 			{jobs[jobTesterWaitNotices].name, func() { waitForJob(state.testerWaitsStopped) }},
 			{jobs[jobEmbeddingQueue].name, func() { waitForJob(state.embeddingStopped) }},
 			{jobs[jobPushSender].name, state.waitPush},
+			{"count of committed events", state.stopCount},
 		}),
 		intakes: state.intakes, stopAdmission: background.Stop, running: background.Running,
 		deregister: deregister, outboxStopped: state.outboxStopped,

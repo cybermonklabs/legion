@@ -1,0 +1,176 @@
+{
+  "what": "Scripts for role mail beside packages/contracts/fixtures/envoy-native/role-mail-runs.json, in its form. The TypeScript player does not know their steps, so only the Go player plays them.",
+  "steps": {
+    "lose_mail": "what waits in the mailbox of the role is lost, `gap_at` becomes the present time, and the next message gets the number `count`",
+    "own_lease_back": "a damaged server has lost the newest lease of the role: it is again the last older one that named this process",
+    "other_lease_back": "the same with the last older one that named another"
+  },
+  "scripts": [
+    {
+      "name": "the mail is lost between two pages, and a new message has a lower number",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["long"], "count": 17 },
+        { "at": 1, "do": "start" },
+        { "at": 20, "do": "lose_mail", "role": "a", "count": 16 },
+        { "at": 21, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] }
+      ],
+      "seen": ["lose_mail a", "catchup a: page"],
+      "hit": ["catchup a 9", "catchup a 10", "receipt a 1"]
+    },
+    {
+      "name": "the mail is lost, and a page after a push shows it",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 3 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] }
+      ],
+      "seen": ["lose_mail a", "catchup a: page", "catchup a: page"],
+      "hit": ["catchup a 4", "catchup a 5", "receipt a 4"]
+    },
+    {
+      "name": "the mail is lost while messages from before still wait in the library",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["long"], "count": 18 },
+        { "at": 1, "do": "start" },
+        { "at": 20, "do": "lose_mail", "role": "a", "count": 1 },
+        {
+          "at": 21,
+          "do": "store",
+          "role": "a",
+          "messages": ["plain", "plain", "plain", "plain", "plain"]
+        }
+      ],
+      "seen": ["lose_mail a", "catchup a: page"],
+      "hit": ["catchup a 9", "catchup a 10", "receipt a 17"]
+    },
+    {
+      "name": "the mail is lost while a message is put off",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["put_off", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 4, "do": "lose_mail", "role": "a", "count": 1 },
+        { "at": 4.1, "do": "store", "role": "a", "messages": ["plain", "plain"] }
+      ],
+      "seen": ["lose_mail a", "catchup a: page", "catchup a: page"],
+      "hit": ["host a 1", "host a 3", "receipt a 1"]
+    },
+    {
+      "name": "two pages in a row show a new gap",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 3 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain"], "count": 6 },
+        { "at": 31.27, "do": "gap", "role": "a" }
+      ],
+      "seen": ["lose_mail a", "gap a"],
+      "hit": ["catchup a 4", "catchup a 6", "receipt a 4"]
+    },
+    {
+      "name": "a page shows a new gap, and the next one comes after a whole read",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 1 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 50, "do": "gap", "role": "a" },
+        { "at": 51, "do": "store", "role": "a", "messages": ["plain"] }
+      ],
+      "seen": ["lose_mail a", "gap a"],
+      "hit": ["catchup a 3", "catchup a 4", "receipt a 2"]
+    },
+    {
+      "name": "a page shows a new gap, and the next one comes after the end of the mail",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 3 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain"], "count": 3 },
+        { "at": 50, "do": "gap", "role": "a" },
+        { "at": 51, "do": "store", "role": "a", "messages": ["plain"] }
+      ],
+      "seen": ["lose_mail a", "gap a"],
+      "hit": ["catchup a 3", "catchup a 5", "receipt a 4"]
+    },
+    {
+      "name": "a page shows a new gap, and two more pages follow before the next one",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 3 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain"], "count": 12 },
+        { "at": 31.37, "do": "gap", "role": "a" }
+      ],
+      "seen": ["lose_mail a", "gap a"],
+      "hit": ["catchup a 4", "catchup a 6", "receipt a 5"]
+    },
+    {
+      "name": "a claim without an answer can still win when its holder lets go",
+      "steps": [
+        { "at": 0, "do": "take", "role": "b" },
+        { "at": 1, "do": "start" },
+        { "at": 20, "do": "host_claim", "role": "b" },
+        { "at": 20.8, "do": "break" },
+        { "at": 24, "do": "let_go", "role": "b" },
+        { "at": 60, "do": "store", "role": "b", "messages": ["plain"] }
+      ],
+      "seen": ["take b", "host_claim b", "claim b: refused"],
+      "hit": ["claim b 1", "claim b 2", "heartbeat 2"]
+    },
+    {
+      "name": "an older lease comes back long after the host gave the role up",
+      "steps": [
+        { "at": 1, "do": "start" },
+        { "at": 10, "do": "host_release", "role": "b" },
+        { "at": 1200, "do": "own_lease_back", "role": "b" }
+      ],
+      "seen": ["host_release b", "release b: done", "own_lease_back b", "release b: done"],
+      "hit": ["release b 1", "release b 2", "read b 1"]
+    },
+    {
+      "name": "an older lease comes back long after the host handed the role back",
+      "steps": [
+        { "at": 1, "do": "start" },
+        { "at": 10, "do": "host_hand_back", "role": "b" },
+        { "at": 1200, "do": "own_lease_back", "role": "b" }
+      ],
+      "seen": ["host_hand_back b", "release b: done", "own_lease_back b", "release b: done"],
+      "hit": ["release b 1", "release b 2", "read b 1"]
+    },
+    {
+      "name": "an older lease comes back long after another session took the role",
+      "steps": [
+        { "at": 1, "do": "start" },
+        { "at": 10, "do": "take", "role": "b" },
+        { "at": 1200, "do": "own_lease_back", "role": "b" }
+      ],
+      "seen": ["take b", "own_lease_back b", "release b: done"],
+      "hit": ["release b 1", "read b 1", "read b 2"]
+    },
+    {
+      "name": "an older lease comes back long after the rights went",
+      "steps": [
+        { "at": 1, "do": "start" },
+        { "at": 10, "do": "rights", "rights": "narrow" },
+        { "at": 1200, "do": "own_lease_back", "role": "b" }
+      ],
+      "seen": ["rights", "own_lease_back b", "release b: done"],
+      "hit": ["release b 1", "release b 2", "read b 1"]
+    },
+    {
+      "name": "an older lease of another session comes back",
+      "steps": [
+        { "at": 0, "do": "take", "role": "b" },
+        { "at": 1, "do": "start" },
+        { "at": 5, "do": "let_go", "role": "b" },
+        { "at": 6, "do": "host_claim", "role": "b" },
+        { "at": 7, "do": "store", "role": "b", "messages": ["plain"] },
+        { "at": 100, "do": "other_lease_back", "role": "b" },
+        { "at": 110, "do": "store", "role": "b", "messages": ["plain"] }
+      ],
+      "seen": ["take b", "let_go b", "claim b: held", "other_lease_back b"],
+      "hit": ["claim b 2", "receipt b 1", "catchup b 1"]
+    }
+  ]
+}
