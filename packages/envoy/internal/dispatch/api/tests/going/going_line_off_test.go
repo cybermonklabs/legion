@@ -19,11 +19,14 @@ import (
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
+// countedAnswerer counts the card's calls of the chat model. Each call ends the card as a model
+// that refuses ends it, with ANSWER_FAILED, so a card that reaches the chat model stores an ending
+// at once and the test reads the count, in place of waiting for an ending that never comes.
 type countedAnswerer struct{ calls atomic.Int64 }
 
-func (c *countedAnswerer) Run(context.Context, going.Request, func(going.Event) error) error {
+func (c *countedAnswerer) Run(_ context.Context, _ going.Request, emit func(going.Event) error) error {
 	c.calls.Add(1)
-	return nil
+	return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 }
 
 func TestWithTheDecisionModelOffTheBarOnlySearches(t *testing.T) {
@@ -57,11 +60,11 @@ func TestWithTheDecisionModelOffTheCardAnswersNothingAndCallsNoModel(t *testing.
 		t.Fatalf("ask with no decision model: status=%d body=%s", response.Code, response.Body.String())
 	}
 	run := apitest.DecodeBody[apitest.AskedRun](t, response)
-	if frames := rig.AwaitTerminal(t, run.ID); len(frames) != 1 ||
-		frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
-		t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)
-	}
+	frames := rig.AwaitTerminal(t, run.ID)
 	if called := answerer.calls.Load(); called != 0 {
-		t.Fatalf("the card called the chat model %d times with the planning off, want none", called)
+		t.Errorf("the card called the chat model %d times with the planning off, want none", called)
+	}
+	if len(frames) != 1 || frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
+		t.Errorf("the record holds %v, want the one no-model-configured frame", frames)
 	}
 }
