@@ -600,7 +600,7 @@ for (const { fits, width } of [
 }
 
 // SLOW(>=2s): one question seeded, then More of its head opened and shut by six keys.
-test("More of the card's head opens on its first row by Enter and ArrowDown and on its last by ArrowUp, the arrows go round, and Tab and Shift+Tab shut it @webkit @firefox", async ({
+test("More of the card's head opens on its first row by Enter and ArrowDown and on its last by ArrowUp, arrows, Home, End and letters walk it, and Tab and Shift+Tab shut it @webkit @firefox", async ({
   page,
 }) => {
   const { id } = await seedQuestion();
@@ -623,6 +623,14 @@ test("More of the card's head opens on its first row by Enter and ArrowDown and 
   await expect(rows.last()).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(rows.first(), "ArrowDown goes round to the first row").toBeFocused();
+  await page.keyboard.press("End");
+  await expect(rows.last(), "End goes to the last row").toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(rows.first(), "Home goes to the first row").toBeFocused();
+  const copy = headMenu(page).getByRole("menuitem", { name: /^Copy reference / });
+  await expect(copy).not.toBeFocused();
+  await page.keyboard.press("c");
+  await expect(copy, "a letter goes to the row that starts with it").toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(rows, "Shift+Tab shuts More").toHaveCount(0);
   await expect(more, "Shift+Tab leaves the focus on More").toBeFocused();
