@@ -115,7 +115,6 @@ export async function separatePodRecord(file: string, head: string, pr: string):
     fixture.subject,
     {
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: head,
       surface: "cli",

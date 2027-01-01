@@ -139,10 +139,14 @@ func Counting(write Uncaused, appended *int64) Uncaused {
 	return write
 }
 
+// UncausedTuple is a tuple of a write whose event is not written yet. Derived marks a fact that the
+// server draws from a text or from the removal of a document. It is stated as the tables' owner, since the writer may not
+// see its other end.
 type UncausedTuple struct {
 	Tuple
 	LegacyFromCause bool
 	KeepsCause      bool
+	Derived         bool
 }
 
 func PlanUncaused(nodes []Node, stated []Tuple) Uncaused {
@@ -259,8 +263,31 @@ func QueueCaused(b *store.WriteBatch, write Uncaused, event int64) {
 		tuples: len(write.Tuples), tuple: stated,
 		nodes: write.Nodes, mark: write.mark, baseAt: write.baseAt,
 		cause: &event, sentinel: write.sentinel, appended: write.appended,
-		run: b.Run(), changes: changes,
+		run: b.Run(), changes: changes, derived: func(index int) bool { return write.Tuples[index].Derived },
 	})
+}
+
+func actorNodes(nodes []Node) (others, actors []Node) {
+	if !slices.ContainsFunc(nodes, func(node Node) bool { return isActor(node.Kind) }) {
+		return nodes, nil
+	}
+	for _, node := range nodes {
+		if isActor(node.Kind) {
+			actors = append(actors, node)
+		} else {
+			others = append(others, node)
+		}
+	}
+	return others, actors
+}
+
+func isActor(kind string) bool { return kind == KindPerson || kind == KindSession }
+
+var personLinkKinds = []string{TupleAliasOf, TupleAnsweredBy, TupleAuthoredBy, TupleDecidedBy, "kept_by", TupleRemovedBy}
+
+func actorFact(tuple Tuple) bool {
+	return isActor(tuple.FromKind) ||
+		isActor(tuple.ToKind) && (tuple.Kind == TupleFollowedBy || slices.Contains(personLinkKinds, tuple.Kind))
 }
 
 const (
@@ -327,6 +354,14 @@ func BaseAttributeValues(columns ...[len(baseAttributes)]string) string {
 }
 
 func queueNodes(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple func(index int) Tuple) {
+	others, actors := actorNodes(nodes)
+	queueNodeRows(b, others, mark, stated, tuple)
+	if len(actors) > 0 {
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) { queueNodeRows(b, actors, mark, stated, tuple) })
+	}
+}
+
+func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tuple func(index int) Tuple) {
 	if len(nodes) == 0 {
 		return
 	}

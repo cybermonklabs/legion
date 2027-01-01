@@ -198,7 +198,7 @@ func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(r.Context(), *event)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
 	routing.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
 }
 
@@ -411,7 +411,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.Publish(r.Context(), *event)
+		s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
 		conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 		texttrees.ShapeBuilt(texttrees.Wanted(r), written.Shape)
 		writeCommentBody(w, written)
@@ -445,7 +445,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return a.Attempt - b.Attempt
 		})
 	}
-	s.Publish(r.Context(), *event)
+	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	edited.ShapedComment = texttrees.NewShapedComment(comment, texttrees.Wanted(r))
 	routing.WriteJSON(w, http.StatusOK, edited)
@@ -711,7 +711,7 @@ func (s *Server) commentActionUnderSchema(w http.ResponseWriter, r *http.Request
 					return
 				}
 				if orphaned != nil {
-					s.Publish(r.Context(), *orphaned)
+					s.PublishAt(r.Context(), ledger.CommittedAt(), *orphaned)
 				}
 				s.WriteHandlerError(w, r, markErr)
 				return

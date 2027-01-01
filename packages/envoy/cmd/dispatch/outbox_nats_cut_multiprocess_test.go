@@ -242,7 +242,7 @@ func TestNATSTapFindsAnEnvelopeAcrossInterleavedConnections(t *testing.T) {
 		clientB, serverB := dialTap(t, tap, accepted)
 
 		const (
-			prefix   = `PUB notifications.dispatch.issue.KMB-1.comment.created 26` + "\r\n" + `{"event_id":`
+			prefix   = `PUB notifications.dispatch.issue.KMB.KMB-1.comment.created 26` + "\r\n" + `{"event_id":`
 			suffix   = `"dispatch-1"}` + "\r\n"
 			envelope = `"event_id":"dispatch-1"`
 		)

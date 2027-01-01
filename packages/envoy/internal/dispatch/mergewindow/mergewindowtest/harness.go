@@ -1475,7 +1475,7 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	if _, err := h.reconcile().Sweep(h.t.Context(), false); err != nil {
+	if _, err := h.reconcile().Sweep(h.t.Context()); err != nil {
 		return err
 	}
 	h.ReadGitHubSweep()

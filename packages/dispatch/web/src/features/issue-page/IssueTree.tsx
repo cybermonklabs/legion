@@ -35,7 +35,7 @@ import {
 import { pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { LineAct } from "./LineAct";
-import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { DETAILS_OR_PHONE_THREAD } from "./margin-slot";
 import { DeletedLine, renderNodeLineName, useNodeLine } from "./node-line";
 import { useFocusBranch, useTakeOutlineRequest } from "./outline-request";
 import { threadMarks } from "./outline-thread-read";
@@ -1212,7 +1212,7 @@ export function useReleaseFocus({
     function keep(tree: HTMLElement, to: EventTarget | null) {
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
-      if (to instanceof Element && to.closest(`[${DETAILS_ATTRIBUTE}]`) !== null) return;
+      if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
       const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
       if (box === null) {
         setFocusedNode(undefined);

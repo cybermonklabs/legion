@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -267,21 +266,17 @@ func TestEveryDecisionOnAnAgedProjectFactIsMadeOnAFreshOne(t *testing.T) {
 		m, enr, key, dispatch := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
 		nameProjects(t, m, enr, teamProject)
 		_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken)
-		checked, err := m.preflight(t.Context(), m.Policy.Get(), grantID, "", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if checked.facts.states[teamProject] != policy.ProjectPublic || checked.facts.asked.IsZero() {
-			t.Fatalf("the release's facts = %+v; want TEAM public, asked of Dispatch at a time of its own", checked.facts)
-		}
-		checked.facts.asked = time.Now().Add(-projectaccess.CacheTTL - time.Second)
+		password := passwordOf(t, m, enr, grantID)
 		team := privateTeam(fixtureOperator)
 		team.SlackChannels = []string{"C0TEAMONLY"}
 		dispatch.SetRow(teamProject, team)
-		channels, limited := m.channelLimit(t.Context(), checked)
-		if !limited || !slices.Equal(channels, []string{"C0TEAMONLY"}) {
-			t.Errorf("channelLimit on facts that aged with TEAM public = %#v, limited %v; want limited to TEAM's own channels: TEAM is private now", channels, limited)
+		front := &agedFront{inner: projectaccess.New(dispatch.URL, dispatch.Account, nil)}
+		m.Projects = front
+		connection, err := m.AirlockConnection(t.Context(), password)
+		if got := connection.Names[slackToken]; err != nil || !got.Limited || !slices.Equal(got.Channels, []string{"C0TEAMONLY"}) {
+			t.Errorf("AirlockConnection on TEAM's aged public answer = %+v, %v; want limited to TEAM's own channels: TEAM is private now", connection, err)
 		}
+		handedAged(t, front)
 	})
 	t.Run("an aged answer Dispatch still gives stands", func(t *testing.T) {
 		m, _, id, front := pendingShared(t, publicTeam)

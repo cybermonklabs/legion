@@ -411,7 +411,7 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	})
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "the architect records the deployed health check",
 		f.Call(t, http.MethodPost, "/results", architect, apitest.ResultBody(deployedCheck, "fail", revision,
-			map[string]any{"role": "", "run": "GET /healthz", "observed": health.Status, "failed": 1})), http.StatusCreated)).Result
+			map[string]any{"run": "GET /healthz", "observed": health.Status, "failed": 1})), http.StatusCreated)).Result
 	if result.ID == "" || result.Session != architect.Token || result.Role != "architect" || result.CheckBlockID != deployedCheck ||
 		result.CheckVersion != 1 || result.CommitSHA != a.merge || result.Verdict != "fail" {
 		t.Fatalf("the architect's failed check did not record the deployed merge of A: %+v", result)
@@ -474,6 +474,16 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	}
 	requireNextChangeRunKept(t, needing, "y", yAttempt, false)
 	requireNextChangeHeld(t, needing, "while Y waits and W needs Y", fixes...)
+	deployedFix := apitest.TaskSlotIn(t, needing, fixes[2])
+	takeDeployedFix := func(slot workflowstore.TaskSlot) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Call(t, http.MethodPost, "/tasks/"+slot.ID+"/take", f.Daemon,
+			apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision))
+	}
+	apitest.RequireRefused(t, takeDeployedFix(deployedFix), http.StatusConflict, apicode.RunReportConflict.Name())
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), deployedFix.ID); slot.Attempt != "" {
+		t.Fatalf("the rejected take assigned the deployed check's fix while Y waits: %+v", slot)
+	}
 
 	apitest.WantStatus(t, "end Y's wait", f.Call(t, http.MethodPut, "/workflow/waits/"+waitID+"/acknowledgement", f.Daemon, map[string]any{"task_wait": proof}), http.StatusOK)
 	f.ReportFor(t, yAttempt, yBinding, yWorker, y.published("y is ready"))
@@ -512,6 +522,14 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 			t.Errorf("the selected plan lacks task %s for defect %s", id, receipts[i])
 		}
 		requireDefectNotice(receipts[i])
+	}
+	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take the deployed check's fix after Y and W are delivered",
+		takeDeployedFix(apitest.TaskSlotIn(t, final, deployedFix.ID)), http.StatusOK))
+	if grant.Task != deployedFix.Key || grant.Attempt == "" || grant.TeamRun != f.Team {
+		t.Fatalf("the take after delivery returned the wrong fix: %+v", grant)
+	}
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), deployedFix.ID); slot.Attempt != grant.Attempt || !slot.LaunchReady {
+		t.Fatalf("the deployed check's fix is not launch-ready after Y and W delivered: %+v", slot)
 	}
 }
 

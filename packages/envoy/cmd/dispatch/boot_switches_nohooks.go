@@ -33,6 +33,8 @@ func (bootTestSettings) skipsOwedIndexBuild() bool { return false }
 
 func (bootTestSettings) beforeDeliveryReconcile(context.Context, *delivery.Reconcile, duty.Leases) {}
 
+func (bootTestSettings) takeOptions() []delivery.IntakeOption { return nil }
+
 func (bootTestSettings) firstCIReconcileTick(tick duty.FirstTick) duty.FirstTick { return tick }
 
 func (bootTestSettings) beforeArchitectureImport(context.Context, *architecture.Importer, duty.Leases, time.Duration) {

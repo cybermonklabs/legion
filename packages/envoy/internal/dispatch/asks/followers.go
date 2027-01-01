@@ -158,17 +158,18 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 	if p.sessionID == "" {
 		return graphstore.Uncaused{}, nil
 	}
-	var nodes []graphstore.Node
+	var facts graphstore.Uncaused
 	fits := graphstore.AddressFits(p.sessionID)
 	if fits {
-		nodes = []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
-	}
-	arms, params, facts, err := graphstore.WriteArmsUncaused(6, nodes, nil, nil)
-	if err != nil {
-		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
-	}
-	if arms != "" {
-		arms = ",\n" + arms
+		session := []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
+		arms, params, stated, err := graphstore.WriteArmsUncaused(1, session, nil, nil)
+		if err != nil {
+			return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
+		}
+		facts = stated
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) {
+			b.Queue(fmt.Sprintf("record the session that follows ask %q", p.askID), "with "+arms+"\nselect count(*) from graph_nodes_written", params...)
+		})
 	}
 	var since *time.Time
 	if p.dated {
@@ -185,9 +186,9 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 				set node_kind = excluded.node_kind, node_address = excluded.node_address
 				where ask_followers.node_kind is null and excluded.node_kind is not null
 			returning node_kind is not null as marked, since
-		)`+arms+`
+		)
 		select coalesce((select marked from followed), false), (select since from followed)`,
-		append([]any{p.askID, p.sessionID, graphstore.KindAsk, fits, since}, params...)...).QueryRow(func(row pgx.Row) error {
+		p.askID, p.sessionID, graphstore.KindAsk, fits, since).QueryRow(func(row pgx.Row) error {
 		var marked bool
 		var stored *time.Time
 		if err := row.Scan(&marked, &stored); err != nil {

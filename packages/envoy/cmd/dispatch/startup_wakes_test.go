@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -43,8 +44,10 @@ func configuredWakes(t *testing.T, database *store.Store, hub *pglisten.Hub) *st
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
+	met, broker := metrics.New(), events.NewBroker()
+	broker.TimeDeliveries(events.NewLiveDelivery(met, clock.Real()))
 	state := &startupState{
-		ctx: ctx, cancel: cancel, database: database, met: metrics.New(), embedder: struct{ embed.Embedder }{},
+		ctx: ctx, cancel: cancel, database: database, met: met, broker: broker, embedder: struct{ embed.Embedder }{},
 		listenerHub: hub, natsClient: &envoybustest.Client{}, appCtx: &routes.AppContext{},
 		mergeWindow: []string{"acme/widgets"}, runner: jobRunner{roles: roles.All},
 		boot: bootConfig{

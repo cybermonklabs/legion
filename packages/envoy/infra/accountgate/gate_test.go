@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/infra/accountgate"
@@ -93,15 +91,6 @@ func (s *stack) requireRefused(text string, words ...string) {
 	require.NotContains(s.t, s.Proofs(accountgatetest.Namespace), natsproof.LayoutKey)
 }
 
-func (s *stack) storesJob(hash string, ended batchv1.JobConditionType) {
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: s.stores.Name, Namespace: s.stores.Namespace}}
-	job.Spec.Template.Annotations = map[string]string{accountgate.StoresHashAnnotation: hash}
-	if ended != "" {
-		job.Status.Conditions = []batchv1.JobCondition{{Type: ended, Status: corev1.ConditionTrue}}
-	}
-	s.Put(job)
-}
-
 // A deploy compares where no proof stands, where the proof is of another file, and where the StatefulSet
 // is not the one of the last pass. With none of these it starts no Job and writes nothing.
 func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T) {
@@ -137,7 +126,7 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 // nobody makes the ConfigMap, the deploy fails and names it.
 func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
 	t.Parallel()
-	stores := &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
+	stores := accountgatetest.StoresJob("first")
 	for name, row := range map[string]struct {
 		made bool
 		with *accountgate.StoresJob
@@ -186,7 +175,7 @@ func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
 				err = s.gate(text, 0)
 				requireCompared()
 			}
-			s.storesJob("first", batchv1.JobComplete)
+			s.MakeStores(s.stores, batchv1.JobComplete)
 			s.requireNothing(text)
 		})
 	}
@@ -226,19 +215,19 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
-	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
+	s.stores = accountgatetest.StoresJob("first")
 	s.requireCompared(text)
 	s.requireCompared(text)
-	s.storesJob("first", "")
+	s.MakeStores(s.stores, "")
 	s.requireCompared(text)
-	s.storesJob("first", batchv1.JobFailed)
+	s.MakeStores(s.stores, batchv1.JobFailed)
 	s.requireCompared(text)
-	s.storesJob("first", batchv1.JobComplete)
+	s.MakeStores(s.stores, batchv1.JobComplete)
 	s.requireNothing(text)
 	s.stores.Hash = "second"
 	s.requireCompared(text)
 	s.requireCompared(text)
-	s.storesJob("second", batchv1.JobComplete)
+	s.MakeStores(s.stores, batchv1.JobComplete)
 	s.requireNothing(text)
 	s.stores.Hash = "third"
 	s.requireCompared(text)
@@ -246,11 +235,11 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	s.requireCompared(text)
 	s.requireNothing(text)
 	s.stores.Name = "example-other-stores"
-	s.storesJob("second", batchv1.JobComplete)
+	s.MakeStores(s.stores, batchv1.JobComplete)
 	s.requireCompared(text)
 	s.requireNothing(text)
 
-	s.Refuse("GET", "jobs", accountgatetest.Namespace, s.stores.Name, 403)
+	s.Refuse("GET", "jobs", s.stores.Namespace, s.stores.Name, 403)
 	require.ErrorContains(t, s.gate(text, 0), s.stores.Name)
 }
 
@@ -262,8 +251,8 @@ func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
-	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Image: accountgatetest.StoresImage, Hash: "first"}
-	s.storesJob("first", batchv1.JobComplete)
+	s.stores = accountgatetest.StoresJob("first")
+	s.MakeStores(s.stores, batchv1.JobComplete)
 	s.requireCompared(text)
 	s.requireNothing(text)
 	saved := s.last

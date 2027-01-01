@@ -48,6 +48,7 @@ import {
   indexedBlockAsk,
   installEditorHandles,
   openSpec,
+  type PageReading,
   placeCaret,
   placeCaretIn,
   selectEditorQuote,
@@ -1414,10 +1415,14 @@ async function openPictureReadOnly(page: Page): Promise<Opened & { readonly larg
   return { ...opened, large };
 }
 
-async function takeTextAgain(page: Page, transport: DocumentTransport): Promise<void> {
+async function takeTextAgain(
+  page: Page,
+  transport: DocumentTransport,
+  reading?: PageReading
+): Promise<void> {
   await sql(`delete from server_processes where instance = '${olderProcess}'`);
   await transport.sever();
-  await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  await expect(documentEditor(page, reading)).toHaveAttribute("contenteditable", "true");
 }
 
 // SLOW(>=2s): a picture is uploaded, and the document's connection ends while the person types.
@@ -1490,7 +1495,7 @@ test("a document that takes text again leaves the cursor in the reply box of the
   const reply = sheet.getByRole("textbox", { name: "Reply" });
   await expect(reply).toBeFocused();
   await page.keyboard.type("It ");
-  await takeTextAgain(page, transport);
+  await takeTextAgain(page, transport, { behindDialog: true });
   await nextFrames(page);
   await page.keyboard.type("is.");
   await expect(reply).toHaveValue("It is.");
