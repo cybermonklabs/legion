@@ -47,9 +47,6 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else if runner.allows(jobNATSStreamPresence) {
 		var outboxDialed <-chan outboxDial
-		if runner.allows(jobOutboxPublisher) {
-			outboxDialed = state.startOutboxDial()
-		}
 		var err error
 		natsClient, err = state.connectNATS("dispatch", bus.WithKeepInterval(boot.StreamKeepPeriod), state.natsTries.First())
 		if err != nil {
@@ -58,6 +55,9 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 		}
 		clk, logger := clock.Real(), slog.Default()
 		streamState, notFound := checkStreamAtStart(state.ctx, natsClient, clk, logger)
+		if runner.allows(jobOutboxPublisher) {
+			outboxDialed = state.startOutboxDial()
+		}
 		if streamState == streamMissing {
 			slog.Error("dispatch: refusing the start", "stream", bus.Stream, "error", bus.MissingStore(bus.Stream, natsClient.StreamsOperatorMade(), false, notFound))
 			state.cancel()
