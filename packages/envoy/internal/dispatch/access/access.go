@@ -230,6 +230,20 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	return viewer, nil
 }
 
+// KeepArgument keeps the reader that the rows of a statement gave back in VisibilityArgument's form, and none for a statement
+// without a row.
+func KeepArgument(ctx context.Context, encoded []byte) error {
+	if encoded == nil {
+		return nil
+	}
+	reader, err := ArgumentViewer(encoded)
+	if err != nil {
+		return err
+	}
+	KeepReader(ctx, reader)
+	return nil
+}
+
 // SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
 // file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
 // is private, which reads every row as every caller did before projects could be private, whatever
@@ -269,6 +283,18 @@ func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 // did before a project could be private. The server's own viewer is open.
 func OpenClause(viewerParam string) string {
 	return clause("OpenClause", ViewerFlag(viewerParam, "open"))
+}
+
+// SeesEveryRowClause is SeesEveryRow of the viewer that viewerParam binds.
+func SeesEveryRowClause(viewerParam string) string {
+	return clause("SeesEveryRowClause", `(`+ViewerFlag(viewerParam, "all")+` or `+ViewerFlag(viewerParam, "open")+` and not `+ViewerFlag(viewerParam, "private")+`)`)
+}
+
+// WorkflowWriterClause passes a run of a workflow when the viewer sees each project that actorExpr, the actor who wrote it,
+// names.
+func WorkflowWriterClause(actorExpr, viewerParam string) string {
+	return clause("WorkflowWriterClause", `(`+SeesEveryRowClause(viewerParam)+`
+		or to_jsonb(public.workflow_step_writer_projects(`+actorExpr+`)) <@ (`+viewerParam+`::jsonb->'sees'))`)
 }
 
 // PersonClause passes a person, by login, to an open viewer; to any other viewer, when it is the

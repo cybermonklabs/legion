@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -63,7 +64,7 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 	withoutAKey := func(t *testing.T, c, _ *accessCase, s storelessSession, _ keyHolder) {
 		t.Helper()
 		entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Title: s.id, Projects: []string{}, AdmissionToken: session.NewAdmissionToken("", "")}
-		if _, _, err := c.rig.deps.sessions.PutWithin(testwait.Context(t), s.id, entry, nil); err != nil {
+		if _, err := c.rig.deps.sessions.PutWithin(testwait.Context(t), s.id, entry, nil); err != nil {
 			t.Fatalf("store the entry of a registration without a key: %v", err)
 		}
 		if _, err := c.rig.deps.registry.Upsert(store.Interest{SessionID: s.id, MachineID: "test-machine"}, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
@@ -116,6 +117,7 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 					}
 				})
 				before, _ := c.rig.relays.delivery.admissions.of(s.id)
+				counted := countsRefusals(c.rig.deps)
 				answer := row.request.send(t, c, stranger, strangersToken, s, projects)
 				if !overtaken.Load() {
 					t.Fatalf("UNKNOWN: the stranger's request sent no write of the session's entry, so nothing overtook it: status %d (%s)", answer.Code, answer.Body.String())
@@ -126,6 +128,9 @@ func TestAStrangersRequestThatPassedItsCheckChangesNothing(t *testing.T) {
 				}
 
 				requireStoreMissing(t, answer, row.name)
+				if row.request.name == registrationRequest.name {
+					counted(t, refusal.KnownRecordUnreadable, 1)
+				}
 				role := s.askedRole(projects)
 				after := s.state(t, c, role)
 				if !after.Found || !slices.Equal(after.Projects, s.projects) || after.AdmissionToken != registered.AdmissionToken || after.UpdatedAt != registered.UpdatedAt {
