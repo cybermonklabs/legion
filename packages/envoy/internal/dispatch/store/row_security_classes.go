@@ -828,7 +828,6 @@ var RowSecurityClasses = RowSecurityList{
 	"artifact_version_forms":         {Class: RowSecurityOwned, Parents: from{lateOf(requiredRowOf("artifact_versions", `p.id = t.version_id`, "true"))}, Unkeyed: true},
 	"artifact_versions":              {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `(select 'session:' || file.session_id from public.artifacts file where file.id = t.artifact_id)`, Writer: true, WriterActor: "t.authors -> -1", KeyOrder: []string{"id"}, LockOrder: 200},
 	"artifacts":                      {Class: RowSecurityOwned, Unfound: "its versions are its own, and a foreign key holds its project", Key: "subject_project", Parents: from{rowOf("projects", `p.key = t.project_key`), lateRowOf("artifact_versions", `t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)`)}, Owner: `'session:' || t.session_id`, Writer: true, WriterActor: "t.created_by", KeyOrder: []string{"id"}, LockOrder: 300},
-	"ask_attachments":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Surface: askAttachmentsSurface, Activated: true},
 	"ask_block_state":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"ask_block_texts":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"ask_blocks":                     {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},

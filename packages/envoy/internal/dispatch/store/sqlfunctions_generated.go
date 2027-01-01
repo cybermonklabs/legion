@@ -300,7 +300,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"artifact_version_forms_row_security_stamp":     {},
 	"artifact_versions_row_security_stamp":          {},
 	"artifacts_row_security_stamp":                  {},
-	"ask_attachments_row_security_stamp":            {},
 	"ask_block_state_row_security_stamp":            {},
 	"ask_block_texts_row_security_stamp":            {},
 	"ask_blocks_row_security_stamp":                 {},

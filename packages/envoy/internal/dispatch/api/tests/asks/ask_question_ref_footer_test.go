@@ -3,12 +3,9 @@
 package asks_test
 
 import (
-	"errors"
 	"net/http"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -16,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// attachedRecord is an ask's row in ask_attachments, where it has one.
+// attachedRecord is what an ask's columns attached_ref, attached_ref_at, attached_pictures and
+// attached_pictures_at record of its attachments. found is false where attached_ref is null: no
+// record, as an older server leaves every ask it writes.
 type attachedRecord struct {
 	found      bool
 	ref        string
@@ -28,15 +27,19 @@ type attachedRecord struct {
 func attachedRecordOf(t *testing.T, database *store.Store, askID string) attachedRecord {
 	t.Helper()
 	var row attachedRecord
-	err := database.Pool.QueryRow(t.Context(), `select ref, footer_at, pictures, pictures_at from ask_attachments where ask_id = $1`, askID).
-		Scan(&row.ref, &row.footerAt, &row.pictures, &row.picturesAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var ref *string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select attached_ref, attached_ref_at, attached_pictures, attached_pictures_at from asks where id = $1`, askID).
+		Scan(&ref, &row.footerAt, &row.pictures, &row.picturesAt); err != nil {
+		t.Fatalf("read the attachments of ask %s: %v", askID, err)
+	}
+	if ref == nil {
+		if row.footerAt != nil || row.pictures != nil || row.picturesAt != nil {
+			t.Fatalf("ask %s records no reference and yet %+v: want its four columns null together", askID, row)
+		}
 		return row
 	}
-	if err != nil {
-		t.Fatalf("read the attachments row of ask %s: %v", askID, err)
-	}
-	row.found = true
+	row.found, row.ref = true, *ref
 	return row
 }
 
@@ -67,7 +70,7 @@ func TestAReferenceTheWordingCitesGetsItsFooterWhenARewordDropsIt(t *testing.T) 
 
 	requireQuestion(t, "the new ask", rig, askID, cited)
 	if row := attachedRecordOf(t, rig.database, askID); !row.found || row.ref != target || row.footerAt != nil {
-		t.Fatalf("the new ask's attachments row = %+v, want %s attached with no footer", row, target)
+		t.Fatalf("the new ask's record of its attachments = %+v, want %s attached with no footer", row, target)
 	}
 	if edges := mentionEdges(t, rig.database, askID, target); edges != 1 {
 		t.Fatalf("the new ask has %d edges to %s, want the one its wording makes", edges, target)
@@ -78,15 +81,15 @@ func TestAReferenceTheWordingCitesGetsItsFooterWhenARewordDropsIt(t *testing.T) 
 	requireQuestion(t, "after the reword", rig, askID, reworded)
 	row := attachedRecordOf(t, rig.database, askID)
 	if !row.found || row.ref != target || row.footerAt == nil || *row.footerAt != int64(strings.LastIndex(reworded, "\n\nRef: ")) {
-		t.Fatalf("the reworded ask's attachments row = %+v, want %s with the footer it stores", row, target)
+		t.Fatalf("the reworded ask's record of its attachments = %+v, want %s with the footer it stores", row, target)
 	}
 	if edges := mentionEdges(t, rig.database, askID, target); edges != 1 {
 		t.Fatalf("the reworded ask has %d edges to %s, want the one its footer makes", edges, target)
 	}
 }
 
-// An ask an older server stored, whose question ends with a `Ref:` line and which has no attachments
-// row, keeps that line through a reword only while the ask holds its edge to the line's target.
+// An ask an older server stored, whose question ends with a `Ref:` line and which has no record of
+// its attachments, keeps that line through a reword only while the ask holds its edge to the line's target.
 func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A legacy footer")
@@ -94,7 +97,7 @@ func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 	legacy := func() string {
 		askID := rig.ask(t, "Which way?\n\nRef: "+target)
 		if row := attachedRecordOf(t, rig.database, askID); row.found {
-			t.Fatalf("the ask opened with a plain question holds the attachments row %+v, want none, as an older server left it", row)
+			t.Fatalf("the ask opened with a plain question records its attachments %+v, want no record, as an older server left it", row)
 		}
 		if edges := mentionEdges(t, rig.database, askID, target); edges != 1 {
 			t.Fatalf("the ask has %d edges to %s, want the one its question makes", edges, target)
@@ -120,8 +123,8 @@ func TestALegacyFooterIsKeptOnlyWhileTheAskHoldsItsEdge(t *testing.T) {
 	}
 }
 
-// An ask an older server stored with a reference footer and a paragraph of pictures has no
-// attachments row. Its first reword infers both, once, and records them; a later edit reads the
+// An ask an older server stored with a reference footer and a paragraph of pictures has no record
+// of its attachments. Its first reword infers both, once, and records them; a later edit reads the
 // record, so that clearing the pictures keeps the footer, and a new wording keeps the reference.
 func TestALegacyAsksFirstRewordRecordsWhatItAttached(t *testing.T) {
 	t.Parallel()
@@ -132,7 +135,7 @@ func TestALegacyAsksFirstRewordRecordsWhatItAttached(t *testing.T) {
 	askID := rig.ask(t, "Which way?\n\nRef: "+target+"\n\n"+paragraph)
 	requireQuestion(t, "the legacy ask", rig, askID, "Which way?\n\nRef: "+target+"\n\n"+paragraph)
 	if row := attachedRecordOf(t, rig.database, askID); row.found {
-		t.Fatalf("the ask opened as an older client opens it holds the attachments row %+v, want none", row)
+		t.Fatalf("the ask opened as an older client opens it records its attachments %+v, want no record", row)
 	}
 
 	apitest.RequireTaken(t, "reword the legacy ask", rig.edit(t, askID, map[string]any{"question": "Which way now?"}), http.StatusOK)

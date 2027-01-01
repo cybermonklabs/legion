@@ -52,18 +52,11 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	next.ask.Multiple, next.ask.Urgency = wording.Multiple, wording.Urgency
 	next.ask.EditedAt = timestamp(&editedAt)
 	if err := u.queueOpen(ctx, "reword", id, `
-		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
+		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6,
+			attached_ref = $7, attached_ref_at = $8, attached_pictures = $9, attached_pictures_at = $10
 		where id = $1 and state = 'open'
-	`, wording.Question, options, wording.Multiple, wording.Urgency, editedAt); err != nil {
+	`, append([]any{wording.Question, options, wording.Multiple, wording.Urgency, editedAt}, attachedColumns(wording.Attachments)...)...); err != nil {
 		return Ask{}, nil, err
-	}
-	if !sameAttachments(wording.Attachments, current.ask.Attachments) {
-		if err := u.queue(ctx, func(b *store.WriteBatch) error {
-			queueAttachments(b, id, wording.Attachments)
-			return nil
-		}); err != nil {
-			return Ask{}, nil, err
-		}
 	}
 	inBlock := current.blockHeld
 	if wording.Settled {
@@ -115,37 +108,18 @@ func wordsChanged(previous model.AskEditPrevious, ask Ask) bool {
 	})
 }
 
-// sameAttachments says that two records of an ask's attachments hold the same.
-func sameAttachments(a, b *model.AskAttachments) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return a.Ref == b.Ref && sameOffset(a.FooterAt, b.FooterAt) && slices.Equal(a.Pictures, b.Pictures) &&
-		sameOffset(a.PicturesAt, b.PicturesAt)
-}
-
-func sameOffset(a, b *int) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-// queueAttachments writes the record of an ask's attachments, or removes it where attached is nil.
-func queueAttachments(b *store.WriteBatch, askID string, attached *model.AskAttachments) {
+// attachedColumns are the values of the columns attached_ref, attached_ref_at, attached_pictures and
+// attached_pictures_at of asks that record attached: null in each where attached is nil, as for an ask
+// written before the record, and an empty reference or no picture line where the author attached none.
+func attachedColumns(attached *model.AskAttachments) []any {
 	if attached == nil {
-		b.Queue("clear ask attachments "+askID, `delete from ask_attachments where ask_id = $1`, askID)
-		return
+		return []any{nil, nil, nil, nil}
 	}
 	pictures := attached.Pictures
 	if pictures == nil {
 		pictures = []string{}
 	}
-	b.Queue("save ask attachments "+askID, `
-		insert into ask_attachments (ask_id, ref, footer_at, pictures, pictures_at) values ($1, $2, $3, $4, $5)
-		on conflict (ask_id) do update set ref = excluded.ref, footer_at = excluded.footer_at,
-			pictures = excluded.pictures, pictures_at = excluded.pictures_at
-	`, askID, attached.Ref, attached.FooterAt, pictures, attached.PicturesAt)
+	return []any{attached.Ref, attached.FooterAt, pictures, attached.PicturesAt}
 }
 
 func (u *Unsent) queueOpen(ctx context.Context, what, id, sql string, args ...any) error {

@@ -179,7 +179,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "core_outage_items":
 		fixture.row = map[string]string{"ended": `true`}
 
-	case "ask_attachments", "ask_block_state", "ask_rewrites":
+	case "ask_block_state", "ask_rewrites":
 		fixture.row = map[string]string{"ask_id": keyFillSource("asks", "n")}
 	case "ask_blocks":
 		fixture.row = map[string]string{"block_id": `'fill-' || n`, "node_id": `'ask/' || (original.value ->> 'ask_id') || '#fill-' || n`}

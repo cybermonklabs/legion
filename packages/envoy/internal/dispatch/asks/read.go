@@ -60,9 +60,9 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 	if opened {
 		event = events.AskOpenedEventIDSQL(ctx)
 	}
-	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + `, atc.ref, atc.footer_at, atc.pictures, atc.pictures_at` + columns + `
+	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + `,
+		a.attached_ref, a.attached_ref_at, a.attached_pictures, a.attached_pictures_at` + columns + `
 		` + placedFrom + `
-		left join ask_attachments atc on atc.ask_id = a.id
 		` + refs.AskScopeJoin("a", "sp") + joins + `
 		where ` + where
 }

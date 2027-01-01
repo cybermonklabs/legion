@@ -119,3 +119,4 @@
 20261230170000_comments_direct_posts.up.sql
 20261231001709_document_blocks_left_to_fill.up.sql
 20261231044551_controller_feeds.up.sql
+20270101021949_asks_attached.up.sql

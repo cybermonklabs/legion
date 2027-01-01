@@ -71,7 +71,6 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
-	matchAskAttachmentStamps(t)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {
@@ -157,20 +156,6 @@ func matchIssueListStamps(t *testing.T) {
 		written += stamp
 	}
 	matchContentMigration(t, path, triggersAtOnce(written))
-}
-
-func matchAskAttachmentStamps(t *testing.T) {
-	t.Helper()
-	const path = "migrations/20261230232916_ask_attachments.up.sql"
-	written, _, _ := strings.Cut(heldMigration(t, path), "lock table ")
-	rendered, err := RowSecurityAskAttachmentsSQL()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.HasPrefix(rendered, "lock table ") {
-		t.Fatalf("the render of %s does not begin with the lock of its table: %.120s", path, rendered)
-	}
-	matchContentMigration(t, path, written+rendered)
 }
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
