@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -68,7 +69,12 @@ const (
 	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
 )
 
-func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
+func TestMain(m *testing.M) {
+	if startedAsTheAgentProgram() {
+		agentruntest.Main()
+	}
+	os.Exit(runRemovingTheStandins(m))
+}
 
 func runRemovingTheStandins(m *testing.M) int {
 	defer func() {

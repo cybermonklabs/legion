@@ -65,7 +65,7 @@ func TestARetryOfAWaitingLaunchThatRacesItsTimerOrItselfLaunchesOnce(t *testing.
 	for _, second := range []string{"the timer's expiry", "a second retry"} {
 		t.Run(second, func(t *testing.T) {
 			t.Parallel()
-			store := &epochStore{epoch: 1}
+			store := &lifecycleStore{}
 			h := lifecycleHarness(t, store, queuedClaim())
 			h.reach(StateRegistered)
 			h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}

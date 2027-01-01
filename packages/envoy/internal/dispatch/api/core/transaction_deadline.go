@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 const ServerTransactionBound = 5 * time.Second
@@ -28,11 +27,6 @@ func BoundedTransaction(ctx context.Context) (context.Context, context.CancelFun
 	bounded, cancel := context.WithTimeoutCause(ctx, ServerTransactionBound, ErrTransactionPastBound)
 	return context.WithValue(bounded, TransactionBoundKey{}, struct{}{}), cancel
 }
-
-var (
-	TransactionPastBoundRefusal = apicode.Refusal{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout}
-	CommitPastBoundRefusal      = apicode.Refusal{Condition: apicode.CommitPastBound, Code: apicode.TransactionOutcomeUnknown}
-)
 
 // TransactionBound is ServerTransactionBound for the transaction of one write. A write that waits for
 // its turn opens more than one transaction, and each has the whole bound from its start.
@@ -86,10 +80,6 @@ func setTransactionLimits(ctx context.Context, tx pgx.Tx, left time.Duration) er
 	return err
 }
 
-type Committer interface {
-	Commit(ctx context.Context) error
-}
-
 type CommitPastBoundError struct {
 	Err error `json:"-" dispatch:"private"`
 }
@@ -100,24 +90,6 @@ func (e *CommitPastBoundError) Error() string {
 
 func (e *CommitPastBoundError) Unwrap() error { return e.Err }
 
-type CommitUnknownError struct {
-	Err error `json:"-" dispatch:"private"`
-}
-
-func (e *CommitUnknownError) Error() string {
-	return "the commit was sent and may have been applied: " + e.Err.Error()
-}
-
-func (e *CommitUnknownError) Unwrap() error { return e.Err }
-
-func CommitMarkingUnknown(ctx context.Context, tx Committer) error {
-	err := tx.Commit(ctx)
-	if err == nil || store.CommitStoredNothing(err) {
-		return err
-	}
-	return &CommitUnknownError{Err: err}
-}
-
 func EndedAtBound(ctx context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) &&
 		(errors.Is(context.Cause(ctx), ErrTransactionPastBound) || errors.Is(err, ErrTransactionPastBound))
@@ -125,7 +97,7 @@ func EndedAtBound(ctx context.Context, err error) bool {
 
 func stoppedBeforeCommit(ctx context.Context, err error) bool {
 	if state := store.ReadSQLState(err); state.PgError() != nil {
-		return state.Is(pgerrcode.LockNotAvailable, sqlstate.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
+		return state.Is(pgerrcode.LockNotAvailable, store.TransactionTimeout) || store.ReadCancellation(ctx, err) == store.TimedOut
 	}
 	return EndedAtBound(ctx, err)
 }

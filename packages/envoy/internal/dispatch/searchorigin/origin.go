@@ -48,16 +48,23 @@ func ForStoredRun(callerKind, callerID, client string) Origin {
 func of(r *http.Request, source string) Origin {
 	kind, id := Caller(r.Context())
 	return Origin{source: source, callerKind: kind, callerID: id,
-		actingSession: keep(accesslog.ChargedSession(r.Context())), client: keep(r.UserAgent())}
+		actingSession: keepID(makerSession(r.Context())), client: accesslog.ClipShown(text.StorableReplacement(r.UserAgent()))}
+}
+
+func makerSession(ctx context.Context) string {
+	if proved := accesslog.ProvedSession(ctx); proved != "" {
+		return proved
+	}
+	return accesslog.ChargedSession(ctx)
 }
 
 func Caller(ctx context.Context) (kind, id string) {
 	kind, id = accesslog.Caller(ctx)
-	return kind, keep(id)
+	return kind, keepID(id)
 }
 
-func keep(written string) string {
-	return accesslog.Clip(text.StorableReplacement(written))
+func keepID(id string) string {
+	return accesslog.ClipID(text.StorableReplacement(id))
 }
 
 func WithAnswerer(ctx context.Context, origin Origin) context.Context {

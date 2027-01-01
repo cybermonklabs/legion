@@ -41,6 +41,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, searchCoverageTimedOutRefusal,
 			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal,
 			{Condition: apicode.SearchCoverageOutOfReach, Code: apicode.NotFound}},
-		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -421,8 +422,8 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 				break
 			}
 			start := from + found
-			lead := outer[core.LineStartForTest(outer, start):start]
-			if prefix, allowed := core.ContainerPrefixForTest(lead); allowed {
+			lead := outer[graphkit.LineStartForTest(outer, start):start]
+			if prefix, allowed := graphkit.ContainerPrefixForTest(lead); allowed {
 				starts, leads, prefixes = append(starts, start), append(leads, lead), append(prefixes, prefix)
 			}
 			from = start + 1
@@ -459,18 +460,28 @@ func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(
 	placed := uploadBlocksInContainers(t, handler, database, issue.Key, "kittiwake", blocksInContainers("kittiwake"))
 	requireAmbiguousBlocks(t, handler, database, placed)
 
-	read := apitest.DecodeBody[displaymodel.ReferenceTargets](t, apitest.TreesRequest(t, handler,
-		apitest.ReferenceTargetsOf(slices.Concat(placed.blocks, placed.twins)...), true)).Targets
-	if len(read) != 2*len(placed.rows) {
-		t.Fatalf("the read answered %d members, want one for each of the %d blocks and one for each twin", len(read), len(placed.rows))
-	}
-	for index, row := range placed.rows {
-		member, twin := read[index], read[len(placed.rows)+index]
-		if member.TextTree == nil || twin.TextTree == nil {
-			t.Fatalf("%s: the members %#v and %#v, want each with a text_tree", row.name, member, twin)
-		}
-		t.Run(row.name, func(t *testing.T) {
-			requireTreeWithoutPrefix(t, "the member's text_tree", row, json.RawMessage(member.TextTree), json.RawMessage(twin.TextTree), true)
+	for _, state := range []string{"ready", "rebuild-marked"} {
+		t.Run(state, func(t *testing.T) {
+			if state == "rebuild-marked" {
+				apitest.SeedExec(t, database, "mark documents for a block index rebuild", refs.RebuildMarkStatement, refs.BlockIndexMarkingRule)
+				if indexed := apitest.BlockIndexVersion(t, database, placed.document.ID); indexed != nil {
+					t.Fatalf("the rebuild mark left the block index at version %d, want no version", *indexed)
+				}
+			}
+			read := apitest.DecodeBody[displaymodel.ReferenceTargets](t, apitest.TreesRequest(t, handler,
+				apitest.ReferenceTargetsOf(slices.Concat(placed.blocks, placed.twins)...), true)).Targets
+			if len(read) != 2*len(placed.rows) {
+				t.Fatalf("the read answered %d members, want one for each of the %d blocks and one for each twin", len(read), len(placed.rows))
+			}
+			for index, row := range placed.rows {
+				member, twin := read[index], read[len(placed.rows)+index]
+				if member.TextTree == nil || twin.TextTree == nil {
+					t.Fatalf("%s: the members %#v and %#v, want each with a text_tree", row.name, member, twin)
+				}
+				t.Run(row.name, func(t *testing.T) {
+					requireTreeWithoutPrefix(t, "the member's text_tree", row, json.RawMessage(member.TextTree), json.RawMessage(twin.TextTree), true)
+				})
+			}
 		})
 	}
 }

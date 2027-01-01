@@ -190,14 +190,23 @@ func TestRetainedReassessmentFromTheReleasedPlanWriter(t *testing.T) {
 		receipt.Issue, receipt.Later, receipt.Artifact, receipt.LaterVersion)
 	plan := current.Plan
 	if plan.ArtifactID == nil || *plan.ArtifactID != receipt.Artifact || plan.Version == nil || *plan.Version != receipt.LaterVersion ||
-		plan.Generation != int64(receipt.Later) || plan.ProductionCheckRole != string(claim.RoleTester) {
+		plan.Generation != int64(receipt.Later) {
 		t.Fatalf("the current Dispatch plan lost its released selection: %+v, receipt %+v", plan, receipt)
 	}
-	assessment := readProductionCheck(t, r.st.Pool(), r.records, r.key)
+	if !receipt.Assessment.BoundAt.After(receipt.Assessment.OpenedAt) {
+		t.Fatalf("the earlier release opened the reassessment %+v with no bound after its opening, want the bound that release gave each check", receipt.Assessment)
+	}
+	var assessment record.ProductionCheck
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the boot to close the reassessment an earlier release opened with a bound", func() bool {
+		assessment = readProductionCheck(t, r.st.Pool(), r.records, r.key)
+		return !assessment.Open()
+	})
+	closed := receipt.Assessment
+	closed.ClosedAt, closed.Outcome = assessment.ClosedAt, record.CheckNotRun
 	got, gotErr := json.Marshal(assessment)
-	want, wantErr := json.Marshal(receipt.Assessment)
+	want, wantErr := json.Marshal(closed)
 	if gotErr != nil || wantErr != nil || !bytes.Equal(got, want) {
-		t.Fatalf("the current daemon changed the pending reassessment: stored %+v, earlier %+v", assessment, receipt.Assessment)
+		t.Fatalf("the current daemon's boot left the reassessment %+v, want the earlier release's %+v closed as not run and otherwise unchanged", assessment, receipt.Assessment)
 	}
 	t.Logf("REASSESSMENT_CUTOVER_IMPORTED issue=%s artifact=%s version=%d generation=%d look=%s",
 		current.Issue, *plan.ArtifactID, *plan.Version, plan.Generation, assessment.LookID)

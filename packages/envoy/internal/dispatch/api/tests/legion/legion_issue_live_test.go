@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -151,7 +152,7 @@ func (p *legionIssuePage) requireNoRecomputeSince(t *testing.T, start int, row s
 
 func announce(t *testing.T, rig *testserver.HubRig, project string) time.Time {
 	t.Helper()
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, project)
+	apitest.AnnounceLegionRead(t, rig.Database, project)
 	return time.Now()
 }
 
@@ -392,7 +393,7 @@ func legionLiveViewRows(t *testing.T) {
 	from = notesAt()
 	apitest.NameLegionDaemon(t, rig.Handler, "BARE", "http://legion-bare.invalid:13370")
 	stored = time.Now()
-	passQuietWindow(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "")
 	named := legionIssueBody{configured: true, state: &legionIssueWant{
 		phase: "implementing", since: started, roles: []apitest.WireLegionRole{{Role: "implementer", State: "working"}}, blockedBy: []string{},
 	}, read: &apitest.WireLegionRead{At: firstRead, OK: true}}
@@ -409,7 +410,7 @@ func legionLiveViewRows(t *testing.T) {
 		t.Fatalf("L-18: remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	stored = time.Now()
-	passQuietWindow(from, legion.StateChannel, "BARE")
+	passQuietWindow(from, legion.StateChannel, "")
 	for _, page := range barePages {
 		if after := page.step(t, stored, bare, "configured", "read", "state").RunsRevision; after != revisions[page] {
 			t.Fatalf("L-18: %s's runs revision went from %d to %d as its daemon was removed, want it kept", page.what(), revisions[page], after)
@@ -481,6 +482,79 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	from := rig.Mark()
 	stored := announce(t, rig, "LIVE")
 	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "LIVE")
+	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
+		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
+	}}, "state")
+}
+
+const noLegionRow = "9000000000000"
+
+func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "LIVE", "OTHER")
+	for _, project := range []string{"LIVE", "OTHER"} {
+		apitest.NameLegionDaemon(t, rig.Handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
+	}
+	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue two builds write", "a", nil, "")
+	read := &apitest.WireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", read.At, "")
+	page := openLegionIssuePage(t, "A", rig, key)
+	settleLegionHub(t, rig)
+
+	phased := read.At.Add(time.Minute)
+	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
+	from := rig.Mark()
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "LIVE")
+	stored := time.Now()
+	passLegionQuietWindow(t, rig, "the hub", from, legion.StateChannel, "LIVE")
+	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
+		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
+	}}, "state")
+
+	from = page.Mark(t)
+	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, key)
+	passLegionQuietWindow(t, rig, "the hub", from, workflowstore.RunsChannel, key)
+	rig.WaitFor(t, from, "the reread that the key of the issue asks for", func(note core.DeliveryHubNoteForTest) bool {
+		return core.DeliveryHubNoteWhatForTest(&note) == "recompute begin" && core.DeliveryHubNoteViewForTest(&note) == page.view
+	})
+
+	from = page.Mark(t)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noLegionRow)
+	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, noLegionRow)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "OTHER")
+	page.unread(t, from, "two numbers with no row, then the key of another project", legion.StateChannel, "OTHER")
+}
+
+// TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages leaves the page only one reason for a
+// reread, the look-up's own limit: the hub's store has no statement_timeout, and the number has no
+// row, so a look-up that outlasts the lock marks nothing.
+func TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	unbounded := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["statement_timeout"] = "0"
+	})
+	rig := testserver.HubOnStore(t, handler, database, deps, unbounded, testserver.NewStillHubClock(), nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "LIVE")
+	apitest.NameLegionDaemon(t, rig.Handler, "LIVE", "http://legion-live.invalid:13370")
+	key := apitest.SeedLegionIssue(t, rig.Database, "LIVE", 5, "An issue behind a lock", "a", nil, "")
+	read := &apitest.WireLegionRead{At: time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC), OK: true}
+	apitest.SeedLegionRead(t, rig.Database, "LIVE", read.At, "")
+	page := openLegionIssuePage(t, "A", rig, key)
+	settleLegionHub(t, rig)
+
+	phased := read.At.Add(time.Minute)
+	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
+	release := apitest.HoldLock(t, rig.Database, `lock table legion_reads in access exclusive mode`)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noLegionRow)
+	testwait.Until(t, "the hub to owe the page the reread that a look-up past its limit asks for", func() (string, bool) {
+		owed := rig.OwesView(page.view)
+		return owed, owed != ""
+	})
+	release()
+	stored := time.Now()
+	passLegionDue(t, rig)
 	page.step(t, stored, legionIssueBody{configured: true, read: read, state: &legionIssueWant{
 		phase: "planning", since: phased, roles: []apitest.WireLegionRole{}, blockedBy: []string{},
 	}}, "state")

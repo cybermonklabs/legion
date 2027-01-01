@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch read` and `dispatch doc-read` take a reference or a dashboard URL as their first argument, so
+  `dispatch read dispatch://ACME-12` means `dispatch read --ref dispatch://ACME-12`. When
+  `dispatch search` refuses a flag's name after one dash directly after the search words, as in
+  `dispatch search alpha -kind`, it names the flag and the query that excludes the word.
+time: 2026-12-31T16:09:00Z
+custom:

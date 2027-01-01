@@ -6,7 +6,6 @@ import * as Y from "yjs";
 import {
   applyKeptRows,
   discardPendingEdits,
-  listKeptDocuments,
   listKeptForInbox,
   listKeptRows,
   openPendingEdits,
@@ -362,7 +361,9 @@ test("a row of another login is neither restored, counted nor listed, and stays;
   expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([72, 73]);
   expect((await reader.tally()).count).toBe(2);
   expect((await readKeptRows(artifact, "bob")).map((row) => row.clientId)).toEqual([72, 73]);
-  const listed = (await listKeptDocuments("bob")).find((entry) => entry.artifactId === artifact);
+  const listed = (await listKeptForInbox("bob")).documents.find(
+    (entry) => entry.artifactId === artifact
+  );
   expect(listed?.rows.map((row) => row.clientId)).toEqual([72, 73]);
   expect((await storedRowsOf(artifact)).map((row) => row.clientId)).toEqual([71, 72, 73]);
 });
@@ -378,7 +379,7 @@ test("the kept documents name each document holding rows once, in either form, w
   const other = await open(othersOnly, 83, 0, bob);
   await other.record(edit(83, "d")).written;
 
-  const listed = (await listKeptDocuments("alice")).filter((entry) =>
+  const listed = (await listKeptForInbox("alice")).documents.filter((entry) =>
     [oldOnly, named, othersOnly].includes(entry.artifactId)
   );
 
@@ -403,7 +404,9 @@ test("a key IndexedDB holds and this tab's memory holds parked is listed once an
   await keepInMemory(artifact, [{ key, update }], 0, alice);
 
   const read = await readKeptRows(artifact, "alice");
-  const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
+  const listed = (await listKeptForInbox("alice")).documents.find(
+    (entry) => entry.artifactId === artifact
+  );
   const reader = await open(artifact, 9, 0, alice);
 
   expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
@@ -706,7 +709,7 @@ test("a store that opens and then fails still lists what this tab holds, for its
 
   const { inbox, ofBob, ofDocument } = await whileTheStoreFails(async () => ({
     inbox: await listKeptForInbox("alice"),
-    ofBob: await listKeptRows(artifact, "bob").catch(() => "refused"),
+    ofBob: await listKeptRows(artifact, "bob"),
     ofDocument: await listKeptRows(artifact, "alice"),
   }));
   const working = await listKeptRows(artifact, "alice");
@@ -720,13 +723,13 @@ test("a store that opens and then fails still lists what this tab holds, for its
       .filter((document) => document.artifactId === artifact)
       .map((document) => document.rows.map((row) => [...row.update]))
   ).toEqual([[[...copy]]]);
-  expect(ofBob).toBe("refused");
+  expect(ofBob).toEqual({ rows: [], storageFailed: true });
   expect([working.storageFailed, working.rows.length]).toEqual([false, 2]);
 });
 
-test("a store that opens and then fails refuses both lists where this tab holds nothing", async () => {
+test("a store that opens and then fails lists nothing and says that it failed where this tab holds nothing", async () => {
   const artifact = artifactId();
-  for (const document of await listKeptDocuments("carol")) {
+  for (const document of (await listKeptForInbox("carol")).documents) {
     await discardPendingEdits(document.rows.map((row) => row.key));
   }
   await (await open(artifact, 431, 0, { document: undefined, login: "carol" })).record(
@@ -734,18 +737,17 @@ test("a store that opens and then fails refuses both lists where this tab holds 
   ).written;
 
   await whileTheStoreFails(async () => {
-    await expect(listKeptRows(artifact, "carol")).rejects.toMatchObject({ name: "UnknownError" });
-    await expect(listKeptForInbox("carol")).rejects.toMatchObject({ name: "UnknownError" });
+    expect(await listKeptRows(artifact, "carol")).toEqual({ rows: [], storageFailed: true });
+    expect(await listKeptForInbox("carol")).toEqual({ documents: [], storageFailed: true });
   });
 });
 
-test("while a store that opened fails, the reads that a page trusts for what is stored reject", async () => {
+test("while a store that opened fails, the read that a page trusts for what is stored rejects", async () => {
   const artifact = artifactId();
   setAsideInMemory(artifact, edit(441, "a whole copy"), 0, alice);
   try {
     await whileTheStoreFails(async () => {
       await expect(readKeptRows(artifact, "alice")).rejects.toMatchObject({ name: "UnknownError" });
-      await expect(listKeptDocuments("alice")).rejects.toMatchObject({ name: "UnknownError" });
     });
   } finally {
     await discardAll(artifact, "alice");

@@ -13,11 +13,11 @@ import (
 // the requests to the endpoints that they serve for that Dispatch.
 const DispatchEndpointsQueue = "envoy-dispatch-endpoints"
 
-const queueSendTries = 5
+var errQueueEnded = errors.New("bus: the queue subscriptions have ended")
 
 // QueueSubscriptions are plain queue subscriptions of one queue group on a Client's connection. They
-// stand beside the one core subscription that the Client recovers itself (SubscribeCore), and their
-// owner renews them: after a refusal, and once the Client has replaced its connection
+// stand beside the core subscriptions that the Client recovers itself, one for each subject
+// (SubscribeCore), and their owner renews them: after a refusal, and once the Client has replaced its connection
 // (ConnectionChanged). Across a plain reconnect nats.go keeps them.
 type QueueSubscriptions struct {
 	client   *Client
@@ -52,9 +52,6 @@ func (q *QueueSubscriptions) Stand() bool {
 
 // Renew subscribes each subject that has no standing subscription, and answers why any still has
 // none. The subscriptions of a replaced connection end first, so that no request is taken twice.
-//
-// The connection keeps its last error alone, so the error of another subject says nothing of a
-// subscription and can hide its refusal. Renew then sends that one again, up to queueSendTries times.
 func (q *QueueSubscriptions) Renew() error {
 	q.renewing.Lock()
 	defer q.renewing.Unlock()
@@ -75,14 +72,12 @@ func (q *QueueSubscriptions) Renew() error {
 	q.mu.Unlock()
 	var failed []error
 	for _, subject := range missing {
-		sub, err := q.subscribe(conn, subject)
+		err := q.subscribe(conn, subject)
+		if errors.Is(err, errQueueEnded) {
+			break
+		}
 		if err != nil {
 			failed = append(failed, fmt.Errorf("subscribe to %s: %w", describeSubscription(subject, q.queue), err))
-			continue
-		}
-		if !q.keep(subject, sub) {
-			_ = sub.Drain()
-			break
 		}
 	}
 	return errors.Join(failed...)
@@ -97,36 +92,40 @@ func (q *QueueSubscriptions) keep(subject string, sub *nats.Subscription) bool {
 	return !q.ended
 }
 
-func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) (*nats.Subscription, error) {
-	var last error
-	for range queueSendTries {
-		sub, taken, err := q.client.sendCore(recoverableSubscription{
-			transport: coreSubscription, subject: subject, queue: q.queue, handler: q.handler,
-		}, conn, nil, reconnectsOf(conn))
-		if err != nil {
-			return nil, err
-		}
-		if taken {
-			return sub, nil
-		}
-		last = conn.LastError()
+func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) error {
+	sent := recoverableSubscription{transport: coreSubscription, subject: subject, queue: q.queue, handler: q.handler}
+	heard := q.client.heard.watch(conn)
+	defer heard.stop()
+	sub, refusal, err := q.client.sendCore(sent, heard, nil, reconnectsOf(conn))
+	switch {
+	case err != nil:
+		return err
+	case refusal != nil:
 		q.client.releaseAttempt(conn, sub)
-		if refusal, read := readSubscriptionRefusal(last); read && refusal.subject == subject && refusal.queue == q.queue {
-			break
-		}
+		return refusal
+	case !q.keep(subject, sub):
+		_ = sub.Drain()
+		return errQueueEnded
 	}
-	return nil, last
+	late := heard.refused(conn, sent.refusedBy)
+	if late != nil {
+		q.drop(subject)
+	}
+	return late
 }
 
 func (q *QueueSubscriptions) refused(refusal subscriptionRefusalText) {
-	if !refusal.revoked && refusal.queue != q.queue {
-		return
+	if (recoverableSubscription{subject: refusal.subject, queue: q.queue}).refusedBy(refusal) {
+		q.drop(refusal.subject)
 	}
+}
+
+func (q *QueueSubscriptions) drop(subject string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if sub := q.active[refusal.subject]; sub != nil {
+	if sub := q.active[subject]; sub != nil {
 		_ = sub.Unsubscribe()
-		delete(q.active, refusal.subject)
+		delete(q.active, subject)
 	}
 }
 

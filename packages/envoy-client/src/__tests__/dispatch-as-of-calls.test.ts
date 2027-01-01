@@ -525,6 +525,7 @@ const TABLE: readonly TableRow[] = [
     calledAtThePresentBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
+  { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v1/agents"], kind: "no history" },
   {
@@ -1019,6 +1020,9 @@ function callProblem(call: Call): string | undefined {
   if (more.length > 0) return `${call.text}: as_of was sent ${call.asOf.length} times`;
   if (instant(sent) !== instant(CUT)) {
     return `${call.text}: as_of=${sent} is not the cut ${CUT}`;
+  }
+  if (call.text.includes("versions=latest")) {
+    return `${call.text}: a read of the past left versions out`;
   }
   return undefined;
 }

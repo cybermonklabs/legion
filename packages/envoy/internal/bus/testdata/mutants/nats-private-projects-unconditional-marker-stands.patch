@@ -1,0 +1,14 @@
+# nats-private-projects-unconditional-marker-stands: a completion marker stored without the condition of Dispatch's writes stands, so a reader that takes only a marker with it never has a whole list.
+# package: ./envoybus/
+# must fail: TestASyncRepairsAnUnconditionalMarkerDuringRollout
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -481,7 +481,7 @@
+ 				if err != nil {
+ 					return privateProjectsStanding{}, err
+ 				}
+-				standing.marked = listenerwire.CheckOperatorEndKey(block) == nil
++				standing.marked = err == nil || listenerwire.CheckOperatorEndKey(block) == nil
+ 			case projectKeyPattern.MatchString(key):
+ 				standing.keys[key] = readProjectKey(entry)
+ 			}

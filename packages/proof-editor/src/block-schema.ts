@@ -70,11 +70,6 @@ export function elementVersions(
   );
 }
 
-export function createsImageLinks(schema: BlockSchema): boolean {
-  const image = schema.nodes?.find((node) => node.name === "image");
-  return creatable(schema.version, image?.attribute_versions?.link);
-}
-
 function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);

@@ -2,11 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -102,7 +106,7 @@ func TestRefSeedTakesALandedWriteAsMade(t *testing.T) {
 	var keys []string
 	refused := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/artifacts/a/text" {
+		if r.Method == http.MethodGet && r.URL.String() == "/api/v2/artifacts/a?include=text" {
 			_, _ = io.WriteString(w, `{"token":"t"}`)
 			return
 		}
@@ -165,9 +169,9 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 			reads = append(reads, r.URL.Path)
 			mu.Unlock()
 			switch r.URL.Path {
-			case "/api/v1/issues/LGB-1/artifacts":
-				_, _ = io.WriteString(w, `[{"id":"other","name":"ref-target-1.md"},{"id":"d","name":"ref-target-0.md"}]`)
-			case "/api/v1/artifacts/d/text":
+			case "/api/v2/issues/LGB-1/artifacts":
+				_, _ = io.WriteString(w, `{"items":[{"id":"other","name":"ref-target-1.md"},{"id":"d","name":"ref-target-0.md"}],"total":2}`)
+			case "/api/v2/artifacts/d":
 				_, _ = io.WriteString(w, `{"token":"t"}`)
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -196,7 +200,7 @@ func TestRefSeedReadsBackTheDocumentALandedFirstVersionMade(t *testing.T) {
 	if want := []string{"refs-t0-v1", "refs-t0-v2", "refs-t0-v3"}; !slices.Equal(writes, want) {
 		t.Errorf("the seed sent %v, want each version once: %v", writes, want)
 	}
-	if want := []string{"/api/v1/issues/LGB-1/artifacts", "/api/v1/artifacts/d/text", "/api/v1/artifacts/d/text"}; !slices.Equal(reads, want) {
+	if want := []string{"/api/v2/issues/LGB-1/artifacts", "/api/v2/artifacts/d", "/api/v2/artifacts/d"}; !slices.Equal(reads, want) {
 		t.Errorf("the seed read %v, want the issue's documents read back once, then the token of the one named %s before versions 2 and 3: %v",
 			reads, "ref-target-0.md", want)
 	}
@@ -239,7 +243,68 @@ func TestRefSeedGoesOnPastALandedVersionToTheDocumentItAlreadyKnows(t *testing.T
 	if want := []string{"refs-t0-v1", "refs-t0-v2", "refs-t0-v3"}; !slices.Equal(writes, want) {
 		t.Errorf("the seed sent %v, want each version once: %v", writes, want)
 	}
-	if want := []string{"/api/v1/artifacts/a/text", "/api/v1/artifacts/a/text"}; !slices.Equal(reads, want) {
+	if want := []string{"/api/v2/artifacts/a", "/api/v2/artifacts/a"}; !slices.Equal(reads, want) {
 		t.Errorf("the seed read %v, want the document's token read before versions 2 and 3: %v", reads, want)
+	}
+}
+
+func TestRefsReadsEveryPageOfAnIssuesReferences(t *testing.T) {
+	t.Parallel()
+	const members, links = 230, 3
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if r.URL.Path != "/api/v2/issues/LGA-1/references" {
+			http.NotFound(w, r)
+			return
+		}
+		rows := map[string]int{"members": members, "links": links, "linked_from": 0}[query.Get("relation")]
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		offset, _ := strconv.Atoi(query.Get("offset"))
+		if limit < 1 || limit > 200 {
+			http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
+			return
+		}
+		items := []map[string]any{}
+		for n := offset; n < min(offset+limit, rows); n++ {
+			row := map[string]any{"name": strconv.Itoa(n), "kinds": []string{"mentions"}}
+			if query.Get("relation") == "members" {
+				row["artifact"] = map[string]any{"version_count": 29}
+			}
+			items = append(items, row)
+		}
+		w.Header().Set("ETag", fmt.Sprintf("%q", query.Get("relation")+strconv.Itoa(offset)))
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": rows})
+	}))
+	defer srv.Close()
+	a := newAPI(srv.URL, "token", 1)
+	sf := seedFile{Issues: []seedIssue{{Key: "LGA-1", Project: "LGA"}}}
+	out := filepath.Join(t.TempDir(), "refs.tsv")
+	if err := refsFetch(t.Context(), a, sf, out); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pages []string
+	for line := range strings.Lines(string(raw)) {
+		fields := strings.Split(line, "\t")
+		pages = append(pages, strings.Join(fields[:4], " "))
+	}
+	if want := []string{"LGA-1 members 0 200", "LGA-1 members 200 200", "LGA-1 links 0 200", "LGA-1 linked_from 0 200"}; !slices.Equal(pages, want) {
+		t.Errorf("refs-fetch read %v, want %v", pages, want)
+	}
+	if err := refsShape(t.Context(), a, sf); (err == nil) != refWithin(members*29, refProdRows, refShapeBand) {
+		t.Errorf("refs-shape over %d versions gave %v, want production's %d within %.0f%%", members*29, err, refProdRows, refShapeBand*100)
+	}
+	bare := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"members":[],"links":[],"linked_from":[]}`)
+	}))
+	defer bare.Close()
+	if err := refsFetch(t.Context(), newAPI(bare.URL, "token", 1), sf, out); err == nil || !strings.Contains(err.Error(), "the members of LGA-1: no items and total") {
+		t.Errorf("refs-fetch over an answer that is no list gave %v", err)
+	}
+	if err := refsShape(t.Context(), newAPI(bare.URL, "token", 1), sf); err == nil || !strings.Contains(err.Error(), "no items and total") {
+		t.Errorf("refs-shape over an answer that is no list gave %v", err)
 	}
 }

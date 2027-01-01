@@ -1,0 +1,14 @@
+# nats-loss-name-too-long-for-the-count: a loss with a name that the index of the counts cannot hold is taken, so each request that tells it fails, with every other loss in it.
+# package: ./internal/cipher/api/
+# must fail: TestAnOddNoteHoldsUpNoOther
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -160,7 +160,7 @@
+ 		case err != nil, strings.ContainsRune(person+loss.Project, 0):
+ 		case person == "" && (loss.Person != "" || loss.Project == "" || loss.Limited):
+ 		case loss.Limited && loss.Project != "":
+-		case len(person) > maxLostName, len(loss.Project) > maxLostName:
++		case len(person) > 1<<20:
+ 		default:
+ 			loss.ID, loss.Person = id.String(), person
+ 			named = append(named, loss)

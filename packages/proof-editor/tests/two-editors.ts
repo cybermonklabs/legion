@@ -1,5 +1,6 @@
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
+import { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import { prosemirrorToYXmlFragment, yCursorPluginKey } from "y-prosemirror";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
@@ -9,6 +10,7 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { createProofDoc } from "../src/proof-doc";
 import { withDomWindow } from "./dom-window";
 
 export const RELAY = "relay";
@@ -30,6 +32,7 @@ interface RoomOptions
   extends Pick<CreateProofEditorOptions, "blockSchema" | "highlightCode" | "proofMarks" | "undo"> {
   awareness?: boolean;
   observerAccess?: "comment" | "read";
+  onePerson?: boolean;
   store?: (server: Y.Doc) => void;
 }
 
@@ -37,24 +40,39 @@ export const SHARED_UNDO = { awareness: true, undo: "shared" } as const;
 
 export const LOCAL_UNDO = { awareness: true, undo: "local" } as const;
 
+function writesAs(view: EditorView, name: string): void {
+  let { state } = view;
+  Object.defineProperty(view, "state", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      setCurrentActor(`human:${name}`);
+      return state;
+    },
+    set(next: typeof state) {
+      state = next;
+    },
+  });
+}
+
 export async function withTwoEditors(
   markdown: string,
   run: (room: Room) => void | Promise<void>,
   options: RoomOptions = {}
 ): Promise<void> {
   const { parseMarkdown } = await createHeadlessProof({ blockSchema: options.blockSchema });
-  const server = new Y.Doc();
+  const server = createProofDoc();
   prosemirrorToYXmlFragment(parseMarkdown(markdown), server.getXmlFragment("prosemirror"));
   options.store?.(server);
   const peers = [
-    { name: "alice", doc: new Y.Doc(), access: "edit" },
-    { name: "bob", doc: new Y.Doc(), access: "edit" },
+    { name: "alice", doc: createProofDoc(), access: "edit" },
+    { name: options.onePerson ? "alice" : "bob", doc: createProofDoc(), access: "edit" },
   ] as const;
   const browsers = [
     ...peers,
     ...(options.observerAccess === undefined
       ? []
-      : [{ name: "observer", doc: new Y.Doc(), access: options.observerAccess }]),
+      : [{ name: "observer", doc: createProofDoc(), access: options.observerAccess }]),
   ];
   const docs = [...browsers.map(({ doc }) => doc), server];
   const pending: { from: Y.Doc; update: Uint8Array }[] = [];
@@ -92,6 +110,7 @@ export async function withTwoEditors(
             ydoc: doc,
           });
           handles.push(handle);
+          writesAs(handle.view, name);
           if (options.awareness) {
             for (let frame = 0; yCursorPluginKey.get(handle.view.state) === undefined; frame += 1) {
               if (frame > 120) throw new Error(`the cursor plugin was not installed for ${name}`);

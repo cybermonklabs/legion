@@ -33,6 +33,7 @@ const SandboxKind = "Sandbox"
 // move is a different annotation, which the broker never reads.
 const RecordedSessionAnnotation = "agent-session/recorded-omp-session"
 
+const movePriorRegistrationAnnotation = "agent-session/move-prior-registration"
 const RosterSetting = "BROKER_PERSON_ROSTER_GROUPS"
 
 const TrialNamespace = "trial"
@@ -286,7 +287,9 @@ func (p *Persons) assignment(ctx context.Context, held Pod, namespace string, cu
 	if !sessionID(session) {
 		return identity.SandboxAssignment{}, nil
 	}
-	return identity.SandboxAssignment{UID: owner.UID, Session: session}, nil
+	return identity.SandboxAssignment{
+		UID: owner.UID, Session: session, PriorRegistrationAnnotation: box.Annotations[movePriorRegistrationAnnotation],
+	}, nil
 }
 
 func sessionID(value string) bool {

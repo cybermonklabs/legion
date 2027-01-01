@@ -15,10 +15,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -93,7 +95,7 @@ func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 	daemon := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	apitest.WantStatus(t, "publish the proven architect of the issue", testserver.PeopleRequest(t, tour, http.MethodPut,
 		"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 		}), http.StatusOK)
 	register := func(id, ask string, revision int, caller testserver.TourCaller) *httptest.ResponseRecorder {
@@ -185,6 +187,7 @@ func requireWaitPayloads(t *testing.T, tour *testserver.RouteTour, issue, wait s
 }
 
 func TestWorkflowPeopleKeepsAnOwedNoticeAcrossAnUnrelatedAck(t *testing.T) {
+	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
 	first := tour.TargetedMessage(t, issue)
@@ -321,7 +324,7 @@ func TestWorkflowPeopleDoesNotDropAnAnswerToAnEarlierDeclaredWait(t *testing.T) 
 	daemon := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	issuePath := "/api/v2/issues/" + issue.Key
 	apitest.WantStatus(t, "publish the architect", testserver.PeopleRequest(t, tour, http.MethodPut, issuePath+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 		"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 	}), http.StatusOK)
 
@@ -379,7 +382,7 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	legacy := testserver.PeopleSession(t, f.Tour, f.Issue, legacySession)
 	rolePath := f.Path + "/role-holder-session-set"
 	publication := map[string]any{
-		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: legacySession}},
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: legacySession}},
 		"actor":   apitest.DaemonSessionOf(core.LegionProjectOfForTest(f.Issue.Key)),
 	}
 	apitest.WantStatus(t, "publish the legacy holder", apitest.BearerRequest(t, f.Tour.Handler, http.MethodPut, rolePath, publication), http.StatusOK)
@@ -439,6 +442,32 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	apitest.WantStatus(t, "acknowledge with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
 }
 
+func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"})
+	attempt := rig.Take(t, "work", rig.Team)
+	worker := rig.Worker(t, "session-waiting-worker")
+	proof := report.TaskWaitProof{
+		Task: apitest.TaskAttemptIn(t, rig.Workflow(t), attempt).TaskKey, Attempt: attempt, Launch: 1, Session: worker.Token,
+		TeamRun: rig.Team, BindingID: rig.Confirm(t, attempt, rig.Team, worker),
+	}
+	unknown := proof
+	unknown.Attempt = uuid.NewString()
+	path := "/workflow/waits/" + uuid.NewString()
+	declare := func(proof report.TaskWaitProof) *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, path, rig.Daemon, map[string]any{"task_wait": report.TaskWaitDeclaration{
+			TaskWaitProof: proof, WaitingOn: "The review of the change", WakeAt: time.Now().Add(time.Hour),
+		}})
+	}
+	acknowledge := func() *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, path+"/acknowledgement", rig.Daemon, map[string]any{"task_wait": proof})
+	}
+	apitest.RequireRefused(t, declare(unknown), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	apitest.RequireRefused(t, acknowledge(), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	apitest.WantStatus(t, "declare the wait of the held attempt", declare(proof), http.StatusOK)
+	apitest.WantStatus(t, "end the declared wait", acknowledge(), http.StatusOK)
+}
+
 func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
 	f := newPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
@@ -456,8 +485,10 @@ func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
 }
 
 func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"resolved", "retracted", "comment"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			f := newPeopleReviewFixture(t)
 			ask, wait := f.Wait(t)
 			var source apitest.PeopleTestSource
@@ -510,6 +541,7 @@ func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
 }
 
 func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
+	t.Parallel()
 	f := newPeopleReviewFixture(t)
 	contract, waitRoute := testserver.NewTourContract(t), f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}")
 	ackRoute := f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}/acknowledgement")
@@ -585,8 +617,10 @@ func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
 }
 
 func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) {
+	t.Parallel()
 	for _, route := range []string{"role", "successor"} {
 		t.Run(route, func(t *testing.T) {
+			t.Parallel()
 			listener := apitest.NewRoleRouteListener(t)
 			var authorityReads atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -662,7 +696,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 
 func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) {
 	f := newPeopleReviewFixture(t)
-	recipient := "role:" + core.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
+	recipient := "role:" + legionkit.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
 	notice := apitest.CreateIssueMessage(t, f.Tour.Handler, f.Issue.Key, map[string]any{
 		"body": "Please check the release candidate.", "target": recipient, "delivery": "btw",
 	}, "alice")
@@ -687,7 +721,7 @@ func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) 
 	see(f.Architect, true)
 	apitest.WantStatus(t, "publish the next architect", testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/role-holder-session-set",
 		f.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: nextSession}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: nextSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
 		}), http.StatusOK)
 	see(f.Architect, false)

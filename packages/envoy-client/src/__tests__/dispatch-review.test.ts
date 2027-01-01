@@ -48,6 +48,20 @@ const ISSUE = {
   open_asks: [],
 };
 
+const NOTES = {
+  id: "01234567-0000-4000-8000-00000000000b",
+  slug: "notes-md",
+  name: "notes.md",
+  kind: "doc",
+  primary: false,
+  issue_key: null,
+  project: "CORE",
+  session_id: null,
+  created_by: { kind: "session", id: "ses-0" },
+  created_at: "2026-11-01T00:00:00Z",
+  versions: [],
+};
+
 let refusal: {
   readonly status: number;
   readonly code: string;
@@ -66,6 +80,32 @@ const server = Bun.serve({
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
+    }
+    const projectRoute = /^\/api\/v1\/projects\/CORE\/artifacts\/([^/]+)$/.exec(pathname);
+    if (projectRoute !== null && request.method === "GET") {
+      const reference = decodeURIComponent(projectRoute[1] ?? "");
+      return reference === NOTES.slug || reference === NOTES.name
+        ? Response.json(NOTES)
+        : Response.json(
+            { code: "ARTIFACT_NOT_FOUND", error: "artifact not found" },
+            { status: 404 }
+          );
+    }
+    if (pathname === "/api/v2/projects/CORE/artifacts" && request.method === "GET") {
+      const search = new URL(request.url).searchParams;
+      const reference = search.get("reference");
+      const limit = Number(search.get("limit"));
+      const offset = Number(search.get("offset"));
+      const { versions, ...summary } = NOTES;
+      const rows = [NOTES.id, NOTES.slug, NOTES.name].includes(reference ?? NOTES.id)
+        ? [{ ...summary, version_count: versions.length }]
+        : [];
+      return Response.json({
+        items: rows.slice(offset, offset + limit),
+        limit,
+        offset,
+        total: rows.length,
+      });
     }
     const review = /^\/api\/v2\/artifacts\/([^/]+)\/reviews$/.exec(pathname);
     if (review !== null && request.method === "POST") {
@@ -163,6 +203,9 @@ function posted(): { readonly path: string; readonly body: unknown }[] {
 const REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
+const OWNER_RULE =
+  "Use issue or a supported ref. For a document not attached to an issue, use project and artifact.";
+
 describe("dispatch review", () => {
   test("an approval sends the existing session actor and the version to the reviews of the issue's spec, and prints the state, version and actor Dispatch answered", async () => {
     const { code, stdout, stderr } = await run([
@@ -242,6 +285,114 @@ describe("dispatch review", () => {
       expect(stdout, reason.join(" ")).toContain(REASON_RULE);
       expect(requests, reason.join(" ")).toEqual([]);
     }
+  });
+
+  test.each([
+    ["slug", "notes-md", ["GET /api/v1/projects/CORE/artifacts/notes-md"]],
+    [
+      "id",
+      "01234567-0000-4000-8000-00000000000b",
+      [
+        "GET /api/v1/projects/CORE/artifacts/01234567-0000-4000-8000-00000000000b",
+        "GET /api/v2/projects/CORE/artifacts",
+      ],
+    ],
+  ])(
+    "an approval of a project document named by its %s goes to that document's reviews",
+    async (_by, reference, reads) => {
+      const { code, stdout, stderr } = await run([
+        "review",
+        "--project",
+        "CORE",
+        "--artifact",
+        reference,
+        "--version",
+        "4",
+        "--verdict",
+        "approved",
+      ]);
+
+      expect(stderr).toBe("");
+      expect(code).toBe(0);
+      expect(
+        requests
+          .filter((recorded) => recorded.method === "GET")
+          .map(({ method, path }) => `${method} ${path}`)
+      ).toEqual(reads);
+      expect(posted()).toEqual([
+        {
+          path: "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b/reviews",
+          body: {
+            state: "approved",
+            version: 4,
+            actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+          },
+        },
+      ]);
+      expect(stdout).toBe(
+        `Recorded the review of notes.md (document id 01234567-0000-4000-8000-00000000000b): approved at version 4, by user ${PERSON}, acting through session ses-1.\n`
+      );
+    }
+  );
+
+  test.each([
+    ["no owner", [], "issue is required; supply issue or set LEGION_ISSUE"],
+    [
+      "an issue and a project",
+      ["DSP-1", "--project", "CORE", "--artifact", "notes-md"],
+      "exactly one of issue and project is required",
+    ],
+    ["a project without its document", ["--project", "CORE"], OWNER_RULE],
+  ])("a review naming %s is refused before any request", async (_case, owner, problem) => {
+    const { code, stdout } = await run([
+      "review",
+      ...owner,
+      "--version",
+      "3",
+      "--verdict",
+      "approved",
+    ]);
+
+    expect(code).toBe(2);
+    expect(stdout).toContain(problem);
+    expect(stdout).not.toContain(REASON_RULE);
+    expect(requests).toEqual([]);
+  });
+
+  test("a request for changes of a project document without a reason is refused for the reason, and a project without its document for both rules", async () => {
+    const changes = ["--version", "3", "--verdict", "changes_requested"];
+
+    const named = await run(["review", "--project", "CORE", "--artifact", "notes-md", ...changes]);
+    expect(named.code).toBe(2);
+    expect(named.stdout).toContain(REASON_RULE);
+    expect(named.stdout).not.toContain(OWNER_RULE);
+
+    const unnamed = await run(["review", "--project", "CORE", ...changes]);
+    expect(unnamed.code).toBe(2);
+    expect(unnamed.stdout).toContain(`${OWNER_RULE} ${REASON_RULE}`);
+    expect(requests).toEqual([]);
+  });
+
+  test("a review of a project document that answered an approval request names the project in the command that reads each document's approval", async () => {
+    answeredAsk = "ask-9";
+
+    const { code, stdout } = await run([
+      "review",
+      "--project",
+      "CORE",
+      "--artifact",
+      "notes-md",
+      "--version",
+      "4",
+      "--verdict",
+      "approved",
+    ]);
+
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "dispatch doc-read --project CORE --artifact <document> prints the approval each of them now reads."
+    );
+    expect(stdout).not.toContain("--issue");
   });
 
   test.each([

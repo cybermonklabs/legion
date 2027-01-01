@@ -67,11 +67,11 @@ func TestAKeylessListenerDrainsAndSweepsBothOrdersOfKeyedWithdrawal(t *testing.T
 			if err != nil || !again.Duplicate || ack.Sequence != again.Sequence {
 				t.Fatalf("copy/mark arbitration changed: %+v, %+v, %v", ack, again, err)
 			}
-			withdrawn, err := keptMarkAt(ctx, *d.delivery, role, ack.Sequence)
-			if err != nil || withdrawn != markFirst {
-				t.Fatalf("keyless mark read = %t, %v; want %t", withdrawn, err, markFirst)
+			withdrawn, reaches, err := keptMarkAt(ctx, *d.delivery, role, ack.Sequence)
+			if err != nil || withdrawn != markFirst || !reaches {
+				t.Fatalf("keyless mark read = %t, a copy that counts %t, %v; want %t on a copy that counts", withdrawn, reaches, err, markFirst)
 			}
-			wakes, err := keptLaneWakesItsRole(ctx, *d.delivery, keptLane{role: role}, 1, time.Now(), 20)
+			wakes, err := keptLaneWakesItsRole(ctx, *d.delivery, keptLaneWait{lane: keptLane{role: role}, from: 1}, time.Now(), 20)
 			if err != nil || wakes == markFirst {
 				t.Fatalf("keyless sweep wakes = %t, %v; mark-first %t", wakes, err, markFirst)
 			}
@@ -117,12 +117,12 @@ func TestAKeylessListenerNeverDeliversOrWakesForInvalidKeyedMarks(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if withdrawn, err := keptMarkAt(ctx, *d.delivery, role, ack.Sequence); err != nil || !withdrawn {
-			t.Fatalf("the frame of a copy with metadata %q reads as withdrawn %t (%v), want withdrawn: nobody delivers that copy", metadata, withdrawn, err)
+		if withdrawn, reaches, err := keptMarkAt(ctx, *d.delivery, role, ack.Sequence); err != nil || withdrawn || reaches {
+			t.Fatalf("a copy with metadata %q reads as a mark %t and as one that reaches the role %t (%v), want neither: nobody delivers that copy", metadata, withdrawn, reaches, err)
 		}
 	}
 	const role, holder = "invalid-keyed-mark", "ses_invalid_keyed_mark"
-	wakes, err := keptLaneWakesItsRole(ctx, *d.delivery, keptLane{role: role}, 1, time.Now(), 20)
+	wakes, err := keptLaneWakesItsRole(ctx, *d.delivery, keptLaneWait{lane: keptLane{role: role}, from: 1}, time.Now(), 20)
 	if err != nil || wakes {
 		t.Fatalf("invalid marks wake the role: %t, %v", wakes, err)
 	}
@@ -321,7 +321,7 @@ func TestASendersReceiptRequestOnARolesSubjectOwesNoReceipt(t *testing.T) {
 			}
 			rig.relays.cfg.publishDeadLetter = writer.PublishOwnNotice
 			cfg := rig.harness.config
-			cfg.keepPublish, cfg.forwardRole = writer.PublishStoredAckKeptFor, startRoleForward(writer, clock.Real())
+			cfg.keepPublish, cfg.forwardRole = writer.PublishStoredAckKeptFor, startRoleForward(writer, clock.Real(), servesEachRole)
 			cfg = wireTestRoleForwarder(t, cfg)
 			const holder, role = "ses_receipt_role_subject", "receipt-role-subject"
 			session := startSessionStandIn(t, rig.url, holder, nil)

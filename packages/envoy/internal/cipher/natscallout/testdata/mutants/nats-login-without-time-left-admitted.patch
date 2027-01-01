@@ -15,7 +15,7 @@
  	}
  	if decision.EndUnread {
 @@ -509,7 +506,7 @@
- 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+ 	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
  		left = shortest + time.Duration(draw()*float64(left-shortest))
  	}
 -	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0

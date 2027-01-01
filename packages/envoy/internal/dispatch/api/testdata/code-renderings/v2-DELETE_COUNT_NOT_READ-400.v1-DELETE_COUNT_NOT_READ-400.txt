@@ -1,0 +1,3 @@
+v1 v2 DELETE_COUNT_NOT_READ 400, v1 DELETE_COUNT_NOT_READ 400	400	application/json	{}	{"code":"DELETE_COUNT_NOT_READ","error":"m"}
+v2 problem v2 DELETE_COUNT_NOT_READ 400, v1 DELETE_COUNT_NOT_READ 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#delete_count_not_read","title":"Bad Request","status":400,"detail":"m","code":"DELETE_COUNT_NOT_READ","error":"m"}
+v2 v2 DELETE_COUNT_NOT_READ 400, v1 DELETE_COUNT_NOT_READ 400	400	application/json	{}	{"code":"DELETE_COUNT_NOT_READ","error":"m"}

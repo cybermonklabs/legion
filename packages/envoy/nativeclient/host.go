@@ -2,7 +2,6 @@ package nativeclient
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
@@ -27,6 +26,9 @@ func (r Role) String() string { return r.Project + "." + r.Name }
 // to each item whose PutOffs is lower. An error counts as a "not now". ctx ends with the session, and not
 // when the role is lost or given up.
 //
+// A role's message can ask for a delivery mode that the host does not take, and comes without a mark. The host does
+// with it what Item.RecordOnly says.
+//
 // Tell tells the host what became of a role or of the session, and returns at once. It does not wait for the
 // answers to items that the host has. Words about the session itself come from one more
 // goroutine, so one that does not return delays no role and no heartbeat.
@@ -38,19 +40,39 @@ type Host interface {
 	Tell(Word)
 }
 
-// Item is a copy of a message, or a gap in the role's mail.
+// Item is a copy of a message, a message that cannot be read, a gap in the role's mail, or an item of the session's
+// own mail: exactly one of Copy, Unreadable, Gap and Mail is set.
 //
-// Copy is the message, nil for a gap. Gap is when mail of the role last expired unread or can have been lost,
-// the zero time for a copy. A gap comes again until the host has answered Handled, also under a later hold of
-// the role and after a restart: any other answer puts it off.
+// Gap is when mail of the role last expired unread or can have been lost. A gap comes again until the host has
+// answered Handled, also under a later hold of the role and after a restart: any other answer puts it off.
 //
-// PutOffs is how many "not now"s of the role the session had taken in when it started this call. A new Session
-// counts from 0, so the host then forgets the number that the one before gave it.
+// Unreadable comes again in the same way. The session refuses that message once the host has answered Handled, and
+// not before, since after the refusal nothing brings the word again. What is behind it waits for it like behind any
+// item that the host puts off.
+//
+// Mail is an item of the session's own mail, which only a SessionMailHost gets. Role, Copy and Gap are zero then.
+//
+// RecordOnly says that the host's record alone answers this message, and that the agent gets nothing: it asks for a
+// delivery mode that the host does not take, but an earlier program of the session may have handled it. The host
+// answers Handled where its record has the message, and Never where it does not. It is set for no other item.
+//
+// PutOffs is how many "not now"s of the role, or of the session's own mail, the session had taken in when it
+// started this call. A new Session counts from 0, so the host then forgets the number that the one before gave it.
 type Item struct {
-	Role    Role
-	Copy    *Copy
-	Gap     time.Time
-	PutOffs uint64
+	Role       Role
+	Copy       *Copy
+	Unreadable *UnreadableMessage
+	Gap        time.Time
+	Mail       *SessionItem
+	RecordOnly bool
+	PutOffs    uint64
+}
+
+func (i Item) isGap() bool { return !i.Gap.IsZero() }
+
+// UnreadableMessage is a message that could not be read. MessageID names it, and a repeat has the same one.
+type UnreadableMessage struct {
+	MessageID string
 }
 
 // Copy is one stored message of a role.
@@ -72,7 +94,7 @@ type Copy struct {
 // Answer is a host's answer to an item. The zero Answer is NotNow.
 type Answer struct {
 	handled bool
-	reason  string
+	reason  native.DeadLetterReason
 }
 
 // NotNow puts the item off: it comes again, before every later one.
@@ -81,15 +103,13 @@ var NotNow Answer
 // Handled says that the host's own record of the item is durable, now or since an earlier time.
 var Handled = Answer{handled: true}
 
-// Never refuses the item for good. The sender hears of it with reason. The service takes no reason that
-// is empty, is not UTF-8 or is the library's own native.AgentInputRefused: the first and the last become
-// "refused", and U+FFFD stands for bytes that are no text.
-func Never(reason string) Answer {
-	reason = strings.ToValidUTF8(reason, "\uFFFD")
-	if reason == "" || reason == native.AgentInputRefused {
-		reason = "refused"
-	}
-	return Answer{reason: reason}
+// Never refuses the item for good. Its sender hears that the message was refused, and not why.
+var Never = Answer{reason: native.DeadLetterReason{Kind: hostRefused}}
+
+// NeverRun refuses for good an instruction that the host may not run. Its sender hears the refusal's Case, which
+// is one of native's AgentInputRefusal constants.
+func NeverRun(refusal native.AgentInputRefusal) Answer {
+	return Answer{reason: native.DeadLetterReason{Kind: native.AgentInputRefused, Case: refusal.Case}}
 }
 
 // WordKind is what a Word says.
@@ -98,8 +118,9 @@ type WordKind string
 const (
 	// WordHeld says that the session holds the role.
 	WordHeld WordKind = "held"
-	// WordPending says that another process of the session still counts as the role's holder. The
-	// session claims the role again by itself.
+	// WordPending says that the role is not free yet: another process of the session still counts as its holder, or
+	// another session has handed it back, which Word.Holder then names. The session claims the role again by
+	// itself.
 	WordPending WordKind = "pending"
 	// WordLost says that the session does not hold the role, and claims it again only where the host asks,
 	// or has asked and has no answer yet.
@@ -114,23 +135,49 @@ const (
 	// WordStill says that nothing of the role, or the session's heartbeat, has had an answer since
 	// Word.Since, two minutes ago or longer.
 	WordStill WordKind = "still"
-	// WordMoves ends a WordStill.
+	// WordMoves ends a WordStill. WordLost, WordNotAllowed and the host's own Release or HandBack end it as well:
+	// WordMoves then comes in the same moment or not at all.
 	WordMoves WordKind = "moves"
 	// WordNoRights says that the session was given no rights, so no role of it gets mail until SetRights
 	// gives it some.
 	WordNoRights WordKind = "no_rights"
-	// WordHeartbeatRefused says that the session is not present: the read service refuses its heartbeat,
-	// or a field of its presence does not fit. Word.Reason is the service's code or the field's name.
+	// WordHeartbeatRefused says that the session is not present, since the read service refuses its
+	// heartbeat. Word.Reason is the service's code.
 	WordHeartbeatRefused WordKind = "heartbeat_refused"
+	// WordLastHandled names in Word.MessageID the last message of the session's own mail that any host has
+	// handled, as the service has it. It comes once at most, before the first message. Where a message comes
+	// first, the service knows of none. A host whose record lacks that message has gone back to an older state.
+	WordLastHandled WordKind = "last_handled"
+	// WordMailStill says that the session's own mail has stood still since Word.Since, two minutes ago or longer:
+	// a call has no answer or is told to wait, or the host puts an item off again and again.
+	WordMailStill WordKind = "mail_still"
+	// WordMailMoves ends a WordMailStill.
+	WordMailMoves WordKind = "mail_moves"
+	// WordTopicsWait says that the changes of Word.Topics have had no answer since Word.Since, two minutes ago or
+	// longer.
+	WordTopicsWait WordKind = "topics_wait"
+	// WordTopicsAnswered says that Word.Topics, which a WordTopicsWait has named, wait no longer.
+	WordTopicsAnswered WordKind = "topics_answered"
+	// WordCallRefused says that the read service refuses a call of the session's own mail as malformed.
+	// Word.Reason is the call: list, mail, receipt or refuse. It comes again only after such a call was taken.
+	WordCallRefused WordKind = "call_refused"
+	// WordRightsWanted says that another program of the session has stored its topics under other rights, and one
+	// of the two has older ones. The host signs in anew and calls SetRights, also where the rights are the same.
+	// Until then the session changes no topic.
+	WordRightsWanted WordKind = "rights_wanted"
 )
 
 // Word is one thing that a host is told, once for each time that it becomes true. A word about the session
-// itself has the zero Role. Holder comes with WordLost, Since with WordStill, and Reason with WordNotAllowed
-// and WordHeartbeatRefused.
+// itself has the zero Role. Holder is the other session that has the role: it comes with WordLost where the session
+// may know it, and with WordPending where that session has handed the role back. Since comes with WordStill,
+// WordMailStill and WordTopicsWait, Reason with WordNotAllowed, WordHeartbeatRefused and WordCallRefused, MessageID
+// with WordLastHandled, and Topics with WordTopicsWait and WordTopicsAnswered.
 type Word struct {
-	Kind   WordKind
-	Role   Role
-	Holder *native.RoleLeaseHolder
-	Since  time.Time
-	Reason string
+	Kind      WordKind
+	Role      Role
+	Holder    *native.RoleLeaseHolder
+	Since     time.Time
+	Reason    string
+	MessageID string
+	Topics    []string
 }
