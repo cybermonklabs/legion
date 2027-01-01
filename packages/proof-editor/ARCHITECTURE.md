@@ -86,6 +86,10 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
   An import the tarball does not export yet means repacking it.
+  `src/editor/schema/proof-marks.ts`, `src/editor/schema/frontmatter.ts` and `src/editor/schema/code-block-ext.ts` copy the files at those paths of the pinned tarball (`proof-sdk-f4ead63f4c1373bddbd66b854fa87e937f840910.tgz`), not of the audit commit, which predates the nestable comment and suggestion spans and still wraps the two nodes in `withBlockIdSpec`.
+  `src/lib.ts` imports and installs `lineHostsPlugin`, routes the handle's `setLineHosts` through `./line-hosts`, and re-exports its `EditorLineHosts` and `LineHost` types.
+  View decorations give the host a place to draw below a matching top-level paragraph and can hide the source paragraph in a saved version.
+  A heading fold hides its paragraph's host until the heading opens again.
 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
@@ -166,6 +170,13 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   Where the caret stands in another text, or the letters do not fit it, the comparison is y-prosemirror's own.
   What is typed goes in with its marks, and several runs, as in a paste, go in together and are marked after.
   The marks of the whole text are written again only where one is wrong still, because a format item that one page rewrites loses its end when another page deletes its own.
+  `updateYFragment` takes the caret as a fifth argument, from the binding and from the build of a document in batches, and a text that it stands in is compared up to it alone, where what stands behind it also ends the stored text (`textChange`).
+  Upstream compares from the left.
+  So a letter typed in front of its equal went in behind it, a Backspace behind the first of two equal letters deleted the second, and two who typed " big" and " old" at once in front of a space tore each other's words.
+  An insertion of one run, as every typed letter is, goes in with its marks; one of several runs goes in together and is marked after, so that nobody's letter can stand between its runs (`updateYText`).
+  Upstream inserts the letters bare, and the pass that puts the marks of the whole text right then deletes the format items beside it and writes its own.
+  So two who typed at once at the edge of bold, a link, code or a comment tore each other's words, and a letter beside one that another took back left his name on the rest of the line.
+  `tests/write-at-the-caret.test.ts` holds the rows of the write at the caret, and, in a browser, `packages/dispatch/e2e/unread-caret-remote.e2e.ts` the two rows of `two who type in front of a space`.
 
 - A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new one with each batch that it draws (`onBatch`), or to its handle (`returnCursor`).
   The answer says that the cursor is back, that its place is gone, or that the text does not take it yet, because its block is still to be drawn or the text is only read.
