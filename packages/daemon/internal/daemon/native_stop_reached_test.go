@@ -191,14 +191,17 @@ func requireMissingStopWarning(t *testing.T, r *busRig) {
 		t.Fatalf("the missing stop produced %d drop warnings: %v; want one after the retry", len(drops), drops)
 	}
 	r.assertOneNotStoredWarning(subject, missing.ID)
-	const retryMessage = "intake: the issue worker could not settle the notification and is returning it for retry"
+	retryEvent := float64(missing.ID)
+	dropEvent := intake.DispatchEventID(missing.ID)
 	var warnings []map[string]any
 	for _, line := range loggedMessages(t, r.logs.String(), "intake: ") {
-		if line["subject"] == subject && (line["msg"] == retryMessage || line["msg"] == intake.DispatchEventNotStoredLine) {
+		isDrop := line["msg"] == intake.DispatchEventNotStoredLine && line["event_id"] == dropEvent
+		if line["subject"] == subject && (line["event"] == retryEvent || isDrop) {
 			warnings = append(warnings, line)
 		}
 	}
-	if len(warnings) != 2 || warnings[0]["msg"] != retryMessage || warnings[0]["level"] != "WARN" ||
+	if len(warnings) != 2 || warnings[0]["event"] != retryEvent || warnings[0]["level"] != "WARN" ||
+		warnings[0]["delivered"] != float64(1) ||
 		warnings[1]["msg"] != intake.DispatchEventNotStoredLine {
 		t.Fatalf("warnings for %s = %v; want a retry warning followed by a drop warning", subject, warnings)
 	}
