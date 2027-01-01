@@ -219,9 +219,10 @@ func TestLiveAMissingRightEndsTheReading(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 			t.Cleanup(cancel)
+			dial := bus.DialWith(url, testnats.SeedOption(t, seed))
 			ended := make(chan error, 1)
 			go func() {
-				r, err := Open(ctx, js, "LOG", 1)
+				r, err := Open(ctx, js, "LOG", 1, WithDial(dial))
 				if err == nil {
 					_, err = r.Next(ctx)
 				}

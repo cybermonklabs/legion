@@ -180,12 +180,19 @@ func (m *timedMail) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetst
 // state.WritePlace on the owner key the slice took, at most once a second and only past messages
 // whose copies and rows are all stored or whose session has a stored behind mark. A slice that can
 // read no further marks the sessions that hold its place. It checks the log's settings (logread.CheckSettings)
-// before it reads. The fixture leaves the optional source check off, as on the replayed day.
+// before it reads. A slice's reader sends a request that the log's connection leaves unanswered again on a
+// connection of its own (logread.WithDial). The fixture leaves the optional source check off, as on the
+// replayed day.
 func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 	var run ReplicaRun
-	connect := func(role string) (*nats.Conn, error) {
-		return nats.Connect(strings.Join(cfg.URLs, ","), nats.Name("fanout-pace "+cfg.Process+" "+role), nats.MaxReconnects(-1))
+	urls := strings.Join(cfg.URLs, ",")
+	settings := func(role string) []nats.Option {
+		return []nats.Option{nats.Name("fanout-pace " + cfg.Process + " " + role), nats.MaxReconnects(-1)}
 	}
+	connect := func(role string) (*nats.Conn, error) {
+		return nats.Connect(urls, settings(role)...)
+	}
+	logDial := bus.DialWith(urls, settings("log")...)
 	logConn, err := connect("log")
 	if err != nil {
 		return run, err
@@ -265,7 +272,7 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 		if err != nil || answer.Outcome != state.Stored {
 			return run, fmt.Errorf("take slice %d: %+v: %w", n, answer, err)
 		}
-		reader, err := logread.Open(ctx, logJS, bus.Stream, cfg.LogFirst, logread.WithNotes(func(note unanswered.Note) { runs[n].note("", note) }))
+		reader, err := logread.Open(ctx, logJS, bus.Stream, cfg.LogFirst, logread.WithDial(logDial), logread.WithNotes(func(note unanswered.Note) { runs[n].note("", note) }))
 		if err != nil {
 			return run, fmt.Errorf("open slice %d's log: %w", n, err)
 		}

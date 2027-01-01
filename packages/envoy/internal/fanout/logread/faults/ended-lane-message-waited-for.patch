@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -172,11 +172,6 @@
+@@ -187,11 +187,6 @@
  			}
  			if copyrules.OnEnvoyLane(r.pending.Subject) {
  				raw, err := r.raw(ctx, r.pending.Seq)

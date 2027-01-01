@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -36,6 +36,7 @@ go_test(
         "reader_live_test.go",
         "reader_test.go",
         "recovery_test.go",
+        "repeat_live_test.go",
         "settings_test.go",
         "shared_refusal_live_test.go",
         "skip_live_test.go",
@@ -44,6 +45,7 @@ go_test(
     embed = [":logread"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/route",
         "//packages/envoy/internal/fanout/unanswered",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -54,12 +56,38 @@ go_test(
 )
 
 # keep
+_REPEATS = [
+    "TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer",
+    "TestLiveACreateWhoseRepeatIsUnansweredTooKeepsItsName",
+    "TestLiveARefusedPullEndsTheReadingWhereAnotherErrorTookTheRefusalsPlace",
+    "TestLiveARefusedReadEndsWhereAnotherErrorTookTheRefusalsPlace",
+    "TestLiveAStreamNotFoundAnswersTheRepeatOfARequest",
+    "TestLiveAnOpenThatFailsAfterACreateDeletesItsConsumer",
+    "TestLiveAnotherSubscribersOrSendersRefusalEndsNoPermittedReadOrPull",
+]
+
+# keep
 go_test_part(
     name = "logread_natslive_test",
     size = "small",
     timeout = "short",
     of = "logread_test",
-    args = ["-test.run=^TestLive"],
+    args = [
+        "-test.run=^TestLive",
+        "-test.skip=" + anchored(_REPEATS),
+    ],
+    deadline = 60,
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_test_part(
+    name = "logread_repeat_natslive_test",
+    size = "small",
+    timeout = "short",
+    of = "logread_test",
+    args = ["-test.run=" + anchored(_REPEATS)],
     deadline = 60,
     gotags = ["natslive"],
     target_compatible_with = ["@platforms//os:linux"],
