@@ -227,7 +227,7 @@ func MakeRequest() request { return request{} }
 
 func censusFixtureRoot(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(t.TempDir(), "internal", "dispatch", "api")
+	return filepath.Join(t.TempDir(), "checkout [1]", "internal", "dispatch", "api")
 }
 
 func writeCensusFixture(t *testing.T, root, relativePath, content string) string {
