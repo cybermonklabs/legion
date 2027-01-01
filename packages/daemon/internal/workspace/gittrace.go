@@ -82,17 +82,21 @@ func readGitTrace(events *json.Decoder) *gitTrace {
 }
 
 const (
-	accessFormat = "unable to access '%s': %s"
-	rpcFormat    = "RPC failed; %s"
+	accessFormat   = "unable to access '%s': %s"
+	rpcFormat      = "RPC failed; %s"
+	notFoundFormat = "repository '%s' not found"
+	noAuthFormat   = "Authentication failed for '%s'"
 )
 
 var (
-	tracedAccess   = regexp.MustCompile(`^unable to access '.*?': (.*)`)
-	tracedCuts     = []string{"early EOF", "the remote end hung up unexpectedly", "protocol error: bad pack header"}
-	tracedRefusals = []string{"repository '%s' not found", "Authentication failed for '%s'"}
+	tracedAccess = regexp.MustCompile(`^unable to access '.*?': (.*)`)
+	tracedCuts   = []string{"early EOF", "the remote end hung up unexpectedly", "protocol error: bad pack header"}
 )
 
-func (t *gitTrace) report() gitReport {
+// report reads the failure from git's own error records. stderr only tells GitHub's 404 from another origin's:
+// git's 404 record is a refusal only when GitHub's words say the repository is not found, as in the stderr
+// reading, so after another origin's 404 a review still fetches without its negotiation tip.
+func (t *gitTrace) report(stderr string) gitReport {
 	var report gitReport
 	decided := false
 	for _, failure := range t.errors {
@@ -106,8 +110,10 @@ func (t *gitTrace) report() gitReport {
 			}
 		case failure.format == rpcFormat:
 			report.cause, report.caused, decided = strings.TrimPrefix(failure.message, "RPC failed; "), true, true
-		case slices.Contains(tracedRefusals, failure.format):
+		case failure.format == noAuthFormat:
 			report.refused, decided = true, true
+		case failure.format == notFoundFormat:
+			report.refused, decided = strings.Contains(stderr, gitHubNotFound), true
 		}
 	}
 	return report

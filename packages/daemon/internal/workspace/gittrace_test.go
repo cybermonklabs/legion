@@ -133,7 +133,12 @@ func TestEachFailureGitTracesIsReadFromItsFormat(t *testing.T) {
 			t.Cleanup(server.Close)
 			return server.URL + "/acme/widgets"
 		}, transportReading{false, false, true}},
-		{"the repository not found", "fatal: repository '", func(t *testing.T) string { return serving(t, refusingFirstRequest(http.StatusNotFound)) }, refused},
+		{"the repository GitHub does not find", "remote: Repository not found.\nfatal: repository '", func(t *testing.T) string {
+			return serving(t, func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "Repository not found.", http.StatusNotFound)
+			})
+		}, refused},
+		{"another origin's 404", "fatal: repository '", func(t *testing.T) string { return serving(t, refusingFirstRequest(http.StatusNotFound)) }, transportReading{}},
 		{"the credential refused", "fatal: Authentication failed for '", func(t *testing.T) string {
 			return strings.Replace(serving(t, refusingFirstRequest(http.StatusUnauthorized)), "http://", "http://reader:wrong@", 1)
 		}, refused},

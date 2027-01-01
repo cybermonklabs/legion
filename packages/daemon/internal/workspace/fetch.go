@@ -1127,7 +1127,7 @@ type gitReport struct {
 
 func readGitsReport(result Result) gitReport {
 	if result.trace != nil {
-		return result.trace.report()
+		return result.trace.report(result.Stderr)
 	}
 	report := gitReport{refused: containsAny(result.Stderr, gitHubRefusals)}
 	own, fatal := gitsOwnParts(result.Stderr)
@@ -1186,7 +1186,9 @@ func transientStatus(status string) bool {
 	return err == nil && code <= 599 && httpoutage.Is(code)
 }
 
-var gitHubRefusals = []string{"Authentication failed", "Repository not found"}
+const gitHubNotFound = "Repository not found"
+
+var gitHubRefusals = []string{"Authentication failed", gitHubNotFound}
 
 func outsideVolumeFailure(result Result) bool {
 	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result)

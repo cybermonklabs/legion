@@ -696,7 +696,7 @@ func gitsAccessReport(stderr string) (curl string, ok bool) {
 
 func gitsAccess(result Result) (curl string, ok bool) {
 	if result.trace != nil {
-		report := result.trace.report()
+		report := result.trace.report(result.Stderr)
 		return report.cause, report.accessed
 	}
 	return gitsAccessReport(result.Stderr)
