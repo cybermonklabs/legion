@@ -1,5 +1,10 @@
-import { createContext, type ReactNode } from "react";
+import { createContext } from "react";
 
-export type HeadActs = (threadId: string, onMenuPress?: () => void) => ReactNode;
+export interface HeadPin {
+  readonly pinned: boolean;
+  readonly toggle: () => void;
+}
+
+export type HeadActs = (threadId: string) => HeadPin | null;
 
 export const HeadActsContext = createContext<HeadActs>(() => null);

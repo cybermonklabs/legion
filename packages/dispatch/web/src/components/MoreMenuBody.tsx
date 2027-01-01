@@ -11,7 +11,8 @@ import {
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
-import type { BarActionProps } from "./BarAction";
+import { WorkspaceLink } from "../features/refs/WorkspaceLink";
+import type { MoreRowProps } from "./BarAction";
 import { ARM_ON_PRESS, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
 import type { PanelItemProps } from "./PanelTrigger";
@@ -39,21 +40,30 @@ export function MorePanelItem({ "aria-disabled": held, ref, ...props }: PanelIte
 }
 
 export interface MoreMenuItemProps
-  extends Pick<BarActionProps, "checked" | "label" | "onPress" | "refusal"> {
+  extends Pick<
+    MoreRowProps,
+    "checked" | "held" | "label" | "name" | "onPress" | "opens" | "refusal" | "to"
+  > {
   readonly children: ReactNode;
 }
 
 export function MoreMenuItem({
   checked,
   children,
+  held: out = false,
   label,
+  name,
   onPress,
+  opens,
   refusal,
+  to,
 }: MoreMenuItemProps): ReactNode {
-  const held = refusal !== undefined;
+  const held = out || refusal !== undefined;
   const own: Omit<MenuItemProps, "children"> = {
+    "aria-busy": out || undefined,
     "aria-describedby": refusal?.id,
-    "aria-label": held ? label : undefined,
+    "aria-haspopup": opens,
+    "aria-label": name ?? (refusal === undefined ? undefined : label),
     disabled: held,
     label,
     onClickCapture: held
@@ -68,6 +78,7 @@ export function MoreMenuItem({
         event.preventBaseUIHandler();
         press(event);
       }}
+      render={to === undefined ? undefined : <WorkspaceLink to={to} />}
     >
       {children}
     </MenuItem>

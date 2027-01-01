@@ -71,7 +71,7 @@ import {
   renderCard,
   thread,
 } from "./ask-card-fixture";
-import { HeadActsContext } from "./head-acts";
+import { type HeadActs, HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
@@ -2971,12 +2971,11 @@ test("Next change in the head's More closes the menu and hands the focus back to
   try {
     const more = view.getByRole("button", { name: "More" });
     await user.click(more);
-    await user.tab();
-    expect(view.getByRole("menuitem", { name: "Next change" })).toHaveFocus();
+    expect(within(document.body).getByRole("menuitem", { name: "Next change" })).toHaveFocus();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
     expect(jumped).toBe(1);
-    expect(view.queryByRole("menuitem", { name: "Next change" })).toBeNull();
+    expect(within(document.body).queryByRole("menuitem", { name: "Next change" })).toBeNull();
     expect(more).toHaveFocus();
   } finally {
     view.unmount();
@@ -2986,15 +2985,9 @@ test("Next change in the head's More closes the menu and hands the focus back to
 test("the head's More is drawn while it holds the thread's own acts alone, so Pin in More is never cut off", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(
-    <HeadActsContext
-      value={(threadId) => (
-        <button role="menuitem" type="button">
-          {`Pin ${threadId}`}
-        </button>
-      )}
-    >
+    <HeadActsContext value={() => ({ pinned: false, toggle: () => {} })}>
       <AskMoreMenu
-        acts={{ className: "", of: "ask-1" }}
+        acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}
@@ -3005,7 +2998,7 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   );
   try {
     await user.click(view.getByRole("button", { name: "More" }));
-    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    expect(within(document.body).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -3013,15 +3006,11 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
 
 test("More shuts when its last entry goes while it is open, so the next Escape reaches the page", async () => {
   const user = userEvent.setup();
-  const pin = (threadId: string) => (
-    <button role="menuitem" type="button">
-      {`Pin ${threadId}`}
-    </button>
-  );
-  const drawn = (acts: (threadId: string) => ReactNode) => (
+  const pin: HeadActs = () => ({ pinned: false, toggle: () => {} });
+  const drawn = (acts: HeadActs) => (
     <HeadActsContext value={acts}>
       <AskMoreMenu
-        acts={{ className: "", of: "ask-1" }}
+        acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}
@@ -3035,13 +3024,13 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
   window.addEventListener("keydown", heard);
   try {
     await user.click(view.getByRole("button", { name: "More" }));
-    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    expect(within(document.body).getByRole("menuitem", { name: "Pin" })).toBeTruthy();
     rerender(drawn(() => null));
     expect(view.queryByRole("button", { name: "More" })).toBeNull();
     await user.keyboard("{Escape}");
     expect(heard).toHaveBeenCalledTimes(1);
     rerender(drawn(pin));
-    expect(view.queryByRole("menuitem", { name: "Pin ask-1" })).toBeNull();
+    expect(within(document.body).queryByRole("menuitem", { name: "Pin" })).toBeNull();
   } finally {
     window.removeEventListener("keydown", heard);
     view.unmount();
@@ -3051,7 +3040,7 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
 test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
   const { view } = renderCard(
     <AskMoreMenu
-      acts={{ className: "", of: "ask-1" }}
+      acts="ask-1"
       label="Ship it?"
       namesQuestion={false}
       openPage={undefined}
@@ -3065,6 +3054,50 @@ test("the head draws no More while it holds the thread's own acts alone and noth
     view.unmount();
   }
 });
+
+for (const { outcome, words, works } of [
+  { outcome: "finished", words: "Copied", works: true },
+  { outcome: "failed", words: "Copy failed - planner", works: false },
+] as const) {
+  test(`a ${outcome} copy is said in the head's More while it is open, and in the head once it is shut`, async () => {
+    const user = userEvent.setup();
+    const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async () => {
+      if (!works) throw new Error("Clipboard denied");
+    });
+    const { view } = renderCard(
+      <AskMoreMenu
+        label="Ship it?"
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={{ id: "planner" }}
+      />
+    );
+    const page = within(document.body);
+    const inHead = () => within(view.container).queryByText(words, { ignore: "code" });
+    const said = (place: HTMLElement) =>
+      place.querySelector("[data-copy-status]")?.textContent ?? place.textContent;
+    try {
+      const more = view.getByRole("button", { name: "More" });
+      const status = view.getByRole("status", { name: "Reference copy status" });
+      await user.click(more);
+      const row = page.getByRole("menuitem", { name: "Copy session ID planner" });
+      await user.click(row);
+      const menu = page.getByRole("menu", { name: "More" });
+      await waitFor(() => expect(said(menu)).toBe(words));
+      expect(row).toHaveFocus();
+      expect(inHead()).toBeNull();
+      expect(status).toBeEmptyDOMElement();
+      await user.keyboard("{Escape}");
+      expect(page.queryByRole("menu")).toBeNull();
+      expect(more).toHaveFocus();
+      expect(said(status)).toBe(words);
+    } finally {
+      write.mockRestore();
+      view.unmount();
+    }
+  });
+}
 
 test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
   const user = userEvent.setup();
@@ -3131,12 +3164,15 @@ test("Skip to the answer in the head's More closes the menu and hands the focus 
   try {
     const more = scope.getByRole("button", { name: /^More for / });
     await user.click(more);
-    await user.tab();
-    expect(scope.getByRole("menuitem", { name: "Skip to the answer" })).toHaveFocus();
+    expect(
+      within(document.body).getByRole("menuitem", { name: "Skip to the answer" })
+    ).toHaveFocus();
     await user.keyboard("{Enter}");
     await afterFrameAndTasks();
     expect(skipped).toBe(1);
-    expect(scope.queryByRole("menuitem", { name: "Skip to the answer" })).toBeNull();
+    expect(
+      within(document.body).queryByRole("menuitem", { name: "Skip to the answer" })
+    ).toBeNull();
     expect(scope.getByRole("radio", { name: /^Ship\b/ })).toHaveFocus();
   } finally {
     view.unmount();

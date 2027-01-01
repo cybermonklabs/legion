@@ -57,7 +57,10 @@ const RETRY_NAMES: Record<CommentAction, string> = {
   resolve: "Retry resolving the thread",
 };
 
-function usePin(issueKey: string, pinId: string | undefined): readonly [boolean, () => void] {
+export function usePin(
+  issueKey: string,
+  pinId: string | undefined
+): readonly [boolean, () => void] {
   const queryClient = useQueryClient();
   const dismissed = stateForIssue(useQuery(userStateQuery()).data, issueKey).dismissed;
   const pinned = pinId !== undefined && isPinnedConversation(dismissed ?? [], pinId);
@@ -85,29 +88,13 @@ export function ConversationPin({
   id,
   issueKey,
   kind,
-  onMenuPress,
 }: {
   readonly id: string;
   readonly issueKey: string;
   readonly kind: ConversationPinKind;
-  readonly onMenuPress?: (() => void) | undefined;
 }): ReactNode {
   const [pinned, toggle] = usePin(issueKey, conversationItemId(kind, id));
-  if (onMenuPress === undefined) return <CardPin onPin={toggle} pinned={pinned} />;
-  return (
-    // biome-ignore lint/plugin/native-control: a row of the card head's More menu, drawn as its other rows are; the design MenuItem stands only in the design Menu
-    <button
-      className="rounded-md px-2 py-1 text-left hover:underline"
-      onClick={() => {
-        toggle();
-        onMenuPress();
-      }}
-      role="menuitem"
-      type="button"
-    >
-      {pinned ? "Unpin" : "Pin"}
-    </button>
-  );
+  return <CardPin onPin={toggle} pinned={pinned} />;
 }
 
 function RefusedAct({

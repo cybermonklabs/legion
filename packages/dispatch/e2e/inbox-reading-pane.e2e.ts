@@ -1341,7 +1341,7 @@ test("on a phone an approval of one document opens the document's reviews from M
       .soft(keyFit.ellipsisFits, "at 320 px the strip cuts the key without its ellipsis")
       .toBe(true);
     await more.click();
-    const reviewsItem = readingView(page).getByRole("menuitem", { name: "Reviews" });
+    const reviewsItem = page.getByRole("menuitem", { name: "Reviews" });
     await expect(reviewsItem, "More does not list Reviews").toBeVisible();
     await reviewsItem.click();
     await expect(
@@ -1489,7 +1489,9 @@ test("an approval whose Verification changed since its request is approved from 
         specLine,
         "the card's approval line does not show that the request waits"
       ).toHaveText("Awaiting approval");
-      await (await openCardMore(head)).locator("[data-ask-reviews]").click();
+      await (await openCardMore(head))
+        .getByRole("menuitem", { exact: true, name: "Reviews" })
+        .click();
       const reviews = page.getByRole("dialog", { name: "Reviews" });
       await expect(reviews, "More's Reviews does not open the Reviews dialog").toBeVisible();
       await reviews.getByRole("button", { exact: true, name: "Close" }).click();

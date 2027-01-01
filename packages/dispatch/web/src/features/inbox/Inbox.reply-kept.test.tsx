@@ -805,7 +805,7 @@ test("in the drawer, a thread card the reader is typing in stays after its threa
     await user.keyboard(" now");
     expect(box).toHaveValue("Raise it now");
     await user.click(within(card).getByRole("button", { name: "More" }));
-    expect(within(card).getByRole("menuitem", { name: "Open page" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open page" })).toBeTruthy();
   } finally {
     unmount();
     reads.restore();

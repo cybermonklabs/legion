@@ -74,7 +74,7 @@ import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
-import { stateForIssue } from "../issue/pins";
+import { conversationItemId, stateForIssue } from "../issue/pins";
 import { useIssueReadMark } from "../issue-page/use-issue-read-mark";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
@@ -88,7 +88,7 @@ import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
-import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
+import { NewThreadPane, usePin, useThreadActions } from "./ThreadActions";
 import { ThreadsControls } from "./ThreadsControls";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
 import {
@@ -684,12 +684,13 @@ export default function ThreadsTab({
   const openedRow = opened?.kind === "row" ? opened.row : undefined;
   const openedThread = openedRow === undefined ? undefined : inboxThreadRow(openedRow);
   const openedAsk = openedThread?.kind === "ask" ? openedThread.thread_id : undefined;
+  const [pinned, togglePin] = usePin(
+    issueKey,
+    openedAsk === undefined ? undefined : conversationItemId("ask", openedAsk)
+  );
   const headActs = useCallback(
-    (threadId: string, onMenuPress?: () => void) =>
-      threadId === openedAsk ? (
-        <ConversationPin id={threadId} issueKey={issueKey} kind="ask" onMenuPress={onMenuPress} />
-      ) : null,
-    [issueKey, openedAsk]
+    (threadId: string) => (threadId === openedAsk ? { pinned, toggle: togglePin } : null),
+    [openedAsk, pinned, togglePin]
   );
   const openedHandoff = opened?.kind === "handoff" ? opened.handoff : undefined;
   const openedShown = openedRow !== undefined || openedHandoff !== undefined;

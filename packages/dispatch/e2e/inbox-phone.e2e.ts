@@ -22,6 +22,7 @@ import {
   backToList,
   expectMarkSquare,
   headControls,
+  headMenu,
   inboxPane,
   inboxRow,
   openCardMore,
@@ -452,8 +453,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await page.keyboard.press("Enter");
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    await page.keyboard.press("Tab");
-    await expect(view.locator("[data-ask-more-menu]")).toBeVisible();
+    await expect(headMenu(page)).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
   } finally {
     await alice.close();
@@ -486,7 +486,7 @@ test("on a phone f opens the search and h focuses the question's Snooze without 
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
-    await expect(view.locator("[data-ask-more-menu]")).toBeHidden();
+    await expect(headMenu(page)).toBeHidden();
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
@@ -508,7 +508,7 @@ test("on a phone the search bar's key over an open More closes More first, and a
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, ask.id);
     const more = moreControl(page);
-    const menu = readingView(page).locator("[data-ask-more-menu]");
+    const menu = headMenu(page);
     const snooze = readingView(page).locator("[data-inbox-snooze]");
     const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
     const bar = page.getByRole("dialog", { name: "Search" });
@@ -519,7 +519,6 @@ test("on a phone the search bar's key over an open More closes More first, and a
         await more.click();
         await expect(more).toHaveAttribute("aria-expanded", "true");
         await expect(menu).toBeVisible();
-        await page.keyboard.press("Tab");
       } else {
         await snooze.click();
         await expect(list).toBeVisible();
@@ -602,7 +601,7 @@ test("on a phone Reviews in More and Request changes in the foot, pressed as Saf
     const foot = readingView(page).locator("[data-held-foot]");
 
     await more.click();
-    const reviews = readingView(page).locator("[data-ask-more-menu] [data-ask-reviews]");
+    const reviews = headMenu(page).getByRole("menuitem", { exact: true, name: "Reviews" });
     await reviews.evaluate((button) =>
       button.addEventListener("mousedown", (event) => event.preventDefault())
     );
