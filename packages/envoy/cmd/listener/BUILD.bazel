@@ -1453,6 +1453,7 @@ go_test(
         "reconnect_unsubscribe_hooks_test.go",
         "reconnect_unsubscribe_test.go",
         "reconnect_writes_test.go",
+        "redelivery_process_death_test.go",
         "reference_frames_test.go",
         "refilling_test.go",
         "refusal_code_test.go",

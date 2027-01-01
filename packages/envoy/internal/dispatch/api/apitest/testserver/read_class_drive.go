@@ -56,7 +56,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Statement: apitest.StatementOf(`\btext_lexemes\s+as\s*\(`),
 	},
 	"GET /api/v1/github/app-installation/{owner}/{repo}": {Target: "/api/v1/github/app-installation/$githubOwner/$githubRepo",
-		Statement: apitest.StatementOf(`\bfrom\s+github_rate_limits\s+where\s+\(\s*scope\s*=\s*\$1\s+or\s+starts_with\(\s*scope\s*,`)},
+		Statement: apitest.StatementOf(`\bfrom\s+github_rate_limits\s+where\s+scope\b`)},
 	"GET /api/v1/repositories/{owner}/{repo}/snippet": {
 		Target:      "/api/v1/repositories/$githubOwner/$githubRepo/snippet?blob=" + apitest.ShaOne + "/" + apitest.DriveSnippetPath + "&from=1&to=2",
 		Statement:   apitest.StatementOf(`\bfrom\s+projects\s+p\s+where\s+p\.key\s*=\s*any\(\$1::text\[\]\)\s+and\s+p\.default_repo\s*=\s*\$2::text\b`),

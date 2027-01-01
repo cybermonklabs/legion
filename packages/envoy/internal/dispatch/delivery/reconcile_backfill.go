@@ -74,6 +74,7 @@ func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFu
 	if err := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, last, githubResultCap, githubapp.WorkflowRunsPageSize, nil, collect); err != nil {
 		return fmt.Errorf("list PR-checks workflow runs: %w", err)
 	}
+	runs = oneCopyPerRun(runs)
 	skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, runs)
 	if err != nil {
 		return fmt.Errorf("list PR-checks runs whose jobs the backfill skips: %w", err)

@@ -40,10 +40,12 @@ func (p listingProgress) same(q listingProgress) bool {
 		})
 }
 
-// maxOwed is main's bound on the stretches a listing keeps owed: the newest, which takes in the
-// bound of every stretch between it and the oldest (keepOwed), and the oldest. A resumed sweep
-// reads from those two pages alone, as main's did (its resume read Owed[0] and the last of Owed),
-// and asks GitHub for no page at a cursor saved between them.
+// maxOwed is main's bound on the stretches a listing keeps owed: the newest and the oldest. A
+// sweep that writes its progress merges every stretch between them into the newest (keepOwed), as
+// main's saveProgress merged the head's unfinished stretch into the newer one. A resumed sweep
+// reads from those two pages alone, each down to its own bound, as main's did (its resume read
+// Owed[0] and the last of Owed and dropped those between, resumeOwed), and asks GitHub for no page
+// at a cursor saved between them.
 const maxOwed = 2
 
 func keepOwed(owed []stretch) []stretch {
@@ -76,6 +78,18 @@ func merge(a, b stretch) stretch {
 		judged = b.Judged
 	}
 	return stretch{Next: a.Next, Bound: bound, Judged: judged}
+}
+
+// resumeOwed is the stretches a resumed sweep reads from held, the stretches its progress saved:
+// the first and the last, as main's resume read them, the first down to its own bound. A progress
+// that holds more than maxOwed stretches, which no write of this build leaves, drops those between;
+// merging them into the first (keepOwed) would follow the first's pages down to a later stretch's
+// bound, where main stopped at the first's.
+func resumeOwed(held []stretch) []stretch {
+	if len(held) > maxOwed {
+		held = []stretch{held[0], held[len(held)-1]}
+	}
+	return keepOwed(held)
 }
 
 type segment struct {
@@ -317,7 +331,7 @@ func (r *sweepRun) resume(held listingProgress) {
 		return
 	}
 	r.report.Resumed = true
-	r.owed = keepOwed(held.Owed)
+	r.owed = resumeOwed(held.Owed)
 }
 
 func later(a, b time.Time) time.Time {

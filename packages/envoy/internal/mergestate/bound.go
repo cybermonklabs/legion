@@ -24,6 +24,12 @@ type Bound struct {
 	mu   sync.Mutex
 	conn *nats.Conn
 	kv   KV
+
+	// receipts is KeepsReceipts' last answer, receiptsOn the connection it was read on and
+	// receiptsRead when.
+	receiptsOn   *nats.Conn
+	receiptsRead time.Time
+	receipts     bool
 }
 
 func (b *Bound) bucket() (KV, error) {
@@ -88,6 +94,34 @@ func (b *Bound) PutExpiring(key string, value []byte, ttl time.Duration) error {
 		return err
 	}
 	return kv.PutExpiring(key, value, ttl)
+}
+
+// receiptsReadEvery is how long Bound keeps its answer of KeepsReceipts on one connection.
+const receiptsReadEvery = time.Minute
+
+// KeepsReceipts answers KV.KeepsReceipts, read again on a new connection and at most every
+// receiptsReadEvery, so a delivery does not cost a stream info request of its own.
+func (b *Bound) KeepsReceipts() (bool, error) {
+	kv, err := b.bucket()
+	if err != nil {
+		return false, err
+	}
+	b.mu.Lock()
+	conn := b.conn
+	if b.receiptsOn == conn && time.Since(b.receiptsRead) < receiptsReadEvery {
+		keeps := b.receipts
+		b.mu.Unlock()
+		return keeps, nil
+	}
+	b.mu.Unlock()
+	keeps, err := kv.KeepsReceipts()
+	if err != nil {
+		return false, err
+	}
+	b.mu.Lock()
+	b.receiptsOn, b.receiptsRead, b.receipts = conn, time.Now(), keeps
+	b.mu.Unlock()
+	return keeps, nil
 }
 
 func (b *Bound) Delete(key string, revision uint64) error {

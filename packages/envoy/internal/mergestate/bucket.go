@@ -136,6 +136,18 @@ func (k KV) PutExpiring(key string, value []byte, ttl time.Duration) error {
 	return err
 }
 
+// KeepsReceipts reads whether the bucket's stream allows per-message TTLs, which PutExpiring
+// needs. Open turns them on, but on a connection with bus.StreamsOperatorMadeEnvVar set it writes
+// nothing, so a bucket its operator made with the configuration of a build before receipts has
+// none, and the server refuses every receipt written there.
+func (k KV) KeepsReceipts() (bool, error) {
+	info, err := k.JS.StreamInfo("KV_" + k.KV.Bucket())
+	if err != nil {
+		return false, err
+	}
+	return info.Config.AllowMsgTTL, nil
+}
+
 func (k KV) Delete(key string, revision uint64) error {
 	err := k.JS.PurgeStream("KV_"+k.KV.Bucket(), &nats.StreamPurgeRequest{
 		Subject: "$KV." + k.KV.Bucket() + "." + key, Sequence: revision + 1,

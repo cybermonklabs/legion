@@ -239,8 +239,8 @@ func TestAReceiptExpiresAfterItsLifetimeAndNotBefore(t *testing.T) {
 }
 
 // A receipt is never kept without its lifetime: a bucket without per-message TTLs refuses a write
-// that carries a Nats-TTL, so a receipt there is an error that fails its delivery, and no receipt
-// outlives its 73 hours.
+// that carries a Nats-TTL, so no receipt outlives its 73 hours. The listener writes no receipt to
+// such a bucket (Listener.keepsReceipts), so the refusal does not fail a delivery.
 func TestABucketWithoutMessageTTLsRefusesAReceipt(t *testing.T) {
 	client := connectMergeState(t, testnats.URL(t))
 	if err := openAsEarlierBuilds(t.Context(), client, 1); err != nil {

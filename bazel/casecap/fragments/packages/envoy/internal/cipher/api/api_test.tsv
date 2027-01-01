@@ -198,6 +198,7 @@
 ["TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub"]	300
 ["TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation"]	300
 ["TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal"]	300
+["TestAppOperationsSendARedeliveryOnceAndAReadAgainOnARefusedReusedToken"]	300
 ["TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer"]	300
 ["TestAppOperationsSendNothingAgainThatGitHubRefused"]	300
 ["TestApprovingADecidedMachineLoginAgainIsRecordTerminal"]	300

@@ -11775,6 +11775,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/cipher/api:api_test	go	["TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal"]	300	-
+//packages/envoy/internal/cipher/api:api_test	go	["TestAppOperationsSendARedeliveryOnceAndAReadAgainOnARefusedReusedToken"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestAppOperationsSendNothingAgainThatGitHubRefused"]	300	-
 //packages/envoy/internal/cipher/api:api_test	go	["TestApprovingADecidedMachineLoginAgainIsRecordTerminal"]	300	-

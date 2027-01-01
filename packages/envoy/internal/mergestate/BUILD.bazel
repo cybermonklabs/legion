@@ -121,6 +121,7 @@ go_test(
         "paced_reader_test.go",
         "read_counts_test.go",
         "receipt_nats_test.go",
+        "receipt_operator_made_test.go",
         "renewal_scan_test.go",
         "replay_test.go",
         "resolver_test.go",

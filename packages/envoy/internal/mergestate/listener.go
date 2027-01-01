@@ -114,7 +114,7 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 	}
 	now := l.now()
 	token := ""
-	if delivery != "" {
+	if delivery != "" && l.keepsReceipts() {
 		token = deliveryToken(delivery)
 		if taken, err := l.received(token, now); err != nil || taken {
 			if err != nil {
@@ -137,6 +137,31 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 		return err
 	}
 	return l.receive(token, now)
+}
+
+// receiptKeeper is a Bucket that can say whether it keeps a receipt (KV.KeepsReceipts).
+type receiptKeeper interface {
+	KeepsReceipts() (bool, error)
+}
+
+// keepsReceipts reports whether Observe may dedupe a delivery by its receipt. A bucket whose stream
+// refuses per-message TTLs refuses every receipt (PutExpiring), which would fail each delivery, so
+// GitHub's redelivery sweep asks GitHub again for a delivery this listener applied. There, and
+// where the answer cannot be read, Observe applies each delivery as a listener before receipts
+// did: no receipt read or written, and no delivery held in flight on a record. A Bucket that
+// cannot say keeps receipts.
+func (l *Listener) keepsReceipts() bool {
+	keeper, ok := l.Bucket.(receiptKeeper)
+	if !ok {
+		return true
+	}
+	keeps, err := keeper.KeepsReceipts()
+	if err != nil {
+		l.log().Warn("merge state applies the delivery without its receipt: the bucket's per-message TTLs cannot be read",
+			slog.String("error", err.Error()))
+		return false
+	}
+	return keeps
 }
 
 func (l *Listener) received(token string, now time.Time) (bool, error) {
