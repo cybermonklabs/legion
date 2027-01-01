@@ -37,11 +37,14 @@ import (
 )
 
 const (
-	backlogLimit     = 1000
-	reconnectBase    = 200 * time.Millisecond
-	reconnectCap     = 5 * time.Second
-	DefaultGrace     = 5 * time.Second
-	DefaultStopGrace = 10 * time.Second
+	backlogLimit  = 1000
+	reconnectBase = 200 * time.Millisecond
+	reconnectCap  = 5 * time.Second
+	// DefaultGrace is how long the wrapped process has between its SIGTERM and its SIGKILL. Oh My Pi
+	// ends on SIGTERM within its cleanup pass of 10 s, which waits up to 7 s for its queued session
+	// writes and then names what it could not store; the 2 s beyond let it end by itself in a loaded pod.
+	DefaultGrace     = 12 * time.Second
+	DefaultStopGrace = 20 * time.Second
 	DrainTimeout     = time.Second
 	MinWarmUpDrain   = 3 * time.Second
 	MinStopGrace     = DefaultGrace + DrainTimeout + MinWarmUpDrain
@@ -368,10 +371,12 @@ func (s *shim) checkTaskDelivery(prompt shimwire.Prompt) error {
 		BootCaller: claim.BootCaller{BootToken: s.cfg.BootToken},
 		Generation: generation, DeliveryID: prompt.DeliveryID, TaskLaunch: *prompt.TaskLaunch,
 	}
-	ctx, cancel := s.clock.WithTimeout(s.commands, DefaultGrace)
+	ctx, cancel := s.clock.WithTimeout(s.commands, taskDeliveryCheckBound)
 	defer cancel()
 	return request.Check(ctx, http.DefaultClient, shimwire.EnvValue(s.cfg.Env, "LEGION_DAEMON_URL"))
 }
+
+const taskDeliveryCheckBound = 5 * time.Second
 
 func frameType(line []byte) string {
 	var head struct {
