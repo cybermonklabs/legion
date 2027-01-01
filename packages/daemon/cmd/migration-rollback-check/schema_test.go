@@ -610,13 +610,14 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // with IF NOT EXISTS does nothing, and where a schema comes before public it takes the name that the
 // previous daemon drops with no schema when it finds an invalid leftover of the index. So does the name
 // of an index that one string of the source creates and then drops, since the daemon can stop between
-// the two, and that of an index that one string creates on a table in another schema and then moves to
-// public with its table. The controls pass: a table of a new name, one of a name that the source only
-// drops, one of a name that only a test file of the source creates, and one of a name that only a Go
-// file under testdata creates, which the go tool ignores. So does a file that the go tool ignores and
-// that is not Go: one under testdata, or under a directory whose name starts with _ or with a dot. A
-// previous daemon with no Go source, or with only a test file, fails the check, which then cannot read
-// these names.
+// the two, that of an index that one string creates on a table in another schema and then moves to
+// public with its table, and the name that a string creates after another statement, such as a DROP
+// or a LOCK. The controls pass: a table of a new name, one of a name that the source only drops, one of
+// a name that only a test file of the source creates, and one of a name that only a Go file under
+// testdata creates, which the go tool ignores. So does a file that the go tool ignores and that is not
+// Go: one under testdata, or under a directory whose name starts with _ or with a dot. A previous
+// daemon with no Go source, or with only a test file, fails the check, which then cannot read these
+// names.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -631,13 +632,17 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		"}}\n\n" +
 		"const leftover = `drop index concurrently if exists claims_leftover`\n\n" +
 		"const rebuild = `create index claims_rebuilt on claims (token); drop index claims_rebuilt`\n\n" +
-		"const stage = `create index claims_staged_token on staging.claims_staged (token); alter table staging.claims_staged set schema public`\n"
+		"const stage = `create index claims_staged_token on staging.claims_staged (token); alter table staging.claims_staged set schema public`\n\n" +
+		"const redo = `drop index if exists claims_redo; create index claims_redo on claims (token)`\n\n" +
+		"const locked = `lock table claims in share mode; create table claims_locked (id integer)`\n"
 	const testOnly = "package store\n\nconst probe = `create table claims_probe (id integer)`\n"
 	const notGo = "this is not Go\n"
 	const architect = "create table claims_architect (id integer);"
 	const stopped = "create table if not exists claims_release_stopped (id integer);"
 	const rebuilt = "create table claims_rebuilt (id integer);"
 	const staged = "create table claims_staged_token (id integer);"
+	const redo = "create table claims_redo (id integer);"
+	const locked = "create table claims_locked (id integer);"
 	for _, tc := range []struct {
 		name, sql string
 		// source is whether the previous release has the Go source.
@@ -651,6 +656,8 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a table of the name of another index that it builds", stopped, true, []refusal{{"CREATE", stopped, takesName("claims_release_stopped")}}, "", nil},
 		{"a table of the name of an index that one string creates and then drops", rebuilt, true, []refusal{{"CREATE", rebuilt, takesName("claims_rebuilt")}}, "", nil},
 		{"a table of the name of an index that one string moves to public with its table", staged, true, []refusal{{"CREATE", staged, takesName("claims_staged_token")}}, "", nil},
+		{"a table of the name of an index that a string creates after a DROP", redo, true, []refusal{{"CREATE", redo, takesName("claims_redo")}}, "", nil},
+		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, takesName("claims_locked")}}, "", nil},
 		{"control: a table of a new name", "create table probe_rows (id integer);", true, nil, "", nil},
 		{"control: a table of a name that the source only drops", "create table claims_leftover (id integer);", true, nil, "", nil},
 		{"control: a table of a name that only a test of the source creates", "create table claims_probe (id integer);", true, nil, "", nil},
@@ -689,6 +696,40 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 				}
 			default:
 				assertRefusals(t, out.String(), err, tc.refused)
+			}
+		})
+	}
+}
+
+// TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime runs check on a migration of a new name,
+// where the previous daemon's Go source builds two indexes at run time and where it builds none, and
+// wants the output to list the names that the check read from the source, or none.
+func TestTheCheckPrintsTheNamesThePreviousDaemonGivesAtRunTime(t *testing.T) {
+	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
+	const indexes = "package store\n\n" +
+		"const architect = `create index concurrently if not exists claims_architect on claims (tree)`\n\n" +
+		"const stopped = `create index concurrently if not exists claims_release_stopped on claims (project)`\n"
+	for _, tc := range []struct {
+		name   string
+		source map[string]string
+		want   string
+	}{
+		{"two indexes", map[string]string{daemon + "/internal/store/claim_indexes.go": indexes},
+			"Daemon rollback check read 2 names that the previous daemon's Go source gives in public at run time: claims_architect, claims_release_stopped\n"},
+		{"none", nil, "Daemon rollback check read 0 names that the previous daemon's Go source gives in public at run time: none\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := map[string]string{previous: "create table claims (token text primary key);\n"}
+			maps.Copy(before, claimsReader)
+			maps.Copy(before, tc.source)
+			gitRepository(t, before, map[string]string{recordedProbe: "create table probe_rows (id integer);\n"})
+			useRecords(t)
+			var out strings.Builder
+			if err := check(&out, "HEAD~1", "HEAD", false); err != nil {
+				t.Fatalf("check = %v with output %q, want no refusal", err, out.String())
+			}
+			if !strings.Contains(out.String(), tc.want) {
+				t.Errorf("output = %q, want it to hold %q", out.String(), tc.want)
 			}
 		})
 	}
