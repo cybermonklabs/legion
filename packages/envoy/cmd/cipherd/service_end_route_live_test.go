@@ -144,9 +144,13 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 	})
 	t.Run("a-login-of-the-account-that-somebody-holds", func(t *testing.T) {
 		s := newCutStand(t)
-		_, token := s.sessionOfFleet(t, "ses_held_login", time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute))
+		_, token := s.sessionOfFleet(t, "ses_held_login", time.Now().Add(-time.Minute))
 		active := func() bool {
-			return newPlainBroker(s.brokers[0].Addr).introspected(t, token, accountToken(t, s.cluster, s.key, apiAccount)).Active
+			status, answer := newPlainBroker(s.brokers[0].Addr).introspect(t, token, accountToken(t, s.cluster, s.key, apiAccount))
+			if status != http.StatusOK {
+				t.Fatalf("the introspection of the account's token = %d %v, want 200", status, answer)
+			}
+			return answer["active"] == true
 		}
 		if !active() {
 			t.Fatal("UNKNOWN: a route refuses the account's token before the end")

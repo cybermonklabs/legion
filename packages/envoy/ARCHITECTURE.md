@@ -5348,7 +5348,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The routes refuse them from the first commit on, so somebody who holds one of them keeps no session alive.
   One call goes on with that for 2 seconds after the end has committed (`endingLimit`), since an open call through the airlock goes by its enrollment and closes up to 8 seconds after that has ended.
   Where the time runs out or a transaction fails, the call answers 503, and the same call again ends what is left.
-  A pod's enrollments end for ever, since the pod does, and from the first commit on they hand nothing to the next pod of their session or claim (`ofEndedPod`).
+  A pod's enrollments end for ever, since the pod does, and from the first commit on they hand no grant and no request to the next pod of their session or claim (`ofEndedPod`).
+  That pod only learns what a person withheld from the session, so that it gets none of it without asking again.
   An account's sessions end as if their leases had run out, since the account goes on with newer tokens: the same session, enrolled again, gets back what it held.
   The airlock's passwords of its grants do not come back: the end deletes them, also those of a session that was dormant before, since a password opens its grant without any token.
   A token says in its stored request where it comes from (`oauthstore.Origin`): the pod, the account with the second in which Google made its token, or a word for an authority that no end can name, such as a person's sign-in.

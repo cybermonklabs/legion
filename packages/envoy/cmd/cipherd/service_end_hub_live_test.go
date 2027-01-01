@@ -4,7 +4,9 @@ package main
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,12 +24,17 @@ func (s *pathStand) sessionOfPod(t *testing.T, name, pod string) (pathSession, s
 	return s.sessionBy(t, name, exchangeForm(mintPodToken(t, s.cluster, s.key, podAccount, exchangeAudience, pod), name))
 }
 
-func (s *cutStand) sessionOfFleet(t *testing.T, name string, issued, expires time.Time) (pathSession, string) {
+func (s *cutStand) sessionOfFleet(t *testing.T, name string, issued time.Time) (pathSession, string) {
+	t.Helper()
+	return s.sessionBy(t, name, s.fleetForm(t, name, issued))
+}
+
+func (s *cutStand) fleetForm(t *testing.T, name string, issued time.Time) url.Values {
 	t.Helper()
 	claims := s.google.Claims(poolFleetAccount, machineAudience)
 	claims["email"], claims["email_verified"] = poolFleetAccount, true
-	claims["iat"], claims["exp"] = issued.Unix(), expires.Unix()
-	return s.sessionBy(t, name, machineForm(s.google.Mint(t, s.googleKey, claims), name))
+	claims["iat"], claims["exp"] = issued.Unix(), issued.Add(time.Hour).Unix()
+	return machineForm(s.google.Mint(t, s.googleKey, claims), name)
 }
 
 func (s *pathStand) sessionBy(t *testing.T, name string, form url.Values) (pathSession, string) {
@@ -77,7 +84,7 @@ func TestTheHubRefusesAnEndedOrigin(t *testing.T) {
 	})
 
 	t.Run("the-session-of-an-ended-account", func(t *testing.T) {
-		old, token := s.sessionOfFleet(t, "ses_ended_account", time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute))
+		old, token := s.sessionOfFleet(t, "ses_ended_account", time.Now().Add(-time.Minute))
 		conn := s.in(t, old, second, token)
 		ended := time.Now()
 		at, number := s.end(t, map[string]any{"account": "google:" + poolFleetAccount})
@@ -87,8 +94,15 @@ func TestTheHubRefusesAnEndedOrigin(t *testing.T) {
 		s.requireLogged(t, "session/"+old.name, "credential_retired,account_ended", "n2", number)
 		issued := at.Truncate(time.Second).Add(time.Second)
 		awaitTime(t, issued)
-		const skew = time.Minute
-		newer, newerToken := s.sessionOfFleet(t, "ses_newer_token", issued, issued.Add(time.Hour+skew))
+		status, answer := newLiveBroker(s.brokers[0].Addr, proofKey(t)).exchange(t, s.fleetForm(t, "ses_newer_token", issued))
+		if description, _ := answer["error_description"].(string); status != http.StatusBadRequest || answer["error"] != "invalid_grant" || !strings.Contains(description, "The operator has ended") {
+			t.Errorf("the trade of a token from within the clocks' tolerance after the end = %d %v, want 400 invalid_grant that names the end", status, answer)
+		}
+		moved, err := connectTo(t, s.databaseURL).Exec(t.Context(), `update service_ends set ended_at = ended_at - interval '1 minute' where record = $1`, poolFleetAccount)
+		if err != nil || moved.RowsAffected() != 1 {
+			t.Fatalf("moving the stored end back by the clocks' tolerance = %d rows, %v, want one", moved.RowsAffected(), err)
+		}
+		newer, newerToken := s.sessionOfFleet(t, "ses_newer_token", issued)
 		s.in(t, newer, first, newerToken)
 	})
 

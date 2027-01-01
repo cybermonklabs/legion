@@ -30,8 +30,9 @@ func (s *Service) loginOrigin(subject *string, podUID string, expires time.Time)
 }
 
 // ofEndedPod is the SQL condition that the enrollment e runs in a pod that the operator has ended. Such a one hands
-// nothing on, also before the end has come to it: the next pod of its session or claim would go on with secrets and
-// airlock passwords that were in the ended pod, and the end would no longer find them.
+// on no grant and no request, and gets none, also before the end has come to it: the next pod of its session or
+// claim would go on with secrets and airlock passwords that were in the ended pod, and the end would no longer find
+// them. The next pod only learns what a person withheld from the session (copyWithheld).
 var ofEndedPod = `(e.kind = 'pod' and ` + serviceends.EndedSQL("e.runtime_id", "null", "null::timestamptz") + `)`
 
 func (s *Service) loginEnded(ctx context.Context, origin serviceends.Origin) (bool, error) {

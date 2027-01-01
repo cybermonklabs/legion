@@ -743,7 +743,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 			coalesce(`+ofThisSession+`, false),
 			coalesce(`+ofThisSession+`, false) and `+carriesForItsSession+`
 		from enrollments e
-		where e.id <> $3 and not `+ofEndedPod+`
+		where e.id <> $3
 			and ((`+ofThisSession+`
 					and ($7::text = 'pod' or e.kind <> 'pod' or e.revoked_at is not null)
 					and (`+carriesForItsSession+`
@@ -764,7 +764,29 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 	if err != nil {
 		return err
 	}
+	ids := make([]uuid.UUID, len(predecessors))
+	for i, from := range predecessors {
+		ids[i] = from.ID
+	}
+	// The query above reads the ends as they were before it waited for the predecessors' locks.
+	rows, err = tx.Query(ctx, `select e.id from enrollments e
+		where e.id = any($1) and (e.revoked_at is null or e.dormant_since is not null) and `+ofEndedPod, ids)
+	if err != nil {
+		return err
+	}
+	ending, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
 	for _, from := range predecessors {
+		if slices.Contains(ending, from.ID) {
+			if from.Session {
+				if err := copyWithheld(ctx, tx, from.ID, in.ID, actor, from.Dormant); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		rule := "session"
 		if !from.Session {
 			rule = "claim"
@@ -797,6 +819,17 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 		}
 	}
 	return nil
+}
+
+// copyWithheld tells the enrollment to what a person withheld from the session of from, which runs in an ended pod
+// (ofEndedPod), so that its pod gets none of it without asking again. from stays as it is for its own end.
+func copyWithheld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, dormant bool) error {
+	copied, err := tx.Exec(ctx, `insert into withheld_secrets (enrollment_id, name, created_at)
+		select $2, name, created_at from withheld_secrets where enrollment_id=$1 on conflict do nothing`, from, to)
+	if err != nil || copied.RowsAffected() == 0 {
+		return err
+	}
+	return auditAdoption(ctx, tx, from, to, actor, dormant, "session", 0, 0, copied.RowsAffected())
 }
 
 func moveHeld(ctx context.Context, tx pgx.Tx, from, to uuid.UUID, actor string, byClaim bool, session *string) (grants, requests int64, err error) {
@@ -932,7 +965,7 @@ func handOver(ctx context.Context, tx pgx.Tx, id, owner, actor, kind, reason str
 	var session *string
 	err := tx.QueryRow(ctx, `select e.id, e.session_id from enrollments e
 		where e.owner=$1 and e.owner like '`+claimOwnerPrefix+`%' and e.revoked_at is null and e.id <> $2
-			and enrollment_lease_live(e.lease_expires_at)
+			and enrollment_lease_live(e.lease_expires_at) and not `+ofEndedPod+`
 		order by e.created_at desc, e.id limit 1 for update skip locked`, owner, id).Scan(&to, &session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return endedEnrollment{}, nil
