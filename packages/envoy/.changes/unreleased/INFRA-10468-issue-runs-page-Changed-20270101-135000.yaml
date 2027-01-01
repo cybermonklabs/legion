@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The issue page reads its steps from `GET /api/v2/issues/{key}/runs`, in one request as before.
+  A task that has runs of the older kind and of the newer kind now shows them in the order in which they were made. Before, the older kind stood first.
+  A run that names no agent, session, model or start commit and has not ended now reads "starting", with "No agent yet" in place of its agent. Before, it read "running" with no agent.
+  The run that makes an issue's plan is now called "The plan" on the issue page, in its chart and in its history. On the chart its bar ends when that run passes.
+time: 2027-01-01T13:50:00Z
+custom:
+  Issue: INFRA-10468

@@ -1492,6 +1492,22 @@ describe("the timeline holds each run and the handoff it reports", () => {
     });
   });
 
+  test("M2: runs with no time made last in their task stand at the last run before them that has one", () => {
+    seq = 0;
+    const runs = stepsOf([
+      runOf("first", "2026-11-15T09:00:00Z"),
+      runOf("second", "2026-11-15T10:00:00Z"),
+      runOf("waits", null),
+      runOf("waits-too", null),
+    ]);
+    expect(runPlaces({ handoffs: [], runs })).toEqual({
+      "run:first": "2026-11-15T09:00:00Z",
+      "run:second": "2026-11-15T10:00:00Z",
+      "run:waits": "2026-11-15T10:00:00Z",
+      "run:waits-too": "2026-11-15T10:00:00Z",
+    });
+  });
+
   test("each run takes its own record's time and report, in whatever order the steps model gives its rows", () => {
     seq = 0;
     const runs = stepsOf(
@@ -1562,9 +1578,21 @@ describe("the timeline holds each run and the handoff it reports", () => {
     }
   });
 
-  test("M3: the handoff a run reports is in that run's entry and in no other", () => {
+  const nativeRun = {
+    ...capturedRun,
+    agent: "implementer",
+    id: "018f6b1e-4c1d-7a52-9d0e-000000000002",
+    model: null,
+    report: "018f6b1e-5a7c-7c31-8b44-000000000003",
+    step: 1,
+  };
+
+  test.each([
+    ["a recorded run", capturedRun],
+    ["a run that an agent took from Dispatch", nativeRun],
+  ])("M3: the handoff that %s reports is in that run's entry and in no other", (_, answered) => {
     seq = 0;
-    const record = stepRecord(capturedRun as Partial<StepRecord> & Pick<StepRecord, "id">);
+    const record = stepRecord(answered as Partial<StepRecord> & Pick<StepRecord, "id">);
     const reported = handoffOf(record.report ?? "", "2026-11-21T23:12:47.459605Z", {
       issue_key: record.issue,
       version: 15,
@@ -1587,7 +1615,7 @@ describe("the timeline holds each run and the handoff it reports", () => {
     );
     expect(holding.map((entry) => entry.id)).toEqual([`run:${record.id}`]);
     const run = holding[0];
-    if (run?.kind !== "run") throw new Error("the captured run has no entry of its own");
+    if (run?.kind !== "run") throw new Error("the run has no entry of its own");
     expect(run.handoff).toEqual(reported);
     expect(run.at).toBe(record.started_at ?? "");
     expect(run.task).toBe(record.task);

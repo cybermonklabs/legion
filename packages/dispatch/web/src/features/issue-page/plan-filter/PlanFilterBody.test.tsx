@@ -2815,6 +2815,51 @@ test("an issue whose steps read holds only the task default draws the switch and
   }
 });
 
+test("an issue with no plan task and only the run that makes the plan draws one row, The plan", async () => {
+  setViewport(1440);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: {
+        issue: KEY,
+        tasks: [
+          {
+            document: null,
+            needs: null,
+            steps: [
+              stepRecord({
+                agent: "",
+                ended_at: null,
+                generation: 0,
+                id: "plan-run",
+                model: "",
+                result: "",
+                role: "planner",
+                started_at: new Date(Date.now() - 60 * MINUTE).toISOString(),
+                step: 1,
+                task: "@plan",
+              }),
+            ],
+            task: "@plan",
+          },
+        ],
+      },
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(rowIds(view.container)).toEqual(["@plan"]));
+    const row = chartRow(view, "@plan");
+    expect(row.querySelector("[data-node-words] [data-page-chrome]")?.textContent).toBe("The plan");
+    expect(row.querySelectorAll("[data-plan-actual]")).toHaveLength(1);
+    expect(view.container.textContent).not.toContain("@plan");
+  } finally {
+    view.unmount();
+    names.mockRestore();
+  }
+});
+
 // An issue with no plan task and a steps read with no task draws the empty line and no switch,
 // after the one steps read the view sends.
 test("an issue with no plan task and no Legion task draws the empty line and no switch, after one steps read", async () => {

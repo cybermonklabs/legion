@@ -4154,6 +4154,53 @@ test("each task lists the steps the plan gives it, each with its place, its name
   }
 });
 
+test("a run with no agent yet reads starting, and the run that makes the plan is named without its id", async () => {
+  const taken = { agent: "", ended_at: null, model: "", result: "" } as const;
+  const steps = drawRuns(async () =>
+    stepsOf(
+      [
+        stepRecord({
+          ...taken,
+          generation: 0,
+          id: "plan-1",
+          role: "planner",
+          started_at: secondsAgo(30),
+          step: 1,
+          task: "@plan",
+        }),
+      ],
+      [
+        stepRecord({
+          agent: "",
+          id: "ended",
+          model: "",
+          result: "stopped",
+          started_at: secondsAgo(20),
+        }),
+        stepRecord({ ...taken, id: "taken", started_at: secondsAgo(10) }),
+      ]
+    )
+  );
+  try {
+    await drawnWithRuns(3);
+    expect(
+      ["plan-1", "ended", "taken"].map((id) => {
+        const { agent, result, task } = runFields(id);
+        return [task, agent, result];
+      })
+    ).toEqual([
+      ["The plan", "No agent yet", "starting"],
+      ["default", CONTROL_LABELS.none, "stopped"],
+      ["default", "No agent yet", "starting"],
+    ]);
+    expect(runEntry("plan-1").getAttribute("aria-label")).toBe("Run: The plan, Step 1");
+    expect(drawnTasks(), "the run that makes the plan is drawn as a task of the plan").toEqual([]);
+    expect(screen.getByTestId("issue-history").textContent).not.toContain("@plan");
+  } finally {
+    steps.restore();
+  }
+});
+
 test("a task with no run says so in place of its runs, and a read whose tasks hold no run draws them rather than None", async () => {
   const ran = drawRuns(async () => ({
     issue: KEY,

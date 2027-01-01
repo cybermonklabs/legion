@@ -30,7 +30,15 @@ import {
 import { AgentName } from "../refs/AgentName";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { useStepsCatchUp } from "./steps-catch-up";
-import type { PlannedStep, ShownState, StepCommits, StepRow, StepTaskRows } from "./steps-model";
+import {
+  type PlannedStep,
+  type ShownState,
+  type StepCommits,
+  type StepRow,
+  type StepTaskRows,
+  taskTitle,
+  taskWords,
+} from "./steps-model";
 
 const COLUMNS = [
   "Step",
@@ -121,12 +129,13 @@ function Answered({ text }: { text: string }): ReactNode {
 
 function StateLabel({ shown }: { shown: ShownState }): ReactNode {
   switch (shown.state) {
+    case "starting":
     case "running":
       return (
         <span
           className={`-my-1 inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
         >
-          running
+          {shown.state}
         </span>
       );
     case "passed":
@@ -143,6 +152,7 @@ function StateLabel({ shown }: { shown: ShownState }): ReactNode {
 
 function Result({ row }: { row: StepRow }): ReactNode {
   switch (row.state) {
+    case "starting":
     case "running":
     case "passed":
     case "other":
@@ -184,11 +194,11 @@ export function taskNeedsLine({
 }
 
 export function plannedStepsName(task: string): string {
-  return `Planned steps of task ${task}`;
+  return `Planned steps of ${taskWords(task)}`;
 }
 
 export function noRunLine(task: string): string {
-  return `No step of task ${task} has run yet.`;
+  return `No step of ${taskWords(task)} has run yet.`;
 }
 
 export function RunAgent({
@@ -221,13 +231,13 @@ export function TaskSection({
   const needsLine = taskNeedsLine({ needs, planned });
   return (
     <section
-      aria-label={`Task ${task}`}
+      aria-label={taskTitle(task)}
       // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above a task's runs when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
       data-step-task={task}
     >
       {standalone ? (
-        <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
+        <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>{taskTitle(task)}</h2>
       ) : null}
       {needsLine === null ? null : (
         <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
@@ -280,7 +290,7 @@ function RunsTable({
 }): ReactNode {
   return (
     <div className={`overflow-hidden rounded-lg border ${card}`}>
-      <TableShell fadeTrailing label={`Steps of task ${task}`} size="dense">
+      <TableShell fadeTrailing label={`Steps of ${taskWords(task)}`} size="dense">
         <TableHead>
           {COLUMNS.map((column) => (
             <TableHeadCell key={column}>{column}</TableHeadCell>
@@ -311,7 +321,7 @@ function RunsTable({
                 {row.type === "" ? NONE : row.type}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
-                <RunAgent {...row} />
+                {row.state === "starting" ? "No agent yet" : <RunAgent {...row} />}
               </TableCell>
               <TableCell mono tone="secondary" top wrap="words">
                 <Identifier value={row.model} />
@@ -332,7 +342,7 @@ function RunsTable({
                 <Identifier value={row.setModel} />
               </TableCell>
               <TableCell mono tone="secondary" top>
-                <Answered text={row.answered} />
+                {row.answered === "" ? NONE : <Answered text={row.answered} />}
               </TableCell>
               <TableCell mono tone="secondary" top>
                 <Commits commits={row.commits} />

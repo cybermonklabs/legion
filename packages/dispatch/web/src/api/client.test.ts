@@ -7,9 +7,11 @@ import {
   type Sleep,
   sleep,
 } from "@legion/contracts";
+import type { IssueRuns } from "@legion/contracts/dispatch-api-v2";
 
 import { spyOnRum } from "../__tests__/first-screen-timing";
 import { runningPage } from "../__tests__/running-page";
+import { stepRecord } from "../features/steps/step-record-fixture";
 import {
   beginNamedPress,
   identifyBrowserUser,
@@ -94,6 +96,65 @@ test("the machine logins and the sign-ins are read whole from /api/v2, and a rev
     ["DELETE", "/api/v2/machine-logins/cred%2F1"],
     ["DELETE", "/api/v2/me/signins/signin%2F1"],
   ]);
+});
+
+const issueRuns = (answer: Pick<IssueRuns, "runs" | "tasks">): IssueRuns => ({
+  attestations: [],
+  conversation_sessions: ["omp:open"],
+  issue: "CORE-1",
+  next: null,
+  ...answer,
+});
+
+test("an issue's runs are read at once and given by task: the plan's tasks first, then each other task by its first run", async () => {
+  const review = { document: null, needs: ["build"], planned: [], task: "review" };
+  const build = { document: null, needs: [], planned: [], task: "build" };
+  const docs = stepRecord({ id: "docs-run", task: "docs" });
+  const later = stepRecord({ id: "z", started_at: "2026-11-16T11:00:00Z", task: "build" });
+  const other = stepRecord({ id: "default-run" });
+  const earlier = stepRecord({ id: "a", started_at: "2026-11-16T10:00:00Z", task: "build" });
+  const unstarted = stepRecord({ ended_at: null, id: "m", started_at: null, task: "build" });
+  const runs = [docs, later, other, earlier, unstarted];
+  const stub = scriptedFetch([() => Response.json(issueRuns({ runs, tasks: [review, build] }))]);
+
+  expect(await createApiClient(stub.fetch).listSteps("CORE-1")).toEqual({
+    conversation_sessions: ["omp:open"],
+    issue: "CORE-1",
+    tasks: [
+      { ...review, steps: [] },
+      { ...build, steps: [later, earlier, unstarted] },
+      { document: null, needs: null, steps: [docs], task: "docs" },
+      { document: null, needs: null, steps: [other], task: "default" },
+    ],
+  });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/runs?include=conversation_sessions",
+  ]);
+});
+
+test("the runs of an issue with no plan are given by task, and an issue with no run has no task", async () => {
+  const review = stepRecord({ id: "review-1", task: "review" });
+  const build = stepRecord({ id: "build-1", task: "build" });
+  const stub = scriptedFetch([
+    () => Response.json(issueRuns({ runs: [review, build], tasks: [] })),
+    () => Response.json(issueRuns({ runs: [], tasks: [] })),
+  ]);
+  const api = createApiClient(stub.fetch);
+
+  expect((await api.listSteps("CORE-1")).tasks).toEqual([
+    { document: null, needs: null, steps: [review], task: "review" },
+    { document: null, needs: null, steps: [build], task: "build" },
+  ]);
+  expect((await api.listSteps("CORE-1")).tasks).toEqual([]);
+});
+
+test("an answer that says it holds only a part of an issue's runs is refused", async () => {
+  const part = { ...issueRuns({ runs: [stepRecord({ id: "one" })], tasks: [] }), next: "more" };
+  const stub = scriptedFetch([() => Response.json(part)]);
+
+  await expect(createApiClient(stub.fetch).listSteps("CORE-1")).rejects.toThrow(
+    "Dispatch answered only a part of the runs."
+  );
 });
 
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {

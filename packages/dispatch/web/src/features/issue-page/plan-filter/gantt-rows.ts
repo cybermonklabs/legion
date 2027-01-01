@@ -9,6 +9,7 @@ import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
 
 import { roleDocument } from "../../../api/issue-cache";
 import { compareTimestamps } from "../../../lib/timestamps";
+import { PLAN_TASK, PLAN_TASK_NAME } from "../../steps/steps-model";
 import { drawnLine, firstLineOf } from "../first-line";
 import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
 import { nodeWords, type TreeNode } from "../issue-tree";
@@ -86,7 +87,12 @@ export interface PlanTaskReads {
   readonly tasks: readonly TreeNode[];
 }
 
-export const DEFAULT_TASK = "default";
+const DEFAULT_TASK = "default";
+
+export const PAGE_NAMES: ReadonlyMap<string, string> = new Map([
+  [DEFAULT_TASK, PLAN_WORDS.legion_run],
+  [PLAN_TASK, PLAN_TASK_NAME],
+]);
 
 /** The earliest start of a task's records, where one has started. */
 function startOf(task: StepTask): string | undefined {
@@ -134,13 +140,11 @@ function mergedAt(task: StepTask): string | null {
   return again ? null : end;
 }
 
-/**
- * The earliest record starts the task. Its merge (`mergedAt`) or a replacement (`replacedAt`)
- * ends it, and else the issue's close, once it has a record: one whose start never landed ends
- * there too, with no start. A step record's own end never ends it (spec R7): on an open issue,
- * with no merge and no replacement, it is open. Only a task with no record of its own never ran:
- * on a closed issue it carries the close instead.
- */
+function planMadeAt(task: StepTask): string | null {
+  const last = task.steps?.at(-1);
+  return task.task === PLAN_TASK && last?.result === "passed" ? last.ended_at : null;
+}
+
 function actualTimes(
   task: StepTask,
   read: readonly StepTask[],
@@ -148,7 +152,8 @@ function actualTimes(
 ): Pick<GanttRow, "closed" | "end" | "start"> {
   const start = startOf(task);
   const recorded = (task.steps?.length ?? 0) > 0;
-  const end = mergedAt(task) ?? replacedAt(task, read) ?? (recorded ? closedAt : null);
+  const end =
+    mergedAt(task) ?? planMadeAt(task) ?? replacedAt(task, read) ?? (recorded ? closedAt : null);
   return {
     ...(end === null && closedAt !== null ? { closed: Date.parse(closedAt) } : {}),
     ...(end === null ? {} : { end: Date.parse(end) }),
@@ -221,7 +226,7 @@ export function planTaskRows({ issue, blocks, steps, tasks }: PlanTaskReads): re
           {
             dependsOn: [],
             key: one.task,
-            label: one.task === DEFAULT_TASK ? PLAN_WORDS.legion_run : one.task,
+            label: PAGE_NAMES.get(one.task) ?? one.task,
             ...(one === carrier ? carried : timesOf(one)),
           },
         ]

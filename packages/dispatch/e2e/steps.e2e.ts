@@ -196,7 +196,7 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
 
   let historyUnavailable = true;
-  await page.route(`**/api/v1/issues/${issue.key}/steps`, (route) =>
+  await page.route(`**/api/v2/issues/${issue.key}/runs?*`, (route) =>
     historyUnavailable
       ? route.fulfill({
           status: 503,
@@ -379,6 +379,68 @@ test("History uses readable conversations for standalone handoffs", async ({ pag
   expect(probes).toEqual([]);
 });
 
+test("the Steps tab reads starting for a taken run that has no launch", async ({ page }) => {
+  await createProject({ key: "LEG", name: "Legion" });
+  const issue = await createIssue({ project: "LEG", title: "Waits for its agents" });
+  const taken = (task: string, role: string, generation: number) => ({
+    agent: "",
+    answers: null,
+    attempt: 1,
+    end_commit: null,
+    ended_at: null,
+    experiment: null,
+    fix_check: null,
+    generation,
+    id: crypto.randomUUID(),
+    issue: issue.key,
+    kind: "step",
+    model: "",
+    plan_document: null,
+    profile: null,
+    pull_request: null,
+    rating: null,
+    rating_reason: null,
+    repo: null,
+    report: null,
+    result: "",
+    returned_to: null,
+    role,
+    session: "",
+    set_model: "",
+    start_commit: null,
+    started_at: at("09:00"),
+    step: 1,
+    task,
+    type: "",
+    variant: null,
+  });
+  await page.route(`**/api/v2/issues/${issue.key}/runs?*`, (route) =>
+    route.fulfill({
+      json: {
+        attestations: [],
+        conversation_sessions: [],
+        holders: [],
+        holders_revision: 0,
+        issue: issue.key,
+        next: null,
+        runs: [taken("@plan", "planner", 0), taken("work", "implementer", 1)],
+        tasks: [],
+      },
+    })
+  );
+
+  await page.goto(`/issues/${issue.key}/steps`);
+  const plan = viewPanel(page, "Plan");
+  await expect(plan.getByRole("heading", { exact: true, name: "The plan" })).toBeVisible();
+  for (const name of ["Steps of the plan", "Steps of task work"]) {
+    const cells = plan.getByRole("table", { exact: true, name }).getByRole("cell");
+    await expect(cells.nth(3)).toHaveText("No agent yet");
+    await expect(cells.nth(8)).toHaveText("starting");
+    await expect(cells.nth(10)).toHaveText("—");
+  }
+  await expect(plan).not.toContainText("@plan");
+});
+
 test("a visible run loses its conversation link when the private grant is revoked", async ({
   browser,
 }) => {
@@ -433,9 +495,9 @@ test("a visible run loses its conversation link when the private grant is revoke
     const feed: string[] = [];
     const staleAnswer = Promise.withResolvers<unknown>();
     const releaseStale = Promise.withResolvers<void>();
-    const stepsPath = `/api/v1/issues/${issue.key}/steps`;
+    const runsPath = `/api/v2/issues/${issue.key}/runs`;
     await page.route(
-      `**${stepsPath}`,
+      `**${runsPath}?*`,
       async (route) => {
         const response = await route.fetch();
         staleAnswer.resolve(await response.json());
@@ -463,13 +525,13 @@ test("a visible run loses its conversation link when the private grant is revoke
     expect(await staleAnswer.promise).toMatchObject({ conversation_sessions: [session] });
     await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 250);
     const stale = page.waitForResponse(async (response) => {
-      if (new URL(response.url()).pathname !== stepsPath || !response.ok()) return false;
+      if (new URL(response.url()).pathname !== runsPath || !response.ok()) return false;
       const result = await response.json();
       return (result.conversation_sessions ?? []).includes(session);
     });
     const refreshed = page.waitForResponse(
       async (response) => {
-        if (new URL(response.url()).pathname !== stepsPath) return false;
+        if (new URL(response.url()).pathname !== runsPath) return false;
         if (!response.ok()) return false;
         const result = await response.json();
         return !(result.conversation_sessions ?? []).includes(session);
@@ -955,7 +1017,7 @@ async function delayedCurrentSteps(page: Page, action: "back" | "scroll" | "stay
   });
   const steps = Promise.withResolvers<void>();
   let reads = 0;
-  await page.route(`**/api/v1/issues/${issue.key}/steps`, async (route) => {
+  await page.route(`**/api/v2/issues/${issue.key}/runs?*`, async (route) => {
     reads += 1;
     await steps.promise;
     await route.continue();

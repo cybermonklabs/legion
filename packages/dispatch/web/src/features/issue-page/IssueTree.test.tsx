@@ -8802,8 +8802,8 @@ function renderAddressedBody(
   seedBodyReads(client, { comments });
   for (const queryKey of unread) client.removeQueries({ queryKey });
   answerRequests(
-    http.get("/api/v1/issues/:key/steps", ({ params }) =>
-      Response.json({ issue: params.key, tasks: [] })
+    http.get("/api/v2/issues/:key/runs", ({ params }) =>
+      Response.json({ attestations: [], issue: params.key, next: null, runs: [], tasks: [] })
     )
   );
   const held: { navigate?: NavigateFunction } = {};
@@ -9012,8 +9012,8 @@ function renderBodyUnderFallback(
   }
   seedBodyReads(client, { comments });
   answerRequests(
-    http.get("/api/v1/issues/:key/steps", ({ params }) =>
-      Response.json({ issue: params.key, tasks: [] })
+    http.get("/api/v2/issues/:key/runs", ({ params }) =>
+      Response.json({ attestations: [], issue: params.key, next: null, runs: [], tasks: [] })
     )
   );
   const held: { navigate?: NavigateFunction } = {};

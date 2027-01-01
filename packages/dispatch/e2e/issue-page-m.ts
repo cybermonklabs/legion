@@ -396,7 +396,7 @@ export interface StepsReads {
 }
 
 export function watchStepsReads(page: Page, key: string): StepsReads {
-  const path = `/api/v1/issues/${key}/steps`;
+  const path = `/api/v2/issues/${key}/runs`;
   const reads: { answeredAt: number | undefined; readonly request: Request }[] = [];
   page.on("request", (request) => {
     if (request.method() === "GET" && new URL(request.url()).pathname === path) {

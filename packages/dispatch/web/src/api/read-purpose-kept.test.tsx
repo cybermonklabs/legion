@@ -2,6 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { AgentStreamFrame, IssueDetails, LiveServerFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
+import type { IssueRuns } from "@legion/contracts/dispatch-api-v2";
 import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
 import { savedChangesBy, serverWith, typeInto } from "@legion/proof-editor/testing";
 import {
@@ -283,10 +284,12 @@ const stepsStarts: readonly [string, StepsCatchUpStart, number][] = [
   ["the Plan view", "once-if-unread", 0],
 ];
 
+const noRuns: IssueRuns = { attestations: [], issue: "CORE-1", next: null, runs: [], tasks: [] };
+
 test.each(stepsStarts)(
   "a person's opening of %s is the person's read, and its timers, events and return to the page are not",
   async (_name, start, timers) => {
-    answerWith(() => Response.json({ issue: "CORE-1", tasks: [] }));
+    answerWith(() => Response.json(noRuns));
     const client = page();
     undo.push(() => focusManager.setFocused(undefined));
     const steps = { exact: true, queryKey: issueStepsQuery("CORE-1").queryKey };
@@ -457,7 +460,7 @@ test("each person's Inbox in one batch takes the purpose of the callers of that 
 
 test("a background read after a person's read was cancelled is a background read", async () => {
   answerWith((_url, request) =>
-    request === 1 ? new Promise<Response>(() => undefined) : Response.json({ tasks: [] })
+    request === 1 ? new Promise<Response>(() => undefined) : Response.json(noRuns)
   );
   const client = page();
   const options = issueStepsQuery("CORE-1");

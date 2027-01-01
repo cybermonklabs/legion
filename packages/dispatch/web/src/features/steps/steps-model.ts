@@ -10,12 +10,12 @@ export type RunState = Exclude<AnsweredState, "not started">;
 
 export type OtherState = { state: "other"; result: string };
 
-export type ShownState = { state: RunState } | OtherState;
+export type ShownState = { state: RunState | "starting" } | OtherState;
 
 type SentBack = Extract<RunState, "failed" | "stopped">;
 
 export type StepEnd =
-  | { state: Exclude<RunState, SentBack> }
+  | { state: Exclude<RunState, SentBack> | "starting" }
   | { state: SentBack; returnedTo: string | null }
   | OtherState;
 
@@ -42,7 +42,9 @@ export type StepRow = StepEnd & {
   fixOf: string | null;
 };
 
-export type PlannedStep = { step: number; name: string } & ({ state: "not started" } | ShownState);
+type PlannedState = { state: "not started" } | { state: RunState } | OtherState;
+
+export type PlannedStep = { step: number; name: string } & PlannedState;
 
 export interface StepTaskRows {
   task: string;
@@ -51,6 +53,18 @@ export interface StepTaskRows {
   rows: StepRow[];
   planVersions?: ReadonlyMap<string, string>;
   runsInHistory?: boolean;
+}
+
+export const PLAN_TASK = "@plan";
+
+export const PLAN_TASK_NAME = "The plan";
+
+export function taskTitle(task: string): string {
+  return task === PLAN_TASK ? PLAN_TASK_NAME : `Task ${task}`;
+}
+
+export function taskWords(task: string): string {
+  return task === PLAN_TASK ? "the plan" : `task ${task}`;
 }
 
 const KIND_LABELS: Readonly<Record<Exclude<StepRecord["kind"], "step">, string>> = {
@@ -63,10 +77,14 @@ function returnPlace(place: number | null): string | null {
   return place === 0 ? "the retro" : `step ${place}`;
 }
 
+function namesNoAgent({ agent, model, session, start_commit }: StepRecord): boolean {
+  return !(session || agent || model || start_commit);
+}
+
 function stepEnd(record: StepRecord): StepEnd {
   switch (record.result) {
     case "":
-      return { state: "running" };
+      return { state: record.ended_at === null && namesNoAgent(record) ? "starting" : "running" };
     case "passed":
       return { state: "passed" };
     case "failed":
@@ -78,12 +96,13 @@ function stepEnd(record: StepRecord): StepEnd {
 }
 
 function stepRow(record: StepRecord, conversations: ReadonlySet<string>): StepRow {
+  const shown = stepEnd(record);
   const start = record.start_commit || null;
   const end = record.end_commit || null;
   return {
-    ...stepEnd(record),
+    ...shown,
     agent: record.agent,
-    answered: answeredText(record),
+    answered: shown.state === "starting" ? "" : answeredText(record),
     attempt: record.attempt,
     commits: start === null && end === null ? null : { end, start },
     conversationAvailable: conversations.has(record.session),

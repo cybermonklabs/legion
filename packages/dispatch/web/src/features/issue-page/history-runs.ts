@@ -1,4 +1,4 @@
-import type { DispatchEvent } from "@legion/contracts";
+import type { DispatchEvent, StepRecord } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import { type StepRow, stepTasks } from "../steps/steps-model";
 import type { Dated, HistoryInput } from "./history-model";
@@ -13,15 +13,17 @@ export function runsOf(input: HistoryInput, recorded: ReadonlyMap<string, Dispat
         rows.map((row) => [row.id, { row, task }] as const)
       )
     );
+    const knownTime = ({ ended_at, report, started_at }: StepRecord): string | undefined =>
+      started_at ?? ended_at ?? (report === null ? undefined : handoffs.get(report)?.created_at);
     for (const { steps } of input.runs.tasks ?? []) {
-      let next: string | undefined;
-      for (const record of [...(steps ?? [])].reverse()) {
-        const reported =
-          record.report === null ? undefined : handoffs.get(record.report)?.created_at;
-        next = record.started_at ?? record.ended_at ?? reported ?? next ?? input.issueCreatedAt;
+      const newestFirst = [...(steps ?? [])].reverse();
+      let at =
+        newestFirst.map(knownTime).find((time) => time !== undefined) ?? input.issueCreatedAt;
+      for (const record of newestFirst) {
+        at = knownTime(record) ?? at;
         const run = rowsById.get(record.id);
         if (run === undefined) continue;
-        runs.push({ at: next, id: `run:${record.id}`, report: record.report, ...run });
+        runs.push({ at, id: `run:${record.id}`, report: record.report, ...run });
       }
     }
   }

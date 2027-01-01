@@ -19,6 +19,7 @@ import { statusText } from "../project/board-model";
 import { type AgentPart, sessionPart } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 import { textSourceOf } from "../refs/text-references";
+import { taskWords } from "../steps/steps-model";
 import { askQuestionProse, askResolvedParts, eventProse, type SentencePart } from "./SentenceParts";
 
 export function dateKey(iso: string): string {
@@ -213,7 +214,7 @@ function describe(
         : `gave the roles to ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
     case "issue.role_failed": {
       const { cause, kind, launch, role, task } = event.payload;
-      const of = task === undefined ? `the ${role}` : `the ${role} of task ${task}`;
+      const of = task === undefined ? `the ${role}` : `the ${role} of ${taskWords(task)}`;
       return kind === "start_failed"
         ? `recorded that ${of} failed to start, launch ${launch} (${cause})`
         : `recorded that ${of} lost its process, launch ${launch} (${cause})`;
@@ -448,7 +449,7 @@ function describe(
     case "workflow.report.accepted":
       return "submitted a run report";
     case "workflow.task.changed":
-      return `updated task ${event.payload.task}`;
+      return `updated ${taskWords(event.payload.task)}`;
     case "workflow.task.github_readiness.changed":
       return `recorded a GitHub readiness change for ${event.payload.repository}#${event.payload.number}`;
     case "workflow.wait.acknowledged":

@@ -41,7 +41,7 @@ import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
 import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
-import { DEFAULT_TASK, estimateWords, planTaskRows } from "./gantt-rows";
+import { estimateWords, PAGE_NAMES, planTaskRows } from "./gantt-rows";
 import {
   type GanttEntry,
   type GanttRow,
@@ -263,12 +263,10 @@ export function PlanFilterBody({
       ...(task === undefined ? {} : { "data-node-type": task.type }),
     };
   };
-  // Each row's words: a task's own line; Legion's run in the page's words, and any other Legion
-  // task by its id.
   const label = (row: GanttRow): ReactNode => {
     const task = tasks.get(row.key);
     if (task !== undefined) return <TaskLine task={task} />;
-    return <span {...(row.key === DEFAULT_TASK ? pageChrome : authorText)}>{row.label}</span>;
+    return <span {...(PAGE_NAMES.has(row.key) ? pageChrome : authorText)}>{row.label}</span>;
   };
 
   const drawnBody = (
