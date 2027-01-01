@@ -242,7 +242,11 @@ func TestAnAnswerFinishesNothingWhileOtherServersLetLoginsIn(t *testing.T) {
 	}
 	alone := s
 	alone.OtherServers = false
-	require.Equal(t, append(ended, asked), numbers(open(t, alone)), "the rows that a look asks about once no other servers let logins in")
+	again := open(t, alone)
+	require.Equal(t, append(ended, asked), numbers(again), "the rows that a look asks about once no other servers let logins in")
+	for _, row := range again {
+		require.Equal(t, row.Number != asked, row.Answered, "whether the row of a %s is answered", row.Kind)
+	}
 
 	for _, number := range append(ended, asked) {
 		foundAgo(t, s, number, 16*time.Minute)

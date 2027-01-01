@@ -246,6 +246,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readNatsURLs, func(f *fileConfig, v []string) { f.NatsURLs = v }),
 		},
 		{
+			Name: "native_nats_urls", Default: "none: an agent has servers for the native path only where its own `envoy.json` names them", RequiredBy: "no",
+			Description: "The NATS URLs every agent's Envoy client connects to when the Envoy listener puts its session on the native path, in order and each once; each agent receives them as `ENVOY_NATIVE_NATS_URL`, and the daemon itself connects to none of them. Where one set of servers carries both paths, name it here and in `nats_urls`.",
+			Read:        reads(readNatsURLs, func(f *fileConfig, v []string) { f.NativeNatsURLs = v }),
+		},
+		{
 			Name: "nats_nkey_seed_file", Default: "the agents connect to NATS with no nkey user", RequiredBy: "no",
 			Description: "The file holding the agents' NATS nkey user seed, readable by its owner alone; the daemon publishes it to the pods as the providers Secret's `NATS_NKEY_SEED`.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.NatsNkeySeedFile = v }),
@@ -456,7 +461,7 @@ var topLevelKeys = func() []keyDescriptor {
 		{
 			Name: "worker_stop_timeout_seconds", RequiredBy: "no",
 			Description: "How long a role's stop gives its agent to exit before the daemon kills it, which under Kubernetes is also the pod's termination grace. Under Kubernetes and actors the role's launcher ends its shim when this grace runs out, so the shim's own stop must fit inside it, and the loader refuses a shorter value than that stop needs.",
-			Positive:    &positiveKey{Value: 10, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
+			Positive:    &positiveKey{Value: 20, Duration: func(c *Config) *time.Duration { return &c.WorkerStopTimeout }},
 		},
 		{
 			Name: "tree_stop_timeout_seconds", RequiredBy: "no",
@@ -986,7 +991,7 @@ var nestedKeys = []memberGroup{
 		{Name: "issuer", Default: "none: a block that names no issuer is refused", RequiredBy: "yes",
 			Description: "The exact `iss` of the projected ServiceAccount tokens of the project's pods, an https URL that the deployment sets, such as `https://container.googleapis.com/v1/projects/<project>/locations/<region>/clusters/<cluster>` for a GKE cluster; the daemon does not derive it. An entry whose issuer differs from the token's `iss` counts for nothing."},
 		{Name: "kubeconfig", Default: "the daemon's own in-cluster credentials, since the daemon runs in the cluster where the gateway reads the record, whatever cluster `runtime.kubernetes.kubeconfig` names for the pods", RequiredBy: "no",
-			Description: "The kubeconfig that reaches the record's cluster, as a path resolved against this file's directory; the daemon refuses a user that runs a credential command (`exec` or `auth-provider`)."},
+			Description: "The kubeconfig that reaches the record's cluster, as a path resolved against this file's directory; the daemon refuses an `exec` user, because client-go does not end its credential command when a request ends, and an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends."},
 		{Name: "context", Default: "the kubeconfig's own current context", RequiredBy: "when the kubeconfig sets no current context",
 			Description: "Which context of that kubeconfig reaches the record; naming one requires `kubeconfig`."},
 	}},

@@ -153,6 +153,30 @@
       "subject": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES",
       "answers": "one"
     },
+    {
+      "from": "MAILBOXES",
+      "to": "CATCHUP_STORE",
+      "subject": "$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "CATCHUP_STORE",
+      "subject": "$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "CATCHUP_STORE",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail",
+      "answers": "many"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "CATCHUP_STORE",
+      "subject": "$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail",
+      "answers": "one"
+    },
     { "from": "STORE", "to": "ROLE", "subject": "$JS.API.INFO", "answers": "read" },
     { "from": "ROLELEASES", "to": "ROLE", "subject": "$KV.envoy_role_leases.>", "answers": "one" },
     {
@@ -1188,11 +1212,6 @@
     {
       "pattern": "$KV.envoy_private_projects.>",
       "writer_accounts": ["CLIENTS"],
-      "capture_account": ""
-    },
-    {
-      "pattern": "$KV.envoy_privacy_answer.>",
-      "writer_accounts": ["CLIENTS", "TOPOLOGY"],
       "capture_account": ""
     },
     {

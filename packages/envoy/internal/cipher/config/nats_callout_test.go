@@ -323,13 +323,19 @@ func TestNATSCalloutSettings(t *testing.T) {
 		{name: "one of todays without its port", native: "nats://hub-b", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
 		{name: "one of todays in capitals", native: "tls://HUB-B:4222", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
 		{name: "one of todays with a path", native: "nats://hub-b:4222/", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays that takes the websocket of its list", todays: "wss://hub-a,hub-b", native: "wss://hub-b", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 1", "BROKER_NATS_URLS"}},
+		{name: "one of todays that takes the websocket of the new list", todays: "wss://hub-b", native: "wss://hub-c,hub-b", refusal: []string{"BROKER_NATIVE_NATS_URLS entry 2", "BROKER_NATS_URLS"}},
 	} {
 		t.Run("the new servers "+row.name, func(t *testing.T) {
 			e := full()
-			if row.todays != "" {
+			switch row.todays {
+			case "":
+			case "-":
 				for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE", "BROKER_NATS_SERVICES"} {
 					delete(e, name)
 				}
+			default:
+				e["BROKER_NATS_URLS"] = row.todays
 			}
 			e["BROKER_NATIVE_NATS_URLS"] = row.native
 			cfg, err := Load(env(e))

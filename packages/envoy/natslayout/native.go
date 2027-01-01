@@ -235,7 +235,7 @@ func (n *nativeBuilder) right(to string, publish []string) {
 			}
 			n.service(n.account(stream), to, entry, response)
 			takesInfo = takesInfo || strings.HasPrefix(entry, jsAPI)
-		case !standsOnTodaysServers(stream):
+		case entry != infoOfTheRemovedPrivacyAnswer && !standsOnTodaysServers(stream):
 			n.fail(fmt.Errorf("natslayout: %s is to call %s, and no server keeps the store %q", to, entry, stream))
 		}
 	}
@@ -275,6 +275,8 @@ func (n *nativeBuilder) streamAs(from, to, subject, local string) {
 		importer.StreamImports[len(importer.StreamImports)-1].Local = MapTo(local)
 	}
 }
+
+const infoOfTheRemovedPrivacyAnswer = jsAPI + "STREAM.INFO.KV_envoy_privacy_answer"
 
 const liveMailOfTheRoleServicesStoreLogin = native.SessionLivePrefix + "*.*"
 

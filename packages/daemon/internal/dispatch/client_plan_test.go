@@ -13,13 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func versionBlocksFixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -236,7 +233,7 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	}
 	t.Run("version zero is rejected before contacting Dispatch", func(t *testing.T) {
 		var requests int
-		spy := roundTripFunc(func(*http.Request) (*http.Response, error) {
+		spy := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			requests++
 			return &http.Response{StatusCode: http.StatusBadRequest, Status: "400 Bad Request", Body: http.NoBody}, nil
 		})

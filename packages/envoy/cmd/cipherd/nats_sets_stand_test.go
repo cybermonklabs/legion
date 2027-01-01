@@ -392,17 +392,6 @@ func everyProgramAs() []program {
 	return programs
 }
 
-// requireAnswerOfToday holds today's servers to let each kind in but the session watch. That one gets in only where
-// the layout step of a server places it in CLIENTS, and these servers name no step.
-func (s *setsStand) requireAnswerOfToday(t *testing.T, p program) {
-	t.Helper()
-	if p.kind == config.NATSSessionWatch {
-		s.requireRefused(t, s.hub, "", p, "session_watch_unplaced", "on today's servers")
-		return
-	}
-	s.requireIn(t, s.hub, p)
-}
-
 func (s *setsStand) begin(t *testing.T, settings ...string) *brokerProcess {
 	t.Helper()
 	broker := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, settings)})

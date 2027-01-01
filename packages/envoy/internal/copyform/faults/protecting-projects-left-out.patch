@@ -6,7 +6,7 @@ diff --git a/packages/envoy/internal/copyform/copyform.go b/packages/envoy/inter
  			OriginSubject:     message.Frame.Subject(),
  			OriginProject:     project,
 -			ProtectedProjects: protected,
-+			ProtectedProjects: protected[:0],
++			ProtectedProjects: native.ProtectedProjects{Projects: protected.Projects[:0]},
  		},
  	}, nil
  }

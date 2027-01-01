@@ -7,10 +7,10 @@
 # must fail: TestTheDefaultPlacesEveryUserAsOnMain/intake-receiver
 --- a/packages/envoy/internal/cipher/natscallout/placement.go
 +++ b/packages/envoy/internal/cipher/natscallout/placement.go
-@@ -96,7 +96,7 @@
- 		if d.NeedsLayout {
- 			return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(errors.New("the server names no layout step, and every server of the new set names its own"))
- 		}
+@@ -95,7 +95,7 @@
+ 		return natslayout.Layout{}, refuse(labelLayoutUnknown, layoutUnknownReason).because(fmt.Errorf("the server names the layout step %q: each of the new servers names %q, and no other server does", step, natslayout.StepNative))
+ 	}
+ 	if step == natslayout.StepNone {
 -		return natslayout.Layout{}, nil
 +		step = natslayout.StepFirstHold
  	}
