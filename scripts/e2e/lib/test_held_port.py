@@ -2,6 +2,7 @@
 
 import collections
 import os
+import resource
 import shutil
 import signal
 import socket
@@ -176,6 +177,16 @@ def kinds(pid):
     return counted
 
 
+def blocking(pid, fd=3):
+    """Whether pid's descriptor fd, a socket, lacks O_NONBLOCK: the flag is one of the open
+    socket, which the keeper and every server share."""
+    if not os.readlink(f"/proc/{pid}/fd/{fd}").startswith("socket:"):
+        raise AssertionError(f"descriptor {fd} of {pid} is not a socket")
+    with open(f"/proc/{pid}/fdinfo/{fd}") as info:
+        flags = next(int(line.split()[1], 8) for line in info if line.startswith("flags:"))
+    return not flags & os.O_NONBLOCK
+
+
 class Processes(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="held-port-test-")
@@ -185,7 +196,12 @@ class Processes(unittest.TestCase):
     def stop(self, process):
         if process.poll() is None:
             process.terminate()
-            process.wait(WAIT)
+            try:
+                process.wait(WAIT)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                raise
 
     def start(self, *command, wait=True):
         """Start command with exec --from; with wait, return once it holds the socket."""
@@ -259,6 +275,30 @@ class KeptPort(Processes):
         self.assertEqual(ask(self.port), "reset")
         second = self.start(*PYTHON, "-c", SERVE)
         self.serving(second.pid)
+        # The keeper set O_NONBLOCK for each reset's accept and restored it: a server that
+        # blocks in accept still blocks.
+        self.assertTrue(blocking(second.pid), "the socket stayed non-blocking after the resets")
+
+    def test_an_exec_with_no_descriptor_to_spare_refuses(self):
+        # Descriptors 0-2 and the keeper's connection fill a limit of 4, so the socket does not
+        # fit; under 5 the socket fits and the mark does not.
+        for limit, what in ((4, "the held socket"), (5, "the keeper's mark")):
+            with self.subTest(limit=limit):
+                port_file = os.path.join(self.dir, f"refused-{limit}.port")
+                ran = os.path.join(self.dir, f"ran-{limit}")
+                refused = subprocess.run(
+                    [*PYTHON, SCRIPT, "exec", "--from", self.socket, "--port-file", port_file]
+                    + ["--fd-env", "SERVER_FD", "--", *PYTHON, "-c", f"open({ran!r}, 'w')"],
+                    preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (limit, limit)),
+                    capture_output=True, text=True, timeout=WAIT,
+                )
+                self.assertEqual(refused.returncode, 1, refused.stderr)
+                self.assertRegex(
+                    refused.stderr, rf"\Aheld-port: receive {what} .*: no descriptor to spare for it\n\Z"
+                )
+                self.assertEqual((read(port_file), os.path.exists(ran)), ("", False))
+        server = self.start(*PYTHON, "-c", SERVE)
+        self.serving(server.pid)
 
     def test_a_server_that_forks_and_leaves_its_child_serving_keeps_the_port(self):
         child_file = os.path.join(self.dir, "child")

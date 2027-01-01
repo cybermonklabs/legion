@@ -27,6 +27,7 @@ an IPv6 address such as `::1` works) or, with `--from`, receives one from the ke
 It puts the socket on descriptor 3, inheritable, and keeps no other copy.
 It replaces `{port}` in each `--env` value and in CMD and its arguments, sets each `K=V` and `NAME=3`, writes the port and a newline to F (a temporary file in F's directory, then a rename, so a reader never sees half a number) and executes CMD in its own process: `$!` is the server's PID.
 With `--from` it also passes CMD the keeper's mark of this server, on an inheritable descriptor above 3; children that inherit it count as the server (see `keep`).
+A socket or a mark the helper has no descriptor to spare for is a failure before CMD runs.
 With `--pass NAME`, repeated for each name, CMD's environment is exactly each `NAME` of the helper's own environment, each `--env` pair and `NAME=3`, and nothing else, not even what Python adds to its own; a `NAME` the helper's environment lacks is refused before CMD runs.
 A caller that must keep a setting out of every process's arguments exports it to the helper and names it with `--pass` (`lib/rig.sh`'s `start_held --setting`).
 A failure before CMD runs exits 1 and names what failed on stderr; a CMD that cannot be executed exits 127 (not found) or 126, after F was written.

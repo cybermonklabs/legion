@@ -17,7 +17,8 @@ exec
   --from it also passes CMD, on an inheritable descriptor above 3, the keeper's mark of this
   server: the keeper takes the server for gone once the process that asked for the socket has
   exited and no process holds that descriptor any more, so a server's children that inherit it
-  count as the server.
+  count as the server. A mark this process has no descriptor to spare for is refused, like any
+  failure before CMD runs.
 
   With --pass, CMD's environment is exactly each NAME of this process's environment, each --env
   K=V and NAME=3, and nothing else: no other variable of this process's environment, and nothing
@@ -105,7 +106,9 @@ def received_fds(keeper, cloexec):
 
 def receive(path):
     """Return the listening socket the keeper serving the unix socket path hands over, and the
-    keeper's mark of this server: a descriptor, or None from a keeper that sends none."""
+    keeper's mark of this server: a descriptor, or None from a keeper that sends none. A socket or
+    a mark this process had no descriptor for is a refusal: without the mark the keeper could take
+    a server that forks and exits for gone while its child serves."""
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as keeper:
             keeper.connect(path)
@@ -117,13 +120,19 @@ def receive(path):
                 marks, mark_flags = [], 0
     except OSError as error:
         raise Refusal(f"receive the held socket from the keeper at {path}: {error}") from error
+    if (flags | mark_flags) & socket.MSG_CTRUNC:
+        for fd in fds + marks:
+            os.close(fd)
+        if flags & socket.MSG_CTRUNC:
+            raise Refusal(f"receive the held socket from the keeper at {path}: no descriptor to spare for it")
+        raise Refusal(f"receive the keeper's mark from {path}: no descriptor to spare for it")
     mark = None
-    if len(marks) == 1 and not mark_flags & socket.MSG_CTRUNC:
+    if len(marks) == 1:
         mark = marks[0]
     else:
         for fd in marks:
             os.close(fd)
-    if len(fds) != 1 or flags & socket.MSG_CTRUNC:
+    if len(fds) != 1:
         for fd in fds + ([mark] if mark is not None else []):
             os.close(fd)
         raise Refusal(f"the keeper at {path} sent {len(fds)} descriptors, not one socket")
@@ -343,23 +352,31 @@ def refuse(held):
     take the connection first, and a keeper waiting in accept would hand the socket to no next
     server until another connection came. O_NONBLOCK is a flag of the open socket, which every
     server shares, so the keeper sets it for this one accept alone, and only while it takes every
-    server for gone."""
-    flags = fcntl.fcntl(held, fcntl.F_GETFL)
-    fcntl.fcntl(held, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+    server for gone; such a server that calls accept in that moment gets EAGAIN. SIGTERM and SIGINT
+    wait until the flags are restored and the connection is reset, so the keeper never exits with
+    the flag set."""
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT})
     try:
+        flags = fcntl.fcntl(held, fcntl.F_GETFL)
+        fcntl.fcntl(held, fcntl.F_SETFL, flags | os.O_NONBLOCK)
         try:
             connection, _ = held.accept()
         finally:
             fcntl.fcntl(held, fcntl.F_SETFL, flags)
+        with connection:
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     except BlockingIOError:
         return
     except OSError as error:
         # No descriptor to spare, say: the connection waits, and the keeper pauses, not to spin.
         print(f"held-port: take a connection to reset it: {error}", file=sys.stderr)
+        failed = True
+    else:
+        failed = False
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+    if failed:
         time.sleep(PAUSE)
-        return
-    with connection:
-        connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 
 
 def drain(fd):
