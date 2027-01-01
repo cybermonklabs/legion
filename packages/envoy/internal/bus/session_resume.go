@@ -40,10 +40,10 @@ func (r SessionResumeRecord) Counts(streamID string, now time.Time) bool {
 
 func (s *SessionConsumers) recordResumeFloorAt(ctx context.Context, sessionID string, floor uint64, created time.Time) (uint64, error) {
 	s.forgetFormerEnd(sessionID, created)
-	return s.recordDeregisteredFloor(ctx, sessionID, floor, handedOut{}, created, false)
+	return s.recordDeregisteredFloor(ctx, sessionID, floor, handedOut{}, created, false, 0)
 }
 
-func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionID string, floor uint64, handed handedOut, created time.Time, pastEnd bool) (uint64, error) {
+func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionID string, floor uint64, handed handedOut, created time.Time, pastEnd bool, over uint64) (uint64, error) {
 	state, err := s.streamState(ctx)
 	if err != nil {
 		return 0, err
@@ -55,8 +55,11 @@ func (s *SessionConsumers) recordDeregisteredFloor(ctx context.Context, sessionI
 		}
 	}
 	record := SessionResumeRecord{Floor: floor, HandedOut: handed.through(state.lastSeq), Created: created}
-	recorded, _, err := s.writeResumeFloor(ctx, sessionID, record, state, pastTheEnd, 0)
+	recorded, _, err := s.writeResumeFloor(ctx, sessionID, record, state, pastTheEnd, over)
 	if err != nil {
+		if preconditionLost(err) {
+			err = fmt.Errorf("%w: %w", errResumeRecordMoved, err)
+		}
 		return 0, err
 	}
 	if pastTheEnd {
@@ -89,7 +92,7 @@ func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID strin
 		err = fault(sessionID)
 	}
 	header := msgIDHeader(physicalMessageID(id.New()))
-	if record.Restart != "" {
+	if record.Restart != "" || over > 0 {
 		maps.Copy(header, expectLastSubjectSequence(over))
 	}
 	var ack StoredAck
@@ -102,7 +105,7 @@ func (s *SessionConsumers) writeResumeFloor(ctx context.Context, sessionID strin
 	return record.Floor, ack.Sequence, nil
 }
 
-var errResumeRecordMoved = errors.New("bus: the session's resume record was written by another since the restart read it")
+var errResumeRecordMoved = errors.New("bus: the session's resume record was written by another since this listener read it")
 
 type restartRecord struct {
 	at    uint64
@@ -112,15 +115,9 @@ type restartRecord struct {
 
 func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, judged *judgedEnd, pastEnd bool, startOf string) (bool, error) {
 	floor := ackFloor(info)
-	last, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
-	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
-		return false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
-	}
-	var covered SessionResumeRecord
-	if last.Sequence > 0 {
-		if err := json.Unmarshal(last.Data, &covered); err != nil {
-			return false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
-		}
+	covered, last, _, err := s.lastResumeRecord(ctx, sessionID, s.client.LastStoredMessage)
+	if err != nil {
+		return false, err
 	}
 	record := restartRecord{mark: id.New()}
 	s.pendingMu.Lock()
@@ -157,13 +154,17 @@ func (s *SessionConsumers) recordRestartFloor(ctx context.Context, sessionID, na
 		}
 		return pastTheEnd, err
 	}
+	s.holdRestartRecord(name, record)
+	return pastTheEnd, nil
+}
+
+func (s *SessionConsumers) holdRestartRecord(name string, record restartRecord) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	if s.restartRecords == nil {
 		s.restartRecords = map[string]restartRecord{}
 	}
 	s.restartRecords[name] = record
-	return pastTheEnd, nil
 }
 
 func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID, name string, read uint64) uint64 {
@@ -186,16 +187,8 @@ func (s *SessionConsumers) takeBackRestartRecord(ctx context.Context, sessionID,
 }
 
 func (s *SessionConsumers) putBackResumeRecord(ctx context.Context, sessionID string, record restartRecord) (uint64, error) {
-	subject := SessionResumeSubject(sessionID)
-	last, err := s.client.LastStoredMessage(ctx, subject)
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, err
-	}
-	var current SessionResumeRecord
-	if err := json.Unmarshal(last.Data, &current); err != nil {
+	current, last, found, err := s.lastResumeRecord(ctx, sessionID, s.client.LastStoredMessage)
+	if err != nil || !found {
 		return 0, err
 	}
 	if current.Restart != record.mark {
@@ -209,7 +202,7 @@ func (s *SessionConsumers) putBackResumeRecord(ctx context.Context, sessionID st
 	if err != nil {
 		return 0, err
 	}
-	ack, err := s.client.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(last.Sequence))
+	ack, err := s.client.publishStoredRaw(ctx, SessionResumeSubject(sessionID), data, expectLastSubjectSequence(last.Sequence))
 	if preconditionLost(err) {
 		return 0, nil
 	}
@@ -222,38 +215,22 @@ func (s *SessionConsumers) forgetRestartRecord(name string) {
 	delete(s.restartRecords, name)
 }
 
-func (s *SessionConsumers) pendingOrOpenStart(ctx context.Context, sessionID, name string, stream func(context.Context) (sessionStreamState, error)) (uint64, bool, error) {
+func (s *SessionConsumers) pendingOrOpenStart(ctx context.Context, sessionID, name string, stream func(context.Context) (sessionStreamState, error)) (start, read uint64, ok bool, err error) {
 	if pending, ok := s.pendingStart(name); ok {
-		return pending, true, nil
+		return pending, 0, true, nil
 	}
-	last, err := s.client.LastStoredMessage(ctx, SessionResumeSubject(sessionID))
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return 0, false, nil
-	}
-	var open SessionResumeRecord
-	if err == nil {
-		err = json.Unmarshal(last.Data, &open)
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
-	}
-	if open.Restart == "" {
-		return 0, false, nil
+	open, last, found, err := s.lastResumeRecord(ctx, sessionID, s.client.LastStoredMessage)
+	if err != nil || !found || open.Restart == "" {
+		return 0, 0, false, err
 	}
 	state, err := stream(ctx)
 	if err != nil || !open.Counts(state.id, s.client.ownClock().Now()) {
-		return 0, false, err
+		return 0, 0, false, err
 	}
 	s.forgetFormerEnd(sessionID, open.Created)
-	s.setPendingStart(name, open.Floor+1)
 	s.setHandedOut(name, handedOut{last: open.HandedOut})
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	if s.restartRecords == nil {
-		s.restartRecords = map[string]restartRecord{}
-	}
-	s.restartRecords[name] = restartRecord{at: last.Sequence, mark: open.Restart, prior: open.Prior}
-	return open.Floor + 1, true, nil
+	s.holdRestartRecord(name, restartRecord{at: last.Sequence, mark: open.Restart, prior: open.Prior})
+	return open.Floor + 1, last.Sequence, true, nil
 }
 
 // resumeFloor is the floor session sessionID's resume record holds (SessionResumeSubject), and
@@ -278,20 +255,28 @@ func (s *SessionConsumers) resumeFloor(ctx context.Context, sessionID, streamID 
 type lastStoredRead func(ctx context.Context, subject string) (StoredMessage, error)
 
 func (s *SessionConsumers) resumeRecordBy(ctx context.Context, sessionID, streamID string, last lastStoredRead) (SessionResumeRecord, bool, error) {
-	stored, err := last(ctx, SessionResumeSubject(sessionID))
-	if errors.Is(err, nats.ErrMsgNotFound) {
-		return SessionResumeRecord{}, false, nil
-	}
-	if err != nil {
-		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
-	}
-	var record SessionResumeRecord
-	if err := json.Unmarshal(stored.Data, &record); err != nil {
-		return SessionResumeRecord{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+	record, _, found, err := s.lastResumeRecord(ctx, sessionID, last)
+	if err != nil || !found {
+		return SessionResumeRecord{}, false, err
 	}
 	s.forgetFormerEnd(sessionID, record.Created)
 	if !record.Counts(streamID, s.client.ownClock().Now()) {
 		return SessionResumeRecord{}, false, nil
 	}
 	return record, true, nil
+}
+
+func (s *SessionConsumers) lastResumeRecord(ctx context.Context, sessionID string, last lastStoredRead) (SessionResumeRecord, StoredMessage, bool, error) {
+	stored, err := last(ctx, SessionResumeSubject(sessionID))
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return SessionResumeRecord{}, StoredMessage{}, false, nil
+	}
+	var record SessionResumeRecord
+	if err == nil {
+		err = json.Unmarshal(stored.Data, &record)
+	}
+	if err != nil {
+		return SessionResumeRecord{}, StoredMessage{}, false, fmt.Errorf("bus: read the resume record of session %q: %w", sessionID, err)
+	}
+	return record, stored, true, nil
 }
