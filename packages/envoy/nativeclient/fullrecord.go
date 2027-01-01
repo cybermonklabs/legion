@@ -36,7 +36,7 @@ func (b *inbox) makesRoom(now time.Time) *native.SessionReceiptRequest {
 	if len(gaps) == 0 || !b.receipt.isDue(now) || now.Before(b.sentAway[callTo{aReceipt, b.full.store}].at) {
 		return nil
 	}
-	b.goesTo(callTo{aReceipt, b.full.store}, now)
+	b.receiptGoesTo(b.full.store, now)
 	b.sent = native.SessionReceiptRequest{
 		RequestID: callID(b.call(&b.receipt, now)), MailboxID: b.full.store, LogID: b.full.log, Places: map[string]native.SessionPlace{}, Gaps: gaps,
 	}
