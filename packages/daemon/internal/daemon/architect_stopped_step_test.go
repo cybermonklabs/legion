@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -16,12 +19,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The start of an architect's next step waits while the agent holds a task that it has not taken. These tests hold what
 // becomes of that start when something ends the agent's session meanwhile: the agent is given the step once.
 
-const nextStepTask = "Carry the tree on, part 3."
+// The asks whose answers raise the architect's steps here. A step's task names its ask.
+const (
+	heldStepAsk  = "ask-part-2"
+	nextStepAsk  = "ask-part-3"
+	laterStepAsk = "ask-part-4"
+)
 
 type waitingStepRig struct {
 	*newsRuleRig
@@ -33,12 +43,12 @@ type waitingStepRig struct {
 func newWaitingStepRig(t *testing.T) *waitingStepRig {
 	t.Helper()
 	r := &waitingStepRig{newsRuleRig: newNewsRuleRig(t, false)}
-	r.step(2, "Carry the tree on, part 2.")
+	r.step(heldStepAsk)
 	r.runs(record.OutboxKindSupervise)
 	if held := r.machine.Claim(); held.Pending == nil || !held.Pending.ConfirmedAt.IsZero() || held.GivenEntryOf(claim.RoleArchitect) != 2 {
 		t.Fatalf("UNKNOWN: the architect holds %+v at given entry %d, want the untaken task of entry 2", held.Pending, held.GivenEntryOf(claim.RoleArchitect))
 	}
-	r.step(3, nextStepTask)
+	r.step(nextStepAsk)
 	r.runs(record.OutboxKindSupervise)
 	if waits := r.waitingSteps(); waits != 1 || r.machine.Claim().GivenEntryOf(claim.RoleArchitect) != 2 {
 		t.Fatalf("UNKNOWN: %d starts of step 3 wait, and the architect is given entry %d; want one start, and entry 2", waits,
@@ -47,10 +57,26 @@ func newWaitingStepRig(t *testing.T) *waitingStepRig {
 	return r
 }
 
-func (r *waitingStepRig) step(entry int64, task string) {
+// step raises the next step of the root, as a person's answer to its ask does. Its start is queued unless a stop holds,
+// which the engine reads from the claims.
+func (r *waitingStepRig) step(ask string) {
 	r.t.Helper()
-	r.architectRow(entry, task)
-	r.queueArchitectStart(record.SuperviseRequest{Task: task, Entry: entry})
+	claims, err := r.sup.deps.Store.(*store.Store).PodRecordsOf("LEGION")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps(), Pods: claims}, quietLogger(), workflowtest.Core)
+	at := time.Now().UTC()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		root, err := r.records.Issue(ctx, tx, r.root)
+		if err != nil {
+			return err
+		}
+		return engine.ResumeAwaitedRoot(ctx, tx, *root, record.Awaiting{Ask: ask, AnsweredBy: record.AnsweredByAsk, AnsweredAt: &at})
+	}); err != nil {
+		r.t.Fatalf("raise the step that the answer to %s brings: %v", ask, err)
+	}
 }
 
 func (r *waitingStepRig) waitingSteps() int {
@@ -123,7 +149,7 @@ func (r *waitingStepRig) wantsStepOnce(after string) {
 	r.t.Helper()
 	given := 0
 	for _, task := range r.typed {
-		if strings.Contains(task, nextStepTask) {
+		if strings.Contains(task, nextStepAsk) {
 			given++
 		}
 	}
@@ -233,8 +259,15 @@ func TestAnArchitectsNextStepThatWaitsOutlivesTheEndOfItsSession(t *testing.T) {
 		},
 		"a pause of the project, and its resume": func(r *waitingStepRig) {
 			st := r.sup.deps.Store.(*store.Store)
-			held, _, err := st.Pause(r.ctx, store.PauseRequest{Project: "LEGION", By: pauseOperator,
-				Reason: "the model provider is down", At: time.Now(), StopRow: pause.StopRow})
+			service, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Log: quietLogger()})
+			if err != nil {
+				r.t.Fatal(err)
+			}
+			pauses := &projectPause{service: service, store: st, project: "LEGION", now: time.Now, log: quietLogger()}
+			r.sup.deps.Paused, r.sup.deps.PauseStands, r.sup.deps.PauseLaunchOwed = service.Paused, pauses.pauseStands, pauses.launchOwed
+			r.boots()
+			r.hello(r.machine)
+			held, err := service.Pause(r.ctx, pauseOperator, "the model provider is down")
 			if err != nil {
 				r.t.Fatalf("pause the project: %v", err)
 			}
@@ -243,11 +276,11 @@ func TestAnArchitectsNextStepThatWaitsOutlivesTheEndOfItsSession(t *testing.T) {
 			if state := r.machine.Claim().State; state != supervise.StateQueued || r.waitingSteps() != 1 {
 				r.t.Fatalf("UNKNOWN: under the pause the architect is %s, and %d starts of step 3 wait; want it queued, and the start held", state, r.waitingSteps())
 			}
-			ended, err := st.Resume(r.ctx, store.ResumeRequest{Project: "LEGION", By: pauseOperator, At: time.Now()})
+			ended, _, err := service.Resume(r.ctx, pauseOperator)
 			if err != nil {
 				r.t.Fatalf("resume the project: %v", err)
 			}
-			r.asks(supervise.ResumePause{Claim: r.token, Pause: ended.Pause.ID})
+			r.asks(supervise.ResumePause{Claim: r.token, Pause: ended.ID})
 		},
 		"a restart of the daemon": func(r *waitingStepRig) {
 			r.boots()
@@ -277,20 +310,87 @@ func TestAStepThatAStopCancelledIsNotBroughtBackOnceTheRootLeftIt(t *testing.T) 
 	r := newWaitingStepRig(t)
 	r.aPersonStops()
 	r.theStopEndsTheStart()
-	const later = "Carry the tree on, part 4."
-	r.architectRow(4, later)
+	r.step(laterStepAsk)
+	if waits := r.waitingSteps(); waits != 0 {
+		t.Fatalf("UNKNOWN: %d starts wait for a step that was raised under the stop, want none", waits)
+	}
 	r.asks(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})
 	r.works()
 	var old, now int
 	for _, task := range r.typed {
-		if strings.Contains(task, nextStepTask) {
+		if strings.Contains(task, nextStepAsk) {
 			old++
 		}
-		if strings.Contains(task, later) {
+		if strings.Contains(task, laterStepAsk) {
 			now++
 		}
 	}
 	if old != 0 || now != 1 {
 		t.Fatalf("the architect was typed the step that its root left %d times and the step of now %d times, want the step of now once", old, now)
+	}
+}
+
+// TestARetryGivesNoStepToARootThatDispatchStopped: a person stops the architect while the start of its next step waits,
+// and Dispatch stops its root, before the retry or after it. The retry lifts the stop of the claim alone, so no agent
+// runs for the root and no step is given out.
+func TestARetryGivesNoStepToARootThatDispatchStopped(t *testing.T) {
+	t.Parallel()
+	for name, stop := range map[string]intake.Fact{
+		"a person's move to the backlog": intake.DispatchIssue{Key: pathRoot, ResolvedRepo: "acme/widgets", Seq: 50, Type: "issue.updated",
+			Status: "backlog", StatusChanged: true, Title: pathRoot, Rank: "A0", HandedOver: true, PersonActor: "smoke"},
+		"the removal of its label":  intake.StopReached{Issue: pathRoot, By: pathRoot, Cause: record.StopLabelRemoved, BySeq: 50, Seq: 50},
+		"the stop of another issue": intake.StopReached{Issue: pathRoot, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 50, Seq: 50},
+	} {
+		for _, order := range []string{"before the retry", "after the retry"} {
+			t.Run(name+" "+order, func(t *testing.T) {
+				t.Parallel()
+				r := newWaitingStepRig(t)
+				launches := &workflowRuntime{pool: r.pool, records: r.records, dispatch: r.client, dispatchProject: "LEGION", log: quietLogger()}
+				r.sup.deps.Store = gateLaunch(r.sup.deps.Store, nil, launches.checkArchitectProcessStart)
+				r.boots()
+				r.hello(r.machine)
+				r.aPersonStops()
+				r.theStopEndsTheStart()
+				dispatchStops := func() {
+					t.Helper()
+					applyFact(t, r.pool, "dispatch", "the-stop-of-the-root", stop, r.engine, r.admission)
+					r.runs(record.OutboxKindSupervise)
+					testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+				}
+				retries := func() {
+					t.Helper()
+					r.sup.deps.Clock.(*hourClock).pass(2 * time.Hour)
+					if err := r.machine.Handle(r.ctx, supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
+						t.Logf("OBSERVED: the retry is refused: %v", err)
+					}
+					testwait.Returns(t, "the machine's decisions in flight to end", r.machine.Wait)
+				}
+				if order == "after the retry" {
+					retries()
+					if waits := r.waitingSteps(); waits != 1 {
+						t.Fatalf("UNKNOWN: %d starts of step 3 wait after the retry, want one for the stop of the root to end", waits)
+					}
+				}
+				dispatchStops()
+				retries()
+				r.works()
+
+				held := r.machine.Claim()
+				if held.StopHolds() {
+					t.Fatal("UNKNOWN: the stop of the claim still holds, so nothing here shows what its lift does")
+				}
+				if held.Locator != nil || held.State != supervise.StateQueued {
+					t.Errorf("the architect of a root that Dispatch stopped is %s with session %v, want no agent", held.State, held.Locator)
+				}
+				for _, task := range r.typed {
+					if strings.Contains(task, nextStepAsk) {
+						t.Errorf("the architect of a root that Dispatch stopped was typed %.200q, want no step", task)
+					}
+				}
+				if waits := r.waitingSteps(); waits != 0 {
+					t.Errorf("%d starts of step 3 wait for a root that Dispatch stopped, want none", waits)
+				}
+			})
+		}
 	}
 }
