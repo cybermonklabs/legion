@@ -2,7 +2,9 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 
+import { issueCheckInQuery } from "../../api/check-ins";
 import {
   AGENT_LIST_REFILLING,
   api,
@@ -10,6 +12,7 @@ import {
   apiErrorMessage,
   claimReleaseRequest,
   issuePatchRequest,
+  subscribersIn,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
@@ -58,12 +61,16 @@ import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
 import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
+import { keptConversationSwitch } from "./conversation-switch";
 import { DueDateControl } from "./DueDateControl";
 import { GitHubLink, isPullRequestLink } from "./GitHubLink";
 import { gatedStepEntries } from "./gated-steps";
@@ -115,6 +122,13 @@ const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 const TURN_PILL =
   "inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold";
+const CHECK_IN_LINK = `inline-flex h-9 shrink-0 items-center gap-2 rounded-md border ${borderTransparent} px-3 text-sm font-medium whitespace-nowrap text-text hover:bg-surface-hover md:h-7 ${focusVisibleRing}`;
+
+function checkInThreadPath(issueKey: string, threadId: string, search: string): string {
+  const query = new URLSearchParams(keptConversationSwitch(search));
+  query.set(THREADS_TAB.name, THREADS_TAB.value);
+  return `${buildIssuePath({ key: issueKey, kind: "threads", record: threadId })}?${query}`;
+}
 
 export function IssueHeader({
   documentArtifact,
@@ -144,11 +158,14 @@ export function IssueHeader({
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const smViewport = useMediaQuery(SM_VIEWPORT_QUERY);
   const agentText = useCachedAgentText();
+  const { search } = useLocation();
+  const liveCheckIn =
+    useQuery({ ...issueCheckInQuery(issue.key), ...EVENT_FRESH }).data?.check_in ?? undefined;
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
+  const subscriberList = subscribers.isError ? [] : subscribersIn(subscribers.data);
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
@@ -614,6 +631,15 @@ export function IssueHeader({
             />
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            {liveCheckIn == null ? null : (
+              <WorkspaceLink
+                className={CHECK_IN_LINK}
+                data-issue-check-in={liveCheckIn.state}
+                to={checkInThreadPath(issue.key, liveCheckIn.thread_id, search)}
+              >
+                See check-in
+              </WorkspaceLink>
+            )}
             {isClosed ? null : (
               <div className={headerGroup} data-testid="issue-actions">
                 <Button
