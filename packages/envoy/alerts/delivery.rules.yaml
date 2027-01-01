@@ -71,6 +71,15 @@ rules:
         value: 0
         reason: Each listener reads the record about every two seconds, so within a scrape or two all of them show one number. A listener that stays behind follows an old value, and serves roles that the role service serves, or hands on roles that it should serve.
 
+  - name: envoy_role_group_stopped
+    summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
+    expr: max by (group) (envoy_listener_role_group_stopped) > ${stopped}
+    for: 1m
+    params:
+      stopped:
+        value: 0
+        reason: The gauge is 1 while no record of the group counts for the listener, and 0 while one does, also in a move. A listener that serves every role itself, because the hub has no role service or because it signs in with a fixed key, serves no sample, so it does not fire. One scrape can meet a listener before its first read, and the minute passes over it.
+
   - name: envoy_catchup_away
     owner: catchup
     summary: The read service has not written its own record for 90 seconds, so a missing presence of a session of the native path says nothing.

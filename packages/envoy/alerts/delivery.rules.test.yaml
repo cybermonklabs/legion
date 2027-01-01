@@ -936,71 +936,187 @@ tests:
       - {eval_time: 5m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 7m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
 
-  # A move that every listener follows at once: the series of the side before it still counts for 5 minutes.
+  # A move at 3m that every listener follows at once: the series of the side before it still counts for 5 minutes.
   - name: 'envoy_role_group_listeners_differ: two listeners that follow a move in the same scrape'
-    interval: 30s
+    interval: 1m
     input_series:
       - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '4x5'
+        values: '4x2'
       - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
-        values: '4x5'
+        values: '4x2'
       - series: 'envoy_listener_role_group_number{group="group.rest",side="moving",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '_x6 5x20'
+        values: '_x3 5x8'
       - series: 'envoy_listener_role_group_number{group="group.rest",side="moving",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
-        values: '_x6 5x20'
+        values: '_x3 5x8'
     alert_rule_test:
-      - {eval_time: 0s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 2m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 3m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 3m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 4m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 4m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 5m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 7m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 8m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 9m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
 
   - name: 'envoy_role_group_listeners_differ: one listener alone that follows a move'
-    interval: 30s
+    interval: 1m
     input_series:
       - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '4x5'
+        values: '4x2'
       - series: 'envoy_listener_role_group_number{group="group.rest",side="moving",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '_x6 5x20'
+        values: '_x3 5x8'
     alert_rule_test:
-      - {eval_time: 0s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 2m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 3m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 3m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 4m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 4m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 5m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 6m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 7m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 8m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 9m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
 
   # The record is set back to a lower number with a restore noted: one listener follows it at 3m, and the other one stays
   # on the higher number. The first one's old series still counts for 5 minutes, so the alert comes that much later.
   - name: 'envoy_role_group_listeners_differ: a listener that stays on the higher number after a restore'
-    interval: 30s
+    interval: 1m
     input_series:
       - series: 'envoy_listener_role_group_number{group="group.rest",side="service",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '6x5'
+        values: '6x2'
       - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '_x6 4x20'
+        values: '_x3 4x8'
       - series: 'envoy_listener_role_group_number{group="group.rest",side="service",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
-        values: '6x26'
+        values: '6x11'
     alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
       - {eval_time: 4m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - {eval_time: 8m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
-      - eval_time: 8m30s
+      - {eval_time: 5m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 5m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 6m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 6m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 7m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - eval_time: 8m
         alertname: envoy_role_group_listeners_differ
         exp_alerts:
           - exp_labels: {group: group.rest}
             exp_annotations:
               summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
+
+  # From 3m on no record counts, and at 8m the listener reads one that does.
+  - name: 'envoy_role_group_stopped: one listener alone that follows nobody'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_group_stopped{group="group.rest",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '0x2 1x4 0x3'
+    promql_expr_test:
+      - expr: max by (group) (envoy_listener_role_group_stopped)
+        eval_time: 2m
+        exp_samples:
+          - labels: '{group="group.rest"}'
+            value: 0
+      - expr: max by (group) (envoy_listener_role_group_stopped)
+        eval_time: 4m
+        exp_samples:
+          - labels: '{group="group.rest"}'
+            value: 1
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - eval_time: 4m
+        alertname: envoy_role_group_stopped
+        exp_alerts:
+          - exp_labels: {group: group.rest}
+            exp_annotations:
+              summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
+      - eval_time: 7m30s
+        alertname: envoy_role_group_stopped
+        exp_alerts:
+          - exp_labels: {group: group.rest}
+            exp_annotations:
+              summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
+      - {eval_time: 8m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 9m, alertname: envoy_role_group_stopped, exp_alerts: []}
+
+  - name: 'envoy_role_group_stopped: one of two listeners follows nobody'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_group_stopped{group="group.rest",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '0x8'
+      - series: 'envoy_listener_role_group_stopped{group="group.rest",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '0x2 1x5'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - eval_time: 4m
+        alertname: envoy_role_group_stopped
+        exp_alerts:
+          - exp_labels: {group: group.rest}
+            exp_annotations:
+              summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
+
+  # A move has a record that counts.
+  - name: 'envoy_role_group_stopped: a move'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_group_stopped{group="group.rest",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '0x8'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '4x2'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="moving",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '_x3 5x5'
+    alert_rule_test:
+      - {eval_time: 3m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_role_group_stopped, exp_alerts: []}
+
+  # On a hub without the stores, or before their installation is finished, and with a fixed key of the hub, the listener
+  # serves every role and has no sample of the gauge.
+  - name: 'envoy_role_group_stopped: a listener that serves every role'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_pass_subscribed{pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '0x8'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_role_group_stopped, exp_alerts: []}
+
+  # The first scrape comes before the first read has ended.
+  - name: 'envoy_role_group_stopped: the first minute after a start'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_group_stopped{group="group.rest",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '1 0x6'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_stopped, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_group_stopped, exp_alerts: []}
 
   # Two replicas of the read service write their one record in turn, the last time at 2m, and then
   # both are gone, so their series end while the Deployment still asks for two. At 3m30s the record is
