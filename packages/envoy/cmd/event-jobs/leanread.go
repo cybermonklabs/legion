@@ -441,7 +441,6 @@ func validateStaleLeanTargets(out []byte, allowed map[string]bool, buildErr erro
 }
 
 func (e *leanEnv) leanCommand(ctx context.Context, dir string, toolchain leanToolchain, name string, searchPath []string, args ...string) ([]byte, error) {
-	time.Sleep(3 * time.Second)
 	cmd := exec.CommandContext(ctx, toolchain.executable(name), args...)
 	cmd.Dir = dir
 	cmd.Env = []string{
