@@ -10,6 +10,7 @@ type UploadFile struct {
 	Name        string
 	ContentType string
 	Content     []byte
+	FilePicker  bool
 }
 
 func WriteJSON(w http.ResponseWriter, status int, body any) {

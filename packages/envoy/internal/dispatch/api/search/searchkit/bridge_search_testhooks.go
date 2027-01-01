@@ -193,7 +193,7 @@ const SearchStepWordsReadForTest = SearchStepWordsRead
 var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true})
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true}, false)
 }
 
 func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {

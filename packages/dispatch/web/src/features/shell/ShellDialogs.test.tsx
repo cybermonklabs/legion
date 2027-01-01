@@ -112,15 +112,17 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
   ]);
   return (
     <>
-      <button type="button">A row</button>
-      <Link to="/another">Another page</Link>
-      <button onClick={() => navigate(-1)} type="button">
-        Back
-      </button>
-      <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
-        Correct the address
-      </button>
-      <p data-testid="address">{useLocation().pathname}</p>
+      <main>
+        <button type="button">A row</button>
+        <Link to="/another">Another page</Link>
+        <button onClick={() => navigate(-1)} type="button">
+          Back
+        </button>
+        <button onClick={() => navigate("/projects/OPS/issues", { replace: true })} type="button">
+          Correct the address
+        </button>
+        <p data-testid="address">{useLocation().pathname}</p>
+      </main>
       <ShellSearch onClose={() => setSearching(false)} open={searching} />
       <ShellDialogs
         creating={creating}

@@ -33,6 +33,7 @@ go_library(
         "search_coverage.go",
         "search_index_compaction.go",
         "search_indexes.go",
+        "search_item_lengths.go",
         "search_items.go",
         "search_opened_hits.go",
         "search_pages_warm.go",

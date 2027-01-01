@@ -120,23 +120,12 @@ type Process interface {
 	End(ctx context.Context) error
 }
 
-// StartAnswer is the daemon's answer to an agent that asks for its task. With a Launch, the agent
-// may start that one. Without it, Wait says in one sentence why the agent must wait. When both are
-// empty, no task waits for the agent.
-type StartAnswer struct {
-	Launch journal.Launch
-	Wait   string
-}
-
 // State is the conversation that is open and the turn that runs. Turn is empty when none runs, and Compacting says
-// that it is a compaction.
-// WantsTask says that the agent's last question for a task that went to the daemon got no may-start, so
-// it waits for the message that a task is there. EndsUnsent says that the journal holds the end of a
-// turn that the daemon has not confirmed: a planned replacement of the pod waits for it.
+// that it is a compaction. EndsUnsent says that the journal holds the end of a turn that the daemon has not
+// confirmed: a planned replacement of the pod waits for it.
 type State struct {
 	Conversation string
 	Turn         string
-	WantsTask    bool
 	EndsUnsent   bool
 	Compacting   bool
 }
@@ -144,8 +133,6 @@ type State struct {
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
 // makes it again. So the daemon can get the same call twice. When the context ends, a call returns
 // at once.
-//
-// StartTask asks whether the agent may start its task.
 //
 // TurnEnded returns nil when the daemon has saved the end and what follows from it. The runner sends
 // the oldest end first, and the next one only after that. An end comes only when each report and wait
@@ -161,7 +148,6 @@ type State struct {
 // Changed tells each change of the state, one at a time and in order. The first call comes when the
 // conversation is open, and says that the agent has started. Changed waits for nothing.
 type Daemon interface {
-	StartTask(ctx context.Context) (StartAnswer, error)
 	TurnEnded(ctx context.Context, end journal.End) error
 	Opened(orders Orders)
 	Changed(state State)

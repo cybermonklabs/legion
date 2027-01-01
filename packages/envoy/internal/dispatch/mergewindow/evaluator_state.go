@@ -118,9 +118,7 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 			tx.Rollback(ctx)
 		}
 		if err == nil {
-			for _, event := range changed {
-				broker.Publish(event)
-			}
+			broker.Publish(changed...)
 			e.mu.Lock()
 			if e.lendingTold == nil {
 				e.lendingTold = map[string]bool{}
