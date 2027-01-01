@@ -305,7 +305,7 @@ func (a *answer) gather(ctx context.Context) error {
 		return ErrUnasked
 	}
 	a.request.ThenPlan = a.request.ThenPlan || found.ThenPlan
-	if a.look.generalOnly() && (a.searchMatches() || a.hitsHold(ctx)) {
+	if a.look.generalOnly() && !a.look.web && (a.searchMatches() || a.hitsHold(ctx)) {
 		a.look.records = true
 	}
 	if a.look.generalOnly() {
@@ -315,10 +315,15 @@ func (a *answer) gather(ctx context.Context) error {
 		if err := a.run.Release(ctx, false); err != nil || !look.web {
 			return err
 		}
-		return a.searchWeb(ctx, a.generalSearchWords())
+		return a.searchWeb(ctx, a.chosenSearchWords())
 	}
 	if err := a.run.Release(ctx, true); err != nil {
 		return err
+	}
+	if a.look.web {
+		if err := a.searchWeb(ctx, a.chosenSearchWords()); err != nil {
+			return err
+		}
 	}
 	if err := a.readProjects(ctx, projectPages); err != nil {
 		return err

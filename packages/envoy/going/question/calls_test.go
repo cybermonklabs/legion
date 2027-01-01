@@ -26,11 +26,12 @@ func lineSettle() *Settle {
 
 func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 	cases := []struct {
-		name    string
-		run     func() *fakeRun
-		request Request
-		unread  string
-		unsaid  string
+		name     string
+		run      func() *fakeRun
+		request  Request
+		unread   string
+		unsaid   string
+		searched bool
 	}{
 		{name: "one item", request: Request{Words: "summarise the thread on FERRY-7"}, run: func() *fakeRun {
 			run := ferryRun("The thread on [FERRY-7](1) says the winter timetable starts with 3 sailings a day.")
@@ -82,10 +83,11 @@ func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 				return run
 			}},
 		{name: "general knowledge and records that the first decision says need the web", request: Request{Words: "what is a timetable, and how many sailings does FERRY-7 plan"},
-			unread: doOutside, run: func() *fakeRun {
+			unsaid: doOutside, searched: true, run: func() *fakeRun {
 				run := ferryRun("A timetable lists when each trip leaves, often 2 or 3 times a day. [FERRY-7](1) plans 3 sailings a day. It is P1.")
 				run.yes = map[string]bool{aspectGeneral: true, aspectRecords: true, aspectDiscussion: true, aspectWeb: true}
 				run.records = []string{"FERRY", "P1"}
+				run.outside = map[string]string{"web_search what is a timetable, and how many sailings does FERRY-7 plan": `{"results":[]}`}
 				return run
 			}},
 	}
@@ -119,6 +121,9 @@ func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 			}
 			if c.unsaid != "" && strings.Contains(outcome.Answer, c.unsaid) {
 				t.Errorf("the answer says that it did not %s, which the question never asked for:\n%s", c.unsaid, outcome.Answer)
+			}
+			if c.searched && !slices.ContainsFunc(run.went, func(read OutsideRead) bool { return read.Kind == OutsideWebSearch }) {
+				t.Errorf("the answer made no web search, though the first decision says the question needs the web: %+v", run.went)
 			}
 		})
 	}

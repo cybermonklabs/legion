@@ -70,6 +70,7 @@ go_test(
         "tables_test.go",
         "thread_and_cut_test.go",
         "threads_test.go",
+        "webfirst_test.go",
     ],
     data = [
         ":step_label_sources",
@@ -83,6 +84,7 @@ go_test(
         "//packages/envoy/going",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/goingapi",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
     ],
