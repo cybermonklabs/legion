@@ -6,6 +6,7 @@ import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue } from "../margin/margin-fixture";
 import { issueMarginCommentsKey } from "../margin/useMarginItems";
+import { DrawerDock } from "./DrawerDock";
 import { useDrawerPage } from "./drawer-page";
 import { MarginSlotProvider, useFillMarginSlot, useMarginDrawerState } from "./margin-slot";
 
@@ -29,18 +30,26 @@ export function detailsDrawerClient(): QueryClient {
   return queryClient;
 }
 
-function NewPageDrawerPage(): null {
-  useDrawerPage(issue);
+function NewPageDrawerPage({ dock }: { dock: HTMLElement | null }): null {
+  useDrawerPage(issue, dock);
   return null;
 }
 
-export function DetailsDrawerShell({ children }: { children: ReactNode }): ReactNode {
+export function DetailsDrawerShell({
+  children,
+  docked = false,
+}: {
+  children: ReactNode;
+  docked?: boolean;
+}): ReactNode {
   const drawer = useMarginDrawerState(issue.key);
+  const [dock, setDock] = useState<HTMLElement | null>(null);
   return (
     <MarginProvider>
       <MarginSlotProvider drawer={drawer} drawsSlot>
-        <NewPageDrawerPage />
+        <NewPageDrawerPage dock={dock} />
         {children}
+        {docked ? <DrawerDock onDock={setDock} /> : null}
         <Margin />
       </MarginSlotProvider>
     </MarginProvider>

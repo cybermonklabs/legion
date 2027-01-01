@@ -34,11 +34,11 @@ function Controls(): ReactNode {
   );
 }
 
-function renderBesideDetails(client = detailsDrawerClient()): RenderResult {
+function renderBesideDetails(client = detailsDrawerClient(), docked = false): RenderResult {
   return render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
       <QueryClientProvider client={client}>
-        <DetailsDrawerShell>
+        <DetailsDrawerShell docked={docked}>
           <Controls />
           <textarea aria-label="Your answer" />
           <button type="button">Elsewhere</button>
@@ -103,7 +103,7 @@ test("from 1280 px Details is open on arrival without taking the focus, and the 
   const user = userEvent.setup();
   window.localStorage.removeItem(DRAWER_CHOICE);
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
-  let view = renderBesideDetails(signedInClient());
+  let view = renderBesideDetails(signedInClient(), true);
   try {
     let details = await screen.findByTestId("desktop-margin-shell");
     expect(details.hasAttribute("hidden"), "Details was shut on arrival at 1440 px").toBe(false);
@@ -112,7 +112,7 @@ test("from 1280 px Details is open on arrival without taking the focus, and the 
     expect(details.hasAttribute("hidden"), "the Details control left Details open").toBe(true);
     expect(window.localStorage.getItem(DRAWER_CHOICE)).toBe("shut");
     view.unmount();
-    view = renderBesideDetails(signedInClient());
+    view = renderBesideDetails(signedInClient(), true);
     details = await screen.findByTestId("desktop-margin-shell");
     expect(details.hasAttribute("hidden"), "the stored close was not kept").toBe(true);
     await user.click(screen.getByTestId("issue-details-control"));
@@ -129,7 +129,7 @@ test("below 1280 px Details is shut on arrival, and opening and closing it there
   const user = userEvent.setup();
   window.localStorage.setItem(DRAWER_CHOICE, "open");
   const restoreMatchMedia = stubViewport(OVERLAY_WIDTH);
-  const view = renderBesideDetails(signedInClient());
+  const view = renderBesideDetails(signedInClient(), true);
   try {
     const details = await screen.findByTestId("desktop-margin-shell");
     expect(details.hasAttribute("hidden"), "Details was open on arrival at 1024 px").toBe(true);

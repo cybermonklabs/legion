@@ -79,7 +79,9 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
     visit.closed = false;
   }
   visit.owner = owner;
-  const open = owner !== undefined && (current?.open ?? (wide && !shutWhenWide));
+  const open =
+    owner !== undefined &&
+    (current?.open ?? (wide && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
   return useMemo(
     () => ({
       closedByReader: () => visit.following === following && visit.closed,
