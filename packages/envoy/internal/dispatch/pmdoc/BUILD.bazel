@@ -449,6 +449,7 @@ go_test(
         "write_back_test.go",
         "writer_spelling_test.go",
         "ytext_ranges_test.go",
+        "zz_ask_oracle_test.go",
     ],
     args = [
         "-test.skip",
