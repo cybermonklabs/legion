@@ -356,6 +356,15 @@ function pageRows(api: Json, page: Experiment): Compared[] {
           `the page shows it and the answer's ${list} do not`
         );
   }
+  // The answer holds one row for each day, as the page does: a day it lists twice (however the
+  // time is written) fails, or both rows would join the page's one day.
+  const answerDays = new Set<string>();
+  for (const row of rows(held(merged, "days"))) {
+    const day = text(held(row, "day"));
+    if (answerDays.has(timeKey(day)))
+      missing(`merged_pulls.days[${day}]`, "the answer lists the day twice");
+    answerDays.add(timeKey(day));
+  }
   const measures = rows(held(held(api, "grades"), "measures")).map((measure) =>
     text(held(measure, "measure"))
   );

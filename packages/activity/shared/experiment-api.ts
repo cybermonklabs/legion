@@ -299,17 +299,20 @@ const roleSchema = withReasons(
  * record is one push. The count runs between the pushes the CI grade listing takes: `start` is the
  * count at the newest push in the seven days before the window, or, when those days hold none, at
  * the window's oldest graded push while the window holds two or more; `end` is the count at the
- * window's newest push. The record finds each push by its revision. An endpoint push whose grade
- * does not stand (its grade failed, CI is still grading it, or its grading saved no result), that
- * the record holds no reading of, or whose reading does not hold the count leaves it null, and no
- * other push stands in for it. Where the CI grades are not read, the record's own readings give the
- * pushes, a reading with the not-graded mark gives no count, and the reason beside a known count
- * says that failed grades and pushes CI is still grading are not checked. `from` and `through`
- * are the times of known endpoints. `added` is `end` minus `start`, and is negative when the grader
- * counts fewer at the end. `covers_window` is true exactly when `start` comes from before the
- * window. `total` is the release's denominator at `end`, null where the record holds none. A count
- * with no push to start or end from is null with its reason, never 0. A reason beside a known
- * count says what the count may miss, such as grades after the record's last read.
+ * window's newest push. The record finds each push by its revision and its push time, so a commit
+ * pushed twice is two pushes. An endpoint push whose grade does not stand (its grade failed, CI is
+ * still grading it, or its grading saved no result), that the record holds no reading of, or whose
+ * reading does not hold the count leaves it null, and no other push stands in for it. Where the CI
+ * grades cannot name the pushes, the record's own readings do: its newest reading of the seven days
+ * before the window, or else the window's oldest reading while the window holds two or more, and
+ * the window's newest reading. A reading with the not-graded mark then gives no count, and the
+ * reason beside a known count says that failed grades and pushes CI is still grading are not
+ * checked. `from` and `through` are the times of known endpoints. `added` is `end` minus `start`,
+ * and is negative when the grader counts fewer at the end. `covers_window` is true exactly when
+ * `start` comes from before the window. `total` is the release's denominator at `end`, null where
+ * the record holds none. A count with no push to start or end from is null with its reason, never
+ * 0. A reason beside a known count says what the count may miss, such as grades after the record's
+ * last read, a listing that may be incomplete, or two measures the one count cannot both give.
  */
 const graderCountMembers = {
   start: count.nullable(),
@@ -365,9 +368,9 @@ const functionCountSchema = withReasons(
 /**
  * Agent work and model cost over the window, each divided by one grader count's `added`. Each
  * number is null, with its reason, when `added` is not known or is not positive, and when its
- * total is not known (checked on the item). A reason beside a known number is the count's own
- * reason, such as a window past the record's last read, so the number may miss what the count
- * misses (checked on the item).
+ * total is not known; over a positive `added` a known total gives a known number (both checked on
+ * the item). A reason beside a known number is the count's own reason, such as a window past the
+ * record's last read, so the number may miss what the count misses (checked on the item).
  */
 const perCountSchema = withReasons(
   z.strictObject({
@@ -777,13 +780,24 @@ export const experimentItemSchema = itemMembers
       const count = item.proofs[kind];
       if (perCount.added !== count.added)
         refuse(["per_proof", kind, "added"], `per_proof.${kind}.added is proofs.${kind}.added`);
-      if (item.total.parts.work === null && perCount.work_ms !== null)
-        refuse(
-          ["per_proof", kind, "work_ms"],
-          `per_proof.${kind}.work_ms is null while total.parts.work is`
-        );
-      if (item.cost.usd === null && perCount.usd !== null)
-        refuse(["per_proof", kind, "usd"], `per_proof.${kind}.usd is null while cost.usd is`);
+      // The route divides every known total by a positive added, so over one a number is null
+      // exactly when its total is.
+      const divides = perCount.added !== null && perCount.added > 0;
+      for (const [number, total, member] of [
+        ["work_ms", item.total.parts.work, "total.parts.work"],
+        ["usd", item.cost.usd, "cost.usd"],
+      ] as const) {
+        if (total === null && perCount[number] !== null)
+          refuse(
+            ["per_proof", kind, number],
+            `per_proof.${kind}.${number} is null while ${member} is`
+          );
+        if (divides && total !== null && perCount[number] === null)
+          refuse(
+            ["per_proof", kind, number],
+            `per_proof.${kind}.${number} is known while ${member} is and added is positive`
+          );
+      }
       for (const [number, why] of [
         ["work_ms", "work_ms_reason"],
         ["usd", "usd_reason"],

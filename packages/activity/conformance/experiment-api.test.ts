@@ -1054,6 +1054,28 @@ test("a merged-pulls day written as an instant's key is a text, and the same day
   expect(offset.ok).toBe(true);
 });
 
+test("an answer that lists one merged-pulls day twice fails, however the second is written", async () => {
+  const twice = (written: string | null) => (answer: Json) => {
+    const merged = (answer as { merged_pulls: { days: Record<string, Json>[] } }).merged_pulls;
+    const [first, ...rest] = merged.days;
+    if (first === undefined) throw new Error("The fake answer has no merge day.");
+    const copy = written === null ? first : { ...first, day: written };
+    return withMember(answer, "merged_pulls", { days: [first, copy, ...rest] as Json });
+  };
+  // The fixture's day is 2026-12-26T00:00:00Z; +01:00 writes the same instant another way.
+  for (const written of [null, "2026-12-26T01:00:00+01:00"]) {
+    const { ok, report: text } = await report({ item: twice(written) });
+    expect([written, ok]).toEqual([written, false]);
+    expect(text).toContain(
+      `merged_pulls.days[${written ?? "2026-12-26T00:00:00Z"}]: the answer lists the day twice`
+    );
+  }
+  // The control: a second day the page does not show fails for that, not as a day listed twice.
+  const other = await report({ item: twice("2026-12-25T00:00:00Z") });
+  expect(other.ok).toBe(false);
+  expect(other.report).not.toContain("lists the day twice");
+});
+
 test("a session publication time the answer writes another way is the page's publication", async () => {
   const publishedAt = (written: string) => (answer: Json) => {
     const sources = (answer as { sources: { sessions: Record<string, Json> } }).sources;

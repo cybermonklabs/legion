@@ -998,6 +998,14 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         threeReadings
       );
       expect(got.record.added).toEqual(got.grades[0]?.points ?? null);
+      // Both start at the window's oldest graded push, and the record says why.
+      expect([got.record.from, got.record.covers]).toEqual([got.grades[0]?.from ?? null, false]);
+      expect(got.record.reason).toContain(
+        "the grades of the seven days before the window are not read ("
+      );
+      expect(got.record.reason).toContain(
+        "so the change starts at the window's oldest graded push"
+      );
     });
 
     test("the prior listing's coverage starts two days before the window", async () => {
@@ -1020,6 +1028,61 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
         threeReadings
       );
       expect(got.record.added).toEqual(got.grades[0]?.points ?? null);
+    });
+
+    test("the window's listing is refused: the record counts its own readings and says it cannot check them", async () => {
+      const got = await red3(
+        (params) =>
+          Number(params.until) <= day.from
+            ? listed([standingRow])(params)
+            : [coverage({ state: "refused", reason: "The fixture denied access to the window." })],
+        threeReadings
+      );
+      expect(got.grades[0]?.points ?? null).toBeNull();
+      expect([got.record.added, got.record.covers]).toEqual([7, true]);
+      expect(got.record.reason).toContain("the CI grades do not name the window's pushes (");
+    });
+
+    // Two measures of one run: `another-measure` lists the rows `others` gives it.
+    const twoMeasures =
+      (others: Record<string, unknown>[], otherCoverage: Record<string, unknown> = {}) =>
+      (params: Params) => {
+        const rows: Record<string, unknown>[] = [
+          coverage(),
+          coverage({ measure: "another-measure", ...otherCoverage }),
+          standingRow,
+          firstRow,
+          lastRow,
+          ...others.map((r) => ({ ...r, measure: "another-measure" })),
+        ];
+        return rows.filter(
+          (r) =>
+            r.kind === "coverage" ||
+            (Number(r.pushed_at) >= Number(params.since) &&
+              Number(r.pushed_at) < Number(params.until))
+        );
+      };
+
+    test("two measures whose listings name different pushes give the record no listing", async () => {
+      // The control: the same pushes in both measures give the listing and its caveat.
+      const same = await red3(twoMeasures([standingRow, firstRow, lastRow]), threeReadings);
+      expect(same.record.added).toBe(7);
+      expect(same.record.reason).toContain("the CI grades list 2 measures (");
+      // another-measure has no grade of the last push, so its newest push is the first.
+      const got = await red3(twoMeasures([standingRow, firstRow]), threeReadings);
+      expect(got.record.reason).toContain("whose listings name different pushes");
+      expect(got.record.reason).toContain("the CI grades do not name the window's pushes (");
+    });
+
+    test("two measures, one of whose window listings is refused, give the record no listing", async () => {
+      const got = await red3(
+        twoMeasures([], { state: "refused", reason: "The fixture denied access to the measure." }),
+        threeReadings
+      );
+      expect(got.record.reason).toContain(
+        "and the listing of another-measure cannot name the window's pushes ("
+      );
+      expect(got.record.reason).toContain("the CI grades do not name the window's pushes (");
     });
 
     test("the prior listing is refused, and the window's newest push's grade failed while its collector counted", async () => {

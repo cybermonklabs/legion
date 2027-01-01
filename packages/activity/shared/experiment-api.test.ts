@@ -561,20 +561,8 @@ function holder<A>(
   };
 }
 
-// Each per_proof.work_ms is null here, since it is null while total.parts.work is.
-const total = holder(
-  experimentItemSchema,
-  () => {
-    const whole = item();
-    for (const perCount of [whole.per_proof.points, whole.per_proof.functions])
-      Object.assign(perCount, {
-        work_ms: null,
-        work_ms_reason: "The view does not carry this part yet.",
-      });
-    return whole;
-  },
-  (answer) => answer.total
-);
+// The grader counts add none here, so per_proof divides nothing whichever part of total is null.
+const total = holder(experimentItemSchema, undivided, (answer) => answer.total);
 const role = holder(experimentItemSchema, item, (answer) => answer.roles[0]);
 const sessionRow = holder(experimentItemSchema, item, (answer) => answer.sessions[0]);
 const topSession = holder(experimentItemSchema, item, (answer) => answer.roles[0]?.top[0]);
@@ -602,11 +590,28 @@ const notDivided = {
   usd: null,
   usd_reason: "No count was added in the window.",
 };
-/** `item()` with its grader count `kind` changed by `members`, and `per` in its per_proof count. */
-function withCount(kind: (typeof kinds)[number], members: object, per: object) {
+/** `item()` whose grader counts each add none, so no per_proof number is divided. */
+function undivided() {
   const whole = item();
-  Object.assign(whole.proofs[kind], members);
-  Object.assign(whole.per_proof[kind], { added: whole.proofs[kind].added }, per);
+  for (const kind of kinds) {
+    Object.assign(whole.proofs[kind], { end: whole.proofs[kind].start, added: 0 });
+    Object.assign(whole.per_proof[kind], { ...notDivided, added: 0 });
+  }
+  return whole;
+}
+/**
+ * `item()` with its grader count `kind` changed by `members`, and `per` in its per_proof count. By
+ * default per_proof is what the route sends: the item's numbers beside the count's reason over a
+ * positive added, and no number otherwise.
+ */
+function withCount(kind: (typeof kinds)[number], members: object, per?: object) {
+  const whole = item();
+  const count = Object.assign(whole.proofs[kind], members);
+  const sent =
+    count.added !== null && count.added > 0
+      ? { work_ms_reason: count.reason, usd_reason: count.reason }
+      : notDivided;
+  Object.assign(whole.per_proof[kind], { added: count.added }, per ?? sent);
   return whole;
 }
 const aSelection = holder(
@@ -1245,16 +1250,40 @@ describe("the item's answer", () => {
     }
   });
 
+  test("per_proof's numbers are known while their totals are and the count added is positive", () => {
+    const made = "A reason the route never gives.";
+    for (const kind of kinds) {
+      // The control: the item's own count adds a positive number, and its numbers are known.
+      expect([kind, (item().per_proof[kind].added ?? 0) > 0]).toEqual([kind, true]);
+      expect([kind, accepts(experimentItemSchema, item())]).toEqual([kind, true]);
+      for (const [number, why] of [
+        ["work_ms", "work_ms_reason"],
+        ["usd", "usd_reason"],
+      ] as const) {
+        const unknown = changed(item(), (answer) => answer.per_proof[kind], {
+          [number]: null,
+          [why]: made,
+        });
+        expect([kind, number, accepts(experimentItemSchema, unknown)]).toEqual([
+          kind,
+          number,
+          false,
+        ]);
+      }
+    }
+  });
+
   describe.each([...kinds])("the grader count proofs.%s", (kind) => {
     const why = "No reading of the record in the window holds the count.";
     // The count with no standing reading: `start` is unknown, `end` is the window's newest.
     const noStart = { start: null, added: null, from: null, covers_window: null, reason: why };
-    const refused = (members: object, per: object = notDivided) =>
+    const refused = (members: object, per?: object) =>
       !accepts(experimentItemSchema, withCount(kind, members, per));
 
     test("accepts a known change, a known 0 and a negative change, and divides only a positive one", () => {
       expect(refused({})).toBe(false);
-      expect(refused({}, {})).toBe(false);
+      // Over a positive added, per_proof divides each known total.
+      expect(refused({}, notDivided)).toBe(true);
       for (const [start, end] of [
         [5, 5],
         [5, 3],
@@ -1684,13 +1713,20 @@ const nullNumbers: NullCase[] = [
     }))
   ),
   nullIn("merged_pulls.merges, by reason", mergedPulls, (why) => ({ merges: null, reason: why })),
-  ...perCountHolders.flatMap(([name, object]) => [
-    nullIn(`${name}.work_ms, by work_ms_reason`, object, (why) => ({
-      work_ms: null,
-      work_ms_reason: why,
-    })),
-    nullIn(`${name}.usd, by usd_reason`, object, (why) => ({ usd: null, usd_reason: why })),
-  ]),
+  // A per_proof number is null while its count adds none, whichever total is known.
+  ...kinds.flatMap((kind) => {
+    const object = holder(experimentItemSchema, undivided, (answer) => answer.per_proof[kind]);
+    return [
+      nullIn(`per_proof.${kind}.work_ms, by work_ms_reason`, object, (why) => ({
+        work_ms: null,
+        work_ms_reason: why,
+      })),
+      nullIn(`per_proof.${kind}.usd, by usd_reason`, object, (why) => ({
+        usd: null,
+        usd_reason: why,
+      })),
+    ];
+  }),
   ...["build_functions", "build_proofs", "build_links", "points"].map((count) =>
     nullIn(
       `a grade run's ${count}, by the run's reason`,

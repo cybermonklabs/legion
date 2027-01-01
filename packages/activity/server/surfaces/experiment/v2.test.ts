@@ -233,6 +233,17 @@ test("per_proof keeps a known count's own reason beside its numbers, and after w
     work_ms_reason: `work not read; ${missed}`,
     usd_reason: missed,
   });
+  // A total's reason that ends a sentence loses its period before the count's, and only that one.
+  const notRead = "Tool time and model cost are not read yet for this window.";
+  expect(perCount(known(10), unknown(notRead), { value: 5, reason: missed })).toMatchObject({
+    usd: null,
+    usd_reason: `Tool time and model cost are not read yet for this window; ${missed}`,
+  });
+  // The control: with no count reason, the total's reason keeps its period.
+  expect(perCount(known(10), unknown(notRead), known(5))).toMatchObject({
+    usd: null,
+    usd_reason: notRead,
+  });
 });
 
 test("the item's per_proof says what its count may miss, such as grades after the record's last read", async () => {
