@@ -171,16 +171,24 @@ func (s *copySink) sendIfFull() error {
 
 func (s *copySink) send() error {
 	if len(s.events) > 0 {
-		if _, err := s.tx.CopyFrom(s.ctx, pgx.Identifier{"events"},
+		n, err := s.tx.CopyFrom(s.ctx, pgx.Identifier{"events"},
 			[]string{"session_id", "seq", "kind", "author", "epoch", "body", "raw", "actor", "actor_via"},
-			pgx.CopyFromRows(s.events)); err != nil {
+			pgx.CopyFromRows(s.events))
+		if err != nil {
 			return fmt.Errorf("copy events: %w", err)
+		}
+		if n != int64(len(s.events)) {
+			return fmt.Errorf("copy events: copied %d of %d rows", n, len(s.events))
 		}
 	}
 	if len(s.chunks) > 0 {
-		if _, err := s.tx.CopyFrom(s.ctx, pgx.Identifier{"output_chunks"}, []string{"session_id", "call_id", "n", "bytes"},
-			pgx.CopyFromRows(s.chunks)); err != nil {
+		n, err := s.tx.CopyFrom(s.ctx, pgx.Identifier{"output_chunks"}, []string{"session_id", "call_id", "n", "bytes"},
+			pgx.CopyFromRows(s.chunks))
+		if err != nil {
 			return fmt.Errorf("copy output chunks: %w", err)
+		}
+		if n != int64(len(s.chunks)) {
+			return fmt.Errorf("copy output chunks: copied %d of %d rows", n, len(s.chunks))
 		}
 	}
 	s.events, s.chunks, s.held = s.events[:0], s.chunks[:0], 0
