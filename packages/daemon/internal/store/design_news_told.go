@@ -33,7 +33,7 @@ func (s *Store) newsLookOf(c supervise.Claim) func(ctx context.Context, tx pgx.T
 // look leaves an agent to a typed task that it has not taken, and that task may have been written before the news.
 func (s *Store) lookOnceTaken(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
 	queue := s.newsLooks.Load()
-	if queue == nil || d.ConfirmedAt.IsZero() {
+	if queue == nil || d.ID != "" {
 		return nil
 	}
 	var tree string
