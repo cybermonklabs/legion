@@ -110,7 +110,8 @@ type StackPlace struct {
 // HeadRef names only the selected stack layer. GitHubReadiness supplies admission evidence.
 // FailedChecks, PassedChecks, RunningChecks and SuccessfulChecks describe the independent
 // CI settlement at ChecksHead for direct issue results. StatusContexts and CheckRuns preserve
-// the sources of that settlement. StackKnown says the stack was read at Head and
+// the sources of that settlement; while ChecksHead is empty, CheckRuns and NotPassedChecks can be
+// those of an older read of Head. StackKnown says the stack was read at Head and
 // BaseRef. A nil Stack then means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.

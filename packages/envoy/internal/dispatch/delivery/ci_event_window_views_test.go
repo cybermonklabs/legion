@@ -164,7 +164,7 @@ func TestAHeadIsViewedOnceForManyBatches(t *testing.T) {
 	}
 }
 
-func readChecks(t *testing.T, ctx context.Context, pool *store.Pool, head string) (unread, ciOKPassed bool) {
+func sevenAt(t *testing.T, ctx context.Context, pool *store.Pool, head string) mergewindow.PullRequest {
 	t.Helper()
 	s, err := windowAttributor().LoadWindowSnapshot(ctx, pool, viewsRepo, time.Now())
 	if err != nil {
@@ -174,16 +174,16 @@ func readChecks(t *testing.T, ctx context.Context, pool *store.Pool, head string
 	if i < 0 {
 		t.Fatalf("the snapshot holds no #7 at its head: %+v", s.PullRequests)
 	}
-	pr := s.PullRequests[i]
-	return slices.Contains(pr.Unread, mergewindow.UnreadChecks), slices.Contains(pr.SuccessfulChecks, "ci-ok")
+	return s.PullRequests[i]
 }
 
 // The checks of a head whose view is behind its record read as unread, whichever way the record moved.
-// A head passed ci-ok. While the worker cannot write, ci-ok fails, and then passes again: after each of
-// them the snapshot has the checks unread and no success of ci-ok. It has the success again once the
-// worker has written.
-// Mutant: the snapshot takes a view of any age (it has the success of the ci-ok that failed).
-func TestAHeadWhoseViewIsBehindHasItsChecksUnread(t *testing.T) {
+// A head passed ci-ok while its ci runs. While the worker cannot write, ci-ok fails, and then passes
+// again: after each of them the snapshot has the checks unread and no success of ci-ok, and its ci still
+// counts as running. It has the success again once the worker has written.
+// Mutants: the snapshot takes a view of any age (it has the success of the ci-ok that failed); it takes
+// nothing from a view that is behind (its ci no longer runs).
+func TestAHeadWhoseViewIsBehindHasItsChecksUnreadAndItsCIRunning(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	ctx, head := t.Context(), repairSHA(902)
@@ -191,10 +191,14 @@ func TestAHeadWhoseViewIsBehindHasItsChecksUnread(t *testing.T) {
 	startWindowIntake(r, window)
 	reads := func(when string, wantUnread, wantPassed bool) {
 		t.Helper()
-		if unread, passed := readChecks(t, ctx, r.pool, head); unread != wantUnread || passed != wantPassed {
-			t.Errorf("%s: the checks of #7 are unread: %t, and ci-ok passed: %t; want unread %t and passed %t", when, unread, passed, wantUnread, wantPassed)
+		pr := sevenAt(t, ctx, r.pool, head)
+		unread, passed := slices.Contains(pr.Unread, mergewindow.UnreadChecks), slices.Contains(pr.SuccessfulChecks, "ci-ok")
+		if running := mergewindow.WaitingOwnCI(pr).Name; unread != wantUnread || passed != wantPassed || running != "ci" {
+			t.Errorf("%s: the checks of #7 are unread: %t, ci-ok passed: %t, and %q runs; want unread %t, passed %t and ci",
+				when, unread, passed, running, wantUnread, wantPassed)
 		}
 	}
+	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: viewsRepo, id: 8101, sha: head, name: "ci", app: 15368, status: "in_progress"}, "ci-runs"))
 	first := r.publish(ciOKStatus(t, head, "success", 0))
 	awaitCIOK(t, ctx, r.pool, head, first)
 	reads("ci-ok passed and its view is written", false, true)

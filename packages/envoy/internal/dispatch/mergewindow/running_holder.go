@@ -200,9 +200,10 @@ func OwnCIAfterCutover(repo string, required []string) bool {
 // WaitingOwnCI is the pull request's own ci while the Dispatch CI record of its head shows ci from
 // GitHub Actions queued or running, or, with no run of ci yet, another run of that App running (its
 // Evidence). Own ci is the merge bot's gate, not one of GitHub's rules, so GitHub's facts hold no
-// run of it. The caller also checks the merge bot's own-ci fact.
+// run of it. The record can be a moment older than GitHub's facts, and its caller first reads the
+// merge bot's own-ci fact, which says that ci waits.
 func WaitingOwnCI(pr PullRequest) RunningCheck {
-	if _, unread := pr.NotPassedChecks[contracts.CIJob]; unread || pr.ChecksHead == "" || pr.ChecksHead != pr.Head {
+	if _, unread := pr.NotPassedChecks[contracts.CIJob]; unread {
 		return RunningCheck{}
 	}
 	for _, run := range pr.CheckRuns {
