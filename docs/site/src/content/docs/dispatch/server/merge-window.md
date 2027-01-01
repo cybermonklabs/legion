@@ -227,6 +227,8 @@ A draft holds nobody, also where its queue place is confirmed, and a conflict wi
 A pull request that shares its head with a queued entry keeps that head's `success` also where its own line says it is held: its commit lands with the queued entry, so its line adds that the shared check cannot hold it while the entry is queued.
 
 GitHub's merge queue takes a stack bottom layer first and queues a layer with the layers below it, so a queue cap must not free a layer before the layers below it.
+So an unread fact that decides whether the cap frees a layer also decides the verdict of each layer above it, and the replay of unread facts tries it for those layers too, also where the layer's head waits in turn for a layer of another stack: a layer above is not judged where that fact decides whether it waits, or which layer it waits for.
+The replay tries the facts of each pull request at a head that may take a place before this one, those of the layers below them, and the unread rank of a queued layer that lends such a head its rank.
 While places are short, the cap ranks a head where no pull request has priority after the heads with one that can enter: its success would let it in as soon as it turns ready, ahead of a ready one that waits.
 One check frees every pull request at its head, so a head needs a place for each one that the check would free, unless no place is taken yet.
 A passing verdict for another pull request at the same head does not show that a pull request's own stack is current, or that its queue place was read under strict head checks.
@@ -280,6 +282,7 @@ Where a confirmed holder holds it too, the title is `Held by #<holder>`, and onl
 The window names another pull request so only where some outcome of the unread fact makes that pull request hold this one.
 Where the replay of the unread facts runs, the name comes from the replay: for each fact, a pull request that holds this one in one outcome and not in the outcome that differs only in that fact.
 So a holder that only the replay finds is named too, such as the lower layer of a stack that its upper layer would lend a rank to if the merge bot took that upper layer, where the unread fact is the upper layer's.
+A fact that the replay cannot try, such as the state of a queued entry with no recorded head, keeps its name in the line, with the pull request it may make hold this one.
 The replay tries no outcome in which the merge bot takes a pull request that it refuses on its own facts (a fork, or an issue key that names no issue), since the bot never takes it: such a pull request neither holds this one nor lends a rank to a layer below it, whatever its other unread facts read.
 Where the merge queue holds that pull request, or its queue place is unread, the queue may land it whatever the bot does, so it may hold this one by its rank, or lend a rank.
 Where its queue place is unread at its current head, the replay tries both outcomes of that queue place, and still none in which the bot takes it, whether or not its checks are read, its issue is in Backlog or a queue cap applies; it does not try a queue place recorded for an older head.

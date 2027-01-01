@@ -284,6 +284,11 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 				addQueue(lender)
 			}
 		}
+		for _, source := range w.sources[i].holds {
+			if w.queued(source) {
+				addPR(source)
+			}
+		}
 	}
 	addRun := func(i int) {
 		addPR(i)
@@ -315,24 +320,43 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			addWithLenders(q.q)
 		}
 	}
+	visited := map[string]bool{}
+	var addHead func(string)
+	addBelow := func(i int) {
+		for _, layer := range w.chain[i] {
+			if head := w.prs[layer].Head; layer != i && head != "" && head != w.prs[i].Head && !w.queued(layer) {
+				addHead(head)
+			}
+		}
+	}
+	addHead = func(head string) {
+		if visited[head] {
+			return
+		}
+		visited[head] = true
+		for _, j := range w.atHead[head] {
+			addRun(j)
+			addBelow(j)
+		}
+	}
 	for _, i := range members {
 		addRun(i)
 	}
 	if w.s.QueueCap > 0 {
 		for _, i := range members {
-			for _, layer := range w.chain[i] {
-				if head := w.prs[layer].Head; layer != i && head != w.prs[i].Head && !w.queued(layer) {
-					for _, j := range w.atHead[head] {
-						addRun(j)
-					}
-				}
-			}
+			visited[w.prs[i].Head] = true
+		}
+		for _, i := range members {
+			addBelow(i)
 		}
 	}
 	if trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] }) {
 		for i, viable := range x.viable {
 			if viable && !slices.Contains(members, i) && (trackQueueWait || w.capContends(x, members, i)) {
 				addRun(i)
+				if head := w.prs[i].Head; head != "" {
+					addHead(head)
+				}
 			}
 		}
 	}
@@ -913,7 +937,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 							if first.kind == Queued {
 								first.kind = Free
 							}
-						} else if passIncomplete && !sameCompletionWait(first, verdict) {
+						} else if !sameCompletionWait(first, verdict, passIncomplete) {
 							agree = false
 						}
 					}
@@ -926,6 +950,15 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				asked := original.asked
 				if len(worlds) > 0 {
 					asked = w.replayAsked(x, i, inputs, worlds, held[:len(worlds)])
+					for _, name := range original.unread.names {
+						number, possible := original.asked[name]
+						if possible && !slices.ContainsFunc(inputs, func(f replayFact) bool { return f.key.name == name }) {
+							asked = recordAsked(asked, number, name)
+							note := original.unread.notes[name]
+							unread.add(name, note.cause, note.pull)
+						}
+					}
+					slices.SortFunc(unread.names, compareFacts)
 				}
 				h.judged[m] = judgement{kind: NotJudged, unread: unread, asked: asked,
 					peerReadOnly:     w.samePeerReads(original, unread, inputs),
@@ -940,7 +973,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			if original, exists := byNumber[n]; h.judged[m].kind == first.kind && first.kind != NotJudged &&
-				(!passIncomplete || sameCompletionWait(h.judged[m], first)) &&
+				sameCompletionWait(h.judged[m], first, passIncomplete) &&
 				(!exists || original.Kind == first.kind) {
 				continue
 			}
@@ -987,14 +1020,14 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	return w.renderPass(judged, w.capHeld(judged, combined))
 }
 
-func sameCompletionWait(a, b judgement) bool {
-	switch a.kind {
-	case WaitsForCap:
+func sameCompletionWait(a, b judgement, exact bool) bool {
+	switch {
+	case a.kind == WaitsForLayer || b.kind == WaitsForLayer:
+		return a.kind == b.kind && a.lowerLayer == b.lowerLayer
+	case exact && a.kind == WaitsForCap:
 		x, y := a.wait, b.wait
 		return x.Length == y.Length && x.Cap == y.Cap && x.Above == y.Above && x.Given == y.Given &&
 			x.Needed == y.Needed && slices.Equal(x.Taken, y.Taken)
-	case WaitsForLayer:
-		return a.lowerLayer == b.lowerLayer
 	default:
 		return true
 	}
