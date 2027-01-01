@@ -32,10 +32,11 @@ const previousMergeBotGroup = "dddddddddddddddddddddddddddddddddddddddd"
 // moves that claim back an hour while it waits, so the bot's next step, a second later under
 // DISPATCH_TEST_MERGE_BOT_FAST, takes a claim.
 //
-// Fails where a migration of this tree changes a table of the release before's bot so that the bot
-// cannot read or write it, as 20261224115352 did when it dropped merge_bot_stagings.first_failure: the
-// release logs the store's refusal at a line of its bot, or leaves the queue read or the outcome
-// unwritten.
+// Fails where a migration of this tree changes a table that the release before's bot reads or writes
+// in print mode (its queue reads, its outcomes and its claims in merge_bot_marks) so that the bot
+// cannot use it, as a drop of a column would, such as 20261224115352's drop of
+// merge_bot_stagings.first_failure in stage mode's table: the release logs the store's refusal at a
+// line of its bot, or leaves the queue read or the outcome unwritten.
 func TestThePreviousReleasesMergeBotRecordsAHeadThatLeftTheQueueOnThisSchema(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
@@ -108,6 +109,9 @@ func TestThePreviousReleasesMergeBotRecordsAHeadThatLeftTheQueueOnThisSchema(t *
 	if want := (outcome{"landed", previousMergeBotGroup}); got != want {
 		t.Errorf("the release before's bot recorded #7 at %s as %+v; want %+v", windowOffHead, got, want)
 	}
+	// The bot logs the outcome after it commits it: once the line is in the log, so is each line
+	// before it.
+	previous.awaitLoggedLine(t, logLine("dispatch: merge bot: recorded how a head ended", "number", "7", "head", windowOffHead, "kind", got.kind))
 	storeErrors.require(t)
 }
 
@@ -167,9 +171,10 @@ func (g *previousBotGitHub) queue() string {
 }
 
 // botStoreErrors reads a process's log for the store errors of its merge bot: each line of the bot at
-// ERROR, since each error line of a bot in print mode is a failed read or write of its records, and
-// each warning or error that holds a SQLSTATE and is the bot's or names a merge_bot_ table, such as
-// the window's failed write of a queue read. It reads each line once, as the log grows.
+// ERROR, since each error line of a bot in print mode is a failed read or write of its records; each
+// warning of the bot's that its claim of a step failed, a write of merge_bot_marks; and each warning
+// or error that holds a SQLSTATE and is the bot's or names a merge_bot_ table, such as the window's
+// failed write of a queue read. It reads each line once, as the log grows.
 type botStoreErrors struct {
 	process *dispatchProcess
 	read    int
@@ -190,8 +195,9 @@ func (s *botStoreErrors) require(t *testing.T) {
 			continue
 		}
 		bot := strings.HasPrefix(line.Message, "dispatch: merge bot")
+		claim := strings.HasPrefix(line.Message, "dispatch: merge bot: claim")
 		state := strings.Contains(strings.ToUpper(line.Raw), "SQLSTATE")
-		if (bot && (line.Level == "ERROR" || state)) || (state && strings.Contains(line.Raw, "merge_bot_")) {
+		if (bot && (line.Level == "ERROR" || claim || state)) || (state && strings.Contains(line.Raw, "merge_bot_")) {
 			failed = append(failed, line.Raw)
 		}
 	}
