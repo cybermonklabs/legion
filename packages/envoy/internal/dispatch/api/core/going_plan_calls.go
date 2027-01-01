@@ -95,7 +95,7 @@ const (
 
 // ServeGoingCallReversal sends a row's Undo through the canonical route, as ServeGoingCall sends
 // the row, and reports whether the route's refusal is one a later Undo can pass
-// (GoingRefusalPasses). Such a refusal wrote nothing, and a keyed route keeps it under its key, so
+// (GoingUndoMayPassLater). Such a refusal wrote nothing, and a keyed route keeps it under its key, so
 // the Undo goes again under the next key: at once past a refusal the key replays, and after the
 // Retry-After the route answers, a few times, past one it answers now.
 func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, bool, error) {
@@ -113,7 +113,7 @@ func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCall
 			}
 			continue
 		}
-		passes := GoingRefusalPasses(answer.Status, got)
+		passes := GoingUndoMayPassLater(answer.Status, got)
 		if !passes || answer.Cut || httpoutage.Is(answer.Status) || code == apicode.KeyInFlight || code == apicode.KeyCommitted {
 			return answer, code, passes, nil
 		}
@@ -141,15 +141,26 @@ func goingReversalKey(key string, attempt int) string {
 	return key + "." + strconv.Itoa(attempt)
 }
 
-// GoingRefusalPasses says whether a route's refusal leaves the same request able to pass later:
-// the route answers Retry-After, the time after which it may pass; it answers an outage
-// (httpoutage.Is); or it answers 409 Conflict, a conflict with the state its target stands in now,
-// which a later state can resolve (RFC 9110, section 15.5.10). Any other refusal is final: the
-// request is malformed or too large, the caller may not make it, or its target is gone. Its code
-// does not decide this.
-func GoingRefusalPasses(status int, header http.Header) bool {
+// GoingUndoMayPassLater says whether a route's refusal of an Undo leaves the same Undo able to
+// pass later: the route answers Retry-After, the time after which it may pass; it answers an
+// outage (httpoutage.Is); or it answers 409 Conflict, a conflict with the state its target stands
+// in now, which a later state can resolve (RFC 9110, section 15.5.10), such as an issue closed
+// since and opened again. Dispatch keeps no such refusal, tells no event of it, and the run offers
+// its Undo again, so that each run that changed something keeps its Undo. Any other refusal is
+// final and kept: the person may not make the change any more, or its target is gone.
+//
+// A failed row offers its person another try by a narrower rule, goingRowMayPassLater, kept beside
+// this one on purpose: a 5xx, or a code that names a state which moved under the write
+// (goingRetryCodes). A 409 that lasts, such as ISSUE_CLOSED, ISSUE_CLAIMED or
+// PARENT_STATUS_CONFLICT, offers no other try of the row, since the same change would meet it
+// again. The two rules answer different questions and must not be joined.
+func GoingUndoMayPassLater(status int, header http.Header) bool {
 	return status >= http.StatusBadRequest &&
 		(header.Get("Retry-After") != "" || httpoutage.Is(status) || status == http.StatusConflict)
+}
+
+func goingRowMayPassLater(status int, code apicode.Code) bool {
+	return status >= http.StatusInternalServerError || goingRetryCodes[code]
 }
 
 func goingRetryAfter(header http.Header) time.Duration {

@@ -33,7 +33,7 @@ func TestEveryRefusalOfARouteAnUndoCallsIsFinalOrPassesLater(t *testing.T) {
 	}
 	class := func(status int, header http.Header) string {
 		switch {
-		case !core.GoingRefusalPasses(status, header):
+		case !core.GoingUndoMayPassLater(status, header):
 			return "final"
 		case header.Get("Retry-After") != "" || httpoutage.Is(status):
 			return "passes with time"

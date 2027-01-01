@@ -105,6 +105,13 @@ func (c Code) FrameName() string {
 	return c.otherName
 }
 
+// FramePasses says whether an agent refusal frame, by the name it carries, leaves the same request
+// able to pass on a later try: the call failed (AgentCallFailed), or the sign-in could not be
+// checked (AgentSignInUnavailable).
+func FramePasses(name string) bool {
+	return name == AgentCallFailed.FrameName() || name == AgentSignInUnavailable.FrameName()
+}
+
 // IsRelayed reports whether the code is a relayed code (Relayed).
 func (c Code) IsRelayed() bool { return c.kind == relayedKind }
 

@@ -84,7 +84,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	}
 	if effect.Undo == nil {
 		line.Fields = goingCallFieldsSaying(effect, goingSentNotUndoneWords)
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		return line, true, s.keepGoingLine(ctx, id, person, signIn, l, line)
 	}
 	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, person)
 	if err != nil {
@@ -101,7 +101,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	}
 	if !read.Stands {
 		line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		return line, true, s.keepGoingLine(ctx, id, person, signIn, l, line)
 	}
 	body, err := s.goingUndoBody(ctx, id, l)
 	if err != nil {
@@ -174,7 +174,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		return line, false, err
 	}
 	line.Fields = append(line.Fields, left...)
-	return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+	return line, true, s.keepGoingLine(ctx, id, person, signIn, l, line)
 }
 
 func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, code apicode.Code, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
@@ -188,7 +188,7 @@ func (s *Server) refusedGoingCall(ctx context.Context, id string, person model.A
 		return line, false, err
 	case !read.Stands:
 		line.Fields = append(line.Fields, keptGoingCallFields(l.Effect, read.Record)...)
-		return line, true, s.keepCallReversal(ctx, id, person, signIn, l, line)
+		return line, true, s.keepGoingLine(ctx, id, person, signIn, l, line)
 	}
 	refused := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
 	for _, field := range l.Effect.Fields {
@@ -220,7 +220,7 @@ func keptGoingCallFields(effect *goingplan.Effect, record map[string]json.RawMes
 	return fields
 }
 
-func (s *Server) keepCallReversal(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
+func (s *Server) keepGoingLine(ctx context.Context, id string, person model.Actor, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return err

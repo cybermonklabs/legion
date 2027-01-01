@@ -267,10 +267,6 @@ func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest
 	return try
 }
 
-func passingRefusal(refusal *apirefusal.AgentRefusal) bool {
-	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
-}
-
 // maySeeSources comes before each call of a model, whose input holds words of what the run read
 // and of the earlier answers it follows: a person who lost a source of the run ends it.
 func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) *apirefusal.AgentRefusal {

@@ -536,14 +536,6 @@ var goingRetryCodes = func() map[apicode.Code]bool {
 	return codes
 }()
 
-func goingRowRetries(status int, name string) bool {
-	if status >= http.StatusInternalServerError {
-		return true
-	}
-	code, known := apicode.ByName(name)
-	return known && goingRetryCodes[code]
-}
-
 // GoingAnswerMessage is the sentence that a kept row, or the answer to an undo, gives for a route's
 // refusal: a fixed sentence where the route's own words may name a claim's holder, and the route's
 // words otherwise (goingRouteWords).

@@ -39,7 +39,7 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 		defer cancel()
 	}
 	answer, refusal := a.callWith(calling, request, try)
-	if try.final && refusal != nil && passingRefusal(refusal) {
+	if try.final && refusal != nil && apicode.FramePasses(refusal.Code) {
 		return a.keepFailed(ctx, request, try, refusal)
 	}
 	return answer, refusal

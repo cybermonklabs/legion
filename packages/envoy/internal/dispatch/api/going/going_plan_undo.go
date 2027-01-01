@@ -511,7 +511,7 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			return nil
 		}
 		var refused error
-		why := ""
+		why, lasting := "", false
 		if call.Method == "" {
 			err := s.keepUnchangedGoingUndo(ctx, mutation)
 			if err == nil {
@@ -542,8 +542,10 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = fmt.Errorf("the write route refused reversal of row %d for now (HTTP %d %s)", l.Row, answer.Status, code.Name())
 			case goingUndoRefusalPasses(answer.Status, code):
 				refused = core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
-			default:
+			case core.GoingUndoMayPassLater(answer.Status, nil):
 				why = core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(code, answer)
+			default:
+				why, lasting = core.GoingKeptRefusedWords+": "+core.GoingAnswerMessage(code, answer), true
 			}
 		}
 		l.Reversal, err = receipt(ctx, pool)
@@ -565,7 +567,11 @@ func (s *Server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				return line, false, err
 			}
 			if why != "" {
-				return keptGoingLine(line, why), true, nil
+				kept := keptGoingLine(line, why)
+				if lasting {
+					return kept, true, s.keepGoingLine(ctx, id, person, signIn, l, kept)
+				}
+				return kept, true, nil
 			}
 			if err := s.ConfirmGoingSignInOn(ctx, pool, signIn); err != nil {
 				return line, false, err

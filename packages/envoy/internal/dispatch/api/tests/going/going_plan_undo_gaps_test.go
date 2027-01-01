@@ -245,39 +245,48 @@ type twoWrites struct {
 
 func TestTheUndoOfTheSecondOfTwoWritesToOneFieldPutsBackWhatTheFirstWrote(t *testing.T) {
 	t.Parallel()
-	t.Run("a_comment_body", func(t *testing.T) {
-		t.Parallel()
-		w := testserver.NewCommandWitness(t)
-		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-		posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
-		apitest.RequireCommandStatus(t, "post the comment the run edits twice", posted, http.StatusCreated)
-		comment := apitest.DecodeBody[struct{ ID string }](t, posted).ID
-		reader := testserver.CommandCallRun{W: w}
-		requireTheFirstWriteStands(t, w, twoWrites{field: "body", target: "/comments/" + comment + "/body",
-			values: [3]string{"Old words.", "First words.", "Second words."},
-			change: func(words string) agentwire.PlanChange {
-				return apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+comment+"/body", map[string]any{"body": words})
-			},
-			read: func() string { return reader.CommentBody(t, comment) }})
-	})
-	t.Run("an_issue_title", func(t *testing.T) {
-		t.Parallel()
-		w := testserver.NewCommandWitness(t)
-		issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-		requireTheFirstWriteStands(t, w, twoWrites{field: "title", target: "/issues/" + issue,
-			values: [3]string{"Ferry timetable", "Ferry timetable for May", "Ferry timetable for June"},
-			change: func(title string) agentwire.PlanChange { return apitest.E4Rename(t, issue, title) },
-			read: func() string {
-				var title string
-				if err := w.Db.Pool.QueryRow(t.Context(), `select title from issues where key = $1`, issue).Scan(&title); err != nil {
-					t.Fatalf("read the title of %s: %v", issue, err)
-				}
-				return title
-			}})
-	})
+	for _, refusal := range []struct {
+		name    string
+		code    apicode.Code
+		lasting bool
+	}{
+		{"refused_for_now", apicode.ParentStatusConflict, false},
+		{"refused_for_good", apicode.NotAuthor, true},
+	} {
+		t.Run("a_comment_body_"+refusal.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			posted := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Old words."}, "")
+			apitest.RequireCommandStatus(t, "post the comment the run edits twice", posted, http.StatusCreated)
+			comment := apitest.DecodeBody[struct{ ID string }](t, posted).ID
+			reader := testserver.CommandCallRun{W: w}
+			requireTheFirstWriteStands(t, w, twoWrites{field: "body", target: "/comments/" + comment + "/body",
+				values: [3]string{"Old words.", "First words.", "Second words."},
+				change: func(words string) agentwire.PlanChange {
+					return apitest.CommandCall(t, http.MethodPut, "/api/v2/comments/"+comment+"/body", map[string]any{"body": words})
+				},
+				read: func() string { return reader.CommentBody(t, comment) }}, refusal.code, refusal.lasting)
+		})
+		t.Run("an_issue_title_"+refusal.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			requireTheFirstWriteStands(t, w, twoWrites{field: "title", target: "/issues/" + issue,
+				values: [3]string{"Ferry timetable", "Ferry timetable for May", "Ferry timetable for June"},
+				change: func(title string) agentwire.PlanChange { return apitest.E4Rename(t, issue, title) },
+				read: func() string {
+					var title string
+					if err := w.Db.Pool.QueryRow(t.Context(), `select title from issues where key = $1`, issue).Scan(&title); err != nil {
+						t.Fatalf("read the title of %s: %v", issue, err)
+					}
+					return title
+				}}, refusal.code, refusal.lasting)
+		})
+	}
 }
 
-func requireTheFirstWriteStands(t *testing.T, w testserver.CommandWitness, c twoWrites) {
+func requireTheFirstWriteStands(t *testing.T, w testserver.CommandWitness, c twoWrites, refusal apicode.Code, lasting bool) {
 	t.Helper()
 	original, first, second := c.values[0], c.values[1], c.values[2]
 	path := w.CarryOutAll(t, "write the "+c.field+" twice", c.change(first), c.change(second))
@@ -296,7 +305,7 @@ func requireTheFirstWriteStands(t *testing.T, w testserver.CommandWitness, c two
 	refusing := http.NewServeMux()
 	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && strings.HasSuffix(r.URL.Path, c.target) && writes.Add(1) == 2 {
-			core.WriteErrorForTest(out, r, apicode.ParentStatusConflict, "the write was refused")
+			core.WriteErrorForTest(out, r, refusal, "the write was refused")
 			return
 		}
 		routes.ServeHTTP(out, r)
@@ -306,10 +315,19 @@ func requireTheFirstWriteStands(t *testing.T, w testserver.CommandWitness, c two
 	if got := c.read(); got != first {
 		t.Fatalf("after the Undo of the second write alone the %s is %q, want %q: the first write's value stands; the Undo answered %+v", c.field, got, first, undone.Lines)
 	}
+	refused := core.GoingKeptRefusedWords + ": the write was refused"
 	requireOwnUndoField(t, undoLineOf(t, undone, 1), c.field, true, "reversed")
-	requireOwnUndoField(t, undoLineOf(t, undone, 0), c.field, false, core.GoingKeptRefusedWords+": the write was refused")
+	requireOwnUndoField(t, undoLineOf(t, undone, 0), c.field, false, refused)
 	testserver.GoingWritesOf(w.Server).Put(routes)
 	again := w.Undo(t, path, http.StatusOK)
+	if lasting {
+		requireOwnUndoField(t, undoLineOf(t, again, 0), c.field, false, refused)
+		if got := c.read(); got != first {
+			t.Errorf("after the second Undo the %s is %q, want %q: %s refuses for good, so the first Undo kept that refusal and the second does not try again",
+				c.field, got, first, refusal.Name())
+		}
+		return
+	}
 	requireOwnUndoField(t, undoLineOf(t, again, 0), c.field, true, "reversed")
 	if got := c.read(); got != original {
 		t.Errorf("after the second Undo the %s is %q, want %q, which it held before the run", c.field, got, original)

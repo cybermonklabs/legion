@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -467,7 +468,8 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 		var answer goingUnchanged
 		told[landing.Row] = json.Unmarshal(landing.Answer.Body, &answer) == nil && answer.Message != ""
 		unchanged[landing.Row] = answer.Unchanged
-		retries[landing.Row] = goingRowRetries(landing.Answer.Status, answer.Code)
+		code, _ := apicode.ByName(answer.Code)
+		retries[landing.Row] = goingRowMayPassLater(landing.Answer.Status, code)
 		if !told[landing.Row] {
 			answer.Message = goingRowRefusedWords
 		}

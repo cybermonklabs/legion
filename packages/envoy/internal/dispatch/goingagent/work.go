@@ -229,7 +229,7 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 		case refusal == nil || refusal.Code == apicode.AgentRowSkipped.FrameName():
 		case refusal.Code == apicode.AgentRowWaits.FrameName():
 			return "", errWaits
-		case passing(refusal):
+		case apicode.FramePasses(refusal.Code):
 			return "", rowUnwritten{change: row.Row + 1, refusal: refusal}
 		default:
 			return "", refusal
@@ -275,7 +275,7 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends ti
 			defer stop()
 		}
 		_, refusal := w.call(calling, request)
-		if refusal == nil || !passing(refusal) || request.Last {
+		if refusal == nil || !apicode.FramePasses(refusal.Code) || request.Last {
 			return refusal
 		}
 		if refusal.Reason != "" {
@@ -290,10 +290,6 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends ti
 			request.Last = true
 		}
 	}
-}
-
-func passing(refusal *agentwire.Error) bool {
-	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
 func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
