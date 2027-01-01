@@ -380,11 +380,6 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			}
 		}
 	}
-	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	checkAttestations := taskForm && holder.Current
 	var priorWorkflow *workflowstore.TaskWorkflow
 	if checkAttestations && previous.TaskForm() && !previous.FixedGroup() {
@@ -393,6 +388,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+	}
+	carried, err := readCarriedPlanWorkflow(ctx, tx, key, previous, priorWorkflow)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
 		ID: planID, Issue: key, Project: &project, Source: input.Source,
@@ -529,7 +529,7 @@ func (s *Server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, committed...)
+	s.PublishAt(ctx, ledger.CommittedAt(), committed...)
 	routing.WriteJSON(w, http.StatusOK, record)
 }
 
@@ -625,7 +625,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	}
 	if changesTaskPlanGraph(write.previous, selected.ID, selected.Tasks) {
 		if _, err := tx.Exec(ctx, `select check_states_owe($1) where exists (
-			select from workflow_task_attempt_inputs where issue_key = $1 and not attests)`, write.issue); err != nil {
+			select from workflow_task_attempt_inputs where issue_key = $1)`, write.issue); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -653,7 +653,7 @@ func (s *Server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
+	s.PublishAt(ctx, ledger.CommittedAt(), append(core.AppendedEvents(append([]*model.Event{planEvent}, notices...)...), appended...)...)
 	routing.WriteJSON(w, http.StatusOK, record)
 }
 

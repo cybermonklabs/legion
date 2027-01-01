@@ -23,7 +23,7 @@ func TestTheGateCountsWhatTheRunnerStillHasToSend(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {
 			r := start(t)
-			r.mayStart(firstLaunch)
+			r.startTask(firstLaunch)
 			r.daemon.dispatchAway(true)
 			deadline := time.Now().Add(24 * time.Hour)
 			key := r.save(waitFor(24 * time.Hour))
@@ -121,7 +121,7 @@ func TestTheGateHoldsAWaitForTheAgentsOwnJobWhileItStands(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)
-		r.mayStart(firstLaunch)
+		r.startTask(firstLaunch)
 		deadline := time.Now().Add(2 * time.Hour)
 		saved := waitFor(2 * time.Hour)
 		saved.OwnJob = true
@@ -146,7 +146,7 @@ func TestTheDaemonIsToldWhenASavedWaitGoesOut(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := start(t)
-		r.mayStart(firstLaunch)
+		r.startTask(firstLaunch)
 		told := func() (agentrun.State, bool) {
 			r.daemon.mu.Lock()
 			defer r.daemon.mu.Unlock()

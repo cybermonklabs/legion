@@ -93,6 +93,8 @@ func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ strin
 	return r.PublishAsync(item)
 }
 
+func (*recorder) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (r *recorder) Probe(time.Duration) error { return nil }
 
 func (r *recorder) sent(eventID string) []string {

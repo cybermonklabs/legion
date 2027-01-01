@@ -101,6 +101,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	defer leave()
+	ctx = store.WithTurnClock(ctx)
 	for {
 		var busy time.Duration
 		answer, refusal := a.tryApprovedRow(ctx, request, admitted, final, &busy)
@@ -218,7 +219,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			if l.Answer.Status == http.StatusFailedDependency {
 				return none, GoingAgentRefusal(apicode.AgentRowSkipped, "a required change did not land")
 			}
-			return l.Answer, nil
+			return backend.landedAnswer(l.Answer), nil
 		}
 		if sameRow || sameKey {
 			return denied("the row or the call key has already run")

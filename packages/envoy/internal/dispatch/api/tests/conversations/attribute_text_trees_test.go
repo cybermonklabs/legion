@@ -18,7 +18,7 @@ func TestAReasonAndADescriptionCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 		description = "Ship the *daemon* first.\n\nThen the rest."
 	)
 	issue := apitest.CreateComponentIssue(t, handler, "Process work", nil, map[string]any{"mode": "none", "reason": reason})
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{
 		"id": "ship-the-daemon", "title": "Ship the daemon", "description": description,
 	}, "alice")
 	if created.Code != http.StatusCreated {

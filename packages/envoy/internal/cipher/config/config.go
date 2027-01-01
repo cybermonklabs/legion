@@ -1100,12 +1100,15 @@ type Config struct {
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
 	SessionHandovers []oauthstore.SessionHandover
-	// BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes service-account subject whose live
+	// BROKER_LEGACY_SESSION_MOVE_ACCOUNT: the bare Kubernetes service-account subject whose live
 	// session-name binding an attested person's pod may take for the session its Sandbox records.
-	// Fixed and reserved names cannot move. Introspection carries keyed prior registration evidence
-	// only from that Sandbox, for the exact Envoy principal service:<subject>. Requires the
-	// destination's attestation cutoff and watch-only admission of the move annotation to take effect.
-	// Unset, no legacy session-name takeover or prior registration evidence is enabled.
+	// The take ends every token that account holds under the name. Fixed and reserved names cannot
+	// move. Introspection carries keyed prior registration evidence only from that Sandbox, for the
+	// exact Envoy principal service:<subject>. Requires the destination's attestation cutoff and
+	// watch-only admission of the move annotation to take effect. Unset, no legacy session-name
+	// takeover or prior registration evidence is enabled. Releases before the take ended those
+	// tokens read BROKER_SESSION_MOVE_LEGACY_ACCOUNT, which this one ignores (ignoredVars), so a
+	// broker rolled back to one of them moves nothing.
 	SessionMoveLegacyAccount string
 	// BROKER_RESULT_GRANT_TEST_SECONDS: how long a result grant lasts, 1 to 900 seconds, in place
 	// of the production lifetime (fifteen minutes, or BROKER_ACCESS_TOKEN_SECONDS when that is
@@ -1276,7 +1279,9 @@ type Config struct {
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
-	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
+	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
+	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
 	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
@@ -1617,6 +1622,7 @@ var removedVars = []struct{ name, reason string }{
 
 var ignoredVars = []struct{ name, reason string }{
 	{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "replaced by BROKER_EXCHANGE_ISSUE_CREATE_PODS, <account>=<pod name> pairs: an account listed in the old setting holds no issue-create"},
+	{"BROKER_SESSION_MOVE_LEGACY_ACCOUNT", "replaced by BROKER_LEGACY_SESSION_MOVE_ACCOUNT, whose take of a legacy session name also ends the legacy account's tokens under it; a release that reads the old name moves the name and leaves those tokens live, so no release reads both. Until the new name is set, no legacy session name moves"},
 }
 
 type NATSCallout struct {
@@ -3436,7 +3442,7 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.SessionHandovers, err = parseSessionHandovers("BROKER_SESSION_HANDOVERS", getenv("BROKER_SESSION_HANDOVERS")); err != nil {
 		return Config{}, err
 	}
-	const moveLegacySetting = "BROKER_SESSION_MOVE_LEGACY_ACCOUNT"
+	const moveLegacySetting = "BROKER_LEGACY_SESSION_MOVE_ACCOUNT"
 	if account := getenv(moveLegacySetting); account != "" {
 		if cfg.SessionMoveLegacyAccount, err = boot.ParsePodAccount(moveLegacySetting, account, account); err != nil {
 			return Config{}, err

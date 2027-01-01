@@ -41,6 +41,7 @@ import {
   ROLE_TOPIC_PREFIX,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
+  topicForms,
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -152,11 +153,13 @@ import {
   type StoredMail,
 } from "@legion/envoy-client/host/follows";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { type HeldMessages, heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages";
 import {
   decideDelivery,
   type HandledIdentity,
   heldAs,
   isSameAttempt,
+  isSameMessage,
   MAY_BE_A_REPEAT,
   mayRepeat,
   repeats,
@@ -197,7 +200,12 @@ import {
   type UnfollowAnswer,
   unfollowRefusal,
 } from "@legion/envoy-client/host/removals";
-import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
+import {
+  ASKED_FILE_VAR,
+  type SavedFollows,
+  savedFollows,
+  takeFollowsOfEnvoyAgent,
+} from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
 import type { HandedOn, SessionMailHarness } from "@legion/envoy-client/host/session-mail-host";
 import { wishesOnRelay } from "@legion/envoy-client/host/session-mail-news";
@@ -451,6 +459,7 @@ import {
   NOTHING_BORROWED,
   ownFollows,
   unlistedFollows,
+  withoutFollowed,
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
 import {
@@ -496,6 +505,7 @@ import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inboun
 import {
   type ControllerWord,
   createMailHarness,
+  type MailHarnessHost,
   type PreparedContent,
   type TypedInputEnd,
 } from "../src/mail-harness";
@@ -533,7 +543,12 @@ import {
   SHUTDOWN_DEADLINE_MS,
   SHUTDOWN_RELEASE_MS,
 } from "../src/session-shutdown";
-import { countedInterval, passiveInterval, passiveTimeout } from "../src/session-timers";
+import {
+  countedInterval,
+  passiveInterval,
+  passiveTimeout,
+  plainTimers,
+} from "../src/session-timers";
 import { type NativeBuild, openSessionWay, relayLease, type SessionWay } from "../src/session-way";
 import { sideTurn } from "../src/side-turn";
 import { registerStaleAsksStop } from "../src/stale-asks-stop";
@@ -1196,6 +1211,7 @@ interface EnvoyExtensionState {
   relay: Relay | undefined;
   stoppedRelay: Relay | undefined;
   openingRecords: RecordRuntime | undefined;
+  topicsUnreadOf: string | undefined;
   releasedStart:
     | { readonly sessionID: string; readonly opened: Promise<string | undefined> }
     | undefined;
@@ -1249,6 +1265,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     relay: undefined,
     stoppedRelay: undefined,
     openingRecords: undefined,
+    topicsUnreadOf: undefined,
     releasedStart: undefined,
     way: undefined,
     nativeMail: undefined,
@@ -1338,6 +1355,8 @@ interface EnvoyExtensionLater {
   registerSession: () => Promise<RegistrationAnswer>;
   pathMoved: (context: SessionContext) => Promise<void>;
   ensureHeartbeat: (context: SessionContext) => void;
+  /** Takes the topics that the agent followed by itself off what is there only for a role or a subagent. */
+  followedByItself: (records: RecordRuntime, followed: readonly string[]) => Promise<void>;
   transcriptRoleRecord: (branch: readonly unknown[]) => RoleClaimEntry["data"] | undefined;
   sharedInterestTurns: Map<string, Promise<void>>;
   inTopicTurns: <T>(
@@ -1559,6 +1578,7 @@ export default async function envoyExtension(
       ...envoyClientPart,
       ...inboundDialPart,
       ...unwrittenFramesPart,
+      ...personTurnsPart,
       ...deliveryPart,
       ...agentStreamPart,
       ...registrationPart,
@@ -2891,28 +2911,41 @@ function installPersonTurns(
     return answer;
   };
 
-  const typedCommands = new Map<string, Promise<HandledOutcome>>();
+  const typedCommands = new Map<
+    string,
+    { readonly identity: HandledIdentity; readonly outcome: Promise<HandledOutcome> }
+  >();
+  const keyOf = ({ sessionId, person }: HandledIdentity): string | undefined =>
+    person && answerKey({ session_id: sessionId, message_id: person.id, attempt: person.attempt });
   const rememberTyped = (
     owner: Relay,
-    address: CommandAddress,
+    identity: HandledIdentity,
     typed: Promise<HandledOutcome | undefined>
   ): void => {
-    const key = answerKey(address);
+    const key = keyOf(identity);
+    if (key === undefined) return;
     const outcome = typed.then((ended) => {
       if (ended === undefined) throw new Error("the command has no outcome of its own");
       return ended;
     });
-    typedCommands.set(key, outcome);
+    typedCommands.set(key, { identity, outcome });
     const forget = (): void => {
-      typedCommands.delete(key);
+      if (typedCommands.get(key)?.outcome === outcome) typedCommands.delete(key);
     };
     outcome.then(() => {
       if (relayOpen(owner)) forget();
     }, forget);
   };
-  const stillHandling = (address: CommandAddress): Promise<HandledOutcome> | undefined => {
-    const key = answerKey(address);
-    return answers.get(key) ?? typedCommands.get(key) ?? unwritten.relaysTurn(address);
+  const keepTypedCommands = (owner: Relay): void => {
+    for (const { identity, end } of unwritten.takeCommands(owner.sessionID))
+      rememberTyped(owner, identity, end);
+  };
+  const stillHandling = (identity: HandledIdentity): Promise<HandledOutcome> | undefined => {
+    const key = keyOf(identity);
+    if (key === undefined) return undefined;
+    const typed = typedCommands.get(key);
+    const isItsText = typed !== undefined && isSameMessage(typed.identity, identity);
+    return answers.get(key) ?? (isItsText ? typed.outcome : undefined);
   };
 
   const refuseCommand = (
@@ -3231,6 +3264,7 @@ function installPersonTurns(
   const runTypedInput = (
     owner: Relay,
     sendUserInput: NonNullable<PiApi["sendUserInput"]>,
+    identity: HandledIdentity,
     delivery: DispatchDelivery,
     turn: AcceptedUserTurn,
     prepared: PreparedContent,
@@ -3291,7 +3325,7 @@ function installPersonTurns(
       await unwritten.turnEnded(turn.messageId, outcome);
       return outcome;
     });
-    if (command) rememberTyped(owner, address, typed);
+    if (command) rememberTyped(owner, identity, typed);
   };
 
   const isHumanDispatchCard = (rendered: RenderInboundResult): boolean => {
@@ -3313,9 +3347,11 @@ function installPersonTurns(
   ): Promise<T> => {
     const alreadyHeld = owner.heldInputs.has(input.claim);
     owner.heldInputs.set(input.claim, input);
+    const unheld = owner.held.holds(input.claim);
     try {
       return await wait();
     } finally {
+      unheld();
       if (!alreadyHeld) owner.heldInputs.delete(input.claim);
     }
   };
@@ -3619,6 +3655,7 @@ function installPersonTurns(
     answers,
     answerKey,
     answerOnce,
+    keepTypedCommands,
     stillHandling,
     refuseCommand,
     sendCommandOutcome,
@@ -3933,6 +3970,7 @@ interface Relay extends SubagentMailOwner {
   readonly waitingHandoffs: Map<FrameClaim, (() => void) | undefined>;
   readonly pendingInputs: Map<FrameClaim, PendingDispatchInput>;
   readonly heldInputs: Map<FrameClaim, PendingDispatchInput>;
+  readonly held: HeldMessages;
   readonly works: WeakSet<DeliveryWork<unknown>>;
   subscription: InboundSubscription | undefined;
   subagentDirect: boolean | undefined;
@@ -4825,7 +4863,6 @@ function* handPersonTurn(
       via: "text",
       delivery: accepted.delivery,
       mayBeRepeat,
-      isFromRelay: true,
     });
   } else {
     unwritten.awaitTurn(turn.messageId, {
@@ -4836,11 +4873,11 @@ function* handPersonTurn(
       delivery: accepted.delivery,
       mayBeRepeat,
       isCommand,
-      isFromRelay: true,
     });
     runTypedInput(
       owner,
       sendUserInput,
+      identity,
       accepted.delivery,
       isRepeat ? { ...turn, body: said } : turn,
       { content, pictures: delivery.shown },
@@ -4920,6 +4957,7 @@ function installDelivery(
     recoverCommand,
     checkControllerRequest,
   } = scope;
+  const heldMessagesOf = heldMessagesOfSessions();
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
@@ -5008,6 +5046,11 @@ function installDelivery(
       : undefined;
     if (movedBtw !== undefined) return movedBtw.result;
     const identity = frameIdentity(session, rendered, relayed);
+    const onNative = vars.way?.transport.untilEnded(identity);
+    if (onNative !== undefined) {
+      relayed.release();
+      await onNative;
+    }
     const placed = Promise.withResolvers<void>();
     const admitted = Promise.withResolvers<void>();
     const effect = Promise.withResolvers<HandledOutcome>();
@@ -5059,6 +5102,8 @@ function installDelivery(
       identity,
       signal: owner.closing.signal,
       effect: handOver,
+      waitsForRecords: () =>
+        input === undefined ? () => undefined : owner.held.holds(input.claim),
       ...(command.isCommand && {
         command: {
           text: rendered.delivery?.body ?? "",
@@ -5128,7 +5173,12 @@ function installDelivery(
             ? "until-read"
             : "no",
       });
-      if (!owner.works.has(work)) owner.heldInputs.set(claim, input);
+      if (!owner.works.has(work)) {
+        owner.heldInputs.set(claim, input);
+        const unqueued = owner.held.queued(claim);
+        void admitted.promise.then(unqueued, unqueued);
+        void work.effect.then(unqueued, unqueued);
+      }
     }
     owner.works.add(work);
     relayed.release();
@@ -5609,10 +5659,11 @@ function installDelivery(
   ): Promise<{ readonly answer: UnfollowAnswer; readonly error?: unknown }> => {
     if (active === undefined) return { answer: "unanswered" };
     const observed = shortRegistryKeysFor(id);
+    const isNative = nativeOf(vars)?.sessionID === id;
     try {
       const release = sessionRegistry().unsubscribe({
         sessionID: id,
-        topics,
+        topics: isNative ? [...new Set(topics.flatMap(topicForms))] : topics,
         exactTopics: true,
         shortRegistryKeys: observed,
         exactShortKeys,
@@ -6090,6 +6141,11 @@ function installDelivery(
     if (savedBorrowed.words === words) return;
     await records.saveEntry(BORROWED_FOLLOWS_ENTRY, { sessionID, ...borrowed });
     savedBorrowed = { sessionID, words };
+  };
+  later.followedByItself = async (records, followed) => {
+    const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+    const borrowed = borrowedFollows(entries, records.binding.sessionId);
+    await saveBorrowed(records, withoutFollowed(borrowed, followed));
   };
   const nativeFollowedChanged = async ({ records, session }: NativeMail): Promise<void> => {
     const own = new Set(followedSubjects());
@@ -6695,6 +6751,12 @@ function installDelivery(
       waitingHandoffs: new Map(),
       pendingInputs: new Map(),
       heldInputs: new Map(),
+      held: heldMessagesOf({
+        sessionID: id,
+        dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
+        log: (message, detail) => logger.warn(message, detail),
+        startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
+      }),
       works: new WeakSet(),
       subscription: undefined,
       subagentDirect: undefined,
@@ -6773,6 +6835,7 @@ function installDelivery(
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
+    void owner.held.end();
     if (vars.shuttingDown) vars.stoppedRelay = owner;
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -8807,8 +8870,12 @@ function installRegistration(
       ),
       ...directSubagents.keys(),
     ];
-    const answer = await registrationState.registering({ sessionID: registeringFor, topics }, () =>
-      registry.follow(topics)
+    const answer = await registrationState.registering(
+      { sessionID: registeringFor, topics },
+      async () => {
+        await ledgerFollowedChanged();
+        return await registry.follow(topics);
+      }
     );
     if (sent.counts()) inboundOutage.accepted();
     settlePendingFollows(visit, topics);
@@ -9147,6 +9214,17 @@ function installMailHarness(
       return mail?.sessionID === session && later.sessionOpen(session) ? mail : undefined;
     };
     const dispatch = (timeoutMs: number) => timedDispatchClient(timeoutMs, () => session);
+    const readWhole: MailHarnessHost["readWhole"] = async ({ rendered, subject }, whole) => {
+      const { envelope } = rendered;
+      if (envelope === undefined) return rendered;
+      const again = (body: WholeBody): RenderInboundResult =>
+        renderInbound(JSON.stringify(envelope), session, subject, body, {
+          skipNothing: isController(),
+          namesRoleProject: true,
+        });
+      const known = whole === undefined ? rendered : again(whole);
+      return await renderWithWholeBody(known, session, dispatch, again);
+    };
     return createMailHarness({
       sessionId: session,
       records,
@@ -9162,9 +9240,7 @@ function installMailHarness(
       },
       post: (delivery, result, client) =>
         underWay(session, () => postReply(delivery, result, session, client)),
-      stillHandling: ({ person }) =>
-        person &&
-        stillHandling({ session_id: session, message_id: person.id, attempt: person.attempt }),
+      stillHandling,
       commandKind,
       dispatch,
       controllerWord: (rendered) => controllerWord(session, rendered),
@@ -9183,18 +9259,9 @@ function installMailHarness(
           rendered,
           warn: warnNotTaken,
         }),
-      async prepareCard({ rendered: initial, subject }, whole) {
-        const { envelope } = initial;
-        const again = (body: WholeBody): RenderInboundResult =>
-          renderInbound(JSON.stringify(envelope), session, subject, body, {
-            skipNothing: isController(),
-            namesRoleProject: true,
-          });
-        const known = whole === undefined || envelope === undefined ? initial : again(whole);
-        const rendered =
-          envelope === undefined
-            ? known
-            : await renderWithWholeBody(known, session, dispatch, again);
+      readWhole,
+      async prepareCard(message, whole) {
+        const rendered = await readWhole(message, whole);
         const { content, shown } = await cardPictures({ rendered, session });
         for (const arming of askArmingFor({
           isHumanDispatchCard,
@@ -9285,6 +9352,7 @@ function installSessionWays(
     EnvoyClientPart &
     InboundDialPart &
     UnwrittenFramesPart &
+    Pick<PersonTurnsPart, "keepTypedCommands"> &
     DeliveryPart &
     AgentStreamPart &
     RegistrationPart &
@@ -9311,6 +9379,7 @@ function installSessionWays(
     refusedFollows,
     ledgerFollowedChanged,
     tellUntold,
+    keepTypedCommands,
     closeRelay,
     enterAgentStream,
     takeNativeOrders,
@@ -9351,6 +9420,9 @@ function installSessionWays(
     let startsFirst: boolean | undefined;
     const opening = Promise.withResolvers<string | undefined>();
     let failure: string | undefined;
+    const endOpening = (): void => {
+      if (vars.openingRecords === records) vars.openingRecords = undefined;
+    };
     vars.openingRecords = records;
     try {
       const opened = await records.open(() => {
@@ -9359,19 +9431,46 @@ function installSessionWays(
           vars.releasedStart = { sessionID: host, opened: opening.promise };
         }
       });
-      if (vars.openingRecords === records) vars.openingRecords = undefined;
       if (opened.kind !== "found") {
         throw new LoggableError(
           `the records of this session cannot be read: ${opened.kind === "unavailable" ? opened.reason : "its journal lists none"}`
         );
       }
       handle.check();
+      if (process.env[ASKED_FILE_VAR] !== undefined) vars.topicsUnreadOf = host;
+      const isListNew = await takeFollowsOfEnvoyAgent(opened.value, {
+        file: process.env[ASKED_FILE_VAR],
+        session: host,
+        row: async () => {
+          startsFirst ??= isFirstStart();
+          handle.releaseStart();
+          vars.releasedStart = { sessionID: host, opened: opening.promise };
+          const row = await requireEnvoy()
+            .client.getInterest(host)
+            .catch((error: unknown) => {
+              if (error instanceof EnvoyApiError && error.details.status === 404) return undefined;
+              throw error;
+            });
+          handle.check();
+          return row?.topics;
+        },
+        save: async (follows, followed) => {
+          await later.followedByItself(records, followed);
+          await records.save("follow-change", follows);
+        },
+        log: (message, error) => logger.warn(`envoy: ${message}`, { error: messageFor(error) }),
+      });
+      const view = isListNew ? await records.view() : opened.value;
+      handle.check();
+      vars.topicsUnreadOf = undefined;
+      endOpening();
       await openPath({
         records,
-        view: opened.value,
+        view,
         startsFirst: startsFirst ?? isFirstStart(),
       });
     } catch (error) {
+      endOpening();
       records.close();
       failure = messageFor(error);
       throw error;
@@ -9491,7 +9590,7 @@ function installSessionWays(
   const openWay = (
     context: SessionContext,
     sessionID: string,
-    { records, startsFirst }: OpenedRecords,
+    { records, view, startsFirst }: OpenedRecords,
     { removalRequestsAndReports, ...path }: NativeBuild,
     servers: PathServers
   ): SessionWay => {
@@ -9503,6 +9602,7 @@ function installSessionWays(
       sessionId: sessionID,
       process: registrationState.clientInstanceID,
       records,
+      openedView: view,
       capabilities: {
         durableRecords: true,
         confirmsDurableWrites: records.tellsSaves,
@@ -9562,7 +9662,10 @@ function installSessionWays(
       },
       relayEnds: async () => {
         if (vars.way !== way || vars.shuttingDown) return;
-        if (vars.relay !== undefined) vars.relay.isMoved = true;
+        if (vars.relay !== undefined) {
+          vars.relay.isMoved = true;
+          keepTypedCommands(vars.relay);
+        }
         endRelay();
       },
     });
@@ -9587,7 +9690,8 @@ function installSessionWays(
     vars.way = undefined;
     vars.nativeMail = undefined;
     const isLeft = way.sessionID !== host;
-    if (isLeft && way.isReplaced && way.hasLeft) {
+    if (isLeft && way.isReplaced) {
+      way.keepView();
       way.records.close();
       if (replaced !== undefined) closeTransport(replaced);
       replaced = way.transport;
@@ -12094,9 +12198,10 @@ function installSessionLifecycle(
           error: messageFor(error),
         })
       );
+      const heldEnded = vars.stoppedRelay?.held.end();
       await Promise.all([
         deregistered,
-        Promise.race([Promise.all([replies, closed]), deadline.promise]),
+        Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
         saved,
       ]);
     } finally {
@@ -12843,7 +12948,11 @@ function installEnvoyToolExecute(
   const refuseFollow = (tool: FollowTool): void => {
     const { inbound } = requireEnvoy().settings;
     const off = "off" in inbound ? inbound.off : undefined;
-    const refusal = followRefusal(tool, { stopping: vars.shuttingDown, off });
+    const refusal = followRefusal(tool, {
+      stopping: vars.shuttingDown,
+      off,
+      topicsUnread: vars.topicsUnreadOf !== undefined && vars.topicsUnreadOf === vars.sessionID,
+    });
     if (refusal !== undefined) throw new LoggableError(refusal);
   };
   later.execute = execute;

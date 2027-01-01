@@ -384,7 +384,9 @@ _FAKE_TESTS = [
     "e2e/fake/contract.test.ts",
     "e2e/fake/dev-proxy.test.ts",
     "e2e/fake/endpoint.test.ts",
+    "e2e/fake/hidden.test.ts",
     "e2e/fake/launch.test.ts",
+    "e2e/fake/required-headers.test.ts",
     "e2e/fake/server.test.ts",
 ]
 
@@ -886,6 +888,70 @@ bun_test(
         "web/scripts/change-base.ts",
         "web/scripts/check-modules.ts",
     ],
+    script = "test:harness",
+)
+
+# The structure census (web/scripts/census/census.ts): every group file of
+# web/scripts/census/groups/ over the tracked files of this package and the proof editor.
+bun_script_test(
+    name = "census_structure",
+    size = "small",
+    timeout = "short",
+    data = [
+        ":all_files",
+        "//packages/proof-editor:all_files",
+    ],
+    git_index = "ids",
+    script = "census:structure",
+)
+
+bun_test(
+    name = "census_structure_test",
+    size = "small",
+    srcs = ["scripts/census.test.ts"],
+    bun_args = ["scripts/census.test.ts"],
+    data = [
+        "web/scripts/census/census.ts",
+        "web/scripts/census/git.ts",
+        "web/scripts/census/groups/shims.ts",
+        "web/scripts/tree-files.ts",
+    ],
+    script = "test:harness",
+)
+
+# Each lint baseline held to its count at the change base (web/scripts/ratchets/ratchets.ts): the
+# readers of web/scripts/ratchets/readers/ over this tree and over the base's files, which
+# @dispatch_ratchets_base holds as files.tar.
+bun_script_test(
+    name = "ratchets",
+    size = "small",
+    timeout = "short",
+    data = [
+        ":all_files",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//lint/biome-limits:all_files",
+        "//packages/proof-editor:all_files",
+        "//tools/moves/registry:entries",
+        "@dispatch_ratchets_base//:base",
+    ],
+    env = {"RATCHETS_BASE_STATE": "$(rlocationpath @dispatch_ratchets_base//:base)"},
+    git_index = "ids",
+    script = "ratchets",
+)
+
+bun_test(
+    name = "ratchets_test",
+    size = "small",
+    srcs = ["scripts/ratchets.test.ts"],
+    bun_args = ["scripts/ratchets.test.ts"],
+    data = [
+        "web/scripts/census/git.ts",
+        "web/scripts/change-base.ts",
+        "web/scripts/check-modules.ts",
+        "web/scripts/moves.ts",
+        "web/scripts/tree-files.ts",
+    ] + glob(["web/scripts/ratchets/**"]),
     script = "test:harness",
 )
 

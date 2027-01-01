@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -29,14 +28,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
 
-const startTaskBudget = 25 * time.Second
-
 const (
 	refusalLastsAfter = 30 * time.Minute
 	lateNoticeBound   = 10 * time.Second
 )
-
-const startTaskUnwired = "The daemon does not decide tasks of this kind yet. Ask again."
 
 var errTurnEndsUnwired = errors.New("this daemon keeps no end of a turn yet")
 
@@ -58,10 +53,7 @@ type taskwayRuns struct {
 	log         *slog.Logger
 	recorder    taskwayRunRecorder
 	now         func() time.Time
-	launches    taskwayLaunchReader
-	claimOf     func(claim.Token) (supervise.Claim, bool)
-	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
-	authority   taskwayLaunchAuthority
+	launches    claimLaunchReader
 	shorten     func(claim.Token)
 	reread      func(issue string)
 	readIssues  func(claim.Token)
@@ -245,6 +237,9 @@ type taskwayRunRecorder interface {
 
 type taskwayLaunchReader interface {
 	TaskProcessLaunches(ctx context.Context, token claim.Token, generation uint64) ([]store.SavedTaskLaunch, error)
+}
+
+type claimLaunchReader interface {
 	TaskClaimLaunches(ctx context.Context, token claim.Token) ([]store.SavedTaskLaunch, error)
 }
 
@@ -252,12 +247,10 @@ type taskwayLaunchAuthority interface {
 	TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error)
 }
 
-func (t *taskwayRuns) decide(launches taskwayLaunchReader, claimOf func(claim.Token) (supervise.Claim, bool),
-	hold func(ctx context.Context, issue string) (taskWorkHold, error), authority taskwayLaunchAuthority,
-) {
+func (t *taskwayRuns) decide(launches claimLaunchReader) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.launches, t.claimOf, t.hold, t.authority = launches, claimOf, hold, authority
+	t.launches = launches
 }
 
 func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post func(claim.Token, supervise.Event) bool,
@@ -307,7 +300,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
-		state.WantsTask, state.EndsUnsent, state.Compacting = child.Agent.WantsTask, child.Agent.EndsUnsent, child.Agent.Compacting
+		state.EndsUnsent, state.Compacting = child.Agent.EndsUnsent, child.Agent.Compacting
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -392,108 +385,6 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 	return state.Turn
 }
 
-func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
-	t.mu.RLock()
-	runs, launches := t.runs, t.launches
-	claimOf, hold, authority := t.claimOf, t.hold, t.authority
-	refusals := t.refusals
-	t.mu.RUnlock()
-	wait := func(reason string) shimwire.LauncherStartTaskAnswer {
-		return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskWait, Reason: reason}
-	}
-	none := shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskNone}
-	if runs == nil || launches == nil || claimOf == nil || hold == nil || authority == nil {
-		return wait(startTaskUnwired)
-	}
-	ctx, done := context.WithTimeout(ctx, startTaskBudget)
-	defer done()
-	run, ordered := runs.AgentRun(token)
-	if !ordered || run.Generation != ask.Generation || run.PodUID != podUID {
-		return none
-	}
-	rows, err := launches.TaskProcessLaunches(ctx, token, ask.Generation)
-	if err != nil {
-		return wait("The daemon could not read this run's task. Ask again.")
-	}
-	var open []store.SavedTaskLaunch
-	for _, row := range rows {
-		if row.Session == ask.Session && row.EndedAt == nil {
-			open = append(open, row)
-		}
-	}
-	if len(open) != 0 {
-		if answer, held := t.workHeld(ctx, claimOf, hold, token, open[0].Issue, ask.ID); held {
-			return answer
-		}
-	}
-	var current store.SavedTaskLaunch
-	var text *report.SavedTaskText
-	var found bool
-	var forbidden, unread error
-	for _, row := range open {
-		word, err := authority.TaskLaunchText(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
-		switch {
-		case taskCustodyRefusal(err):
-			refusals.note(t.logger(), row.TaskLaunch, err)
-			continue
-		case dispatchForbidden(err):
-			refusals.note(t.logger(), row.TaskLaunch, err)
-			forbidden = err
-			continue
-		case err != nil:
-			unread = err
-			continue
-		case !word.Eligible:
-			continue
-		case found:
-			if log := t.logger(); log != nil {
-				log.Error("taskway: a run holds more than one task launch that Dispatch calls current",
-					"claim", token, "generation", ask.Generation, "session", ask.Session,
-					"launch", current.BindingID, "other", row.BindingID)
-			}
-			return wait("This run holds more than one current task. Ask again.")
-		}
-		current, text, found = row, word.TaskText, true
-	}
-	switch {
-	case !found && forbidden != nil:
-		return wait("Dispatch refused this start of your task. End your turn and do not ask again in it. " +
-			"Your architect hears of it, and you get a message when a task waits for you. The refusal: " + storetext.FarSideError(forbidden.Error()))
-	case unread != nil:
-		return wait("Dispatch did not answer about this task. Ask again.")
-	}
-	if !found {
-		c, held := claimOf(token)
-		if !held || c.Generation != ask.Generation || c.Session != ask.Session || ask.Session == "" {
-			return none
-		}
-		reserved, err := launches.TaskClaimLaunches(ctx, token)
-		if err != nil {
-			return wait("The daemon could not read this run's reserved task. Ask again.")
-		}
-		for _, row := range reserved {
-			if row.Claim != token || row.EndedAt != nil || row.Session != "" ||
-				row.ProcessGeneration != 0 && row.ProcessGeneration != ask.Generation {
-				continue
-			}
-			if answer, held := t.workHeld(ctx, claimOf, hold, token, row.Issue, ask.ID); held {
-				return answer
-			}
-			return wait("Your next task is not ready while this turn runs. End your turn now. A message tells you when you can read it.")
-		}
-		return none
-	}
-	if answer, held := t.workHeld(ctx, claimOf, hold, token, current.Issue, ask.ID); held {
-		return answer
-	}
-	if text == nil || text.BoundAt == nil {
-		return wait("Dispatch does not hold this task's text yet. Ask again.")
-	}
-	t.began(token, ask.Generation, current.TaskLaunch)
-	return shimwire.LauncherStartTaskAnswer{ID: ask.ID, State: shimwire.StartTaskMayStart,
-		Launch: &shimwire.LauncherTaskLaunch{TaskLaunch: current.TaskLaunch, BindingID: current.BindingID}}
-}
-
 func (t *taskwayRuns) tellAgain(shorten func(claim.Token)) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -512,37 +403,6 @@ func (t *taskwayRuns) logger() *slog.Logger {
 	return t.log
 }
 
-func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (supervise.Claim, bool),
-	hold func(context.Context, string) (taskWorkHold, error), token claim.Token, issue, id string,
-) (shimwire.LauncherStartTaskAnswer, bool) {
-	c, found := claimOf(token)
-	if issue == "" {
-		issue = c.Issue
-	}
-	switch {
-	case !found:
-		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
-			Reason: "The daemon does not hold this run now. Ask again."}, true
-	case c.StopHolds() || supervise.ClaimOver(&c):
-		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskNone}, true
-	case c.ProjectReleased():
-		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
-			Reason: "This project gives out no work now. Ask again."}, true
-	}
-	held, err := hold(ctx, issue)
-	switch {
-	case err != nil:
-		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
-			Reason: "The daemon could not read whether this work may start. Ask again."}, true
-	case held == taskWorkStopped:
-		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskNone}, true
-	case held != taskWorkFree:
-		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
-			Reason: "This work is held back now. Ask again."}, true
-	}
-	return shimwire.LauncherStartTaskAnswer{}, false
-}
-
 func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
 	t.mu.RLock()
 	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
@@ -557,6 +417,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
 	if err != nil {
 		return err
+	}
+	if worked := ended.End.Launches; len(worked) > 0 && ordered && run.Generation == ended.Generation {
+		t.began(token, ended.Generation, worked[0].TaskLaunch)
 	}
 	if agents, _, _ := t.held(); agents != nil {
 		agents.Ended(token, ended.Generation, ended.End.Turn)
@@ -575,7 +438,45 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	if saved {
 		t.readsIssuesOf(token)
 	}
+	if err := t.silent(ctx, token, ended); err != nil {
+		return err
+	}
 	return t.lastTry(ctx, token, ended)
+}
+
+// silent tells the architect once of each launch that the agent left open without a report or a wait, although the
+// launcher had asked it. When that is not saved, the launcher sends the end of the turn again.
+func (t *taskwayRuns) silent(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded) error {
+	t.mu.RLock()
+	launches := t.launches
+	t.mu.RUnlock()
+	issue, held := token.IssueKey()
+	if ended.End.Silent == nil || !held {
+		return nil
+	}
+	if launches == nil {
+		return errTurnEndsUnwired
+	}
+	rows, err := launches.TaskClaimLaunches(ctx, token)
+	if err != nil {
+		return fmt.Errorf("read the task that the agent left open: %w", err)
+	}
+	slot, _ := token.Slot()
+	for _, row := range rows {
+		// A launch that an earlier run of the agent left open keeps that run's generation.
+		named := row.Attempt == ended.End.Silent.Attempt && row.Launch == ended.End.Silent.Launch ||
+			ended.End.Silent.Attempt == "" && row.ProcessGeneration == ended.Generation
+		if !named || row.EndedAt != nil || row.Session != ended.Session {
+			continue
+		}
+		if err := t.tellArchitect(issue, "silent/"+row.BindingID, fmt.Sprintf("The %s of %s stopped work on its task %s (%s, attempt %s, launch %d) and says nothing about it: "+
+			"there is no report, and no wait that the agent declared is open. Legion asked it, and it ended that turn without an answer too. "+
+			"The task is still open. Ask the agent what it needs, or start the task again.",
+			slot, issue, row.Task, row.Issue, row.Attempt, row.Launch)); err != nil {
+			return fmt.Errorf("save the notice about a silent agent: %w", err)
+		}
+	}
+	return nil
 }
 
 // Ordered writes the run the daemon is about to order, first to the store, which a later daemon
@@ -659,7 +560,7 @@ type taskwayRunReader interface {
 	TaskwayRuns(ctx context.Context, tokens []claim.Token) (map[claim.Token]store.TaskwayRun, error)
 }
 
-func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []supervise.Claim, runs *taskway.Registry) error {
+func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []supervise.Claim, registry *taskway.Registry, runs *taskwayRuns) error {
 	living := map[claim.Token]taskway.Run{}
 	for _, c := range claims {
 		loc := c.Locator
@@ -677,7 +578,10 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 	}
 	for token, run := range living {
 		if record, held := recorded[token]; held && record.Generation == run.Generation {
-			runs.Ordered(token, run)
+			registry.Ordered(token, run)
+			if record.Begun.Attempt != "" {
+				runs.began(token, run.Generation, record.Begun)
+			}
 		}
 	}
 	return nil
@@ -764,7 +668,7 @@ func (t *taskwayRuns) owesTurnEnd(token claim.Token, generation uint64) bool {
 	return agents != nil && agents.OwesTurnEnd(token, generation)
 }
 
-// startedTask is the task launch whose start this daemon last let the agent of a run begin.
+// startedTask is the task launch that the agent of a run had at the end of its last turn.
 type startedTask struct {
 	generation uint64
 	launch     claim.TaskLaunch
@@ -785,18 +689,19 @@ func (t *taskwayRuns) forgetStarted(token claim.Token) {
 	delete(t.started, token)
 }
 
+// unfinishedTask says whether the agent of the living run of a claim has begun a task that has not
+// ended. An agent between turns has begun the launch that the newest end of a turn names, and a launch
+// whose wait stands in Dispatch. In a turn, until that turn's end comes, it can have begun each launch
+// bound to its session and process. A launch that an idle agent has not begun holds nothing: in a
+// project release no agent hears of its task, so that hold would never end.
 func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
+	// Read before the started launch, which TurnEnded keeps before it takes the turn's end as told.
+	turnOpen := c.State == supervise.StateWorking || !t.stateTold(c.Token, c.Generation) || t.owesTurnEnd(c.Token, c.Generation)
 	t.mu.RLock()
 	started, held := t.started[c.Token]
-	agents := t.agents
 	t.mu.RUnlock()
-	if held && started.generation == c.Generation {
-		return !ends.ended(started.launch)
-	}
-	if agents != nil && agents.StateTold(c.Token, c.Generation) && agents.WantsTask(c.Token) {
-		return ends.boundWaiting(c)
-	}
-	return ends.boundOpen(c)
+	return held && started.generation == c.Generation && !ends.ended(started.launch) || turnOpen && ends.boundOpen(c) ||
+		ends.boundWaiting(c)
 }
 
 func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) bool {
@@ -826,7 +731,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	}
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
-	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
+	p.agentRuns.decide(st)
 	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.claimReady(c) }}
 	if w.taskIssues == nil {
 		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }

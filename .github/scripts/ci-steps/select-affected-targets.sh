@@ -110,6 +110,16 @@ else
     --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
   bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
     --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
+  # A Go test with shards is the suite <test> beside <test>_shard_1. Each test in the suite affects it, and
+  # Bazel would expand it into all of them. The affected ones have lines of their own.
+  python3 -I - "$scratch/head.json" "$selected" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+labels, selected = json.loads(Path(sys.argv[1]).read_text())["hashes"], Path(sys.argv[2])
+selected.write_text("".join(f"{label}\n" for label in selected.read_text().split() if f"{label}_shard_1" not in labels))
+PY
   # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
   # it: when the selection holds that program's rule, every test is affected.
   run_under=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" run-under "$TESTED_SHA")

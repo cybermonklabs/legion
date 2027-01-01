@@ -18,6 +18,7 @@ import type { ReactNode } from "react";
 
 import { api } from "../api/client";
 import { credentialPendingQuery } from "../api/credential-pending";
+import { doneIssuesKey } from "../api/done-issues";
 import { useEventFeed, WHOLE_CACHE_REFRESH_MS } from "../api/event-feed";
 import { legionIssueQuery } from "../api/legion-issue";
 import { liveSocketFor } from "../api/live-socket";
@@ -353,14 +354,11 @@ test.each(["1800000000000", "3", "0"])(
 const advance = (ms: number) => tick(ms, 50);
 
 test.each(["access change", "incomplete restart", "access change during a restart"])(
-  "%s discards old Finished and Steps answers before refreshing the cache",
+  "%s discards old Done and Steps answers before refreshing the cache",
   async (boundary) => {
     jest.useFakeTimers();
     const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-    const reads = [
-      ["project-plans", "CORE", 0],
-      ["issue", "CORE-1", "steps"],
-    ].map((queryKey) => {
+    const reads = [doneIssuesKey("CORE"), ["issue", "CORE-1", "steps"]].map((queryKey) => {
       const old = Promise.withResolvers<string>();
       const duringRestart = Promise.withResolvers<string>();
       const fresh = Promise.withResolvers<string>();
@@ -437,7 +435,7 @@ test.each(["an ended subscription", "a closed socket"])(
   async (gap) => {
     jest.useFakeTimers();
     const queryClient = newClient({ staleTime: Number.POSITIVE_INFINITY });
-    const key = ["project-plans", "CORE", 0];
+    const key = doneIssuesKey("CORE");
     const old = Promise.withResolvers<string>();
     const replacement = Promise.withResolvers<string>();
     const fetch = jest.fn().mockReturnValueOnce(old.promise).mockReturnValue(replacement.promise);

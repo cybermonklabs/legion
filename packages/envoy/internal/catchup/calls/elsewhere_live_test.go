@@ -3,10 +3,12 @@
 package calls
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -54,6 +56,21 @@ func TestAPageThatAnotherReplicaCanFillIsSaid(t *testing.T) {
 	s.saves(session, page)
 	require.Zero(t, needs().RetryAfterMs, "the copy that can come late is asked for once the session has all others")
 	s.tellsNothing(session)
+}
+
+func TestACallHasTimeLeftForItsPageOnceItsReadingEnds(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session = "ses_a"
+	s.signIn(session, ownTopic)
+	s.losesAtTheLeader(session)
+	ctx, cancel := context.WithTimeout(s.context(), 3*time.Second)
+	defer cancel()
+	_, err := s.mailOf(ctx, s.replica, session, nil)
+	require.NoError(t, err)
+	ends, _ := ctx.Deadline()
+	require.False(t, s.until.IsZero())
+	require.False(t, s.until.After(ends.Add(-closesWithin)), "the last question for old mail may last until %s, and the call until %s", s.until, ends)
 }
 
 func TestWhatTheSessionHasNotConfirmedKeepsNoOldMailBack(t *testing.T) {

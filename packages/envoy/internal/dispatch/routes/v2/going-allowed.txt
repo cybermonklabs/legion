@@ -495,7 +495,6 @@ PUT /api/v1/projects/{key}/privacy-state/acks/{store}
 PUT /api/v1/projects/{key}/proven-sessions
 PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}
 PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report
-PUT /api/v2/artifacts/{id}/decisions/{block_id}/state
 PUT /api/v2/asks/{id}/followers/{session_id}
 PUT /api/v2/asks/{id}/state
 PUT /api/v2/comments/{id}/body

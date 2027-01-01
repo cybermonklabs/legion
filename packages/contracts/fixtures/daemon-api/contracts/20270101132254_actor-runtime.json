@@ -1,7 +1,38 @@
 {
   "answers": [
     {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.locator.actor",
+        "architect.locator.actor.atespace",
+        "architect.locator.actor.name",
+        "architect.locator.actor.role",
+        "architect.locator.actor.roleGeneration",
+        "architect.locator.actor.uid",
+        "claims.*.claim.locator.actor",
+        "claims.*.claim.locator.actor.atespace",
+        "claims.*.claim.locator.actor.name",
+        "claims.*.claim.locator.actor.role",
+        "claims.*.claim.locator.actor.roleGeneration",
+        "claims.*.claim.locator.actor.uid"
+      ]
+    },
+    {
       "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.locator.actor",
+        "issues.*.architect.locator.actor.atespace",
+        "issues.*.architect.locator.actor.name",
+        "issues.*.architect.locator.actor.role",
+        "issues.*.architect.locator.actor.roleGeneration",
+        "issues.*.architect.locator.actor.uid",
+        "issues.*.claims.*.claim.locator.actor",
+        "issues.*.claims.*.claim.locator.actor.atespace",
+        "issues.*.claims.*.claim.locator.actor.name",
+        "issues.*.claims.*.claim.locator.actor.role",
+        "issues.*.claims.*.claim.locator.actor.roleGeneration",
+        "issues.*.claims.*.claim.locator.actor.uid"
+      ],
       "addValues": {
         "controllerLocator.runtime": [
           "actors"

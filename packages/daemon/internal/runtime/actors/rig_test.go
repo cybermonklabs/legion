@@ -160,6 +160,9 @@ type rig struct {
 	// loseDelete makes the next DeleteActor that Agent Substrate commits return an error, as a delete
 	// whose reply is lost does.
 	loseDelete atomic.Bool
+	// rolesUp holds, for each actor since its last launch, a channel closed once each role of
+	// its first adoption has said hello.
+	rolesUp map[string]chan struct{}
 }
 
 type alertSpy struct {
@@ -247,7 +250,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		owners: newFakeOwners(testProject), alerts: &alertSpy{}, agent: "/opt/omp/bin/omp",
 		launched: map[string]bool{}, adoptions: map[string][]shimwire.LauncherAdopt{}, commands: map[claim.Token][]shimwire.Frame{},
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
-		drains: map[string][]string{}, deleted: map[string]bool{},
+		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
 	}
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
@@ -303,6 +306,8 @@ func (g *rig) launch(actor substrate.Actor) {
 		return
 	}
 	g.launched[actor.UID] = true
+	rolesUp := make(chan struct{})
+	g.rolesUp[actor.UID] = rolesUp
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
 	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true})
@@ -333,6 +338,7 @@ func (g *rig) launch(actor substrate.Actor) {
 					for slot := range frame.Roles {
 						g.role(actor, token, frame.Issue, claim.Agent(slot))
 					}
+					close(rolesUp)
 				}
 			case shimwire.LauncherSavedList:
 				g.mu.Lock()
@@ -347,6 +353,24 @@ func (g *rig) launch(actor substrate.Actor) {
 			}
 		}
 	}()
+}
+
+// rolesConnected waits until each role of the actor's first adoption since its launch has said
+// hello. Spawn returns once its own role's launcher is connected, and the other roles say hello
+// after it; a test that then closes the actor's record would race their hellos.
+func (g *rig) rolesConnected(uid string) {
+	g.t.Helper()
+	g.mu.Lock()
+	rolesUp := g.rolesUp[uid]
+	g.mu.Unlock()
+	if rolesUp == nil {
+		g.t.Fatalf("the rig never launched actor %s", uid)
+	}
+	select {
+	case <-rolesUp:
+	case <-g.ctx.Done():
+		g.t.Fatalf("the roles of actor %s did not all say hello: %v", uid, context.Cause(g.ctx))
+	}
 }
 
 // role plays one role launcher of the actor: it reports no child, then answers each start and

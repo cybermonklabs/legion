@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) GateV2Authorities(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
@@ -54,7 +55,7 @@ func (s *Server) authorityRefusal(ctx context.Context, q core.Queryer, caller mo
 			if caller.Credential.Holds(scope) {
 				continue
 			}
-			if rule.Alternative == core.ControllerRuleForAPI {
+			if rule.Alternative == routing.ControllerRule {
 				if admission != nil {
 					continue
 				}
@@ -91,9 +92,9 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 		switch {
 		case rule.Where.Name == "" || (len(rule.Scopes) == 0) != rule.Anyone:
 			fault = "names no member or key, or not one of a scope and Anyone"
-		case rule.Absent && (rule.Where.In != core.PartQueryForAPI || rule.Value != ""):
+		case rule.Absent && (rule.Where.In != routing.PartQuery || rule.Value != ""):
 			fault = "holds a key's absence, which only a query key with no Value reads"
-		case rule.Where.In == core.PartQueryForAPI:
+		case rule.Where.In == routing.PartQuery:
 			field, declared := d.query.Field(rule.Where.Name)
 			switch {
 			case !declared:
@@ -101,9 +102,9 @@ func (d *V2Decoder) authorityFaults(route core.ApiRoute) []string {
 			case rule.Value != "" && field.Enum != nil && !slices.Contains(field.Enum, rule.Value):
 				fault = "names a value the key's enum does not list"
 			}
-		case rule.Where.In != core.PartBodyForAPI:
+		case rule.Where.In != routing.PartBody:
 			fault = fmt.Sprintf("reads %q, which is no part of a request a rule reads (body, query)", rule.Where.In)
-		case body.Kind != core.BodyJSONForAPI && body.Kind != core.BodyStateUnionForAPI && body.Kind != core.BodyKindUnionForAPI:
+		case body.Kind != routing.BodyJSON && body.Kind != routing.BodyStateUnion && body.Kind != routing.BodyKindUnion:
 			fault = "reads a body member of a route whose body is no JSON body the gate sees decoded"
 		case !BodyDeclaresMember(body, rule.Where.Name):
 			fault = "reads a body member no type of the route's Body declares"
@@ -123,7 +124,7 @@ func fieldsWithoutRight(route core.ApiRoute) []string {
 	}
 	stated := map[string]bool{"actor": true}
 	for _, rule := range route.Authorities {
-		stated[rule.Where.Name] = stated[rule.Where.Name] || rule.Where.In == core.PartBodyForAPI
+		stated[rule.Where.Name] = stated[rule.Where.Name] || rule.Where.In == routing.PartBody
 	}
 	var faults []string
 	for _, typ := range access.BodyTypes(route.Body) {
@@ -137,7 +138,7 @@ func fieldsWithoutRight(route core.ApiRoute) []string {
 	return faults
 }
 
-func BodyDeclaresMember(body core.RequestBodyForAPI, member string) bool {
+func BodyDeclaresMember(body routing.RequestBody, member string) bool {
 	return slices.ContainsFunc(access.BodyTypes(body), func(typ reflect.Type) bool {
 		return core.DeclaresMember(core.MembersDeclaredBy(typ), member)
 	})

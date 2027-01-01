@@ -5,15 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-
 	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -21,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -37,7 +36,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
-	"time"
 )
 
 var stepMissingRefusal = apicode.Refusal{Condition: apicode.StepMissing, Code: apicode.StepNotFound}
@@ -678,16 +676,20 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 			"the decision changed since it was read; read it again and keep what it says now")
 		return
 	}
-	if kept := decision.Kept; kept != nil {
+	stands := func(kept *model.DecisionKeep) bool {
+		if kept == nil {
+			return false
+		}
 		present := body
 		present.TextSHA256 = kept.TextSHA256
 		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			routing.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
+		return apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor))
 	}
-	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision)
+	if stands(decision.Kept) {
+		routing.WriteJSON(w, http.StatusOK, *decision.Kept)
+		return
+	}
+	keep, err := issuekit.Of(s.Server).WriteDecisionKeep(r.Context(), actor, document, decision, stands)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -807,14 +809,22 @@ func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: core.V2Body[checkkit.CheckResultInput](r)})
+	input := core.V2Body[checkkit.CheckResultInput](r)
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
+		return
+	}
+	s.recordCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
 func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
-	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: core.V2Body[checkkit.CheckResultInput](r)})
+	input := core.V2Body[checkkit.CheckResultInput](r)
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), input.Actor, "issue") {
+		return
+	}
+	s.dryRunCheckResultFrom(w, r, checkkit.ResultWrite{CheckResultInput: input})
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
@@ -1108,7 +1118,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
-	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
+	"then creation time, then key in byte order. sort=-closed_at lists them by closed_at, the newest close first, then "+
+	"by key in reverse byte order, and sort=closed_at the oldest close first, then by key in byte order; either way an "+
+	"open issue, which has no close, comes after every closed one. sort=-status and sort=-rank reverse every term of "+
+	"their order. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
@@ -1123,7 +1136,9 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"entry inherited from, or through, an issue the reader may not see, which advances= and own= read alike (none "+
 	"answers a row whose every entry is dropped so, and own=true counts a priority as carried from above only where "+
 	"the reader may see the issue that states it and each issue between), while what a row takes from the issues "+
-	"the reader may see below the first one it may not stays. include=steps adds steps and step_count to "+
+	"the reader may see below the first one it may not stays. To a limited member advances is empty and "+
+	"advances_revision 0 on every row, so advances=none keeps every issue and any other advances value none. "+
+	"include=steps adds steps and step_count to "+
 	"each row: steps holds the issue's runs as GET /api/v2/issues/{key}/steps?limit=%d answers them, the first "+
 	"%d in that route's order, [] for an issue no step ran on, and step_count counts every run of the issue, as "+
 	"that route's total does. Where step_count is more than steps holds, read the rest from that route a page "+
@@ -1132,6 +1147,14 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"changed_after is 400 INVALID_QUERY: a step write appends no event of its issue, so it does not move the "+
 	"issue's last_event_id, and a changed_after poll would miss an issue whose steps alone changed; "+
 	"GET /api/v2/issues/{key}/steps reads an issue's steps. "+
+	"include=plan_facts adds plan_facts to each row, the facts of the issue's plans and runs: plans, ratings, "+
+	"started_at, ended_at, attempts, failures, experiment, variant, set_model_steps and fixes, each as "+
+	"GET /api/v2/projects/{key}/plans answers it of a done issue. The first of plans is the newest. An issue that is "+
+	"not done has what its runs hold so far, and one that Legion never ran has no plan, no rating, null times and "+
+	"counts of 0. No count holds a run that was recorded by an agent of a project the reader may not see. The facts "+
+	"of the page's issues are read together. With Dispatch-Trees: 1, text_tree and role_prompt_tree stand beside a "+
+	"plan task's text and role_prompt. include=plan_facts beside changed_after is 400 INVALID_QUERY, as "+
+	"include=steps is: a plan write and a step write append no event of their issue. "+
 	"include=billing_owner_email adds the assignee's email or the project default for an unassigned issue. "+
 	"The billing owner is null for private issues or when there is no assignee or default.",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
@@ -1173,7 +1196,7 @@ type IssueFiltersV2 struct {
 	core.PageQuery `dispatch:"private"`
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         routing.QuerySort `query:"sort" enum:"status,rank" default:"status"`
+	Sort         routing.QuerySort `query:"sort" enum:"status,rank,closed_at" default:"status"`
 	Status       []string          `query:"status"`
 	Parent       string            `query:"parent"`
 	Label        []string          `query:"label"`
@@ -1191,7 +1214,7 @@ type IssueFiltersV2 struct {
 	Ancestor     *string           `query:"ancestor"`
 	Key          []string          `query:"key"`
 	ChangedAfter *int64            `query:"changed_after" min:"0"`
-	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps" renders:"steps"`
+	Include      []string          `query:"include,comma" enum:"billing_owner_email,steps,plan_facts" renders:"steps"`
 }
 
 func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) (login string, ok bool) {
@@ -1213,9 +1236,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerLaterIssueListV2(w, r, viewer, filters, owner)
 		return
 	}
-	steps := slices.Contains(filters.Include, "steps")
+	include := issueListIncludesOf(filters.Include)
 	var refKeys []string
-	if ref != nil && !steps {
+	if ref != nil && !include.inSnapshot() {
 		named, err := s.IssueRefKeys(r.Context(), *ref)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1228,7 +1251,6 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			return
 		}
 	}
-	billingOwner := slices.Contains(filters.Include, "billing_owner_email")
 	q, fits := filters.Text()
 	if !fits {
 		core.WriteError(w, r, apicode.InvalidQuery, "q must be at most 200 characters")
@@ -1251,8 +1273,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after reads its page in the order of last_event_id, which takes no other sort")
 		return
 	}
-	if filters.ChangedAfter != nil && steps {
+	if filters.ChangedAfter != nil && include.steps {
 		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; step writes do not move it, so include=steps cannot be polled with changed_after; read GET /api/v2/issues/{key}/steps")
+		return
+	}
+	if filters.ChangedAfter != nil && include.planFacts {
+		core.WriteError(w, r, apicode.InvalidQuery, "changed_after tracks issue events; plan writes and step writes do not move it, so include=plan_facts cannot be polled with changed_after; name the issues with key= and no changed_after to read their plan facts again")
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
@@ -1284,6 +1310,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
+	if !viewer.Open {
+		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
+	}
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
 	unclaimed := filters.Claim == "unclaimed"
@@ -1328,7 +1357,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		filterSet.Key = true
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
-	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
+	if !include.inSnapshot() && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
 		routing.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
 		return
 	}
@@ -1373,7 +1402,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		anchor: anchor, keys: keySet, ref: ref, projects: projects, statuses: statuses, viewer: viewerArg,
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
-		known: claimRoster, steps: steps, billingOwner: billingOwner,
+		known: claimRoster, include: include,
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -1397,7 +1426,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	stored := plainPage && (namesAdvances || namesPriority)
 	drops := stored && namesPriority && s.prioritySideDrops(r.Context(), priorities, unsetPriority)
-	if !steps && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
+	if !include.inSnapshot() && len(projects) == 0 && !viewer.All && len(viewer.Sees) == 1 {
 		projects = slices.Clone(viewer.Sees)
 		common[0] = projects
 	}
@@ -1410,7 +1439,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery,
-		listed: claimRoster, steps: steps, billingOwner: billingOwner,
+		listed: claimRoster, include: include,
 	}
 	if plain.texts.board {
 		plain.board = []any{filters.Roots, blockingClaimHolders, unclaimed, unreadLogin, q}

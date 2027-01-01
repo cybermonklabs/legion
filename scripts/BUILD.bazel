@@ -1126,6 +1126,21 @@ exports_files(
 
 agentsession_controls()  # keep
 
+filegroup(
+    name = "pack_scripts",
+    srcs = [
+        "bundled-dependencies.ts",
+        "codex-skill-transform.ts",
+        "daemon-contract.sh",
+        "fronted-pack-skills.sh",
+        "package.json",
+        "pi-plugin-prepack.sh",
+        "plugin-skills.ts",
+        "third-party-notices.ts",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
 all_files()
 
 # keep
