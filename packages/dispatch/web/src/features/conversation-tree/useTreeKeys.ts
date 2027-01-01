@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
-
+import { appKeymap, type KeyBinding, useKeymap } from "../../hooks/keymap";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
-import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { IN_ANSWER } from "./TreeAnswer";

@@ -13,6 +13,7 @@ import {
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { compareTimestamps } from "../../lib/timestamps";
 import { commentReplyMentions } from "../conversation/composer-draft";
 import { issueComposerKey, type ReplyTarget } from "../conversation/composer-model";
@@ -32,7 +33,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "bun:test";
 
-import { appKeymap } from "../features/shell/keymap";
+import { appKeymap } from "../hooks/keymap";
 
 const BLOCK_HEIGHT = 100;
 

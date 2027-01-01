@@ -17,9 +17,9 @@ import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import type { Ask, Comment } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { KeptWrites } from "../writes/KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";

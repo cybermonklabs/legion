@@ -1,6 +1,6 @@
 import { type FocusEvent, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { MOVING_KEYS } from "../features/conversation/held-composer";
-import { ENTRY_CONTROLS } from "../features/shell/roving";
+import { ENTRY_CONTROLS } from "../lib/roving";
 import { focusLost } from "./focus-place";
 
 function focusInPlace(element: HTMLElement): void {

@@ -13,7 +13,7 @@ import {
   pointerdown,
   restoreTheBrowser,
   THE_READERS_CASES,
-} from "../../__tests__/readers-place-harness";
+} from "../__tests__/readers-place-harness";
 import { keepTheReadersPlace, moveTheBox } from "./readers-place";
 import { followThePress, movesTheReader, type WhatItDoes, whatItDoes } from "./readers-scroll";
 

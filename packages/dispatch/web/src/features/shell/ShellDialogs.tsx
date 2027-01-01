@@ -2,7 +2,7 @@ import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
-
+import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { type Opening, readOpening } from "../search/opening";
@@ -10,7 +10,6 @@ import { useBarScope } from "../search/useBarScope";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { type EarlyWords, NOTHING_SAID, type SayEarly, useEarlyWords } from "./early-words";
-import { DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
 
 export function ShellDialogs({
   creating,

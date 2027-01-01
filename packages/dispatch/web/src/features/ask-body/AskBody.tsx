@@ -28,6 +28,7 @@ import { RefusableButton, refusableLook } from "../../components/RefusableButton
 import { KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { useHeldPress } from "../../hooks/second-press";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -80,7 +81,6 @@ import { AgentName, Avatar, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
-import { useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
 import type { QuoteRef } from "../threads/quote-reply";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";

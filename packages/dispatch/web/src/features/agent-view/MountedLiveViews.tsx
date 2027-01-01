@@ -25,6 +25,7 @@ import {
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { refusedFor } from "../../components/held-press";
+import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import {
   focusVisibleRing,
   pressClearanceAcross,
@@ -32,7 +33,6 @@ import {
 } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { type AgentPane, type AgentWorkspace, otherPane, PANE_LABELS } from "./agent-workspace";
 import { useMountedLiveViews } from "./live-views";

@@ -16,9 +16,8 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { PANEL_ATTRIBUTE } from "../hooks/keymap";
 import { focusableIn, focusPanelOnPress } from "./focus-place";
 import type { PanelDismissal, PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelNesting } from "./panel-nesting";

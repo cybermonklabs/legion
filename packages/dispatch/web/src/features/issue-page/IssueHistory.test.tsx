@@ -64,9 +64,9 @@ import type {
   StepRecord,
 } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import * as readersPlace from "../../lib/readers-place";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
-import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

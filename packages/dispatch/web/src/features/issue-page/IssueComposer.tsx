@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
 import type { Actor } from "../../api/types";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
@@ -25,7 +26,6 @@ import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import type { AgentStateWords } from "../refs/SessionName";
-import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,

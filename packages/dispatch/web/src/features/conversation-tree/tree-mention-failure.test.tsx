@@ -8,6 +8,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import type { CommentDelivery } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import {
   GATE_REFUSAL,
   MARLIN,
@@ -17,7 +18,6 @@ import {
   refusedMention,
 } from "../conversation/mention-attempt-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import {
   type ConversationNode,

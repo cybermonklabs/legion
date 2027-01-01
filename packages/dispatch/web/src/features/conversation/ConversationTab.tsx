@@ -21,11 +21,14 @@ import type { UserState } from "../../api/types";
 import { firstFocusableIn } from "../../components/focus-place";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { SegmentedControl } from "../../components/SegmentedControl";
+import { ViewportAnchor } from "../../components/ViewportAnchor";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../../hooks/useDialog";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
+import { placeInView, whatScrolls } from "../../lib/readers-place";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -34,14 +37,11 @@ import {
   dangerText,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { addressNames } from "../refs/agent-registry";
-import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { CommentTurn, type IssueDocumentAddress, type QuoteReply } from "./ConversationCards";

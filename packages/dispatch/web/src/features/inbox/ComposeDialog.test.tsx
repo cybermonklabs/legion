@@ -28,6 +28,7 @@ import type {
   MessageDelivery,
   MessageRead,
 } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
@@ -36,7 +37,6 @@ import { agentsQuery } from "../refs/agent-registry";
 import * as draftPartyReader from "../refs/draft-party-reader";
 import { loadDraftParties } from "../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import {
   leftOpenBy,
   SEND_DEADLINE_MS,

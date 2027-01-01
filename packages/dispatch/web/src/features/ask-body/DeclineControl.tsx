@@ -16,6 +16,7 @@ import {
 import { QueryError } from "../../components/QueryError";
 import { type AskSubmitGuard, useAskSubmitGuard } from "../../hooks/second-press";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useDialog } from "../../hooks/useDialog";
 import {
   backdrop40,
   overPageBoxLimit,
@@ -45,7 +46,6 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { useDialog } from "../shell/useDialog";
 import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";

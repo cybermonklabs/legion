@@ -1,4 +1,4 @@
-import { appKeymap, isEditableTarget, type ShortcutEffect } from "../shell/keymap";
+import { appKeymap, isEditableTarget, type ShortcutEffect } from "../hooks/keymap";
 
 export type WhatItDoes = ShortcutEffect | "unknown until it moves";
 

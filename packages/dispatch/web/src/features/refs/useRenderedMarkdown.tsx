@@ -13,7 +13,7 @@ import {
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { keepTheReadersPlace } from "../doc/readers-place";
+import { keepTheReadersPlace } from "../../lib/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawAgentTimestamps } from "./agent-timestamps";
 import { readAuthoredAttributes } from "./authored-attributes";

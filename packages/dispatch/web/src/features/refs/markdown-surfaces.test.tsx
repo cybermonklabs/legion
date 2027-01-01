@@ -34,6 +34,7 @@ import type {
   IssueReferenceSummary,
   SearchResult,
 } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { AgentThread } from "../agent-view/AgentThread";
 import { dispatchMetadata, type KeyedMessage, turnKey } from "../agent-view/dispatch-marks";
 import { BroadcastsPage } from "../agents/BroadcastsPage";
@@ -45,7 +46,6 @@ import { firstAnswer } from "../inbox/ask-card-fixture";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { Thread } from "../margin/useMarginItems";
 import { searchAnswer } from "../search/search-fixture";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { ShellSearch } from "../shell/ShellDialogs";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";

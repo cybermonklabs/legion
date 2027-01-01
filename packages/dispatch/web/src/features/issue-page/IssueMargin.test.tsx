@@ -44,6 +44,8 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { linkText, pageInkText } from "../../theme/shell-classes";
@@ -66,8 +68,6 @@ import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { blockedByControlName, referencedByControlName } from "./details-names";

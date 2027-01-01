@@ -9,6 +9,7 @@ import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";
+import { focusOnDocument } from "../../lib/roving";
 import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
@@ -33,7 +34,6 @@ import { EVENT_FRESH } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
 import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
-import { focusOnDocument } from "../shell/roving";
 import { doubtedNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import {

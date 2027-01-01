@@ -36,6 +36,7 @@ import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queri
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
+import { KeymapProvider } from "./components/KeymapProvider";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
 import {
@@ -94,7 +95,6 @@ import {
 } from "./features/refs/page-routes";
 import { isPlainClick } from "./features/refs/picture-lightbox";
 import { RefPreviewHost } from "./features/refs/RefPreview";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
@@ -102,16 +102,8 @@ import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/
 import { useRecordRecents } from "./features/search/recents";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
-import { KeymapProvider } from "./features/shell/KeymapProvider";
-import {
-  appKeymap,
-  type KeyBindingDescription,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "./features/shell/keymap";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
-import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import {
@@ -124,6 +116,12 @@ import {
   SignInChannel,
   type UnsentChange,
 } from "./features/shell/sign-in-channel";
+import { AccountMenu } from "./features/sidebar/AccountMenu";
+import { NAV_GROUPS, NAV_INSET, NAV_ROWS, NAV_WIDTH } from "./features/sidebar/nav-look";
+import { Sidebar } from "./features/sidebar/Sidebar";
+import { resetQuotes } from "./features/threads/quote-reply";
+import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { appKeymap, type KeyBindingDescription, MOD_KEY_LABEL, useKeymap } from "./hooks/keymap";
 import {
   COMPACT_VIEWPORT_QUERY,
   INBOX_PHONE_VIEWPORT_QUERY,
@@ -132,15 +130,12 @@ import {
   useCloseOnNavigation,
   useDialog,
   useMediaQuery,
-} from "./features/shell/useDialog";
-import { AccountMenu } from "./features/sidebar/AccountMenu";
-import { NAV_GROUPS, NAV_INSET, NAV_ROWS, NAV_WIDTH } from "./features/sidebar/nav-look";
-import { Sidebar } from "./features/sidebar/Sidebar";
-import { resetQuotes } from "./features/threads/quote-reply";
-import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+} from "./hooks/useDialog";
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./lib/ref-preview-card";
+import { focusPageMain } from "./lib/roving";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
 import { doubtedNote } from "./features/writes/keyed-write";

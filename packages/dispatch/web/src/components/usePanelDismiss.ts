@@ -1,7 +1,6 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { dialogOpenWithin } from "../hooks/useDialog";
 import { closeUnderDialogs, type HoldPanel } from "./panel-nesting";
 
 export interface PanelDismissOptions {

@@ -2,9 +2,8 @@ import { expect, mock, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
+import { KeymapProvider } from "../../components/KeymapProvider";
 import type { AskCardActions } from "../inbox/ask-card-keys";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAskCardScope } from "./useAskCardScope";
 
 function recorded(): { actions: AskCardActions; calls: string[] } {

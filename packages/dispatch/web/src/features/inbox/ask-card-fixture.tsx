@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import type { Ask, AskAnswer, AskRead, TextRewrite } from "../../api/types";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { AskCard } from "./AskCard";
 
 export function installAskCardApiMocks() {

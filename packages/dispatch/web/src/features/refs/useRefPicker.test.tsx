@@ -20,8 +20,8 @@ import type {
   SearchResult,
   SearchResultsV2,
 } from "../../api/types";
-import * as readersPlace from "../doc/readers-place";
-import * as readersScroll from "../doc/readers-scroll";
+import * as readersPlace from "../../lib/readers-place";
+import * as readersScroll from "../../lib/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";

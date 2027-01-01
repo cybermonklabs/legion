@@ -1,6 +1,4 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
-
-import { caretLine } from "../../lib/textarea-edit";
 import {
   moveTheScrollToShow,
   placeInView,
@@ -8,8 +6,9 @@ import {
   scrollportHeight,
   scrollportTop,
   whatScrolls,
-} from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+} from "../../lib/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
+import { caretLine } from "../../lib/textarea-edit";
 
 const LIMIT = "--picker-limit";
 

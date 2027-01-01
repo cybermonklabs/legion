@@ -13,16 +13,16 @@ import {
   useState,
 } from "react";
 
-import { disarm } from "../../__tests__/armed-press";
-import { nextFrame } from "../../__tests__/frames";
-import { installResizeObserver } from "../../__tests__/scroll-box";
-import { CONTROL } from "../../components/control-names";
-import { ARM_ON_PRESS } from "../../components/focus-place";
-import { ControlRow } from "../../components/list/ControlRow";
-import { placeInView, whatScrolls } from "../doc/readers-place";
+import { disarm } from "../__tests__/armed-press";
+import { nextFrame } from "../__tests__/frames";
+import { installResizeObserver } from "../__tests__/scroll-box";
+import { placeInView, whatScrolls } from "../lib/readers-place";
+import type { AnchorRow } from "../lib/viewport-anchor-place";
+import { claimBox } from "../lib/viewport-watch";
+import { CONTROL } from "./control-names";
+import { ARM_ON_PRESS } from "./focus-place";
+import { ControlRow } from "./list/ControlRow";
 import { ViewportAnchor } from "./ViewportAnchor";
-import type { AnchorRow } from "./viewport-anchor-place";
-import { claimBox } from "./viewport-watch";
 
 const ROW_HEIGHT = 50;
 const LIST_TOP = 100;
