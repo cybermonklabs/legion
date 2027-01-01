@@ -27,7 +27,7 @@ func limited(t *testing.T, play func(*agentruntest.Turn) agentruntest.Outcome) *
 	return r
 }
 
-func does(begin func(turn *agentruntest.Turn)) func(*agentruntest.Turn) agentruntest.Outcome {
+func begins(begin func(turn *agentruntest.Turn)) func(*agentruntest.Turn) agentruntest.Outcome {
 	return func(turn *agentruntest.Turn) agentruntest.Outcome {
 		turn.Show()
 		if turn.Text() != "Do it." {
@@ -139,7 +139,7 @@ func TestATurnIsCancelledAtTheLimitOfItsCall(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				call := ""
-				r := limited(t, does(func(turn *agentruntest.Turn) { call = tc.play(turn) }))
+				r := limited(t, begins(func(turn *agentruntest.Turn) { call = tc.play(turn) }))
 				r.launch()
 				r.turn("m1", "Do it.").next()
 				pass(tc.due - time.Second)
@@ -155,7 +155,7 @@ func TestNoTurnIsCancelledWithoutALimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
-		r.agent.Play = does(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) })
+		r.agent.Play = begins(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) })
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		pass(100 * time.Hour)
@@ -185,7 +185,7 @@ func TestOneNewTurnNamesTheCancelledCallAlsoWhileTheDaemonIsDown(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
-				r := limited(t, does(tc.begin))
+				r := limited(t, begins(tc.begin))
 				r.launch()
 				r.turn("m1", "Do it.").next()
 				turn := r.running()
@@ -625,7 +625,7 @@ func TestACallThatBeginsLateInATurnHasItsLimitWhenTheModelHasNone(t *testing.T) 
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		call := ""
-		r := limited(t, does(func(turn *agentruntest.Turn) {
+		r := limited(t, begins(func(turn *agentruntest.Turn) {
 			time.Sleep(time.Minute)
 			call = turn.Use("Bash", "make", nil)
 		}))
@@ -712,7 +712,7 @@ func TestTheNewTurnAfterACancelComesFirstAndIsTheLaunchers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := withJobs(t)
 		r.settings.Limits = agentrun.CallLimits{Tool: time.Hour}
-		r.agent.Play = does(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) })
+		r.agent.Play = begins(func(turn *agentruntest.Turn) { turn.Use("Bash", "make", nil) })
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		turn := r.running()
@@ -764,7 +764,7 @@ func TestATurnOfTheProgramIsCancelledToo(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		call := ""
-		r := limited(t, does(nil))
+		r := limited(t, begins(nil))
 		r.launch()
 		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
 			call = turn.Use("Bash", "make", nil)
@@ -780,7 +780,7 @@ func TestATurnOfTheProgramIsCancelledToo(t *testing.T) {
 func TestATurnOfTheProgramWhoseCallWasAnsweredAfterTheCancelIsOver(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := limited(t, does(nil))
+		r := limited(t, begins(nil))
 		r.launch()
 		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
 			call := turn.Use("Bash", "make", nil)
@@ -804,7 +804,7 @@ func TestACallOfASubagentIsNoCallOfTheTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		call := ""
-		r := limited(t, does(func(turn *agentruntest.Turn) { call = turn.Use("Agent", "a child", nil) }))
+		r := limited(t, begins(func(turn *agentruntest.Turn) { call = turn.Use("Agent", "a child", nil) }))
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		r.agent.Send(map[string]any{
@@ -826,7 +826,7 @@ func TestACommandThatRunsBesideTheTurnHoldsNothingUp(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		call := ""
-		r := limited(t, does(func(turn *agentruntest.Turn) { call = turn.Use("exec_command", "make", nil) }))
+		r := limited(t, begins(func(turn *agentruntest.Turn) { call = turn.Use("exec_command", "make", nil) }))
 		r.wrap = func(program agentrun.Program) agentrun.Program { return runsBeside{program} }
 		r.launch()
 		r.turn("m1", "Do it.").next()
