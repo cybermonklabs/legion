@@ -915,7 +915,7 @@ func TestMergeBotTakesEachRepositorysOwnProfiles(t *testing.T) {
 						return err
 					}},
 					{"PUT /repos/" + repo + "/pulls/8/merge-async", land, func() error {
-						_, err := bot.Writes.MergeStack(t.Context(), repo, 8, head, workflows)
+						_, err := bot.Writes.MergeStack(t.Context(), repo, 8, head, "", workflows)
 						return err
 					}},
 					{"GET /repos/" + repo + "/pulls/8/merge-async/request-1", read, func() error {
