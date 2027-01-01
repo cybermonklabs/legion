@@ -788,12 +788,17 @@ function agentFileReads() {
 
 const inHeader = () => within(screen.getByTestId("artifact-header"));
 
-for (const { address, shown } of [
-  { address: AGENT_FILE, shown: 3 },
-  { address: `${AGENT_FILE}?v=2`, shown: 2 },
+for (const { address, saved, shown } of [
+  { address: AGENT_FILE, saved: 2, shown: 2 },
+  { address: `${AGENT_FILE}?v=1`, saved: 3, shown: 1 },
 ]) {
-  test(`an agent's file at ${address} shows version ${shown} with its facts and its download at the top`, async () => {
+  test(`an agent's file at ${address} shows version ${shown} of ${saved} with its facts, its download and its comparison at the top`, async () => {
+    const user = userEvent.setup();
     const mocks = agentFileReads();
+    spyOn(api, "getAgentArtifact").mockResolvedValue({
+      ...agentFile,
+      versions: agentFile.versions?.slice(0, saved) ?? null,
+    });
     const { queryClient, view } = renderDocumentPage(null, address);
 
     try {
@@ -811,6 +816,12 @@ for (const { address, shown } of [
       expect(screen.getAllByRole("link", { name: /^Download/u })).toHaveLength(1);
       expect(screen.getAllByRole("region", { name: "Referenced by" })).toHaveLength(1);
       expect(document.title).toBe("search-runs.png · Dispatch");
+      await user.click(inHeader().getByRole("button", { name: "Copy the whole SHA-256" }));
+      expect(await navigator.clipboard.readText()).toBe(`${shown}${"ab".repeat(31)}c`);
+      await user.click(inHeader().getByRole("button", { name: "Compare" }));
+      const compared = screen.getByRole("region", { name: "Blob version comparison" }).textContent;
+      expect(compared).toContain("From · Version 1");
+      expect(compared).toContain(`To · Version ${saved}`);
     } finally {
       view.unmount();
       queryClient.clear();
@@ -1065,6 +1076,12 @@ test("a comparison with the current text reviews only the version whose text it 
 test("the Version menu lists the named versions, and the rest on a press of All versions or for a search", async () => {
   const user = userEvent.setup();
   const mocks = documentReads();
+  for (const read of ["getProjectArtifact", "getArtifact"] as const) {
+    spyOn(api, read).mockResolvedValue({
+      ...fourVersions,
+      approval: { carries_version: null, latest_version: 4, state: "stale", version: 2 },
+    });
+  }
   const { queryClient, runtime, view } = renderDocumentPage();
   const numbers = (list: HTMLElement) =>
     rows(list).map((row) => row.match(/Current|Version \d|All versions \(\d\)/u)?.[0]);
@@ -1075,7 +1092,7 @@ test("the Version menu lists the named versions, and the rest on a press of All 
     const list = await openList(user, "Version");
     expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
     expect(
-      within(list).getByRole("option", { name: /^Version 2 — First draft, .+ ago$/u })
+      within(list).getByRole("option", { name: /^Version 2 — First draft, Approved · .+ ago$/u })
     ).toBeVisible();
     await user.keyboard("3");
     expect(numbers(list)).toEqual(["Version 3"]);
