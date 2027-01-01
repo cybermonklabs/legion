@@ -71,6 +71,7 @@ func New(config Config) *Reader {
 
 // Run reads both enabled lanes until ctx is canceled and their in-hand deliveries are released.
 func (r *Reader) Run(ctx context.Context) {
+	ctx = queue.WithPubSubLogger(ctx, r.config.Logger)
 	var lanes sync.WaitGroup
 	if r.config.CI.Queue != nil {
 		lanes.Go(func() { r.readLane(ctx, delivery.LaneCI, r.config.CI) })

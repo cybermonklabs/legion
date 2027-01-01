@@ -3,9 +3,11 @@ package queuetest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
@@ -643,6 +646,90 @@ func TestPubSubTakeDistinguishesEmptyAnswerFromTimeout(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestPubSubLogsPhysicalMessageIDThroughAcknowledgment(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	ctx := queue.WithPubSubLogger(t.Context(), slog.New(slog.NewJSONHandler(&logs, nil)))
+	const ackToken = "opaque-PubSub-acknowledgment-token:"
+	published, rejected := make(chan string, 1), make(chan string, 1)
+	var rejects atomic.Bool
+	f := newPubSub(t, nil, 0, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+		switch typed := req.(type) {
+		case *pubsubpb.AcknowledgeRequest:
+			if rejects.CompareAndSwap(false, true) {
+				rejected <- typed.GetAckIds()[0]
+				return nil, status.Error(codes.InvalidArgument, "expired token: "+typed.GetAckIds()[0])
+			}
+			typed.AckIds[0] = strings.TrimPrefix(typed.AckIds[0], ackToken)
+		case *pubsubpb.ModifyAckDeadlineRequest:
+			typed.AckIds[0] = strings.TrimPrefix(typed.AckIds[0], ackToken)
+		}
+		reply, err := handle(ctx, req)
+		if err == nil {
+			switch result := reply.(type) {
+			case *pubsubpb.PublishResponse:
+				published <- result.GetMessageIds()[0]
+			case *pubsubpb.PullResponse:
+				msg := result.GetReceivedMessages()[0]
+				reply = &pubsubpb.PullResponse{ReceivedMessages: []*pubsubpb.ReceivedMessage{
+					{AckId: ackToken + msg.GetAckId(), Message: msg.GetMessage()},
+				}}
+			}
+		}
+		return reply, err
+	})
+	writer, work := f.Queue(t, "work")
+	const senderID, body = "signed-delivery-id", "private webhook body"
+	if err := writer.Put(ctx, delivery.Message{Data: []byte(body), Attributes: map[string]string{delivery.AttrID: senderID}}); err != nil {
+		t.Fatal(err)
+	}
+	items, err := work.Take(ctx, 1)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("pull = %d messages, %v, want one message", len(items), err)
+	}
+	item := items[0]
+	if err := item.Confirm(ctx); !errors.Is(err, queue.ErrLeaseLost) {
+		t.Fatalf("stale acknowledgment = %v, want lost lease", err)
+	}
+	if err := item.Confirm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(published) != 1 || len(rejected) != 1 {
+		t.Fatal("the fixture did not observe one publish and one rejected acknowledgment")
+	}
+	publishedID, ackID := <-published, <-rejected
+	if publishedID == "" || ackID != ackToken+publishedID {
+		t.Fatal("the fixture did not observe a physical message ID and acknowledgment token")
+	}
+	encodedBody := base64.StdEncoding.EncodeToString([]byte(body))
+	if strings.Contains(logs.String(), body) || strings.Contains(logs.String(), encodedBody) || strings.Contains(logs.String(), ackID) {
+		t.Fatal("the Pub/Sub diagnostic exposed body data or an acknowledgment token")
+	}
+	source := json.NewDecoder(&logs)
+	for _, want := range []struct{ msg, status string }{
+		{"intake Pub/Sub published", ""},
+		{"intake Pub/Sub pulled", ""},
+		{"intake Pub/Sub acknowledgment", "InvalidArgument"},
+		{"intake Pub/Sub acknowledgment", "OK"},
+	} {
+		var got struct {
+			Msg        string `json:"msg"`
+			Status     string `json:"status"`
+			MessageID  string `json:"message_id"`
+			DeliveryID string `json:"delivery_id"`
+		}
+		if err := source.Decode(&got); err != nil {
+			t.Fatalf("decode Pub/Sub diagnostic for %q: %v", want.msg, err)
+		}
+		if got.Msg != want.msg || got.Status != want.status || got.MessageID != publishedID || got.DeliveryID != senderID {
+			t.Errorf("diagnostic = %+v, want %q, status %q, physical ID %q and delivery ID %q", got, want.msg, want.status, publishedID, senderID)
+		}
+	}
+	if source.More() {
+		t.Error("unexpected extra Pub/Sub diagnostics")
 	}
 }
 
