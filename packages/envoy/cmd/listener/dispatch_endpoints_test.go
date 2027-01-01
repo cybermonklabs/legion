@@ -643,15 +643,15 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 		}
 	})
 
-	t.Run("room beside a broadcast", func(t *testing.T) {
+	t.Run("room beside two broadcasts", func(t *testing.T) {
 		t.Parallel()
-		const target = "ses_broadcast_held"
+		const target, held = "ses_broadcast_held", 2 * contracts.MaxBroadcastRecipients
 		rig := newEndpointsRig(t)
 		rig.register(t, target, deliveryModes(nil))
 		rig.serve(t)
-		rig.holdResolves(t, target, resolveRequest(dispatchItem(target), target), contracts.MaxBroadcastRecipients)
+		rig.holdResolves(t, target, resolveRequest(dispatchItem(target), target), held)
 		if answer := rig.ask(t, native.DispatchEndpointSessionsRoles, nil); answer["outcome"] != listenerwire.DispatchOutcomeRoles {
-			t.Fatalf("a request beside a broadcast to %d sessions is answered %v, want roles", contracts.MaxBroadcastRecipients, answer)
+			t.Fatalf("a request beside %d requests of two broadcasts is answered %v, want roles", held, answer)
 		}
 	})
 }
