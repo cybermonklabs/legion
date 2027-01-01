@@ -50,7 +50,7 @@ func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent
 		if event.actor == nil {
 			event.actor = person
 		}
-		if event.project+event.issue+event.document != "" {
+		if event.project+event.issue+event.document != "" && event.seq == 0 {
 			event.seq = 1000 + index
 		}
 		actor, _ := json.Marshal(event.actor)
