@@ -90,6 +90,7 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 					return string(held)
 				}
 				before, now := answer(previous), answer(current)
+				now = withoutDeleteOffUnknownTo(before, now)
 				answers[path] = now
 				if strings.Contains(path, "/references?to=") && !strings.Contains(now, "/comment/") {
 					t.Errorf("GET %s names no comment, so it compares no reference to a block: %s", path, now)
@@ -144,4 +145,21 @@ func requireBlockValuesLine(t *testing.T, census string, want ...string) {
 		return
 	}
 	t.Errorf("the census printed no line of the kind block_visibility_project:\n%s", census)
+}
+
+func withoutDeleteOffUnknownTo(before, now string) string {
+	var was, is map[string]any
+	if json.Unmarshal([]byte(before), &was) != nil || json.Unmarshal([]byte(now), &is) != nil {
+		return now
+	}
+	// A build that serves no document delete writes no document_delete; false says the same.
+	if _, held := was["document_delete"]; held || is["document_delete"] != false {
+		return now
+	}
+	delete(is, "document_delete")
+	held, err := json.Marshal(is)
+	if err != nil {
+		return now
+	}
+	return string(held)
 }
