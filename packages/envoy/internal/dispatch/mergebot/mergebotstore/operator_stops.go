@@ -17,7 +17,8 @@ import (
 )
 
 const operatorStopState = `select s.cleared_at is null, case when s.cleared_at is null then s.reason else s.cleared_reason end,
-	case when s.cleared_at is null then s.stopped_by else s.cleared_by end, coalesce(s.cleared_at, s.stopped_at)
+	case when s.cleared_at is null then s.stopped_by else s.cleared_by end, coalesce(s.cleared_at, s.stopped_at),
+	s.removed_unanswered, s.removed_gone, s.removed_at
 	from merge_bot_operator_stops s where s.repo = $1 order by s.last_change desc limit 1`
 
 const (
@@ -32,19 +33,21 @@ const OperatorStopsChannel = "dispatch_merge_bot_operator_stops"
 
 // OperatorStopsUnconfirmed reports a saved change whose stop could not be confirmed.
 // Stops and Changed are the results as the change left them. Repos names the repositories
-// that had a stop after the change.
+// that had a stop after the change. Removed is true where another stop removed send records of
+// those repositories after this change committed, so this stop cannot tell whether those sends
+// returned.
 type OperatorStopsUnconfirmed struct {
 	Stops                                    []mergebot.OperatorStop
 	Changed                                  []bool
 	Repos                                    []string
 	Pending, Unanswered, Gone, EarlierBuilds int
-	Unread, Ended                            bool
+	Unread, Removed, Ended                   bool
 	Err                                      error
 }
 
 func (e *OperatorStopsUnconfirmed) Error() string {
-	message := fmt.Sprintf("merge bot stop unconfirmed for %v (pending=%d unanswered=%d gone=%d earlier_builds=%d unread=%t ended=%t)",
-		e.Repos, e.Pending, e.Unanswered, e.Gone, e.EarlierBuilds, e.Unread, e.Ended)
+	message := fmt.Sprintf("merge bot stop unconfirmed for %v (pending=%d unanswered=%d gone=%d earlier_builds=%d unread=%t removed=%t ended=%t)",
+		e.Repos, e.Pending, e.Unanswered, e.Gone, e.EarlierBuilds, e.Unread, e.Removed, e.Ended)
 	if e.Err != nil {
 		return message + ": " + e.Err.Error()
 	}
@@ -83,8 +86,9 @@ func (s *Store) SetOperatorStop(ctx context.Context, repo string, by model.Actor
 // left it, and whether each change changed it, in the order of changes: a change that asks for the
 // state that stands changes, counts and records nothing. Where a stop stands after the changes, it
 // checks the sends recorded at the time of its first read after the commit and the protocol of
-// each registered server process. If it cannot confirm the stop, it returns an
-// *OperatorStopsUnconfirmed with the committed changes and the evidence it found.
+// each registered server process, and it takes any removal of send records by another stop after
+// its commit as no proof. If it cannot confirm the stop, it returns an *OperatorStopsUnconfirmed with
+// the committed changes and the evidence it found.
 func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []OperatorStopChange) ([]mergebot.OperatorStop, []bool, error) {
 	actor, err := json.Marshal(by.Recorded())
 	if err != nil {
@@ -96,7 +100,10 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 	}
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(changes[a].Repo, changes[b].Repo) })
 	stops, changed := make([]mergebot.OperatorStop, len(changes)), make([]bool, len(changes))
+	var stopped []string
+	var discarded int64
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		stopped, discarded = nil, 0
 		counts := make(map[string]int64, len(changes))
 		for _, at := range order {
 			repo := changes[at].Repo
@@ -136,6 +143,15 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 				return fmt.Errorf("read the stop of %s as the changes left it: %w", changes[at].Repo, err)
 			}
 			stops[at] = stop
+			if stop.Stopped {
+				stopped = append(stopped, changes[at].Repo)
+			}
+		}
+		stopped = slices.Compact(stopped)
+		if len(stopped) != 0 {
+			if err := tx.QueryRow(ctx, discardedOperatorStopSends, stopped).Scan(&discarded); err != nil {
+				return fmt.Errorf("read how many send records the stop fences of %v count as removed: %w", stopped, err)
+			}
 		}
 		if slices.Contains(changed, true) {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, OperatorStopsChannel); err != nil {
@@ -148,18 +164,11 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 		return nil, nil, err
 	}
 	committedAt := s.clock.Now()
-	var stopped []string
-	for _, at := range order {
-		if stops[at].Stopped {
-			stopped = append(stopped, changes[at].Repo)
-		}
-	}
-	stopped = slices.Compact(stopped)
 	if len(stopped) != 0 {
 		outcome := &OperatorStopsUnconfirmed{Stops: stops, Changed: changed, Repos: stopped}
-		s.confirmOperatorStops(ctx, committedAt, outcome)
-		if outcome.Pending != 0 || outcome.Unanswered != 0 || outcome.Gone != 0 ||
-			outcome.EarlierBuilds != 0 || outcome.Unread || outcome.Ended || outcome.Err != nil {
+		s.confirmOperatorStops(ctx, committedAt, discarded, outcome)
+		if outcome.Pending != 0 || outcome.Unanswered != 0 || outcome.Gone != 0 || outcome.EarlierBuilds != 0 ||
+			outcome.Unread || outcome.Removed || outcome.Ended || outcome.Err != nil {
 			return nil, nil, outcome
 		}
 	}
@@ -198,7 +207,8 @@ func (s *Store) OperatorStops(ctx context.Context, repos []string) ([]mergebot.O
 }
 
 // OperatorStopRecord is one stop as merge_bot_operator_stops keeps it: who stopped the landings of
-// Repo, when and why, and, once it is cleared, who cleared it, when and why.
+// Repo, when and why, once it is cleared, who cleared it, when and why, and the send records that a
+// stop's confirmation removed while it was the repository's latest change (Removed).
 type OperatorStopRecord struct {
 	ID            string
 	Repo          string
@@ -208,6 +218,7 @@ type OperatorStopRecord struct {
 	ClearedBy     *model.Actor
 	ClearedAt     *time.Time
 	ClearedReason *string
+	Removed       mergebot.OperatorStopRemoval
 }
 
 // OperatorStopPlace is the place of a record in the order of OperatorStopRecords: a page after it
@@ -236,7 +247,8 @@ func (s *Store) OperatorStopRecords(ctx context.Context, repo string, after *Ope
 		if after != nil {
 			at, id = &after.StoppedAt, &after.ID
 		}
-		rows, err := tx.Query(ctx, `select id::text, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason
+		rows, err := tx.Query(ctx, `select id::text, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason,
+				removed_unanswered, removed_gone, removed_at
 			from merge_bot_operator_stops
 			where ($1 = '' or repo = $1) and ($2::timestamptz is null or (stopped_at, id) < ($2, $3::uuid))
 			order by stopped_at desc, id desc limit $4`, repo, at, id, limit)
@@ -255,9 +267,13 @@ func (s *Store) OperatorStopRecords(ctx context.Context, repo string, after *Ope
 func scanOperatorStopRecord(row pgx.CollectableRow) (OperatorStopRecord, error) {
 	var record OperatorStopRecord
 	var stoppedBy, clearedBy []byte
+	var removedAt *time.Time
 	if err := row.Scan(&record.ID, &record.Repo, &stoppedBy, &record.Reason, &record.StoppedAt, &clearedBy,
-		&record.ClearedAt, &record.ClearedReason); err != nil {
+		&record.ClearedAt, &record.ClearedReason, &record.Removed.Unanswered, &record.Removed.Gone, &removedAt); err != nil {
 		return OperatorStopRecord{}, err
+	}
+	if removedAt != nil {
+		record.Removed.At = *removedAt
 	}
 	if err := json.Unmarshal(stoppedBy, &record.StoppedBy); err != nil {
 		return OperatorStopRecord{}, fmt.Errorf("decode the operator of stop %s: %w", record.ID, err)
@@ -274,12 +290,17 @@ func scanOperatorStopRecord(row pgx.CollectableRow) (OperatorStopRecord, error) 
 func readOperatorStop(ctx context.Context, queryRow func(context.Context, string, ...any) pgx.Row, repo string) (mergebot.OperatorStop, error) {
 	stop := mergebot.OperatorStop{Repo: repo}
 	var by []byte
-	err := queryRow(ctx, operatorStopState, repo).Scan(&stop.Stopped, &stop.Reason, &by, &stop.At)
+	var removedAt *time.Time
+	err := queryRow(ctx, operatorStopState, repo).Scan(&stop.Stopped, &stop.Reason, &by, &stop.At,
+		&stop.Removed.Unanswered, &stop.Removed.Gone, &removedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stop, nil
 	}
 	if err != nil {
 		return mergebot.OperatorStop{}, err
+	}
+	if removedAt != nil {
+		stop.Removed.At = *removedAt
 	}
 	if err := json.Unmarshal(by, &stop.By); err != nil {
 		return mergebot.OperatorStop{}, fmt.Errorf("decode the operator of the stop of %s: %w", repo, err)

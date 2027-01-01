@@ -41,10 +41,24 @@ type settingsAnswer struct {
 }
 
 type mergeBotSetting struct {
-	Stopped   bool         `json:"stopped" description:"True while an operator's stop stands: the merge bot then posts no merge-bot success and sends no merge call in the repository."`
-	Reason    *string      `json:"reason" description:"Why the last change stopped or resumed the landings, in its operator's words; null where nobody ever stopped them."`
-	UpdatedBy *model.Actor `json:"updated_by" description:"Who made the last change, the stop or the resume; null where nobody ever stopped the landings."`
-	UpdatedAt *time.Time   `json:"updated_at" description:"When the last change was made, by the database's clock; null where nobody ever stopped the landings."`
+	Stopped   bool          `json:"stopped" description:"True while an operator's stop stands: the merge bot then posts no merge-bot success and sends no merge call in the repository."`
+	Reason    *string       `json:"reason" description:"Why the last change stopped or resumed the landings, in its operator's words; null where nobody ever stopped them."`
+	UpdatedBy *model.Actor  `json:"updated_by" description:"Who made the last change, the stop or the resume; null where nobody ever stopped the landings."`
+	UpdatedAt *time.Time    `json:"updated_at" description:"When the last change was made, by the database's clock; null where nobody ever stopped the landings."`
+	Removed   *removedSends `json:"removed_sends" description:"The send records that a stop's confirmation reported and removed while the last change was the repository's latest; null where it removed none. Each removed send may have reached GitHub: check the repository's pull requests there."`
+}
+
+type removedSends struct {
+	Unanswered int       `json:"unanswered" description:"Records of merge calls or merge-bot posts that returned after their time ran out, so GitHub may have taken them."`
+	Gone       int       `json:"gone" description:"Records of merge calls or merge-bot posts whose server process left the process registry before they settled."`
+	LastAt     time.Time `json:"last_removed_at" description:"When a stop last removed such records, by the database's clock."`
+}
+
+func removedSendsOf(removed mergebot.OperatorStopRemoval) *removedSends {
+	if removed.At.IsZero() {
+		return nil
+	}
+	return &removedSends{Unanswered: removed.Unanswered, Gone: removed.Gone, LastAt: removed.At}
 }
 
 type settingsChangeInput struct {
@@ -201,6 +215,9 @@ func unconfirmedStopMessage(outcome *mergebotstore.OperatorStopsUnconfirmed) str
 	if outcome.Unread {
 		reasons = append(reasons, "send records or the process registry unread")
 	}
+	if outcome.Removed {
+		reasons = append(reasons, "send records removed by another stop")
+	}
 	if outcome.Ended {
 		reasons = append(reasons, "request ended before confirmation")
 	}
@@ -234,7 +251,7 @@ func mergeBotSettingsOf(stops []mergebot.OperatorStop) map[string]mergeBotSettin
 }
 
 func mergeBotSettingOf(stop mergebot.OperatorStop) mergeBotSetting {
-	setting := mergeBotSetting{Stopped: stop.Stopped}
+	setting := mergeBotSetting{Stopped: stop.Stopped, Removed: removedSendsOf(stop.Removed)}
 	if !stop.At.IsZero() {
 		by, at, reason := stop.By, stop.At, stop.Reason
 		setting.UpdatedBy, setting.UpdatedAt, setting.Reason = &by, &at, &reason
@@ -255,14 +272,15 @@ type mergeBotStopRecords struct {
 }
 
 type mergeBotStopRecord struct {
-	ID            string       `json:"id"`
-	Repo          string       `json:"repo" description:"owner/name in lower case."`
-	StoppedBy     model.Actor  `json:"stopped_by"`
-	Reason        string       `json:"reason" description:"Why the landings stopped, in the words of stopped_by."`
-	StoppedAt     time.Time    `json:"stopped_at"`
-	ClearedBy     *model.Actor `json:"cleared_by" description:"Who resumed the landings; null while the stop stands."`
-	ClearedAt     *time.Time   `json:"cleared_at" description:"When the landings resumed; null while the stop stands."`
-	ClearedReason *string      `json:"cleared_reason" description:"Why the landings resumed, in the words of cleared_by; null while the stop stands."`
+	ID            string        `json:"id"`
+	Repo          string        `json:"repo" description:"owner/name in lower case."`
+	StoppedBy     model.Actor   `json:"stopped_by"`
+	Reason        string        `json:"reason" description:"Why the landings stopped, in the words of stopped_by."`
+	StoppedAt     time.Time     `json:"stopped_at"`
+	ClearedBy     *model.Actor  `json:"cleared_by" description:"Who resumed the landings; null while the stop stands."`
+	ClearedAt     *time.Time    `json:"cleared_at" description:"When the landings resumed; null while the stop stands."`
+	ClearedReason *string       `json:"cleared_reason" description:"Why the landings resumed, in the words of cleared_by; null while the stop stands."`
+	Removed       *removedSends `json:"removed_sends" description:"The send records that a stop's confirmation reported and removed while this stop or its clearing was the repository's latest change; null where it removed none. Each removed send may have reached GitHub: check the repository's pull requests there."`
 }
 
 func (s *Server) getMergeBotStops(w http.ResponseWriter, r *http.Request) {
@@ -315,6 +333,7 @@ func (s *Server) getMergeBotStops(w http.ResponseWriter, r *http.Request) {
 		answer.Items = append(answer.Items, mergeBotStopRecord{
 			ID: record.ID, Repo: record.Repo, StoppedBy: record.StoppedBy, Reason: record.Reason, StoppedAt: record.StoppedAt,
 			ClearedBy: record.ClearedBy, ClearedAt: record.ClearedAt, ClearedReason: record.ClearedReason,
+			Removed: removedSendsOf(record.Removed),
 		})
 	}
 	core.WriteJSON(w, http.StatusOK, answer)

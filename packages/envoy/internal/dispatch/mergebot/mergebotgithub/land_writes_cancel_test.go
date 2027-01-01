@@ -42,7 +42,7 @@ func TestLandWritesEndTheirRequestAtGitHubWhenTheSendEnds(t *testing.T) {
 			return err
 		}},
 		{"check post", http.MethodPost, "/repos/acme/widgets/check-runs", func(ctx context.Context, w mergebotgithub.LandWrites) error {
-			_, err := w.PostCheck(ctx, repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
+			_, err := w.PostCheck(ctx, repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Conclusion: "success"}, nil)
 			return err
 		}},
 	} {

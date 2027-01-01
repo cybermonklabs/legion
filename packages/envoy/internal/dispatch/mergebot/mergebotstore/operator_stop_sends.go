@@ -12,22 +12,28 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // OperatorStopSendsChannel is notified with the repository when a send record settles or is removed.
 const OperatorStopSendsChannel = "dispatch_merge_bot_operator_stop_sends"
 
 const (
-	operatorStopSendLimit  = time.Minute
-	operatorStopSendMargin = 5 * time.Second
-	operatorStopSendClose  = 10 * time.Second
+	operatorStopSendLimit    = time.Minute
+	operatorStopSendMargin   = 5 * time.Second
+	operatorStopSendClose    = 10 * time.Second
+	operatorStopListenerName = "dispatch-merge-bot-stop-sends"
 )
+
+var operatorStopSettleRetry = retry.Backoff{Base: time.Second, Cap: time.Minute}
 
 type operatorStopSends struct {
 	limit, margin time.Duration
 	waits         func(repos []string, sends int)
 	recorded      func(repo string)
 	rechecked     func(pending int)
+	committed     func(repos []string)
 }
 
 func (s operatorStopSends) bound() (limit, margin time.Duration) {
@@ -35,7 +41,9 @@ func (s operatorStopSends) bound() (limit, margin time.Duration) {
 }
 
 const openOperatorStopSend = `insert into merge_bot_operator_stop_sends (repo, instance)
-	values ($1, nullif($2, '')::uuid) returning id::text`
+	select $1, nullif($2, '')::uuid
+	where $2 = '' or exists (select from server_processes p where p.instance = nullif($2, '')::uuid)
+	returning id::text`
 
 const deleteOperatorStopSend = `with settled as (
 	delete from merge_bot_operator_stop_sends where id = $1 returning repo
@@ -46,23 +54,23 @@ const markOperatorStopSendUnanswered = `with settled as (
 ) select pg_notify($2, repo) from settled`
 
 // SendUnlessStopped records a send before reading the operator's stop. It calls send with a bounded
-// context only when the stop allows it, and answers the stop it read and the result of the call.
+// context only when the stop allows it, and answers the stop it read and the result of the call. It
+// records and sends nothing where the store's server process is not in the process registry.
 func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
 	limit, _ := s.sends.bound()
 	bounded, cancel := s.clock.WithTimeout(ctx, limit)
 	defer cancel()
+	instance := s.processInstance()
 	var id string
-	if err := s.pool.QueryRow(bounded, openOperatorStopSend, repo, s.instance).Scan(&id); err != nil {
+	err := s.pool.QueryRow(bounded, openOperatorStopSend, repo, instance).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: the server process %s is not in the process registry, so a stop could not tell whether the send returned", repo, instance)
+	}
+	if err != nil {
 		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s before reading its operator's stop: %w", repo, err)
 	}
 	settle := markOperatorStopSendUnanswered
-	defer func() {
-		settling, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
-		defer finish()
-		if _, err := s.pool.Exec(settling, settle, id, OperatorStopSendsChannel); err != nil {
-			slog.Warn("dispatch: settle a merge bot send record", "repo", repo, "id", id, "error", err)
-		}
-	}()
+	defer func() { s.settleSend(ctx, repo, id, settle) }()
 	if s.sends.recorded != nil {
 		s.sends.recorded(repo)
 	}
@@ -87,6 +95,32 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 	return stop, err
 }
 
+func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
+	life := s.life
+	if life == nil {
+		life = ctx
+	}
+	var wait time.Duration
+	for {
+		settling, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
+		_, err := s.pool.Exec(settling, settle, id, OperatorStopSendsChannel)
+		finish()
+		if err == nil {
+			return
+		}
+		if life.Err() != nil {
+			slog.Warn("dispatch: settle a merge bot send record: stopped trying, since the process stops", "repo", repo, "id", id, "error", err)
+			return
+		}
+		wait = operatorStopSettleRetry.Next(wait)
+		slog.Warn("dispatch: settle a merge bot send record: trying again", "repo", repo, "id", id, "wait", wait, "error", err)
+		if s.clock.Sleep(life, wait) != nil {
+			slog.Warn("dispatch: settle a merge bot send record: stopped trying, since the process stops", "repo", repo, "id", id, "error", err)
+			return
+		}
+	}
+}
+
 const selectOperatorStopSends = `select
 	coalesce((select sum(discarded_sends)::bigint from merge_bot_operator_stop_fences where repo = any($1)), 0),
 	coalesce(array_agg(id::text), '{}'), coalesce(array_agg(id::text) filter (where unanswered or gone), '{}'),
@@ -98,6 +132,8 @@ const selectOperatorStopSends = `select
 const readOperatorStopSends = selectOperatorStopSends + `where s.repo = any($1)) sends`
 const rereadOperatorStopSends = selectOperatorStopSends + `where s.id = any($2::uuid[])) sends`
 
+const discardedOperatorStopSends = `select coalesce(sum(discarded_sends), 0)::bigint from merge_bot_operator_stop_fences where repo = any($1)`
+
 const earlierMergeBotBuilds = `select count(*) from server_processes p where not exists (
 	select from server_process_merge_bot_stop_protocols s where s.instance = p.instance and s.stop_protocol >= $1
 )`
@@ -105,13 +141,18 @@ const earlierMergeBotBuilds = `select count(*) from server_processes p where not
 const discardOperatorStopSends = `with discarded as (
 	delete from merge_bot_operator_stop_sends s where s.id = any($1::uuid[]) and
 		(s.unanswered or (s.instance is not null and not exists (select from server_processes p where p.instance = s.instance)))
-	returning repo
-), locked as materialized (
-	select f.repo from merge_bot_operator_stop_fences f where f.repo in (select repo from discarded)
-	order by f.repo for update
+	returning s.repo, s.unanswered
+), counted as (
+	select repo, count(*) filter (where unanswered) as unanswered, count(*) filter (where not unanswered) as gone
+	from discarded group by repo
 ), marked as (
 	update merge_bot_operator_stop_fences f set discarded_sends = f.discarded_sends + 1
-	from locked where f.repo = locked.repo returning f.repo
+	from counted c where f.repo = c.repo returning f.repo
+), reported as (
+	update merge_bot_operator_stops s set removed_unanswered = s.removed_unanswered + c.unanswered,
+		removed_gone = s.removed_gone + c.gone, removed_at = clock_timestamp()
+	from counted c where s.repo = c.repo
+		and s.last_change = (select max(l.last_change) from merge_bot_operator_stops l where l.repo = c.repo)
 ) select pg_notify($2, repo) from marked`
 
 type operatorStopSendRead struct {
@@ -127,8 +168,11 @@ func (s *Store) readStopSends(ctx context.Context, query string, args ...any) (o
 	return sends, err
 }
 
-func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time, outcome *OperatorStopsUnconfirmed) {
-	terminal := s.waitForOperatorStopSends(ctx, committedAt, outcome)
+func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time, discarded int64, outcome *OperatorStopsUnconfirmed) {
+	if s.sends.committed != nil {
+		s.sends.committed(outcome.Repos)
+	}
+	terminal := s.waitForOperatorStopSends(ctx, committedAt, discarded, outcome)
 	registry, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
 	err := s.pool.QueryRow(registry, earlierMergeBotBuilds, processes.MergeBotStopProtocol).Scan(&outcome.EarlierBuilds)
 	finish()
@@ -143,14 +187,33 @@ func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time,
 	if len(terminal) != 0 {
 		cleanup, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
 		defer finish()
-		if _, err := s.pool.Exec(cleanup, discardOperatorStopSends, terminal, OperatorStopSendsChannel); err != nil {
+		if err := s.discardOperatorStopSends(cleanup, outcome.Repos, terminal); err != nil {
 			outcome.Err = errors.Join(outcome.Err, fmt.Errorf("remove reported send records: %w", err))
 			slog.Warn("dispatch: remove reported merge bot send records", "repos", outcome.Repos, "ids", terminal, "error", err)
 		}
 	}
 }
 
-func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.Time, outcome *OperatorStopsUnconfirmed) []string {
+func (s *Store) discardOperatorStopSends(ctx context.Context, repos, ids []string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := holdOperatorStopFences(ctx, tx, repos); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, discardOperatorStopSends, ids, OperatorStopSendsChannel)
+		return err
+	})
+}
+
+func holdOperatorStopFences(ctx context.Context, tx pgx.Tx, repos []string) error {
+	for _, repo := range repos {
+		if _, err := store.ExecLockWaitTag(ctx, tx, holdOperatorStopFence, repo); err != nil {
+			return fmt.Errorf("hold the stop fence of %s: %w", repo, err)
+		}
+	}
+	return nil
+}
+
+func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.Time, discarded int64, outcome *OperatorStopsUnconfirmed) []string {
 	limit, margin := s.sends.bound()
 	bound := limit + margin
 	reading, finishRead := s.clock.WithDeadline(ctx, committedAt.Add(bound))
@@ -180,9 +243,9 @@ func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.T
 			s.sends.rechecked(current.pending)
 		}
 		outcome.Unanswered, outcome.Gone = current.unanswered, current.gone
-		if current.discarded != first.discarded {
-			outcome.Unread = true
-			outcome.Err = errors.New("another stop removed unconfirmed send records during confirmation")
+		if current.discarded != discarded {
+			outcome.Removed = true
+			outcome.Err = errors.New("another stop removed send records of these repositories after this stop's commit")
 			return current.terminal
 		}
 		if current.pending == 0 || len(current.terminal) != 0 {
@@ -213,7 +276,7 @@ func (s *Store) waitForOperatorStopSends(ctx context.Context, committedAt time.T
 }
 
 func (s *Store) listenForStopSends(ctx context.Context) (*pgx.Conn, error) {
-	listener, err := s.pool.Listener(ctx)
+	listener, err := s.pool.Dedicated(ctx, operatorStopListenerName)
 	if err != nil {
 		return nil, fmt.Errorf("open the merge bot send listener: %w", err)
 	}

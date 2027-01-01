@@ -54,5 +54,9 @@ func TestTheStagingLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a confirmed merge's staging row (lockMergeStaging)", Hold: confirm, Wait: confirm},
 		{Name: "a stop's change behind another that claims the fence (lockOperatorStopFence)", Hold: stops("example/wait"), Wait: stops("example/wait")},
 		{Name: "a stop's change behind another on a fence that stands (lockOperatorStopFence)", Hold: stops("example/standing"), Wait: stops("example/standing")},
+		{Name: "a stop's removal of the send records it reported behind a change (holdOperatorStopFences)", Hold: stops("example/standing"),
+			Wait: func(ctx context.Context, tx pgx.Tx) error {
+				return holdOperatorStopFences(ctx, tx, []string{"example/standing"})
+			}},
 	})
 }

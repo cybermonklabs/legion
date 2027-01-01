@@ -101,6 +101,7 @@ type stopsAtTheMerge struct {
 	at         string
 	posted     int
 	armed      bool
+	actAt      time.Time
 	stoppedAt  time.Time
 	stopErr    error
 	stopAnswer <-chan error
@@ -132,6 +133,7 @@ func (s *stopsAtTheMerge) SendUnlessStopped(ctx context.Context, repo string, se
 		stopper := stopperOn(s.r, mergebotstore.OperatorStopSendsForTest{
 			Waits: func([]string, int) { close(waiting) },
 		})
+		s.actAt = time.Now()
 		s.stopAnswer = setStopAside(s.t, stopper, "a bad change landed")
 		testwait.Receive(s.t, "the stop to commit and start waiting for the merge send", waiting)
 		s.stoppedAt = time.Now()
@@ -140,6 +142,7 @@ func (s *stopsAtTheMerge) SendUnlessStopped(ctx context.Context, repo string, se
 }
 
 func (s *stopsAtTheMerge) stop() {
+	s.actAt = time.Now()
 	_, _, s.stopErr = stopperOn(s.r, mergebotstore.OperatorStopSendsForTest{}).SetOperatorStop(s.t.Context(), stagingRepo, operator, "a bad change landed", true)
 	s.stoppedAt = time.Now()
 }
@@ -205,7 +208,7 @@ func TestMergeBotStopSetDuringALandingStopsItBeforeItsNextMergeCall(t *testing.T
 			if text := g.text("head-2"); !strings.Contains(text, "an operator stopped") {
 				t.Fatalf("the post that took the success back does not name the stop: %q", text)
 			}
-			t.Logf("the bot refused the merge %s after the stop's commit", refusedAt.Sub(stops.stoppedAt))
+			t.Logf("the bot refused the merge %s after the operator's act", refusedAt.Sub(stops.actAt))
 			inFlight(t, r)
 			resumeLandings(t, r)
 			r.landSteps(t, g, 4)

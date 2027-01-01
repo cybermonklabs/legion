@@ -16,13 +16,25 @@ import (
 // settles the merges that it sent, takes back each success that no merge holds, and keeps its
 // stagings; a passed staging waits in flight and lands once the stop is cleared. Reason, By and At
 // are the words, the operator and the time of the change that made the state so, the stop or the
-// resume; By and At are zero where nobody ever stopped the repository.
+// resume; By and At are zero where nobody ever stopped the repository. Removed counts the send
+// records that a stop's confirmation removed while that change was the repository's latest.
 type OperatorStop struct {
 	Repo    string
 	Stopped bool
 	Reason  string
 	By      model.Actor
 	At      time.Time
+	Removed OperatorStopRemoval
+}
+
+// OperatorStopRemoval counts the send records that a stop's confirmation reported and removed:
+// Unanswered records of sends whose call returned after its context ended, and Gone records of sends
+// whose server process left the registry before they settled. At is the time of the last removal,
+// zero where none was removed. Each removed send may have reached GitHub, so an operator checks the
+// repository's pull requests on GitHub where a count is not 0.
+type OperatorStopRemoval struct {
+	Unanswered, Gone int
+	At               time.Time
 }
 
 const (

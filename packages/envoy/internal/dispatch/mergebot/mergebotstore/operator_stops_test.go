@@ -186,6 +186,7 @@ func TestAStopReportsAndRemovesASendWhoseSenderIsGone(t *testing.T) {
 	if left := sendRecords(t, pool, repo); left != 0 {
 		t.Fatalf("%d records remain, want the gone send removed", left)
 	}
+	requireRemoved(t, s, repo, 0, 1)
 }
 
 // TestAStopReportsAProcessThatLeavesDuringItsWait fails if a send omits its process instance
@@ -370,6 +371,7 @@ func TestAStopReportsAnUnansweredSend(t *testing.T) {
 			if left := sendRecords(t, pool, repo); left != 0 {
 				t.Fatalf("%d records remain, want the reported record removed", left)
 			}
+			requireRemoved(t, s, repo, 1, 0)
 		})
 	}
 }
@@ -771,4 +773,174 @@ func TestOperatorStopsChangeTogetherAndPageNewestFirst(t *testing.T) {
 
 func sameStop(a, b mergebot.OperatorStop) bool {
 	return a.Repo == b.Repo && a.Stopped == b.Stopped && a.By == b.By && a.Reason == b.Reason && a.At.Equal(b.At)
+}
+
+// TestAStopTakesARemovalAfterItsCommitAsNoProof holds a stop between its commit and its first read
+// while another stop reports and removes an unanswered send record of the same repository. The held
+// stop then reads no record.
+//
+// Fails where the held stop counts removals from its first read rather than from its commit, and so
+// confirms although a send that may reach GitHub stood at its commit.
+func TestAStopTakesARemovalAfterItsCommitAsNoProof(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	operator := model.Actor{Kind: "user", ID: "octo"}
+	fake := clocktest.New(time.Time{})
+	reporter, waits, rechecked := stopProbe(s, fake)
+	release, sent := holdStopSend(t, reporter, repo, nil)
+	reported := setStopAside(t, reporter, repo, operator, "first reason")
+	if got := stopWaits(t, reported, waits); got != 1 {
+		t.Fatalf("the reporting stop read %d sends, want 1", got)
+	}
+	requirePending(t, reported, rechecked, 1)
+	committed, held := make(chan struct{}, 1), make(chan struct{})
+	allowRead := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(allowRead)
+	late := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: clocktest.New(time.Time{}), Committed: func([]string) {
+		committed <- struct{}{}
+		<-held
+	}})
+	stopped := setStopAside(t, late, repo, operator, "second reason")
+	testwait.UntilBeforeAnswer(t, "the second stop to commit", "SetOperatorStop", stopped, func() (struct{}, bool) {
+		select {
+		case <-committed:
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
+	fake.Advance(time.Minute)
+	release()
+	if err := testwait.Receive(t, "the send to return after its deadline", sent); err != nil {
+		t.Fatal(err)
+	}
+	if failure := unconfirmedStop(t, testwait.Receive(t, "the first stop to report the unanswered send", reported)); failure.Unanswered != 1 || sendRecords(t, pool, repo) != 0 {
+		t.Fatalf("the first stop reported %+v, want one unanswered record removed", failure)
+	}
+	allowRead()
+	failure := unconfirmedStop(t, testwait.Receive(t, "the second stop to answer", stopped))
+	if !failure.Removed || failure.Unanswered != 0 || failure.Pending != 0 {
+		t.Fatalf("the second stop reported %+v, want the removal after its commit reported", failure)
+	}
+}
+
+// TestASendOfAProcessOutsideTheRegistryRecordsAndSendsNothing sends from a process instance that the
+// registry does not hold, and then from one that it holds.
+//
+// Fails where a send records an instance outside the registry, which a stop reports as gone at once
+// while the send goes on.
+func TestASendOfAProcessOutsideTheRegistryRecordsAndSendsNothing(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	var registered, outside string
+	if err := pool.QueryRow(t.Context(), `insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'sender', $1, 1) returning instance::text, gen_random_uuid()::text`, store.OwnerLockProtocol).Scan(&registered, &outside); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, instance string
+		sends          bool
+	}{
+		{"outside the registry", outside, false},
+		{"in the registry", registered, true},
+	} {
+		ran := false
+		_, err := s.WithProcess(row.instance).SendUnlessStopped(t.Context(), repo, func(context.Context) error {
+			ran = true
+			return nil
+		})
+		if left := sendRecords(t, pool, repo); ran != row.sends || (err == nil) != row.sends || left != 0 {
+			t.Fatalf("a send %s ran %t and answered %v, leaving %d records; want it to run: %t", row.name, ran, err, left, row.sends)
+		}
+	}
+}
+
+// TestASendRecordsTheInstanceItsProcessHoldsWhenItSends records a send before its process registers
+// and one after, from one store.
+//
+// Fails where the store reads its process instance once, rather than at each send.
+func TestASendRecordsTheInstanceItsProcessHoldsWhenItSends(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	var registered string
+	if err := pool.QueryRow(t.Context(), `insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
+		values (gen_random_uuid(), 'sender', $1, 1) returning instance::text`, store.OwnerLockProtocol).Scan(&registered); err != nil {
+		t.Fatal(err)
+	}
+	var instance string
+	sender := s.WithProcessOf(nil, func() string { return instance })
+	for _, want := range []string{"", registered} {
+		instance = want
+		var recorded *string
+		if _, err := sender.SendUnlessStopped(t.Context(), repo, func(ctx context.Context) error {
+			return pool.QueryRow(ctx, `select instance::text from merge_bot_operator_stop_sends where repo = $1`, repo).Scan(&recorded)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if recorded != nil {
+			got = *recorded
+		}
+		if got != want {
+			t.Fatalf("the send recorded the instance %q, want %q", got, want)
+		}
+	}
+}
+
+// TestASettleThatFailsIsTriedAgainAfterAWait holds the row of a send record while its sender settles
+// it, so the first delete runs out of its time, and frees the row once the sender waits to try again.
+//
+// Fails where a failed settle is not tried again, which leaves the record to hold every later stop
+// until the process leaves the registry.
+func TestASettleThatFailsIsTriedAgainAfterAWait(t *testing.T) {
+	t.Parallel()
+	s, pool := openStore(t)
+	const repo = "acme/widgets"
+	fake := clocktest.New(time.Time{})
+	release, sent := holdStopSend(t, s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake}), repo, nil)
+	holder, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := holder.Exec(t.Context(), `select from merge_bot_operator_stop_sends where repo = $1 for update`, repo); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	storetest.WaitForLockWaiters(t, holder, 1)
+	fake.Advance(10 * time.Second)
+	again := fake.Now().Add(time.Second)
+	testwait.UntilBeforeAnswer(t, "the sender to wait before it settles again", "SendUnlessStopped", sent, func() (bool, bool) {
+		return true, slices.Contains(fake.Armed(), again)
+	})
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	fake.Advance(time.Second)
+	if err := testwait.Receive(t, "the send to settle at its second try", sent); err != nil {
+		t.Fatal(err)
+	}
+	if left := sendRecords(t, pool, repo); left != 0 {
+		t.Fatalf("%d records remain, want the settled record deleted", left)
+	}
+}
+
+func requireRemoved(t *testing.T, s *mergebotstore.Store, repo string, unanswered, gone int) {
+	t.Helper()
+	stop, err := s.OperatorStop(t.Context(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := s.OperatorStopRecords(t.Context(), repo, nil, 1)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read %d records of the stop of %s: %v", len(records), repo, err)
+	}
+	for _, removed := range []mergebot.OperatorStopRemoval{stop.Removed, records[0].Removed} {
+		if removed.Unanswered != unanswered || removed.Gone != gone || removed.At.IsZero() {
+			t.Fatalf("the stop of %s records the removal %+v, want %d unanswered and %d gone at a time", repo, removed, unanswered, gone)
+		}
+	}
 }

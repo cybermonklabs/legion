@@ -18,8 +18,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -42,6 +42,13 @@ type stopSetting struct {
 	Reason    *string      `json:"reason"`
 	UpdatedBy *model.Actor `json:"updated_by"`
 	UpdatedAt *string      `json:"updated_at"`
+	Removed   *stopRemoval `json:"removed_sends"`
+}
+
+type stopRemoval struct {
+	Unanswered    int    `json:"unanswered"`
+	Gone          int    `json:"gone"`
+	LastRemovedAt string `json:"last_removed_at"`
 }
 
 type stopSettings struct {
@@ -55,6 +62,7 @@ type stopRecords struct {
 		Reason        string       `json:"reason"`
 		ClearedBy     *model.Actor `json:"cleared_by"`
 		ClearedReason *string      `json:"cleared_reason"`
+		Removed       *stopRemoval `json:"removed_sends"`
 	} `json:"items"`
 	Total int     `json:"total"`
 	Next  *string `json:"next"`
@@ -321,6 +329,16 @@ func TestStopSettingsReportsTheReasonsForItsOwnRepositories(t *testing.T) {
 	}
 	if strings.Contains(text, stopOtherRepo) || strings.Contains(text, "65 seconds") {
 		t.Fatalf("refusal mentions an unnamed repository or promises confirmation by time: %q", text)
+	}
+	settings := requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodGet, settingsPath+"?include=merge_bot", nil, "alice"),
+		"the read after the refusal", stopRepo, stopOtherRepo)
+	removed := settings[stopRepo].Removed
+	if removed == nil || removed.Unanswered != 1 || removed.Gone != 2 || removed.LastRemovedAt == "" || settings[stopOtherRepo].Removed != nil {
+		t.Fatalf("the settings read answers the removals %+v for %s and %+v for %s, want 1 unanswered and 2 gone at a time for %s alone",
+			removed, stopRepo, settings[stopOtherRepo].Removed, stopOtherRepo, stopRepo)
+	}
+	if records := readStopRecords(t, handler, "?repo="+stopRepo); len(records.Items) != 1 || records.Items[0].Removed == nil || *records.Items[0].Removed != *removed {
+		t.Fatalf("the record of the stops answers %+v, want the stop with the removals %+v", records.Items, *removed)
 	}
 }
 

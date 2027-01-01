@@ -14,6 +14,12 @@
 --                   why: all three are null while the stop stands.
 --   last_change     the number of the repository's change that made the row what it is, its stop or
 --                   its clearing, from merge_bot_operator_stop_fences.changes.
+--   removed_unanswered, removed_gone
+--                   how many send records a stop's confirmation reported and removed while the row
+--                   was the repository's latest change: records of sends that returned after their
+--                   context ended, and records of sends whose process left the registry. Each such
+--                   send may have reached GitHub. removed_at is the time of the last removal, null
+--                   where none was removed. The removal and these counts commit together.
 -- At most one stop stands for a repository (merge_bot_operator_stops_standing), and the row of a
 -- repository's highest last_change is its state (merge_bot_operator_stops_last_change), whatever the
 -- clock said at each change.
@@ -28,7 +34,9 @@
 -- A sender deletes its record if it sent nothing or the call returned before its context ended.
 -- A call that returned after the context ended is unanswered. A stop reads the records after its
 -- commit, waits for its senders to settle them, and reports any remaining, unanswered or gone
--- senders. It removes only the unanswered or gone records it reported. No send row holds a time.
+-- senders. It removes only the unanswered or gone records it reported, under the repositories' fences,
+-- and counts them on the repository's latest stop row. No send row holds a time. A process records a
+-- send only while the process registry holds its instance.
 --
 -- server_process_merge_bot_stop_protocols records which server builds follow this protocol. A
 -- registered process without a sufficient protocol prevents confirmation. The release before
@@ -44,7 +52,11 @@ create table public.merge_bot_operator_stops (
   cleared_at timestamptz,
   cleared_reason text check (cleared_reason <> ''),
   last_change bigint not null check (last_change > 0),
-  check ((cleared_by is null) = (cleared_at is null) and (cleared_at is null) = (cleared_reason is null))
+  removed_unanswered bigint not null default 0 check (removed_unanswered >= 0),
+  removed_gone bigint not null default 0 check (removed_gone >= 0),
+  removed_at timestamptz,
+  check ((cleared_by is null) = (cleared_at is null) and (cleared_at is null) = (cleared_reason is null)),
+  check ((removed_at is null) = (removed_unanswered = 0 and removed_gone = 0))
 );
 create unique index merge_bot_operator_stops_standing on public.merge_bot_operator_stops (repo) where cleared_at is null;
 create unique index merge_bot_operator_stops_last_change on public.merge_bot_operator_stops (repo, last_change);
@@ -73,7 +85,8 @@ create table public.server_process_merge_bot_stop_protocols (
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason, last_change)
+    grant select (id, repo, stopped_by, reason, stopped_at, cleared_by, cleared_at, cleared_reason, last_change,
+      removed_unanswered, removed_gone, removed_at)
       on public.merge_bot_operator_stops to dispatch_reader;
     grant select (repo, changes, discarded_sends) on public.merge_bot_operator_stop_fences to dispatch_reader;
     grant select (id, repo, instance, unanswered) on public.merge_bot_operator_stop_sends to dispatch_reader;

@@ -965,7 +965,7 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		if markErr := l.store.MarkStackCall(ctx, id, false); markErr != nil {
 			return false, "", markErr
 		}
-		if revokeErr := l.revokeAfter(ctx, id, "the stack merge call did not reach GitHub", nil); revokeErr != nil {
+		if revokeErr := l.revokeAfter(ctx, id, "the merge call did not reach GitHub", nil); revokeErr != nil {
 			return false, "", revokeErr
 		}
 		return false, "", l.fail(ctx, fmt.Sprintf("the merge call of #%d did not reach GitHub: %s", top, notSent.Reason))

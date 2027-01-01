@@ -24,7 +24,8 @@ type Store struct {
 	broker *events.Broker
 
 	clock             clock.Clock
-	instance          string
+	life              context.Context
+	instance          func() string
 	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
 	sends             operatorStopSends
 }
@@ -39,9 +40,24 @@ func New(pool *store.Pool) *Store {
 
 // WithProcess returns a store that records sends under the given server process instance.
 func (s *Store) WithProcess(instance string) *Store {
+	return s.WithProcessOf(nil, func() string { return instance })
+}
+
+// WithProcessOf returns a store that records each send under the server process instance that
+// instance answers at the time of the send, or under no instance where it answers "". A failed save
+// of a send's outcome is tried again, with growing waits, until it succeeds or life ends; with a nil
+// life, until the send's own context ends.
+func (s *Store) WithProcessOf(life context.Context, instance func() string) *Store {
 	copy := *s
-	copy.instance = instance
+	copy.life, copy.instance = life, instance
 	return &copy
+}
+
+func (s *Store) processInstance() string {
+	if s.instance == nil {
+		return ""
+	}
+	return s.instance()
 }
 
 func (s *Store) WithEvents(broker *events.Broker) *Store {
