@@ -882,7 +882,11 @@ export default function ThreadsTab({
   }, [openAt, record]);
   const tabShown = use(PanelShown);
   const automatic = named !== undefined && mark.inboxDefaultPick === true;
-  const rowsRead = !list.pending && (list.settled || list.partFailed || list.refreshFailed);
+  const rowsRead =
+    !list.pending &&
+    !list.handoffsWaiting &&
+    (list.settled || list.partFailed || list.refreshFailed);
+  const steady = rowsRead && list.settled && !list.partFailed && !list.refreshFailed;
   const beside = useRef<{ readonly above?: string; readonly below?: string }>({});
   const pickedFrom = useRef<{ readonly named: string | undefined } | undefined>(undefined);
   useLayoutEffect(() => {
@@ -907,7 +911,7 @@ export default function ThreadsTab({
       if (automatic) pick(undefined);
       return;
     }
-    if (!rowsRead || (named !== undefined && (!automatic || place !== -1 || !list.settled))) return;
+    if (!rowsRead || (named !== undefined && (!automatic || place !== -1 || !steady))) return;
     const near = beside.current.below ?? beside.current.above;
     const next =
       named !== undefined && near !== undefined && shownRecords.includes(near)
@@ -1338,7 +1342,7 @@ export default function ThreadsTab({
       }}
     />
   ) : record === undefined ||
-    (automatic && rowsRead && shownRecords.length === 0) ? null : openedHandoff !== undefined ? (
+    (automatic && steady && shownRecords.length === 0) ? null : openedHandoff !== undefined ? (
     <HandoffPane handoff={openedHandoff} key={openedHandoff.id} />
   ) : openedRow === undefined ? (
     paneNote(opened, looped)

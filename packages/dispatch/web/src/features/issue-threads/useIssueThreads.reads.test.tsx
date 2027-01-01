@@ -3817,3 +3817,72 @@ for (const width of [1_440, 700]) {
     });
   }
 }
+
+for (const lost of ["read again", "not read again"] as const) {
+  test(`under Agents beside the list, the handoff the tab shows first stays shown and named in the address while a lost connection takes it out of the list, and after it is ${lost}`, async () => {
+    const again = Promise.withResolvers<HandoffSummary[]>();
+    const newest = handoff("handoff-59", "2026-11-26T12:59:00Z");
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-issue-threads") ? 1_440 : (real?.get?.call(this) ?? 0);
+      },
+    });
+    const reads = spyOn(api, "listHandoffs");
+    try {
+      const read: Handoff = { ...newest, body: "{}", field_trees: {} };
+      const notFound = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+      answerRequests(
+        http.get("/api/v1/handoffs/:id", () => HttpResponse.json(read)),
+        http.get("/api/v1/asks/:id", notFound),
+        http.get("/api/v1/comments/:id", notFound),
+        http.get("/api/v1/issues/:key/messages/:id", notFound)
+      );
+      const client = seededClient({ handoffs: [newest] });
+      client.setQueryData(handoffQuery(newest.id).queryKey, read);
+      client.setQueryData(issueQuery(ISSUE.key).queryKey, {
+        closed_at: null,
+        key: ISSUE.key,
+        title: ISSUE.title,
+      } as unknown as IssueDetails);
+      render(
+        <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1&section=agents`]}>
+          <QueryClientProvider client={client}>
+            <KeymapProvider>
+              <KeyedThreads editLabels={() => undefined} setPriority={() => undefined} />
+            </KeymapProvider>
+          </QueryClientProvider>
+        </MemoryRouter>
+      );
+      const address = () => screen.getByTestId("address").textContent;
+      const named = `/issues/${ISSUE.key}/threads/${newest.id}`;
+      const handoffShown = () =>
+        document.querySelector(`[data-issue-threads-handoff="${newest.id}"]`) !== null;
+      await waitFor(() => expect(address()).toBe(named));
+      await waitFor(() => expect(handoffShown()).toBe(true));
+
+      reads.mockImplementation(() => again.promise);
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() =>
+        expect(document.querySelector(`[data-inbox-row="handoff:${newest.id}"]`)).toBeNull()
+      );
+      await waitFor(() => expect(reads).toHaveBeenCalled(), { timeout: 3_000 });
+      expect(address(), "while the handoffs are read again").toBe(named);
+      expect(handoffShown(), "while the handoffs are read again").toBe(true);
+
+      if (lost === "read again") await act(async () => again.resolve([newest]));
+      else await act(async () => again.reject(absent()));
+      await waitFor(() =>
+        expect(screen.queryByText("Couldn't load some of this issue's threads.") !== null).toBe(
+          lost === "not read again"
+        )
+      );
+      expect(address(), `after the handoffs are ${lost}`).toBe(named);
+      expect(handoffShown(), `after the handoffs are ${lost}`).toBe(true);
+    } finally {
+      reads.mockRestore();
+      if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+    }
+  });
+}
