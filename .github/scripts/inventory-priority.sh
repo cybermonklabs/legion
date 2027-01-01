@@ -14,7 +14,8 @@
 #
 # The runner names each step in GITHUB_ACTION, and each process that the step starts keeps that
 # environment, also the Bazel servers, which leave the step's process tree. The threads it lowered are
-# the threads at nice 19 of the processes with the step's GITHUB_ACTION. It works on threads, not
+# the threads at nice 19 of the processes with the step's GITHUB_ACTION. A process started with a new
+# environment has no GITHUB_ACTION and keeps the low priority until it ends. It works on threads, not
 # processes, because Linux keeps CPU and disk priority for each thread.
 set -uo pipefail
 step=$1 seconds=$2
@@ -56,8 +57,10 @@ if (( ${#disk[@]} > 0 )); then
 fi
 lowered_threads() {
   local pid pids=()
+  # Each entry of /proc/<pid>/environ ends in a NUL, so -z matches whole entries only, also when a
+  # value holds newlines.
   for pid in $(ps -u "$UID" -o pid=); do
-    tr '\0' '\n' 2> /dev/null < "/proc/$pid/environ" | grep -qxF -- "$mark" && pids+=("$pid")
+    grep -zqxF -- "$mark" "/proc/$pid/environ" 2> /dev/null && pids+=("$pid")
   done
   (( ${#pids[@]} > 0 )) || return 0
   ps -L -o lwp=,ni= -p "$(IFS=,; echo "${pids[*]}")" | awk '$2 == 19 { print $1 }'

@@ -466,13 +466,17 @@ case "$*" in
 esac
 EOF
 chmod +x "$PRIORITY_DIR/record/"*
+large=$(printf 'line\n%.0s' {1..20000})
 priority_case() { # <window> <seconds until the step shell ends, or empty> <the step's nice value>
   : > "$PRIORITY_DIR/calls"
   echo "$3" > "$PRIORITY_DIR/nice"
   echo 'best-effort: prio 4' > "$PRIORITY_DIR/disk"
   GITHUB_ACTION=beside sleep 30 & step=$!
-  GITHUB_ACTION=beside sleep 30 & inventory=$!
-  GITHUB_ACTION=build sleep 30 & other=$!
+  # A large environment with newlines in its values, and another step's process that holds the step's
+  # marker inside a value, not as an entry.
+  GITHUB_ACTION=beside LARGE1="$large" LARGE2="$large" LARGE3="$large" LARGE4="$large" LARGE5="$large" LARGE6="$large" \
+    sleep 30 & inventory=$!
+  GITHUB_ACTION=build NOTE=$'before\nGITHUB_ACTION=beside\nafter' sleep 30 & other=$!
   sleep 0 & gone=$!
   wait "$gone" || true
   # pid, thread, nice: the ended thread comes first, and the ended process has no /proc entry.
