@@ -237,12 +237,56 @@ func readSearchResultsFixture(t *testing.T, database *store.Store) searchResults
 	return fixture
 }
 
+func searchResultsSeedConnection(t testing.TB, ctx context.Context, database *store.Store) *pgx.Conn {
+	t.Helper()
+	connection, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("open a corpus seed profiling connection: %v", err)
+	}
+	if _, err := connection.Exec(ctx, `set track_functions = 'all'`); err != nil {
+		_ = connection.Close(ctx)
+		t.Fatalf("enable corpus seed function timing: %v", err)
+	}
+	return connection
+}
+
+func logSearchResultsSeedFunctions(t testing.TB, ctx context.Context, primary, messages *pgx.Conn) {
+	t.Helper()
+	for _, connection := range []*pgx.Conn{primary, messages} {
+		if _, err := connection.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush corpus seed function statistics: %v", err)
+		}
+	}
+	rows, err := primary.Query(ctx, `select funcid::regprocedure::text, calls, total_time, self_time
+		from pg_stat_user_functions where schemaname = 'public' and calls > 0 order by self_time desc, funcid`)
+	if err != nil {
+		t.Fatalf("read corpus seed function statistics: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var calls int64
+		var total, self float64
+		if err := rows.Scan(&name, &calls, &total, &self); err != nil {
+			t.Fatalf("scan corpus seed function statistics: %v", err)
+		}
+		t.Logf("row992 seed function %s calls=%d total_ms=%.3f self_ms=%.3f", name, calls, total, self)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("finish corpus seed function statistics: %v", err)
+	}
+}
+
 func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
 	ctx := context.Background()
+	primary := searchResultsSeedConnection(t, ctx, database)
+	defer primary.Close(ctx)
+	messageConnection := searchResultsSeedConnection(t, ctx, database)
+	defer messageConnection.Close(ctx)
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
 		what, statement string
@@ -251,6 +295,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	}
 	write := func(steps []corpusStep, exec func(statement string, arguments ...any) (int64, error)) error {
 		for _, step := range steps {
+			started := time.Now()
 			written, err := exec(step.statement, step.arguments...)
 			if err != nil {
 				return fmt.Errorf("write %s: %w", step.what, err)
@@ -258,21 +303,28 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			if written != step.rows {
 				return fmt.Errorf("writing %s wrote %d rows, want %d", step.what, written, step.rows)
 			}
+			t.Logf("row992 seed phase %s rows=%d elapsed=%s", step.what, written, time.Since(started))
 		}
 		return nil
 	}
-	rows := func(statement string, arguments ...any) (int64, error) {
+	writeRows := func(connection *pgx.Conn, statement string, arguments ...any) (int64, error) {
 		var written pgconn.CommandTag
-		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		err := storetest.WithoutStatementTimeout(ctx, connection, func(tx pgx.Tx) error {
 			var err error
 			written, err = tx.Exec(ctx, statement, arguments...)
 			return err
 		})
 		return written.RowsAffected(), err
 	}
+	rows := func(statement string, arguments ...any) (int64, error) {
+		return writeRows(primary, statement, arguments...)
+	}
+	messageRows := func(statement string, arguments ...any) (int64, error) {
+		return writeRows(messageConnection, statement, arguments...)
+	}
 	issueRows := func(statement string, arguments ...any) (int64, error) {
 		var written pgconn.CommandTag
-		err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		err := storetest.WithoutStatementTimeout(ctx, primary, func(tx pgx.Tx) error {
 			// The insert trigger recomputes each inserted root without descendants.
 			// Compute the same projection for all the roots in this seed transaction.
 			if _, err := tx.Exec(ctx, `alter table public.issues disable trigger issues_issue_resolved_insert`); err != nil {
@@ -314,7 +366,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 			select item.key || '-' || n, item.author,
 			       case when n = 1 then 'Tapir tapir tapir.' else 'A tapir sighting, ' || n || '.' end, item.at` +
 				searchResultsItem, items, searchResultsItems},
-		}, rows)
+		}, messageRows)
 	}()
 	err := write([]corpusStep{
 		{"the documents", `
@@ -347,6 +399,7 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 	if err := errors.Join(err, <-messages); err != nil {
 		t.Fatal(err)
 	}
+	logSearchResultsSeedFunctions(t, ctx, primary, messageConnection)
 	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
