@@ -138,8 +138,16 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusNotFound || refusal.Code != "RUN_REPORT_NOT_FOUND" || traffic.closes != 1 {
 		t.Fatalf("scratch Dispatch refused the cancelled planner with %v after %d requests, want 404 RUN_REPORT_NOT_FOUND", err, traffic.closes)
 	}
+	shown := s.shown()
+	listed := intake.ListedIssue(summaryOf(shown))
+	var resolved *int
+	if listed.Resolved.Known {
+		resolved = listed.Resolved.Priority.Level()
+	}
 	if err := store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `update issues set phase = 'admitted', dispatch_status = 'todo' where key = $1`, s.issue); err != nil {
+		if _, err := tx.Exec(ctx, `update issues set phase = 'admitted', dispatch_status = 'todo', priority = $2,
+			resolved_known = $3, resolved_priority = $4, priority_from = $5, priority_seq = $6 where key = $1`,
+			s.issue, listed.Priority.Level(), listed.Resolved.Known, resolved, listed.Resolved.From, shown.LastSeq); err != nil {
 			return err
 		}
 		return s.records.PutGate(ctx, tx, record.DesignGate{Issue: s.issue, Step: record.DesignStepSpec,
@@ -151,7 +159,7 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 	w.issueReconcileWake = make(chan struct{}, 1)
 	putOutboxIssue(t, s.pool, s.records, record.Issue{Key: blocked, Tree: blocked, Project: project, Title: "Blocked root",
 		HandedOver: true, Phase: phase.Admitted, Status: waiting.Status, DispatchStatus: waiting.Status,
-		LastDispatchSeq: waiting.Revision, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: s.shown().Rank})
+		LastDispatchSeq: waiting.Revision, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: shown.Rank})
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 	})
@@ -159,7 +167,11 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.taskIssues = queue
-	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	var missingAdmissionWakes, directWakes int
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, func(issue string) {
+		missingAdmissionWakes++
+		w.wakeIssueReconcile(issue)
+	})
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	var pending []string
@@ -168,12 +180,19 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	traffic.closes, traffic.workflows = 0, 0
-	hint := intake.IssueHint{Issue: s.issue, Reload: true}
-	if err := queue.reconcile(ctx, hint); err != nil {
-		t.Fatal(err)
+	reload := func(issue string) {
+		t.Helper()
+		hint := intake.IssueHint{Issue: issue, Reload: true}
+		owed, requested := w.owesIssueReconcile(), missingAdmissionWakes
+		if err := queue.reconcile(ctx, hint); err != nil {
+			t.Fatal(err)
+		}
+		if !owed && w.owesIssueReconcile() && missingAdmissionWakes == requested {
+			directWakes++
+		}
 	}
-	t.Logf("the first task pass woke admission: %t", w.owesIssueReconcile())
-	w.wakeIssueReconcile(s.issue)
+	reload(s.issue)
+	t.Logf("first task pass: missing-admission wakes %d, direct wakes %d", missingAdmissionWakes, directWakes)
 	const passes = 4
 	for pass := range passes {
 		admissions := w.owesIssueReconcile()
@@ -181,12 +200,11 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 		reads := slices.Clone(pending)
 		pending = nil
 		for _, issue := range reads {
-			if err := queue.reconcile(ctx, intake.IssueHint{Issue: issue, Reload: true}); err != nil {
-				t.Fatal(err)
-			}
+			reload(issue)
 		}
-		t.Logf("pass %d: admission %t, queued task reloads %v, total workflow reads %d, total closes %d",
-			pass+1, admissions, reads, traffic.workflows, traffic.closes)
+		localRoot := readIssue(t, s.pool, s.issue)
+		t.Logf("pass %d: phase %s, admission %t, queued task reloads %v, workflow reads %d, closes %d, missing-admission wakes %d, direct wakes %d",
+			pass+1, localRoot.Phase, admissions, reads, traffic.workflows, traffic.closes, missingAdmissionWakes, directWakes)
 	}
 	if traffic.closes != 0 || w.owesIssueReconcile() || len(pending) != 0 {
 		t.Errorf("%d passes left admission owed=%t and task reloads=%v, with %d workflow reads and %d release closes",
