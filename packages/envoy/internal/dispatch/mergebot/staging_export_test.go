@@ -36,6 +36,10 @@ func ExpireStagingRefusalLogForTest(b *Bot, repo, permission string) {
 // its last read of them failed, zero where none failed.
 func RulesRetryAtForTest(b *Bot, repo string) time.Time { return b.rulesFailures[repo].until }
 
+// NoticeBudgetForTest sets the time that the notice work of one stage step of b can take, in place of
+// noticeBudget.
+func NoticeBudgetForTest(b *Bot, budget time.Duration) { b.noticeBudget = budget }
+
 func TestMergeBotStagingSplitsAtTheNearestWholeUnitBoundary(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

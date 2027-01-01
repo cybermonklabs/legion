@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -99,7 +100,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			}
 		}()
 	}
-	noticesBy := time.Now().Add(noticeBudget)
+	noticesBy := time.Now().Add(cmp.Or(b.noticeBudget, noticeBudget))
 	if err := b.finishStagings(ctx, repo, noticesBy); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}

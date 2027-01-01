@@ -289,13 +289,16 @@ func (p *slowPullRequests) ListIssueCommentsSince(ctx context.Context, _, _, _ s
 	return nil, ctx.Err()
 }
 
-// The notice work of a stage step shares one time budget, landUnitBudget, so a slow GitHub delays no
-// landing: the notices that do not fit wait for the next step, and the landing step runs in the same
-// stage step.
+// The notice work of a stage step shares one time budget, so a slow GitHub delays no landing: the
+// notices that do not fit wait for the next step, and the landing step runs in the same stage step.
+// The test's budget is far shorter than the limit of one read of GitHub, so the one budget of both
+// finishStagings calls of the step ends in the read of the first notice: GitHub is asked for that
+// notice alone, and all of the notices stay owed.
 func TestMergeBotStageStepFitsItsNoticesInOneBudget(t *testing.T) {
 	t.Parallel()
-	const budget, owed = 30 * time.Second, 8
+	const budget, owed = 500 * time.Millisecond, 8
 	r, g := newLandingRig(t)
+	mergebot.NoticeBudgetForTest(r.b, budget)
 	startIssueTeller(t, r)
 	slow := &slowPullRequests{}
 	r.b.Teller = r.b.Teller.(*delivery.MergeBotTeller).OnPullRequests(slow)
@@ -311,9 +314,8 @@ func TestMergeBotStageStepFitsItsNoticesInOneBudget(t *testing.T) {
 	if len(g.merges()) == 0 || len(g.posts()) == 0 {
 		t.Fatalf("the step merged %v and posted %v; want the landing step to run; logs=%s", g.merges(), g.posts(), r.logs.String())
 	}
-	// Each notice waits its full limit for GitHub, so the budget fits fewer than all of them.
-	if lists := slow.lists.Load(); took > budget+30*time.Second || lists == 0 || lists >= owed {
-		t.Fatalf("the step took %s and asked GitHub for %d of the %d notices; want the notices cut at the budget, %s", took, lists, owed, budget)
+	if lists := slow.lists.Load(); took > budget+30*time.Second || lists != 1 {
+		t.Fatalf("the step took %s and asked GitHub for %d of the %d notices; want the notices cut at the budget, %s, in the first of them", took, lists, owed, budget)
 	}
 	if left, err := r.s.UntoldLeft(t.Context(), stagingRepo, 100); err != nil || len(left) != owed {
 		t.Fatalf("owed after the step: %d notices (%v); want all %d to wait for the next step", len(left), err, owed)

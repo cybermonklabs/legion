@@ -174,6 +174,7 @@ type Bot struct {
 	compareAfter  map[string]time.Time
 	comparedLast  map[string]map[string]bool
 	inactiveAt    time.Time
+	noticeBudget  time.Duration
 
 	sweep map[string]map[string]headSweep
 }
