@@ -328,7 +328,6 @@ func (c *lockedSessionCache) remove(name string) bool {
 	if errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	c.lookup.failed("remove cache file", err)
 	return err == nil
 }
 
