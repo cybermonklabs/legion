@@ -16,6 +16,7 @@ import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, card, textMutedOnSurface } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { BarBox, BoxFoot } from "../../search/BarBox";
+import { usePanelScope, useWatchPageSelection } from "../../search/usePanelScope";
 import { HISTORY_PATH, HISTORY_TITLE } from "../history/history-route";
 import { askOpenRun, panelHandsBack } from "../open-ask";
 import { NewReply } from "../plan-card/NewReply";
@@ -36,7 +37,6 @@ import {
   subscribePanel,
   widenPanel,
 } from "./panel-store";
-import { usePanelScope, useWatchPageSelection } from "./usePanelScope";
 
 export const PANEL_ID = "going-side-panel";
 

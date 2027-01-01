@@ -6,7 +6,7 @@ import type {
 import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../../api/client";
-import { planSizeWords } from "../../inbox/waiting-plans";
+import { planSizeWords } from "../../../api/waiting-plans";
 import { CONVERSATION_READS } from "../plan-card/run-reads";
 import { BOUND_CODES } from "../plan-card/useRun";
 import { endWords, failureWords, RUN_STATE_WORDS, reasonCode } from "../run-states";

@@ -53,8 +53,8 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
-import { IssueLabels } from "../../issue/IssueLabels";
 import { laneLabel, statusText } from "../../project/board-model";
+import { IssueLabels } from "../../refs/IssueLabels";
 import { ItemChip } from "../../refs/ItemChip";
 import { issueKeyParts } from "../../refs/issue-key-parts";
 import { MarkdownBody } from "../../refs/MarkdownBody";

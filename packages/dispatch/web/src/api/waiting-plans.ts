@@ -1,7 +1,7 @@
 import type { GoingConversation, GoingRunContext } from "@legion/contracts/dispatch-api-v2";
 import { queryOptions } from "@tanstack/react-query";
 
-import { api } from "../../api/client";
+import { api } from "./client";
 
 export interface WaitingPlan {
   readonly run: string;

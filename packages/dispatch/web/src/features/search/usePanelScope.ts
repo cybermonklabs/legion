@@ -1,9 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { usePageAddress } from "../../../lib/page-address";
-import { useThreadsHere } from "../../conversation-tree/tree-here";
-import { useProjectArtifact } from "../../document/useProjectArtifact";
-import { documentRouteOf, parseAgentLivePath } from "../../refs/page-routes";
+import { usePageAddress } from "../../lib/page-address";
+import { useThreadsHere } from "../conversation-tree/tree-here";
+import { useProjectArtifact } from "../document/useProjectArtifact";
+import { NO_PLACE, type RunPlace } from "../going/plan-card/run-api";
+import { documentRouteOf, parseAgentLivePath } from "../refs/page-routes";
 import {
   issueOfPage,
   leavePageSelection,
@@ -14,8 +15,7 @@ import {
   scopeOfPage,
   selectionContext,
   watchHeldSelection,
-} from "../../search/bar-scope";
-import { NO_PLACE, type RunPlace } from "../plan-card/run-api";
+} from "./bar-scope";
 
 export interface PanelScope {
   readonly drop: () => void;

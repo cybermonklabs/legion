@@ -6,6 +6,7 @@ import type { UserState } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
+import { issuePriority } from "../../components/list/issue-priority";
 import { LabelsGroup } from "../../components/list/labels";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
@@ -21,7 +22,6 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { issuePriority } from "../issue/issue-priority";
 import { ProgressChips } from "../issue/ProgressChips";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PriorityChip } from "../priorities/PriorityChip";

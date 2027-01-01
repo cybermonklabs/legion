@@ -4,8 +4,8 @@ import { createPortal } from "react-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
-import { labelsControlName } from "../../issue/IssueLabels";
 import { useMargin } from "../../margin/margin-context";
+import { labelsControlName } from "../../refs/IssueLabels";
 import { useKeymap } from "../../shell/keymap";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";

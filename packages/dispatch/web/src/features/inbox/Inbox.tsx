@@ -17,6 +17,7 @@ import { flushSync } from "react-dom";
 import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { InboxRow, MyReplyRow } from "../../api/types";
+import { waitingPlansQuery } from "../../api/waiting-plans";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
@@ -81,6 +82,7 @@ import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { InboxPlansSection } from "../refs/InboxPlansSection";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
@@ -158,7 +160,6 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
-import { InboxPlansSection } from "./InboxPlansSection";
 import {
   type InboxAgentNarrowing,
   inboxFilterCount,
@@ -226,7 +227,6 @@ import { useInboxAsks, useInboxReads } from "./useInboxAsks";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
-import { waitingPlansQuery } from "./waiting-plans";
 import { canListThreadRows } from "./write-scope";
 
 /** The line a row the reader was reading says once it leaves the view they are in, in that view's
