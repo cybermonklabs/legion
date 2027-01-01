@@ -4319,6 +4319,15 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 			if last != nil && (last.State != jobFailed || tries == campaignDeleteTries) {
 				continue
 			}
+			// The end of a run's Job can make a report due, which the other runs under way would put off until the next verdict.
+			if c.st.ReportDue && c.runsEnded(d, cp) {
+				if err := c.reportDue(ctx); err != nil {
+					return nil, err
+				}
+				if rep, err = c.latestReport(); err != nil {
+					return nil, err
+				}
+			}
 			ends, err := c.copyDeleted(cp)
 			if err != nil {
 				return nil, err
@@ -4370,17 +4379,19 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 	return made, nil
 }
 
-// served is whether no run can be cloned any more from a copy made from the prepared one while its dump
-// goes on, since none of its shapes needs one. After a void run its shape does, and a run whose Job fails
-// after its verdict is made again, so the copy stays until then. It stays too while its recall check has
-// no record, since a further run would host that check.
-func (c *campaign) served(d *campaignDump, cp *campaignCopy, rep *campaignReport) bool {
-	if cp.Role != campaignRoleDerive || rep == nil || c.st.ReportDue || c.pausesForCheck(d, cp, shapeKindFirst) || slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+// runsEnded is whether each run made from a copy that was itself made from the prepared one has its verdict
+// and its Job's end. A run whose Job fails after its verdict is made again, so the copy stays until then. It
+// stays too while its recall check has no record, since a further run would host that check.
+func (c *campaign) runsEnded(d *campaignDump, cp *campaignCopy) bool {
+	return cp.Role == campaignRoleDerive && !c.pausesForCheck(d, cp, shapeKindFirst) && !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
 		return j.Role == campaignRoleShape && j.Dump == d.Index && slices.Contains(cp.Shapes, j.Shape) && (!j.Decided || !j.Fetched)
-	}) {
-		return false
-	}
-	return !slices.ContainsFunc(cp.Shapes, func(shape string) bool { return !rep.needsNoRun(shape, c.st.Config.DryRun) })
+	})
+}
+
+// served is whether no run can be cloned any more from such a copy while its dump goes on, since none of its
+// shapes needs one. After a void run its shape does.
+func (c *campaign) served(d *campaignDump, cp *campaignCopy, rep *campaignReport) bool {
+	return rep != nil && c.runsEnded(d, cp) && !slices.ContainsFunc(cp.Shapes, func(shape string) bool { return !rep.needsNoRun(shape, c.st.Config.DryRun) })
 }
 
 func (c *campaign) sayKeptForVoid(d *campaignDump, cp *campaignCopy, rep *campaignReport) error {
