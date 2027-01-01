@@ -227,9 +227,9 @@ func New(options Options) (*Verifier, error) {
 	}
 	client := options.HTTP
 	if client == nil {
-		client = &http.Client{Transport: NewTransport(), Timeout: introspectTimeout}
+		client = &http.Client{Timeout: introspectTimeout}
 		if options.WaitArm != nil {
-			client.Timeout = 0
+			client = &http.Client{}
 		}
 	}
 	now := options.Now
@@ -264,28 +264,6 @@ func New(options Options) (*Verifier, error) {
 		asksStoredPath:      options.AsksStoredPath,
 		asksCurrentProjects: options.AsksCurrentProjects,
 	}, nil
-}
-
-const (
-	keptConnections = 1024
-	sendableAgain   = "Idempotency-Key"
-)
-
-var goTransport = http.DefaultTransport.(*http.Transport)
-
-// NewTransport is the transport of a Verifier's questions to the broker: Go's default one, which keeps
-// two open connections to a host, with room for keptConnections. A question past the kept ones opens a
-// connection of its own, which costs a handshake and holds a port for a minute after the close. Go's
-// default is read as the process starts, since a test binary can put a transport of another type in its
-// place (testtransport.Install).
-//
-// A broker that stops closes its kept connections, also under a question that has just gone out on one.
-// The transport asks such a question again on another connection only where the request has an entry
-// sendableAgain, since it is a POST. An entry without a value puts no header on the wire.
-func NewTransport() *http.Transport {
-	transport := goTransport.Clone()
-	transport.MaxIdleConns, transport.MaxIdleConnsPerHost = keptConnections, keptConnections
-	return transport
 }
 
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }

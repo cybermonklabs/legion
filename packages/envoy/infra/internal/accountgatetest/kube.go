@@ -62,7 +62,6 @@ type Kube struct {
 	early    int
 	stuck    []corev1.ContainerStatus
 	shownOf  int
-	lost     bool
 	raced    int
 	readings int
 	end      func()
@@ -187,13 +186,6 @@ func (k *Kube) StopJobsAt(states ...corev1.ContainerStatus) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.stuck = states
-}
-
-// LosePodsAtTheEnd fails the first list of the next Job's pods after that Job has ended.
-func (k *Kube) LosePodsAtTheEnd() {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.lost = true
 }
 
 func read[T any, P interface {
@@ -325,9 +317,6 @@ func (k *Kube) ended(job *batchv1.Job) bool {
 	pod := k.objects[pathOf("pods", job.Namespace, podName(job))].(*corev1.Pod)
 	pod.Status = corev1.PodStatus{}
 	if state.Name == pod.Spec.Containers[0].Name {
-		for _, done := range pod.Spec.InitContainers {
-			pod.Status.InitContainerStatuses = append(pod.Status.InitContainerStatuses, corev1.ContainerStatus{Name: done.Name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Completed"}}})
-		}
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{state}
 	} else {
 		waits := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}
@@ -391,11 +380,6 @@ func (k *Kube) pods(out http.ResponseWriter, r *http.Request) {
 	matches, err := labels.Parse(r.URL.Query().Get("labelSelector"))
 	if err != nil {
 		k.fail(out, http.StatusBadRequest, err.Error())
-		return
-	}
-	if k.lost && len(k.stuck) > 0 && k.shownOf == len(k.stuck) {
-		k.lost = false
-		k.fail(out, http.StatusInternalServerError, "the test loses it")
 		return
 	}
 	list := &corev1.PodList{}

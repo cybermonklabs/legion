@@ -2423,7 +2423,7 @@ func TestAnIssueWakeLeavesOpenARoomThatLoadsWhileItsCloseBegins(t *testing.T) {
 			}()
 			testwait.Receive(t, "the wake to begin its close", parked)
 			runtime.KeepAlive(original)
-			service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+			sweepIdleRoomsNow(service)
 			if service.roomHeld(artifactID) {
 				t.Fatal("the original room is still held, so nothing here is tested")
 			}
@@ -2658,7 +2658,7 @@ func TestAnIssueWakeLoadsNoRoomInPlaceOfTheOneItLost(t *testing.T) {
 		err := inject(ctx, info)
 		if err == nil && info.Room == artifactID && isRoomClose(ctx) && !swept {
 			swept = true
-			service.srv.SweepIdleRooms(time.Now().Add(service.srv.RoomIdleTimeout))
+			sweepIdleRoomsNow(service)
 			if service.roomHeld(artifactID) {
 				t.Error("the idle sweep left the room, so the wake lost none")
 			}

@@ -9,7 +9,7 @@ import (
 )
 
 // SearchPages is one relation of search_items whose pages a search with quotes, an OR or an excluded word reads.
-// Blocks is how many of its pages to load, from its start, and Left how many after them have no room.
+// Blocks is how many of its pages to load, from its start, and Left how many after them do not fit into effective_cache_size.
 type SearchPages struct {
 	OID          uint32
 	Blocks, Left int64
@@ -18,7 +18,7 @@ type SearchPages struct {
 
 const searchPagesSQL = `select r.oid::bigint, least(r.blocks, greatest(r.room, 0)), r.blocks - least(r.blocks, greatest(r.room, 0)), r.name
   from (select w.oid, w.step, w.name, s.blocks,
-               coalesce(nullif($1::bigint, 0), pg_size_bytes(current_setting('effective_cache_size'))) / 8192 - (sum(s.blocks) over (order by w.step))::bigint + s.blocks as room
+               pg_size_bytes(current_setting('effective_cache_size')) / 8192 - (sum(s.blocks) over (order by w.step))::bigint + s.blocks as room
           from pg_class t
          cross join lateral (
            select i.indexrelid, 1, 'index of the long texts'::text from pg_index i where i.indrelid = t.reltoastrelid
@@ -35,9 +35,9 @@ const searchPagesSQL = `select r.oid::bigint, least(r.blocks, greatest(r.room, 0
 
 // ReadSearchPages answers the relations whose pages a phrase reads, in the order in which to load them.
 // The relation of which a phrase reads the largest part comes first, and the index by words, of which it reads a few hundred pages, last.
-// Together they load no more than room, in bytes, or than effective_cache_size where room is 0: the relation that would exceed it is loaded as far as it fits, and none after it.
-func ReadSearchPages(ctx context.Context, q Queryer, room int64) ([]SearchPages, error) {
-	rows, err := q.Query(ctx, searchPagesSQL, room)
+// Together they load no more than effective_cache_size: the relation that would exceed it is loaded as far as it fits, and none after it.
+func ReadSearchPages(ctx context.Context, q Queryer) ([]SearchPages, error) {
+	rows, err := q.Query(ctx, searchPagesSQL)
 	if err != nil {
 		return nil, fmt.Errorf("read the relations whose pages a phrase reads: %w", err)
 	}

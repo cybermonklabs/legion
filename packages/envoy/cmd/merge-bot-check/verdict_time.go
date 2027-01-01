@@ -12,93 +12,82 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func verdictTimeCommand() subcommand {
-	command := newSubcommand("verdict-time", "Reports the 95th percentile of the time from each source event that can change a fact of a verdict to Dispatch's journaled decision, over one UTC day, and sets no limit on that time. An event's time is GitHub's for a GitHub event and Dispatch's for a change of rank, issue or group. FAIL only where a time cannot be read: an unread source, an event with no time, an event with no journal row or no decision, a decision with no time, a recorded time whose text is no RFC 3339 time, or an independent source manifest that differs from the events read. UNKNOWN for a day with no event.\nEvidence: an independent source manifest for the full UTC day, the merge-window decision journal, GitHub repository activity from just before the day, issue events, reviews, checks required at each head, the Dispatch event log, plan and acceptance writes of the day and of the days before and after it, design-gate changes, stagings by start and end day, and the pull requests credited to the issues named by those sources.\nA live run requires --repo, --day and --source-manifest. Without --branch it reads the repository's default branch from GitHub; a ruleset that selects ~DEFAULT_BRANCH is read as selecting the branch, so give --branch only the default branch. Without --merge-bot-app-id, the bot's App is the one App the branch's rules in force on the day take "+checknames.MergeBotCheck+" from; rules that take "+checknames.MergeBotCheck+" from more than one App fail the day. A live run records the branch and the App. A replay reads them from the record; a flag that names another value is UNKNOWN.",
+	command := newSubcommand("verdict-time", "Checks that Dispatch decides each source event within 30 seconds at the 95th percentile. While the label writer is deployed, checks the required held-label state or a qualifying App repair for each decision, including unchanged verdicts. Checks that the App leaves the held label alone during a peer-read gap. Unresolved label evidence gives UNKNOWN.\nEvidence: an independent source manifest for the full UTC day, the merge-window decisions and label-write journals, GitHub repository activity, issue events, reviews, checks required at each head, the Dispatch event log, plan and acceptance writes, design-gate changes, stagings by start and end day, and the pull requests credited to the issues named by those sources.\nA live run requires --repo, --branch (the branch the bot merges into; give the repository's default branch when a ruleset selects ~DEFAULT_BRANCH) and --merge-bot-app-id (the App that posts the bot check and writes the held label), and records them. A replay reads them from the record; a flag that names another value is UNKNOWN.",
 		collectVerdictTime, checkVerdictTime)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		fs.StringVar(&o.sourceManifest, "source-manifest", "", "JSON file with repo, day and every independently captured source event for that UTC day; required for a live verdict")
 		fs.StringVar(&o.day, "day", "", "UTC date, YYYY-MM-DD")
-		fs.StringVar(&o.verdictTime.Branch, "branch", "", "branch the bot merges into, without refs/heads/; a live run without it reads the repository's default branch")
-		fs.Int64Var(&o.verdictTime.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that posts the bot check; a live run without it takes the one App the branch's rules take merge-bot from")
+		fs.StringVar(&o.verdictTime.Branch, "branch", "", "branch the bot merges into, without refs/heads/; required for a live run")
+		fs.Int64Var(&o.verdictTime.MergeBotAppID, "merge-bot-app-id", 0, "GitHub App ID that posts the bot check and writes the "+heldLabel+" label; required for a live run")
+		fs.StringVar(&o.verdictTime.LabelsFrom, "labels-from", "", "RFC 3339 time from which this Dispatch serves the label-write journal, or empty for no cutoff. A day that ended at or before the cutoff expects no label write. A 404 from the labels route gives UNKNOWN for a later day or when the cutoff is unset.")
 	}
-	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
 		if _, err := time.Parse(time.DateOnly, o.day); err != nil {
 			return errors.New("--day must be YYYY-MM-DD")
 		}
-		return validateReplayArguments(fs,
-			replayArgument{"branch", validBranch(o.verdictTime.Branch) == nil, "name a GitHub branch without refs/heads/"},
-			replayArgument{"merge-bot-app-id", o.verdictTime.MergeBotAppID > 0, "be a positive GitHub App ID"},
-		)
+		return o.verdictTime.validate()
 	}
 	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		_, labelsFromErr := o.verdictTime.labelsFrom()
 		return validateReplayArguments(fs,
 			replayArgument{"day", validReplayTime(o.day, time.DateOnly), "be YYYY-MM-DD"},
 			replayArgument{"branch", validBranch(o.verdictTime.Branch) == nil, "name a GitHub branch without refs/heads/"},
 			replayArgument{"merge-bot-app-id", o.verdictTime.MergeBotAppID > 0, "be a positive GitHub App ID"},
+			replayArgument{"labels-from", labelsFromErr == nil, "be empty or an RFC 3339 time"},
 		)
 	}
-	command.decodeReplay = decodeVerdictTimeReplay
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
-		r := data.(*verdictTimeRecord)
-		if o.fromFile == "" || r.unreadTime != "" {
+		if o.fromFile == "" {
 			return nil
 		}
-		return r.replayTarget(o.verdictTime, fs)
+		return data.(*verdictTimeRecord).replayTarget(o.verdictTime, fs)
 	}
-	// A time the check cannot read fails the day, also beside a day with no event.
-	return failingFirst(command)
-}
-
-// decodeVerdictTimeReplay reads a recorded day. A time whose text is no RFC 3339 time cannot be
-// read, as one with no time cannot: the record keeps the error, and the day fails. Any other error
-// leaves the record unread.
-func decodeVerdictTimeReplay(raw []byte, data any) (string, error) {
-	var collection struct {
-		ReadError string `json:"read_error"`
-	}
-	if err := json.Unmarshal(raw, &collection); err != nil {
-		return "", fmt.Errorf("cannot read recorded input: %w", err)
-	}
-	err := json.Unmarshal(raw, data)
-	var parse *time.ParseError
-	if err != nil && (errors.As(err, &parse) || strings.Contains(err.Error(), "Time.UnmarshalJSON")) {
-		data.(*verdictTimeRecord).unreadTime = err.Error()
-		return collection.ReadError, nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("cannot read recorded input: %w", err)
-	}
-	return collection.ReadError, nil
+	return command
 }
 
 // verdictTimeTarget is the operator's side of a verdict-time read: the branch the bot merges
-// into, and the App that posts its check. A live run without them reads them from GitHub.
+// into, the App that posts its check and writes the held label, and the time from which this
+// Dispatch serves label writes.
 type verdictTimeTarget struct {
 	Branch        string `json:"branch,omitempty"`
 	MergeBotAppID int64  `json:"merge_bot_app_id,omitempty"`
+	LabelsFrom    string `json:"labels_from,omitempty"`
 }
 
-// validate refuses a branch or App that no record can hold. An unset branch or App is left to
-// the record's own reading of them.
 func (t verdictTimeTarget) validate() error {
 	switch {
-	case t.Branch != "" && validBranch(t.Branch) != nil:
+	case t.Branch == "" || strings.HasPrefix(t.Branch, "-") || strings.HasPrefix(t.Branch, "refs/") || strings.ContainsAny(t.Branch, " \t\r\n~^:?*[\\"):
 		return errors.New("--branch must name a GitHub branch without refs/heads/")
-	case t.MergeBotAppID < 0:
+	case t.MergeBotAppID <= 0:
 		return errors.New("--merge-bot-app-id must be a positive GitHub App ID")
+	}
+	if _, err := t.labelsFrom(); err != nil {
+		return err
 	}
 	return nil
 }
 
+// labelsFrom reads the time this Dispatch began to serve label writes. An unset value gives a
+// zero time, which dates no label writer.
+func (t verdictTimeTarget) labelsFrom() (time.Time, error) {
+	if t.LabelsFrom == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, t.LabelsFrom)
+	if err != nil {
+		return time.Time{}, errors.New("--labels-from must be an RFC 3339 time")
+	}
+	return at.UTC(), nil
+}
+
 // replayTarget holds a replay to the repository, branch and App the record was read under. A
-// flag that names another value is refused. A record made before verdict-time recorded its
-// branch takes it from the flag, and without the flag the day's events cannot be judged. A
-// record that holds no App takes it from the flag, or else from its own rules (mergeBotApp).
+// flag that names another value is refused. A record made before verdict-time recorded a
+// setting takes it from the flag, and without the flag the required settings cannot be judged.
 func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, fs *flag.FlagSet) error {
 	if suppliedFlag(fs, "repo") {
 		repo := fs.Lookup("repo").Value.String()
@@ -106,24 +95,29 @@ func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, fs *flag.FlagS
 			return fmt.Errorf("--repo=%q differs from recorded %q", repo, r.Repo)
 		}
 	}
+	var absent, needed []string
 	for _, setting := range []struct {
-		flag, recorded string
-		unrecorded     bool
+		flag, name, recorded string
+		unrecorded           bool
 	}{
 		{flag: "day", recorded: r.Day},
-		{flag: "branch", recorded: r.Branch, unrecorded: r.Branch == ""},
-		{flag: "merge-bot-app-id", recorded: strconv.FormatInt(r.MergeBotAppID, 10), unrecorded: r.MergeBotAppID == 0},
+		{flag: "branch", name: "branch", recorded: r.Branch, unrecorded: r.Branch == ""},
+		{flag: "merge-bot-app-id", name: "merge bot App ID", recorded: strconv.FormatInt(r.MergeBotAppID, 10), unrecorded: r.MergeBotAppID == 0},
 	} {
-		if !setting.unrecorded && suppliedFlag(fs, setting.flag) {
-			if value := fs.Lookup(setting.flag).Value.String(); value != setting.recorded {
-				return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, value, setting.recorded)
+		explicit := suppliedFlag(fs, setting.flag)
+		switch {
+		case !setting.unrecorded:
+			if explicit {
+				if value := fs.Lookup(setting.flag).Value.String(); value != setting.recorded {
+					return fmt.Errorf("--%s=%q differs from recorded %q", setting.flag, value, setting.recorded)
+				}
 			}
+		case !explicit:
+			absent, needed = append(absent, setting.name), append(needed, "--"+setting.flag)
 		}
 	}
-	// A live run that could not read the default branch recorded why and no branch: its replay
-	// fails on that reason, as the run did.
-	if r.Branch == "" && len(r.ReadErrors) == 0 && !suppliedFlag(fs, "branch") {
-		return errors.New("the record holds no branch, so its replay needs --branch")
+	if len(absent) > 0 {
+		return fmt.Errorf("the record holds no %s, so its replay needs %s", strings.Join(absent, " or "), strings.Join(needed, " and "))
 	}
 	if r.Branch == "" {
 		r.Branch = flags.Branch
@@ -131,17 +125,34 @@ func (r *verdictTimeRecord) replayTarget(flags verdictTimeTarget, fs *flag.FlagS
 	if r.MergeBotAppID == 0 {
 		r.MergeBotAppID = flags.MergeBotAppID
 	}
+	if suppliedFlag(fs, "labels-from") {
+		if r.LabelsFrom == "" {
+			r.LabelsFrom = flags.LabelsFrom
+		} else {
+			recorded, err := r.labelsFrom()
+			if err != nil {
+				return err
+			}
+			if err := matchReplayTime("--labels-from", flags.LabelsFrom, recorded); err != nil {
+				return err
+			}
+		}
+	}
 	return r.verdictTimeTarget.validate()
 }
 
 const (
+	verdictTimeLimit = 30 * time.Second
 	verdictJoinSlack = 2 * time.Second
+	workflowWriteLag = 2 * time.Second
+	heldLabel        = "merge-window:held"
 )
 
 var (
 	journalIssueEvents = []string{"base_ref_changed", "closed", "reopened", "convert_to_draft", "ready_for_review",
 		"labeled", "unlabeled", "review_dismissed"}
 	reviewKinds       = map[string]string{"APPROVED": "approved", "CHANGES_REQUESTED": "changes_requested"}
+	branchPushTypes   = []string{"push", "force_push", "branch_creation"}
 	mainPushTypes     = []string{"push", "force_push", "pr_merge", "merge_queue_merge"}
 	rankFields        = []string{"rank", "priority", "resolved_priority", "priority_from", "parent"}
 	attributionEvent  = model.IssuePullRequestAttributionChanged.Type()
@@ -152,39 +163,45 @@ type verdictTimeRecord struct {
 	Repo string `json:"repo"`
 	Day  string `json:"day"`
 	verdictTimeTarget
-	Decisions         []journalRow       `json:"decisions"`
-	ReadErrors        []string           `json:"read_errors,omitempty"`
-	DesignGateChanges []designGateChange `json:"design_gate_changes"`
-	WorkflowChanges   []workflowChange   `json:"workflow_changes"`
-	// AdjacentWorkflowChanges are the workflow writes of the day before and the day after. A
-	// node's write near midnight shares its source ID with any write of the node beside it, so the
-	// row of either can lie within the join slack of the other.
-	AdjacentWorkflowChanges []workflowChange          `json:"adjacent_workflow_changes"`
-	Events                  []dispatchEvent           `json:"events"`
-	IssueAssociations       map[string][]issuePull    `json:"issue_associations"`
-	SourceManifest          []verdictManifestEvent    `json:"source_manifest"`
-	SourceManifestPath      string                    `json:"source_manifest_path,omitempty"`
-	SourceManifestSHA256    string                    `json:"source_manifest_sha256,omitempty"`
-	IssuePulls              map[string]*issuePull     `json:"issue_pulls"`
-	StagingsStarted         []stagingSpan             `json:"stagings_started"`
-	StagingsEnded           []stagingSpan             `json:"stagings_ended"`
-	Activity                []repoActivity            `json:"activity"`
-	HeadActivity            map[string][]repoActivity `json:"head_activity,omitempty"`
-	Rulesets                []dayRuleset              `json:"rulesets"`
-	PullRequests            []dayPull                 `json:"pull_requests"`
-	// unreadTime is the error of a recorded time whose text is no time, which fails the day.
-	unreadTime string
+	CollectionStartedAt  time.Time                 `json:"collection_started_at,omitzero"`
+	Decisions            []journalRow              `json:"decisions"`
+	LabelWrites          []labelWrite              `json:"label_writes"`
+	LabelsAbsent         bool                      `json:"labels_absent,omitempty"`
+	LabelWriter          *labelWriter              `json:"label_writer,omitempty"`
+	ReadErrors           []string                  `json:"read_errors,omitempty"`
+	DesignGateChanges    []designGateChange        `json:"design_gate_changes"`
+	WorkflowChanges      []workflowChange          `json:"workflow_changes"`
+	Events               []dispatchEvent           `json:"events"`
+	IssueAssociations    map[string][]issuePull    `json:"issue_associations"`
+	SourceManifest       []verdictManifestEvent    `json:"source_manifest"`
+	SourceManifestPath   string                    `json:"source_manifest_path,omitempty"`
+	SourceManifestSHA256 string                    `json:"source_manifest_sha256,omitempty"`
+	IssuePulls           map[string]*issuePull     `json:"issue_pulls"`
+	StagingsStarted      []stagingSpan             `json:"stagings_started"`
+	StagingsEnded        []stagingSpan             `json:"stagings_ended"`
+	Activity             []repoActivity            `json:"activity"`
+	HeadActivity         map[string][]repoActivity `json:"head_activity,omitempty"`
+	Rulesets             []dayRuleset              `json:"rulesets"`
+	PullRequests         []dayPull                 `json:"pull_requests"`
 }
 
-// journalRow is one decision of Dispatch's journal: the event it decided and when.
 type journalRow struct {
-	Number    int        `json:"number"`
-	Head      string     `json:"head"`
-	Kind      string     `json:"kind"`
-	Source    string     `json:"source"`
-	SourceID  string     `json:"source_id"`
-	EventAt   time.Time  `json:"event_at"`
-	DecidedAt *time.Time `json:"decided_at"`
+	Number        int        `json:"number"`
+	Head          string     `json:"head"`
+	Kind          string     `json:"kind"`
+	Source        string     `json:"source"`
+	SourceID      string     `json:"source_id"`
+	EventAt       time.Time  `json:"event_at"`
+	DecidedAt     *time.Time `json:"decided_at"`
+	Verdict       string     `json:"verdict"`
+	Changed       bool       `json:"changed"`
+	Mergeable     string     `json:"mergeable"`
+	Holders       []pullHead `json:"holders"`
+	PeerReadUntil *time.Time `json:"peer_read_until,omitempty"`
+}
+
+func (row journalRow) inPeerGap() bool {
+	return row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt != nil && row.DecidedAt.Before(*row.PeerReadUntil)
 }
 
 const peerReadDecisionKind = "peer_read_decision"
@@ -211,6 +228,92 @@ func (r *verdictTimeRecord) derivedRowFaults() []string {
 type pullHead struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
+}
+
+type labelWrite struct {
+	Number    int       `json:"number"`
+	Head      string    `json:"head"`
+	Action    string    `json:"action"`
+	WrittenAt time.Time `json:"written_at"`
+	Outcome   string    `json:"outcome"`
+}
+
+// labelWriter is the state of the label writer's pull request that records made before
+// verdict-time judged a 404 from the labels route by the App's own label writes carry. Such a
+// record replays by it.
+type labelWriter struct {
+	PullRequest int        `json:"pull_request"`
+	State       string     `json:"state"`
+	MergedAt    *time.Time `json:"merged_at"`
+}
+
+// labelReading tells whether the day's label writes are judged. A 404 from the labels route
+// answers the same way for a Dispatch that serves no label-write journal and for one whose
+// journal is broken, so the day's own evidence alone cannot tell them apart: --labels-from says
+// when this Dispatch began to serve the journal. A day that ended at or before that time expects
+// no label write. A later day, or a day on which the App wrote the held label although the route
+// answers 404, is unread. Without the setting the day is unread too.
+func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, note string) {
+	switch {
+	case r.LabelWrites != nil:
+		return true, "", ""
+	case !r.LabelsAbsent:
+		return false, "label writes unread", ""
+	}
+	served, servedErr := r.labelsFrom()
+	if servedErr != nil {
+		return false, servedErr.Error(), ""
+	}
+	// A journal start decides a 404 on its own: the operator says from when this Dispatch
+	// serves label writes, so an older record's label writer is read only without one.
+	if !served.IsZero() && end.After(served) {
+		return false, fmt.Sprintf("the labels route answered 404, though this Dispatch serves label writes from %s, before %s ended",
+			served.Format(time.RFC3339), r.Day), ""
+	}
+	if !served.IsZero() {
+		// The day ended at or before the start, so this Dispatch served no journal on it and
+		// no label write is expected. The App's own writes of the held label say nothing here:
+		// it writes the label whether or not a journal records the write.
+		return false, "", fmt.Sprintf("the labels route answered 404, and this Dispatch serves label writes only from %s, after %s ended, so no label write is judged",
+			served.Format(time.RFC3339), r.Day)
+	}
+	if r.LabelWriter != nil {
+		// Without a start, an older record dates the writer itself, which outranks what the
+		// day's label writes imply.
+		return r.LabelWriter.reading(end)
+	}
+	if number, write, found := r.appHeldLabelWrite(end); found {
+		return false, fmt.Sprintf("the labels route answered 404, though App %d wrote %s on #%d at %s, before the day ended",
+			r.MergeBotAppID, heldLabel, number, write.Format(time.RFC3339Nano)), ""
+	}
+	return false, fmt.Sprintf("the labels route answered 404, and App %d wrote %s on none of the day's %d pull requests before the day ended, so whether this Dispatch served label writes on %s is not known: --labels-from says from when it does",
+		r.MergeBotAppID, heldLabel, len(r.PullRequests), r.Day), ""
+}
+
+// appHeldLabelWrite finds the App's earliest write of the held label before end on the day's
+// pull requests.
+func (r *verdictTimeRecord) appHeldLabelWrite(end time.Time) (number int, at time.Time, found bool) {
+	for _, p := range r.PullRequests {
+		for _, e := range p.IssueEvents {
+			if labelEventKind(e.Event) && e.Label != nil && e.Label.Name == heldLabel && e.App != nil && e.App.ID == r.MergeBotAppID &&
+				e.CreatedAt.Before(end) && (!found || e.CreatedAt.Before(at)) {
+				number, at, found = p.Number, e.CreatedAt, true
+			}
+		}
+	}
+	return number, at, found
+}
+
+func (w *labelWriter) reading(end time.Time) (judge bool, unknown, note string) {
+	switch {
+	case w.MergedAt != nil && w.MergedAt.Before(end):
+		return false, fmt.Sprintf("the labels route answered 404, though the label writer, #%d, merged at %s, before the day ended",
+			w.PullRequest, w.MergedAt.Format(time.RFC3339)), ""
+	case w.MergedAt == nil && w.State != "open":
+		return false, fmt.Sprintf("the labels route answered 404, and the label writer's pull request, #%d, is %s unmerged, so which pull request writes labels is not known",
+			w.PullRequest, w.State), ""
+	}
+	return false, "", fmt.Sprintf("the labels route answered 404, and the label writer, #%d, had not merged when the day ended, so no label write is judged", w.PullRequest)
 }
 
 type designGateChange struct {
@@ -288,9 +391,15 @@ type dayPull struct {
 }
 
 type issueEvent struct {
-	ID              int64     `json:"id"`
-	Event           string    `json:"event"`
-	CreatedAt       time.Time `json:"created_at"`
+	ID        int64     `json:"id"`
+	Event     string    `json:"event"`
+	CreatedAt time.Time `json:"created_at"`
+	Label     *struct {
+		Name string `json:"name"`
+	} `json:"label,omitempty"`
+	App *struct {
+		ID int64 `json:"id"`
+	} `json:"performed_via_github_app,omitempty"`
 	DismissedReview *struct {
 		ReviewID int64 `json:"review_id"`
 	} `json:"dismissed_review,omitempty"`
@@ -365,18 +474,11 @@ type headSpan struct {
 	from, until time.Time
 }
 
-// movesHead reports whether entry, an activity entry of ref, puts a commit on it. Every entry of
-// a branch does but its deletion, whatever its type: GitHub sends a push, a force push and a merge
-// of another pull request into a pull request's branch alike as a synchronize of that pull request.
-func movesHead(entry repoActivity, ref string) bool {
-	return entry.Ref == ref && !commitid.Zero(entry.After)
-}
-
 func (p dayPull) pushes(activity []repoActivity) []repoActivity {
 	var pushes []repoActivity
 	ref := "refs/heads/" + p.HeadRef
 	for _, entry := range activity {
-		if movesHead(entry, ref) &&
+		if entry.Ref == ref && slices.Contains(branchPushTypes, entry.ActivityType) && !commitid.Zero(entry.After) &&
 			(p.ClosedAt == nil || !entry.Timestamp.After(*p.ClosedAt)) {
 			pushes = append(pushes, entry)
 		}
@@ -409,20 +511,6 @@ func (p dayPull) headAt(pushes []repoActivity, t time.Time) string {
 	return p.Head
 }
 
-// headsAt gives each head the pull request may have had at t: its head then, and the commits before
-// and after each move of its branch that GitHub gives in t's second, which may have come before or
-// after t.
-func (p dayPull) headsAt(pushes []repoActivity, t time.Time) []string {
-	heads := []string{p.headAt(pushes, t)}
-	for _, push := range pushes {
-		if push.Timestamp.Truncate(time.Second).Equal(t.Truncate(time.Second)) {
-			heads = append(heads, push.Before, push.After)
-		}
-	}
-	slices.Sort(heads)
-	return slices.DeleteFunc(slices.Compact(heads), func(head string) bool { return commitid.Zero(head) })
-}
-
 func (p dayPull) open(t time.Time) bool {
 	return !t.Before(p.CreatedAt) && (p.ClosedAt == nil || t.Before(*p.ClosedAt))
 }
@@ -453,61 +541,7 @@ type sourceEvent struct {
 	source, kind, sourceID, head string
 	number                       int
 	at                           time.Time
-	// shared names the events that may share this event's journal rows, as a key of the record's
-	// sharers: each push of a commit to one branch shares the commit, each write of a workflow node,
-	// which Dispatch journals at every write, shares the node, and each event GitHub gives no ID
-	// shares its kind and pull request. It is empty for an ID that names one event.
-	shared string
-	// heads are the heads an event GitHub gives no ID may have had (headsAt), any of which its row
-	// may name. head is the one it had after every move of the branch in its second.
-	heads []string
-}
-
-func pushShared(number int, head string) string { return fmt.Sprintf("push #%d %s", number, head) }
-
-func workflowShared(node string) string { return "workflow write " + node }
-
-func issueShared(number int, kind string) string {
-	return fmt.Sprintf("issue event #%d %s", number, kind)
-}
-
-// sharers gives, for each shared key, the times of the events that may share it on any day the
-// record holds, so that a row of that key is the row of the one of them that may have written it
-// (owners). They are each push of a commit to a branch that the activity holds from the second its
-// pull request opened, whether or not the pull request was open then, as GitHub gives a push and a
-// close only to the second (a move of the branch in an earlier second came before the pull request
-// existed, so Dispatch wrote no row of it for that move); the opening of each pull request at each
-// head it may have had, as a push GitHub gives in the opening's second may have come before or
-// after it; each journalled issue event of each pull request, at any head; and each write of a
-// workflow node, of the day and of the days before and after it. A time too many only refuses a
-// row; a time too few can give an event another event's row.
-func (r *verdictTimeRecord) sharers(pushes map[int][]repoActivity) map[string][]time.Time {
-	times := map[string][]time.Time{}
-	add := func(key string, at time.Time) { times[key] = append(times[key], at) }
-	for _, entry := range r.Activity {
-		if entry.Ref == "refs/heads/"+r.Branch && slices.Contains(mainPushTypes, entry.ActivityType) {
-			add(pushShared(0, entry.After), entry.Timestamp)
-		}
-	}
-	for _, p := range r.PullRequests {
-		for _, entry := range r.activityOf(p) {
-			if movesHead(entry, "refs/heads/"+p.HeadRef) && !entry.Timestamp.Before(p.CreatedAt.Truncate(time.Second)) {
-				add(pushShared(p.Number, entry.After), entry.Timestamp)
-			}
-		}
-		for _, head := range p.headsAt(pushes[p.Number], p.CreatedAt) {
-			add(pushShared(p.Number, head), p.CreatedAt)
-		}
-		for _, e := range p.IssueEvents {
-			if slices.Contains(journalIssueEvents, e.Event) {
-				add(issueShared(p.Number, e.Event), e.CreatedAt)
-			}
-		}
-	}
-	for _, change := range slices.Concat(r.WorkflowChanges, r.AdjacentWorkflowChanges) {
-		add(workflowShared(change.Node), change.ChangedAt)
-	}
-	return times
+	lag                          time.Duration
 }
 
 func (e sourceEvent) String() string {
@@ -516,10 +550,6 @@ func (e sourceEvent) String() string {
 
 func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	var out result
-	if r.unreadTime != "" {
-		out.fail("a time in the record cannot be read: %s", r.unreadTime)
-		return out
-	}
 	if r.SourceManifestSHA256 != "" {
 		out.summary = append(out.summary, fmt.Sprintf("independent source manifest %q SHA-256 %s", r.SourceManifestPath, r.SourceManifestSHA256))
 	}
@@ -528,38 +558,28 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 		out.unread("verdict-time day %q is unreadable", r.Day)
 		return out
 	}
-	end := day.AddDate(0, 0, 1)
-	// The check fails only where it cannot read a time. Each reason below leaves a time of the
-	// day unread: an event's, or the decision's.
-	for _, reason := range r.ReadErrors {
-		out.fail("%s", reason)
-	}
 	if err := r.verdictTimeTarget.validate(); err != nil {
-		out.fail("the record's branch or merge bot App is unreadable: %v", err)
+		out.unread("the record's branch or merge bot App is unreadable: %v", err)
 		return out
 	}
-	if r.Branch == "" {
-		out.fail("the branch the bot merges into is unread, so the day's pushes to it and the checks its rules require are unread")
-		return out
+	end := day.AddDate(0, 0, 1)
+	for _, reason := range r.ReadErrors {
+		out.unread("%s", reason)
 	}
 	for _, source := range r.unread() {
-		out.fail("%s unread", source)
+		out.unread("%s unread", source)
+	}
+	judgeLabels, labelsUnknown, labelsNote := r.labelReading(end)
+	if labelsUnknown != "" {
+		out.unread("%s", labelsUnknown)
 	}
 	for _, fault := range r.rulesetFaults(day) {
-		out.fail("%s", fault)
-	}
-	if app, err := r.mergeBotApp(day, end); err != nil {
-		out.fail("%v", err)
-	} else {
-		r.MergeBotAppID = app
-	}
-	for _, event := range r.unreadTimes() {
-		out.fail("the time of %s cannot be read", event)
+		out.unread("%s", fault)
 	}
 	for _, fault := range r.derivedRowFaults() {
 		out.unread("%s", fault)
 	}
-	if len(out.failures) > 0 || len(out.unknown) > 0 {
+	if len(out.unknown) > 0 {
 		return out
 	}
 	pulls := map[int]*dayPull{}
@@ -570,7 +590,7 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	}
 	dispatch, err := r.dispatchEvents(day, end, pulls, pushes)
 	if err != nil {
-		out.fail("%v", err)
+		out.unread("%v", err)
 		return out
 	}
 	events := append(r.githubEvents(day, end, pushes), dispatch...)
@@ -578,11 +598,10 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	if len(events) == 0 {
 		out.unread("no event on %s", r.Day)
 	}
-	if len(out.failures) > 0 || len(out.unknown) > 0 {
+	if len(out.unknown) > 0 {
 		return out
 	}
 	slices.SortStableFunc(events, func(a, b sourceEvent) int { return a.at.Compare(b.at) })
-	sharers := r.sharers(pushes)
 	used := make([]bool, len(r.Decisions))
 	counts := map[string]int{}
 	var times []time.Duration
@@ -590,19 +609,22 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	var slowest sourceEvent
 	for _, event := range events {
 		counts[event.source]++
-		i := joinRow(event, r.Decisions, used, sharers[event.shared])
+		i := joinRow(event, r.Decisions, used)
 		if i < 0 {
-			out.fail("no journal row for %s, so its decision time cannot be read", event)
+			out.fail("no journal row for %s", event)
 			continue
 		}
 		used[i] = true
 		row := r.Decisions[i]
-		switch {
-		case row.DecidedAt == nil:
-			out.fail("no decision for %s, so its decision time cannot be read", event)
+		if event.source == "dispatch" && !timedByDispatch(event, row.EventAt) {
+			out.fail("%s", clockFault(event, row, events))
+		}
+		if row.DecidedAt == nil {
+			out.fail("no decision for %s", event)
 			continue
-		case row.DecidedAt.IsZero():
-			out.fail("the decision time of %s cannot be read", event)
+		}
+		if row.DecidedAt.IsZero() {
+			out.unread("invalid decision time for %s", event)
 			continue
 		}
 		took := row.DecidedAt.Sub(event.at)
@@ -614,9 +636,24 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	out.summary = append(out.summary, fmt.Sprintf("events on %s: %d from GitHub, %d from Dispatch", r.Day, counts["github"], counts["dispatch"]))
 	if len(times) > 0 {
 		slices.Sort(times)
+		p95 := nearestRank(times, 0.95)
 		out.summary = append(out.summary, fmt.Sprintf("decision time of %d decided events: 50th percentile %s, 95th percentile %s, largest %s (%s)",
-			len(times), nearestRank(times, 0.50), nearestRank(times, 0.95), largest, slowest))
+			len(times), nearestRank(times, 0.50), p95, largest, slowest))
+		if overLimit(p95) {
+			out.fail("95th percentile decision time %s exceeds %s", p95, verdictTimeLimit)
+		}
 	}
+	if !judgeLabels && labelsNote == "" {
+		return out
+	}
+	if labelsNote != "" {
+		// No journal served the day, so no write row is judged. The day's decisions are still
+		// judged from the pull requests' own GitHub events: a decision that changed the verdict
+		// with no matching label change on GitHub is a fault whatever served the journal.
+		out.summary = append(out.summary, labelsNote)
+	}
+	out.decisiveFailure = len(out.failures) > 0 && len(out.unknown) == 0
+	r.checkLabelWrites(day, end, pulls, pushes, &out, judgeLabels)
 	return out
 }
 
@@ -627,8 +664,7 @@ func (r *verdictTimeRecord) unread() []string {
 		read bool
 	}{
 		{"decision journal", r.Decisions != nil},
-		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil},
-		{"workflow changes of the day before and the day after", r.AdjacentWorkflowChanges != nil}, {"event log", r.Events != nil},
+		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil}, {"event log", r.Events != nil},
 		{"issue pull requests", r.IssueAssociations != nil || r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
 		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},
 		{"rulesets", r.Rulesets != nil}, {"pull requests", r.PullRequests != nil},
@@ -664,60 +700,13 @@ func (r *verdictTimeRecord) unread() []string {
 	return unread
 }
 
-// unreadTimes names each source event of the record that holds no time. Such an event is neither
-// in the day nor out of it, so its time to a decision cannot be read.
-func (r *verdictTimeRecord) unreadTimes() []string {
-	var unread []string
-	missing := func(at time.Time, format string, args ...any) {
-		if at.IsZero() {
-			unread = append(unread, fmt.Sprintf(format, args...))
-		}
-	}
-	for _, entry := range r.Activity {
-		if entry.Ref == "refs/heads/"+r.Branch {
-			missing(entry.Timestamp, "push %d to %s", entry.ID, entry.Ref)
-		}
-	}
-	for _, p := range r.PullRequests {
-		missing(p.CreatedAt, "the opening of #%d", p.Number)
-		for _, entry := range r.activityOf(p) {
-			if entry.Ref == "refs/heads/"+p.HeadRef {
-				missing(entry.Timestamp, "push %d to %s of #%d", entry.ID, entry.Ref, p.Number)
-			}
-		}
-		for _, e := range p.IssueEvents {
-			if slices.Contains(journalIssueEvents, e.Event) {
-				missing(e.CreatedAt, "github %s of #%d (issue event %d)", e.Event, p.Number, e.ID)
-			}
-		}
-		for _, review := range p.Reviews {
-			if kind, ok := reviewKinds[strings.ToUpper(review.State)]; ok {
-				missing(review.SubmittedAt, "github %s of #%d (review %d)", kind, p.Number, review.ID)
-			}
-		}
-	}
-	for _, e := range r.Events {
-		if len(e.journalKinds()) > 0 {
-			missing(e.CreatedAt, "Dispatch event %d (%s)", e.ID, e.Type)
-		}
-	}
-	for _, change := range r.DesignGateChanges {
-		missing(change.ChangedAt, "design-gate change %d of %s", change.ID, change.Issue)
-	}
-	for _, change := range slices.Concat(r.WorkflowChanges, r.AdjacentWorkflowChanges) {
-		missing(change.ChangedAt, "%s write %s of %s", change.Kind, change.Node, change.Issue)
-	}
-	for _, staging := range r.StagingsStarted {
-		missing(staging.StartedAt, "the start of group %s", staging.ID)
-	}
-	for _, staging := range r.StagingsEnded {
-		var ended time.Time
-		if staging.EndedAt != nil {
-			ended = *staging.EndedAt
-		}
-		missing(ended, "the end of group %s", staging.ID)
-	}
-	return unread
+func overLimit(p95 time.Duration) bool {
+	return p95 > verdictTimeLimit
+}
+
+func timedByDispatch(event sourceEvent, rowAt time.Time) bool {
+	lag := rowAt.Sub(event.at)
+	return lag >= 0 && lag <= event.lag
 }
 
 func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]repoActivity) []sourceEvent {
@@ -725,23 +714,19 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 	var events []sourceEvent
 	for _, entry := range r.Activity {
 		if entry.Ref == "refs/heads/"+r.Branch && slices.Contains(mainPushTypes, entry.ActivityType) && inDay(entry.Timestamp) {
-			events = append(events, sourceEvent{source: "github", kind: "main_push", sourceID: entry.After, head: entry.After, at: entry.Timestamp, shared: pushShared(0, entry.After)})
+			events = append(events, sourceEvent{source: "github", kind: "main_push", sourceID: entry.After, head: entry.After, at: entry.Timestamp})
 		}
 	}
 	for _, p := range r.PullRequests {
 		branch := pushes[p.Number]
 		push := func(head string, at time.Time) sourceEvent {
-			return sourceEvent{source: "github", kind: "push", sourceID: head, head: head, number: p.Number, at: at, shared: pushShared(p.Number, head)}
+			return sourceEvent{source: "github", kind: "push", sourceID: head, head: head, number: p.Number, at: at}
 		}
 		if inDay(p.CreatedAt) {
-			head, later := r.opening(p, branch)
-			events = append(events, push(head, p.CreatedAt))
-			for _, entry := range later {
-				events = append(events, push(entry.After, entry.Timestamp))
-			}
+			events = append(events, push(p.headAt(branch, p.CreatedAt), p.CreatedAt))
 		}
 		for _, entry := range branch {
-			if entry.Timestamp.After(p.CreatedAt) && !sameSecond(entry.Timestamp, p.CreatedAt) && p.open(entry.Timestamp) && inDay(entry.Timestamp) {
+			if entry.Timestamp.After(p.CreatedAt) && p.open(entry.Timestamp) && inDay(entry.Timestamp) {
 				events = append(events, push(entry.After, entry.Timestamp))
 			}
 		}
@@ -768,47 +753,10 @@ func (r *verdictTimeRecord) githubEvents(day, end time.Time, pushes map[int][]re
 	return events
 }
 
-func sameSecond(a, b time.Time) bool { return a.Truncate(time.Second).Equal(b.Truncate(time.Second)) }
-
-// opening gives the head p opened at and the moves of its branch that came after the opening in
-// its second, each a push of p. GitHub gives a move and an opening only to the second, so a move in
-// the opening's second may have come before it, as when a branch is pushed and its pull request
-// opened at once, or after it. Dispatch journals the opening at the head p opened at: p opened at
-// the head before the first move of that second whose earlier commit has a push row of p within
-// the join slack of the opening, and with no such row, at the head after every move of that second.
-func (r *verdictTimeRecord) opening(p dayPull, branch []repoActivity) (string, []repoActivity) {
-	var moves []repoActivity
-	for _, push := range branch {
-		if sameSecond(push.Timestamp, p.CreatedAt) {
-			moves = append(moves, push)
-		}
-	}
-	journalled := func(head string) bool {
-		return slices.ContainsFunc(r.Decisions, func(row journalRow) bool {
-			return row.Source == "github" && row.Kind == "push" && row.Number == p.Number && row.SourceID == head &&
-				row.EventAt.Sub(p.CreatedAt).Abs() <= verdictJoinSlack
-		})
-	}
-	for i, move := range moves {
-		if !commitid.Zero(move.Before) && journalled(move.Before) {
-			return move.Before, moves[i:]
-		}
-	}
-	if len(moves) > 0 {
-		return moves[len(moves)-1].After, nil
-	}
-	return p.headAt(branch, p.CreatedAt), nil
-}
-
-// issueSource is the source event of e, an issue event of p. GitHub gives it no ID but a
-// dismissal's review, so its row is the row of the one event of its kind on p that may have written
-// it, and may name any head p may have had in its second.
 func (p dayPull) issueSource(branch []repoActivity, e issueEvent) sourceEvent {
 	event := sourceEvent{source: "github", kind: e.Event, head: p.headAt(branch, e.CreatedAt), number: p.Number, at: e.CreatedAt}
 	if e.DismissedReview != nil {
 		event.sourceID = strconv.FormatInt(e.DismissedReview.ReviewID, 10)
-	} else {
-		event.shared, event.heads = issueShared(p.Number, e.Event), p.headsAt(branch, e.CreatedAt)
 	}
 	return event
 }
@@ -816,11 +764,11 @@ func (p dayPull) issueSource(branch []repoActivity, e issueEvent) sourceEvent {
 func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*dayPull, pushes map[int][]repoActivity) ([]sourceEvent, error) {
 	inDay := func(t time.Time) bool { return within(t, day, end) }
 	var events []sourceEvent
-	on := func(kind, id, shared string, numbers []int, at time.Time) {
+	on := func(kind, id string, numbers []int, at time.Time, lag time.Duration) {
 		slices.Sort(numbers)
 		for _, number := range slices.Compact(numbers) {
 			if p := pulls[number]; p != nil && p.open(at) {
-				events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: id, head: p.headAt(pushes[number], at), number: number, at: at, shared: shared})
+				events = append(events, sourceEvent{source: "dispatch", kind: kind, sourceID: id, head: p.headAt(pushes[number], at), number: number, at: at, lag: lag})
 			}
 		}
 	}
@@ -845,7 +793,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			numbers = []int{e.Payload.Number}
 		}
 		for _, kind := range kinds {
-			on(kind, strconv.FormatInt(e.ID, 10), "", numbers, e.CreatedAt)
+			on(kind, strconv.FormatInt(e.ID, 10), numbers, e.CreatedAt, 0)
 		}
 	}
 	for _, change := range r.DesignGateChanges {
@@ -854,7 +802,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			if err != nil {
 				return nil, err
 			}
-			on("design_gate", strconv.FormatInt(change.ID, 10), "", numbers, change.ChangedAt)
+			on("design_gate", strconv.FormatInt(change.ID, 10), numbers, change.ChangedAt, 0)
 		}
 	}
 	for _, change := range r.WorkflowChanges {
@@ -863,7 +811,7 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 			if err != nil {
 				return nil, err
 			}
-			on("result", change.Node, workflowShared(change.Node), numbers, change.ChangedAt)
+			on("result", change.Node, numbers, change.ChangedAt, workflowWriteLag)
 		}
 	}
 	group := func(kind string, staging stagingSpan, at time.Time) {
@@ -884,140 +832,41 @@ func (r *verdictTimeRecord) dispatchEvents(day, end time.Time, pulls map[int]*da
 	return events, nil
 }
 
-// joinRow picks the journal row of event among the rows not yet used: the nearest row that can be
-// event's. sharers are the times of the events that may share event's rows, when they are shared:
-// a row of a shared key is event's only when event is the one event of the key that may have
-// written it (owners).
-func joinRow(event sourceEvent, rows []journalRow, used []bool, sharers []time.Time) int {
+func joinRow(event sourceEvent, rows []journalRow, used []bool) int {
 	best, gap := -1, time.Duration(0)
 	for i, row := range rows {
 		d, ok := joinGap(event, row)
-		if ok && (event.shared != "" || event.sourceID == "") {
-			key := slices.DeleteFunc(slices.Clone(rows), func(other journalRow) bool {
-				return other.Source != row.Source || other.Kind != row.Kind || other.Number != row.Number ||
-					event.sourceID != "" && other.SourceID != row.SourceID
-			})
-			at := owners(row, key, sharers)
-			ok = d <= verdictJoinSlack && len(at) > 0 && !slices.ContainsFunc(at, func(t time.Time) bool { return !t.Equal(event.at) })
-		}
-		if ok && !used[i] && (best < 0 || d < gap) {
+		switch {
+		case used[i] || !ok:
+		case event.sourceID != "" && row.SourceID != "":
+			return i
+		case best < 0 || d < gap:
 			best, gap = i, d
 		}
 	}
 	return best
 }
 
-// joinGap reports how far row lies from event and whether row can be event's journal row at all.
-// A row decided before the event is another event's: a decision is at or after its event. An
-// event with a source ID joins only a row of that ID, as Dispatch journals the ID of each event
-// that has one (the decisions route's contract). An ID that names one event, such as a review's, a
-// check run's or a Dispatch event's, joins its row whatever the row's time: Dispatch stamps some
-// rows with the time it received the event, such as a review's dismissal, which can come well after
-// GitHub's time. An event GitHub gives no ID, such as a conversion to draft, joins a row of a head
-// it may have had, which Dispatch stamps with the pull request's update time. A shared ID, such as
-// each push of one commit or each write of one workflow node, names more than one event, and so
-// does an event with no ID, whose row any event of its kind on its pull request may have written;
-// joinRow decides which of them a row of such a key is.
 func joinGap(event sourceEvent, row journalRow) (time.Duration, bool) {
 	if row.Source != event.source || row.Kind != event.kind || row.Number != event.number {
 		return 0, false
 	}
-	if row.DecidedAt != nil && !row.DecidedAt.IsZero() && row.DecidedAt.Before(event.at) {
-		return 0, false
+	if event.sourceID != "" && row.SourceID != "" {
+		return 0, row.SourceID == event.sourceID
 	}
 	d := row.EventAt.Sub(event.at).Abs()
-	switch {
-	case event.sourceID != "" && row.SourceID != event.sourceID:
-		return 0, false
-	case event.sourceID == "" && row.Head != event.head && !slices.Contains(event.heads, row.Head):
-		return 0, false
-	}
-	return d, true
+	return d, row.Head == event.head && d <= verdictJoinSlack
 }
 
-// rowWindow gives the times of the events that may have written row, a row of a shared key: within
-// the join slack of its time, before or after, and not after its decision.
-func rowWindow(row journalRow) (time.Time, time.Time) {
-	lo, hi := row.EventAt.Add(-verdictJoinSlack), row.EventAt.Add(verdictJoinSlack)
-	if row.DecidedAt != nil && !row.DecidedAt.IsZero() && row.DecidedAt.Before(hi) {
-		hi = *row.DecidedAt
-	}
-	return lo, hi
-}
-
-// owners gives the times of the events among sharers that may have written row, one of the rows
-// of a shared key: each event in row's window (rowWindow) such that the other rows of the key
-// stamped before row can each be another event's at or before it, and those stamped after row
-// another event's at or after it. Dispatch journals the events of a key in the order they came,
-// with each row's own event's time, so a row's event leaves room for the rows on either side of
-// it. Rows no event of the key may have written, and rows stamped at row's time, are left out;
-// leaving a row out can only add owners.
-func owners(row journalRow, rows []journalRow, sharers []time.Time) []time.Time {
-	events := slices.SortedFunc(slices.Values(sharers), time.Time.Compare)
-	fits := func(r journalRow, at time.Time) bool {
-		lo, hi := rowWindow(r)
-		return !at.Before(lo) && !at.After(hi)
-	}
-	deadline := func(r journalRow) time.Time {
-		_, hi := rowWindow(r)
-		return hi
-	}
-	var before, after []journalRow
-	for _, other := range rows {
-		if !slices.ContainsFunc(events, func(at time.Time) bool { return fits(other, at) }) {
-			continue
-		}
-		switch other.EventAt.Compare(row.EventAt) {
-		case -1:
-			before = append(before, other)
-		case 1:
-			after = append(after, other)
+func clockFault(event sourceEvent, row journalRow, events []sourceEvent) string {
+	fault := fmt.Sprintf("dispatch %s row of #%d (source %s) is timed %s, not by Dispatch's %s", event.kind, event.number, event.sourceID,
+		row.EventAt.Format(time.RFC3339Nano), event.at.Format(time.RFC3339Nano))
+	for _, other := range events {
+		if other.source == "github" && other.number == event.number && other.at.Equal(row.EventAt) {
+			return fault + ", the GitHub time of " + other.String()
 		}
 	}
-	// Rows stamped together keep no order between them: the one whose window closes first takes
-	// the earlier event.
-	slices.SortFunc(before, func(a, b journalRow) int {
-		return cmp.Or(a.EventAt.Compare(b.EventAt), deadline(a).Compare(deadline(b)))
-	})
-	slices.SortFunc(after, func(a, b journalRow) int {
-		return cmp.Or(b.EventAt.Compare(a.EventAt), deadline(b).Compare(deadline(a)))
-	})
-	var times []time.Time
-	for c, at := range events {
-		if fits(row, at) && placeRows(before, events, c, at, false) && placeRows(after, events, c, at, true) {
-			times = append(times, at)
-		}
-	}
-	return times
-}
-
-// placeRows reports whether rows, in order, can each be a distinct event among events other than
-// the c-th, keeping that order: rows stamped before the c-th event's row on events at or before at,
-// earliest first, or with later, rows stamped after it on events at or after at, latest first.
-// Each row takes the first event of its window that the rows before it left, which leaves the most
-// room to the rows after it.
-func placeRows(rows []journalRow, events []time.Time, c int, at time.Time, later bool) bool {
-	var pool []time.Time
-	for k, t := range events {
-		if k != c && (later && !t.Before(at) || !later && !t.After(at)) {
-			pool = append(pool, t)
-		}
-	}
-	if later {
-		slices.Reverse(pool)
-	}
-	next := 0
-	for _, row := range rows {
-		lo, hi := rowWindow(row)
-		for next < len(pool) && (!later && pool[next].Before(lo) || later && pool[next].After(hi)) {
-			next++
-		}
-		if next == len(pool) || !later && pool[next].After(hi) || later && pool[next].Before(lo) {
-			return false
-		}
-		next++
-	}
-	return true
+	return fault
 }
 
 func nearestRank(sorted []time.Duration, q float64) time.Duration {

@@ -25,50 +25,29 @@ func (s *Service) retireSettlementRoom(room string) {
 	case s.srv.GetDoc(room) != warmed.doc:
 		warmed = nil
 	}
-	closes := warmed != nil && s.unusedLocked(state) && !state.keptAtLocked(s.roomIdleClock.Now())
+	unused := s.unusedLocked(state)
 	s.unlockState(room, state)
-	if !closes {
+	if warmed == nil || !unused {
 		return
 	}
 	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
 	if _, err := s.retireRoom(ctx, room, func(state *roomState, held *crdt.Doc) bool {
-		return state.warmed != nil && state.warmed.doc == held && !s.isSettleTimerArmed(state.settle) && !state.keptAtLocked(s.roomIdleClock.Now())
-	}, retireOptions{}); err != nil {
+		return state.warmed != nil && state.warmed.doc == held
+	}); err != nil {
 		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
 	}
 }
 
-type retireOptions struct {
-	tryGate    bool
-	leaveRows  bool
-	forRebuild bool
-	own        *liveWrite
-}
-
-func (how retireOptions) mayTakeLocked(state *roomState) bool {
-	if how.forRebuild {
-		return state.idleForRebuildLocked(how.own)
-	}
-	return state.idleLocked()
-}
-
-type retirement struct {
-	done      chan struct{}
-	leaveRows bool
-}
-
-func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool, how retireOptions) (retired bool, err error) {
+func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool) (retired bool, err error) {
 	var reserved *roomState
 	var retireErr error
 	err = s.srv.Server.Apply(ctx, room, func(held *crdt.Doc, _ func(func(*crdt.Transaction))) {
 		s.serviceSeams.runRetireEntered(room)
-		var waitErr error
-		retired, retireErr = s.srv.retireInstance(ctx, room, held, how.tryGate, func() bool {
-			reserved, waitErr = s.reserveRetirement(ctx, room, held, may, how)
+		retired, retireErr = s.srv.retireInstance(ctx, room, held, func() bool {
+			reserved = s.reserveRetirement(room, held, may)
 			s.serviceSeams.runAfterRetireReserved(room, reserved)
 			return reserved != nil
 		})
-		retireErr = errors.Join(retireErr, waitErr)
 	})
 	if reserved != nil {
 		s.serviceSeams.runAfterRetireLeft(room)
@@ -80,26 +59,24 @@ func (s *Service) retireRoom(ctx context.Context, room string, may func(state *r
 	return retired, err
 }
 
-func (s *Service) reserveRetirement(ctx context.Context, room string, held *crdt.Doc, may func(state *roomState, held *crdt.Doc) bool, how retireOptions) (*roomState, error) {
+func (s *Service) reserveRetirement(room string, held *crdt.Doc, may func(state *roomState, held *crdt.Doc) bool) *roomState {
 	for {
 		state := s.lockExistingState(room)
 		if state == nil {
-			return nil, nil
+			return nil
 		}
 		if retiring := state.retiring; retiring != nil {
 			s.unlockState(room, state)
-			if err := s.awaitRetirement(ctx, room, retiring); err != nil {
-				return nil, err
-			}
+			_ = s.awaitRetirement(context.Background(), room, retiring)
 			continue
 		}
-		if !how.mayTakeLocked(state) || !may(state, held) {
+		if !may(state, held) || !s.unusedLocked(state) {
 			s.unlockState(room, state)
-			return nil, nil
+			return nil
 		}
-		state.retiring = &retirement{done: make(chan struct{}), leaveRows: how.leaveRows}
+		state.retiring = make(chan struct{})
 		s.unlockState(room, state)
-		return state, nil
+		return state
 	}
 }
 
@@ -108,12 +85,12 @@ func (s *Service) endRetirement(room string, state *roomState) {
 	retiring := state.retiring
 	state.retiring = nil
 	s.unlockState(room, state)
-	close(retiring.done)
+	close(retiring)
 }
 
-func (s *Service) awaitRetirement(ctx context.Context, room string, retiring *retirement) error {
+func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-chan struct{}) error {
 	s.serviceSeams.runAwaitingRetirement(room)
-	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring.done)
+	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring)
 }
 
 func (s *Service) takeUpSettlementRoom(_ context.Context, room string) {

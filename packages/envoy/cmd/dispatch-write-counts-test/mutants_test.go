@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-func TestEachWrongBuildRunsTheBaselineItChangesOnAnEmptyDatabase(t *testing.T) {
+func TestEachWrongBuildRunsTheMigrationItChangesOnAnEmptyDatabase(t *testing.T) {
 	root, err := filepath.Abs("../../../..")
 	if err != nil {
 		t.Fatal(err)
@@ -48,21 +48,23 @@ func TestEachWrongBuildRunsTheBaselineItChangesOnAnEmptyDatabase(t *testing.T) {
 				if backing, replaced := overlay.Replace[path]; replaced {
 					path = backing
 				}
-				built["migrations/"+entry.Name()] = &fstest.MapFile{Data: read(path)}
+				if path != "" {
+					built["migrations/"+entry.Name()] = &fstest.MapFile{Data: read(path)}
+				}
 			}
 			migrations, err := pgmigrate.LoadBuilt(built, "migrations")
 			if err != nil {
 				t.Fatalf("a server of this build refuses to start: %v", err)
 			}
 			plan := pgmigrate.PlanRun(migrations, nil, func(int) bool { return true })
-			if !slices.ContainsFunc(build.changes, func(c change) bool { return c.source == baselineSource }) {
-				return
-			}
-			if plan.Baseline == nil {
-				t.Fatal("an empty database starts from no baseline")
-			}
-			if _, changed := overlay.Replace[filepath.Join(directory, plan.Baseline.Name)]; !changed {
-				t.Errorf("an empty database starts from %s, which this build does not change", plan.Baseline.Name)
+			for _, change := range build.changes {
+				if filepath.Dir(change.source) != migrationsDirectory {
+					continue
+				}
+				name := filepath.Base(change.source)
+				if !slices.ContainsFunc(plan.Steps, func(m pgmigrate.Migration) bool { return m.Name == name }) {
+					t.Errorf("an empty database takes %s from the baseline %s, not from the file this build changes", name, plan.Baseline.Name)
+				}
 			}
 		})
 	}

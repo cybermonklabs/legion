@@ -16,7 +16,6 @@ const (
 	meaningSlotsSetting                = "DISPATCH_MEANING_SLOTS"
 	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
 	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
-	searchPagesWarmBytesSetting        = "DISPATCH_SEARCH_PAGES_WARM_BYTES"
 	searchKeywordMeanSetting           = "DISPATCH_SEARCH_KEYWORD_MEAN"
 )
 
@@ -44,10 +43,6 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: searchKeywordListRestrictedSetting, Default: "`kinds`", Required: "no",
 			Description: "Which keyword list Dispatch ranks for one kind of search, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: the search of a restricted member that names no project. A restricted member is a person whose member kind is `restricted`: they see only the projects that they own and those whose access list names them or one of their groups, and no other project, not even a public one. `kinds` keeps for that search the lists of `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, `one` gives it the one list. " +
 				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
-		{Name: searchPagesWarmBytesSetting, Default: "PostgreSQL's `effective_cache_size`", Required: "no",
-			Integer: &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive whole number of bytes, such as 107374182400"},
-			Description: "How many bytes of the pages of `search_items` are read into the memory of the database's machine after each start of the database, at most. With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one process whose roles include `worker` reads them once for each start, so that the first searches with quotes do not wait for the disk: the index of the long texts, the table, the long texts and the index by words, in this order, and the one that no longer fits as far as there is room. " +
-				"They go into the operating system's page cache and not into shared buffers. So set it to the memory that the machine has left for that cache, less a reserve: with more, the last pages read push out the first ones. Its log line names in `left_out` what it did not read. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot."},
 		{Name: searchKeywordMeanSetting, Default: "`index`", Required: "no",
 			Description: "Which mean length of a text orders the one keyword list, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. A word weighs less in a text that is longer than the mean. `index` takes the mean that the keyword index keeps: it also counts texts that are deleted or changed, until the index joins its segments, so it can grow to several times the true one, and long texts then rank too high. `live` takes the mean of the texts that exist, which a worker with `live` counts about once a minute. It changes the order of the list and never which items are in it, nor the total. Without a count of the last hour, `live` orders as `index`. " +
 				"To turn `live` on, set it for the `worker` role first; to turn it off, set that role last. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing for a search. Read once at boot; any other value stops the boot."},

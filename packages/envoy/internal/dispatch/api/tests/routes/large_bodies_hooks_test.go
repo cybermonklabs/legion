@@ -611,7 +611,7 @@ func requireNoLargeBody(t *testing.T, bodies *core.LargeBodies) {
 	if kept := bodies.Kept(); kept != 0 {
 		t.Errorf("%d bytes are kept after every answer, want none", kept)
 	}
-	bodies.Wait = 0
+	bodies.Wait = time.Millisecond
 	leave, err := bodies.Enter(t.Context(), core.LargeBodyRoom)
 	if err != nil {
 		t.Fatalf("a body still has room after every answer: %v", err)

@@ -21,8 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version, and later edits are gone. Answers 200 the report {head, removed_checkpoints, removed_snapshots, " +
 			"removed_updates, source, source_version, validation_error}; source is stored_updates, saved_version or " +
 			"markdown. A document rebuilt from its stored edits gets its version at its next settlement, so source_version " +
-			"names the latest version saved before the rebuild. A document that a room holds open, unless only an agent's " +
-			"edit keeps it open, or that a process of another build may hold during a deploy, is 409 DOCUMENT_LIVE; an element that only a newer build knows is 409 " +
+			"names the latest version saved before the rebuild. A document that a room holds open, or that a process of " +
+			"another build may hold during a deploy, is 409 DOCUMENT_LIVE; an element that only a newer build knows is 409 " +
 			"DOC_NEWER_CONTENT until a build that knows it serves again; one whose history loads 409 DOCUMENT_LOADS, markdown given to a closed issue's " +
 			"document 409 ISSUE_CLOSED, a file or an image 400 NOT_DOCUMENT; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).rebuildArtifactV2,

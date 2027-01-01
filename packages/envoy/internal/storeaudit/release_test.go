@@ -61,7 +61,7 @@ func releaseCheck(t *testing.T, name string) {
 	runs := []turn{
 		{process: p, run: run{hub: hubFull, grant: whole, starts: 2, window: releaseWindow}},
 		{process: production, run: run{hub: hubStart, grant: whole, starts: 2, window: releaseStartWindow}},
-		{process: p, run: run{hub: hubStart, grant: less(whole), starts: 2, window: releaseStartWindow}},
+		{process: p, run: run{hub: hubStart, grant: less(whole, reducedGrantStores), starts: 2, window: releaseStartWindow}},
 	}
 	if p.makes != "" {
 		runs = append(runs, turn{process: p, run: run{hub: hubFull, grant: whole, unset: true, starts: 2, window: releaseWindow}})

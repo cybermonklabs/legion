@@ -283,15 +283,11 @@ func letTheColdFoldFinish(t *testing.T) {
 
 type loadCountingStore struct {
 	VersionedStore
-	loads      atomic.Int64
-	beforeLoad atomic.Pointer[func()]
+	loads atomic.Int64
 }
 
 func (s *loadCountingStore) LoadDocument(ctx context.Context, room string) (LoadedDocument, error) {
 	s.loads.Add(1)
-	if before := s.beforeLoad.Swap(nil); before != nil {
-		(*before)()
-	}
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 

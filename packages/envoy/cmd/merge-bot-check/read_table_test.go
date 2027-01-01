@@ -72,12 +72,10 @@ func readerShapes() []readerShape {
 			closed:  true,
 			read:    func(raw []byte) gaps { _, g := readDispatchStagings("the staging route", raw); return g },
 			keyed: map[string]string{
-				"stagings":                                       "id",
-				"stagings[*].pushes":                             "n",
-				"stagings[*].pushes[*].build.jobs":               "run",
-				"stagings[*].pushes[*].build.jobs[*].objects":    "name",
-				"stagings[*].main_runs[*].build.jobs":            "run",
-				"stagings[*].main_runs[*].build.jobs[*].objects": "name",
+				"stagings":                                    "id",
+				"stagings[*].pushes":                          "n",
+				"stagings[*].pushes[*].build.jobs":            "run",
+				"stagings[*].pushes[*].build.jobs[*].objects": "name",
 			},
 		},
 		{

@@ -137,44 +137,6 @@ func (r *verdictTimeRecord) verdictFact(run verdictCheckRun) bool {
 	return r.requiredAt(run.CompletedAt).holds(run, r.MergeBotAppID)
 }
 
-// mergeBotApp is the App that posts the bot check. A record that holds none takes it from the
-// branch's rules on the day (the version in force when the day began, and each version made
-// within it): the one App they take merge-bot from. Rules that take merge-bot from no App leave
-// it 0, so no merge-bot run is the bot's own. Rules that take it from two Apps or more leave the
-// bot's runs unknown, so which runs are facts of a verdict cannot be read.
-func (r *verdictTimeRecord) mergeBotApp(day, end time.Time) (int64, error) {
-	if r.MergeBotAppID != 0 {
-		return r.MergeBotAppID, nil
-	}
-	var apps []int64
-	for _, rs := range r.Rulesets {
-		start := rs.versionAt(day)
-		for i := range rs.Versions {
-			v := &rs.Versions[i]
-			if v.State == nil || v != start && !within(v.UpdatedAt, day, end) {
-				continue
-			}
-			if on, err := v.State.onBranch(r.Repo, r.Branch); err != nil || !on {
-				continue
-			}
-			for _, check := range requiredChecks(v.State.Rules) {
-				if check.Context == checknames.MergeBotCheck && check.IntegrationID != nil && !slices.Contains(apps, *check.IntegrationID) {
-					apps = append(apps, *check.IntegrationID)
-				}
-			}
-		}
-	}
-	switch len(apps) {
-	case 0:
-		return 0, nil
-	case 1:
-		return apps[0], nil
-	}
-	slices.Sort(apps)
-	return 0, fmt.Errorf("the rules of %s on %s take %s from Apps %v, so which App posts the bot check is not known: --merge-bot-app-id names it",
-		r.Branch, r.Day, checknames.MergeBotCheck, apps)
-}
-
 func (r *verdictTimeRecord) rulesetFaults(day time.Time) []string {
 	var faults []string
 	for _, rs := range r.Rulesets {

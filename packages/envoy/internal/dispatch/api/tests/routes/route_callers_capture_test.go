@@ -57,9 +57,8 @@ type callerRun struct {
 	capture  bool
 	rules    []routing.Caller
 	moved    func(callerfixture.CallerSend) callerfixture.CallerSend
-	bodies   map[string]callerfixture.WalkedAnswer
+	bodies   map[string]string
 	beside   map[string]string
-	unkeyed  bool
 	switched bool
 	mu       sync.Mutex
 	got      []callerAnswer
@@ -92,7 +91,7 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 	untouched := false
 	for _, kind := range callerfixture.CapturedCallers() {
 		_, beside := run.beside[kind.Id]
-		sent := callerSentTo(kind, w.Server, mount) && !run.unkeyed
+		sent := callerSentTo(kind, w.Server, mount)
 		if !sent && !beside {
 			continue
 		}
@@ -108,11 +107,8 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 			call.Send = run.moved(call.Send)
 		}
 		request := kind.Present(t, selected, call.Send, call.Target)
-		if run.unkeyed {
-			request.Header.Del(contracts.IdempotencyKeyHeader)
-		}
 		call.SentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
-		var body callerfixture.WalkedAnswer
+		var body string
 		send := func() (reply callerfixture.CallerReply) {
 			reply, body = selected.SendForBody(t, bound, request)
 			return reply
@@ -123,14 +119,12 @@ func (run *callerRun) Answers(t *testing.T, w *callerfixture.CallerWorld, mount 
 		} else {
 			reply = callerRuleChecks.observed(t, run, selected, bound, kind, send)
 		}
-		if run.bodies != nil {
+		if run.bodies != nil && reply.Status < http.StatusBadRequest {
 			run.bodies[kind.Id] = body
 		}
 		untouched = !mount.Writes() || callerReplyLeavesItsTarget(reply)
-		if beside {
-			run.beside[kind.Id] = reply.String()
-		}
 		if !sent {
+			run.beside[kind.Id] = reply.String()
 			continue
 		}
 		answer := callerAnswer{
@@ -296,17 +290,14 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	if *captureCallerMounts != "" {
 		table.BaseCommit, table.Command = commit, callerMountsCommand([]string{*captureCallerMounts})
 		table.recorded(recording, callerOwed(mounts)).Write(t)
-	} else {
-		if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
-			t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
-			return
-		}
-		table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
-		table.Write(t, recording, *captureCallerModule)
+		return
 	}
-	if rows, routes := recording.gone(callerOwed(mounts), *captureCallerModule); len(routes) > 0 {
-		t.Logf("the capture deleted the %d rows of %d routes that are gone: %s", rows, len(routes), strings.Join(routes, ", "))
+	if problems := callerUnadmittedProblems(run.got, mounts); len(problems) > 0 {
+		t.Errorf("the table is not written: %s", strings.Join(problems, "\n"))
+		return
 	}
+	table.BaseCommit, table.Command = commit, callerCaptureCommand(*captureCallerModule)
+	table.Write(t, recording, *captureCallerModule)
 }
 
 func namedCallerMounts(mounts []callerfixture.CallerMount, names string) ([]callerfixture.CallerMount, error) {

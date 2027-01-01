@@ -155,10 +155,6 @@ const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.r
 var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
 
-// BoundPullObservationOrder chooses the latest spelling for a pull's recorded GitHub IDs.
-const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc nulls last,
-	(p.base_ref <> '') desc, p.repo collate "C"`
-
 // PullRequestRepositoryProof describes whether the observation at h belongs
 // to its own repository. A false value records a negative observation, and
 // null means there is no current repository observation.

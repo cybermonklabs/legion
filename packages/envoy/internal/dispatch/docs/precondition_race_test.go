@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -97,7 +95,7 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 			} else {
 				open()
 			}
-			editor, free := service, func() {}
+			editor := service
 			if test.behind {
 				editor = lockOrderServiceFor(t, storetest.SecondProcess(t, database))
 				editAsBrowserPeer(t, editor, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob writes on the other server.\n"))
@@ -108,12 +106,6 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				if markdown, _, err = editor.TextWithBlocks(context.Background(), artifactID); err != nil {
 					t.Fatalf("read the document with the other server's write: %v", err)
 				}
-				instance := service.instanceOf(service.srv.GetDoc(artifactID))
-				if err := lockCatchUp(testwait.Context(t), instance.catchUp); err != nil {
-					t.Fatalf("keep the open document busy: %v", err)
-				}
-				free = sync.OnceFunc(func() { instance.catchUp.Release(1) })
-				testcleanup.Add(t, free)
 			}
 
 			gate, err := database.Pool.Begin(context.Background())
@@ -153,7 +145,6 @@ func TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck(t *
 				open()
 			}
 			if test.behind {
-				free()
 				if outcome, err := service.catchUpRoom(context.Background(), database.Pool, artifactID, service.srv.GetDoc(artifactID)); err != nil || outcome != catchUpApplied {
 					t.Fatalf("give the open document the other server's write = %v, %v, want catchUpApplied", outcome, err)
 				}

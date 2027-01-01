@@ -635,6 +635,5 @@
       "issue": "ACME-12",
       "changed_at": "2026-12-07T16:45:00.5Z"
     }
-  ],
-  "adjacent_workflow_changes": []
+  ]
 }

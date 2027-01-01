@@ -10,8 +10,5 @@ go_library(
 
 exports_files(
     ["drop.sql"],
-    visibility = [
-        "//bazel/postgres:__pkg__",
-        "//packages/dispatch:__pkg__",
-    ],
+    visibility = ["//bazel/postgres:__pkg__"],
 )

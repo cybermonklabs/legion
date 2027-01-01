@@ -78,7 +78,7 @@ func TestCensusGateCheckValidatesOnlyLocalBranchShape(t *testing.T) {
 				return
 			}
 			require.Len(t, checked.Failures, 1)
-			require.Empty(t, checked.Failures[0].Property)
+			require.Equal(t, row.want, checked.Failures[0].Property)
 			require.Contains(t, checked.Failures[0].Reason, row.want)
 		})
 	}
@@ -109,8 +109,7 @@ func TestCensusGateCheckValidatesOnlyLocalBranchShape(t *testing.T) {
 			checked, err := gate.Check(t.Context(), infer.CheckRequest{Name: "drop", NewInputs: inputs})
 			require.NoError(t, err)
 			require.Len(t, checked.Failures, 1)
-			require.Empty(t, checked.Failures[0].Property)
-			require.Contains(t, checked.Failures[0].Reason, "live."+field)
+			require.Equal(t, "live."+field, checked.Failures[0].Property)
 		})
 		t.Run("live unknown "+field+" stays previewable", func(t *testing.T) {
 			inputs := liveInputs.Set("live", property.New(live.Set(field, property.New(property.Computed))))
@@ -125,8 +124,7 @@ func TestCensusGateCheckValidatesOnlyLocalBranchShape(t *testing.T) {
 				checked, err := gate.Check(t.Context(), infer.CheckRequest{Name: "drop", NewInputs: liveInputs.Set(field, value)})
 				require.NoError(t, err)
 				require.Len(t, checked.Failures, 1)
-				require.Empty(t, checked.Failures[0].Property)
-				require.Contains(t, checked.Failures[0].Reason, field)
+				require.Equal(t, field, checked.Failures[0].Property)
 			})
 		}
 		t.Run("live takes null output field "+field, func(t *testing.T) {

@@ -23,7 +23,7 @@ const LiveDeliveryMetric = "envoy_dispatch_live_delivery_seconds"
 
 // LiveDeliveryBeforeStartMetric counts, by path, the deliveries that LiveDeliveryMetric times from
 // their event's created_at, because the event is older than this process's first LISTEN for commit
-// stamps. A page that subscribed after such an event was created got a replay (UntimedReplay).
+// stamps.
 const LiveDeliveryBeforeStartMetric = "envoy_dispatch_live_delivery_before_start_total"
 
 // LiveDeliveryUnstampedMetric counts, by path, the deliveries that LiveDeliveryMetric holds above every
@@ -60,8 +60,7 @@ type UntimedReason string
 
 const (
 	// UntimedReplay is a frame of an event that committed before its page subscribed: one that the
-	// new subscription read from the event log, or that a relay behind the log sent it. An event older
-	// than the process's first LISTEN whose commit time did not come counts by its created_at.
+	// new subscription read from the event log, or that a relay behind the log sent it.
 	UntimedReplay UntimedReason = "replay"
 	// UntimedNoBusAnswer is an event that the outbox recorded as published and whose last
 	// acknowledgement has no known time: Envoy's bus refused its sends, an earlier batch made them, a
@@ -95,10 +94,9 @@ const notifyCommitStampsSQL = `select pg_notify('` + CommitStampsChannel + `', s
 // before its writer has stamped it. So a delivery up to 10 ms before its event's stamp counts as one
 // that took no time, and LiveDeliveryUntimedMetric counts an earlier one.
 //
-// A delivery waits for its event's stamp. When none comes within a minute, or before the process's last
-// send ends, created_at stands for the commit time of an event created before the process first
-// listened: the delivery is a replay or is timed from it. Any other delivery is observed above every
-// limit: a lost stamp can fail a limit and never pass one. A stamp that came is kept until newer
+// A delivery waits for its event's stamp. When none comes within a minute, the delivery of an event
+// created before the process first listened is timed from created_at, and any other is observed above
+// every limit: a lost stamp can fail a limit and never pass one. A stamp that came is kept until newer
 // events need its room, so a delivery later than a minute is timed too. A process holds at most 262144
 // unsent stamps, as many events and as many waiting deliveries.
 //
@@ -134,8 +132,8 @@ type timedEvent struct {
 }
 
 type liveDelivery struct {
-	path                           DeliveryPath
-	created, subscribed, at, since time.Time
+	path                    DeliveryPath
+	created, subscribed, at time.Time
 }
 
 // NewLiveDelivery registers the live delivery series on registry.
@@ -147,9 +145,9 @@ func NewLiveDelivery(registry *metrics.Registry, c clock.Clock) *LiveDelivery {
 		clock:   c,
 		seconds: map[DeliveryPath]*metrics.HistogramSeries{},
 		beforeStart: registry.NewCounter(LiveDeliveryBeforeStartMetric,
-			"Live deliveries, by path, of events older than this process's first LISTEN for commit times, whose commit time did not come: "+LiveDeliveryMetric+" times each from the event's created_at. A frame of such an event created before its page subscribed is a replay in "+LiveDeliveryUntimedMetric+"."),
+			"Live deliveries, by path, of events older than this process's first LISTEN for commit times, whose commit time did not come: "+LiveDeliveryMetric+" times each from the event's created_at."),
 		unstamped: registry.NewCounter(LiveDeliveryUnstampedMetric,
-			"Live deliveries, by path, that "+LiveDeliveryMetric+" holds above every bucket because their event's commit time did not come within 60 s or before this process stopped: they can have been fast."),
+			"Live deliveries, by path, that "+LiveDeliveryMetric+" holds above every bucket because their event's commit time did not come within 60 s: they can have been fast."),
 		untimed: registry.NewCounter(LiveDeliveryUntimedMetric,
 			"Live deliveries that "+LiveDeliveryMetric+" lacks, by path and reason: replay, a frame of an event that committed while its page was not subscribed; no_bus_answer, an event recorded as published whose last acknowledgement by the bus has no known time (the bus refused its sends, an earlier batch made them, a delivery intent settled with nothing sent, the batch that recorded the event did not account for another, which may have settled already, or a copy went through Envoy's role service); or before_commit, a delivery more than 10 ms earlier than its event's commit time."),
 		abandoned: registry.NewCounter(abandonedStampsMetric,
@@ -222,14 +220,12 @@ func (d *LiveDelivery) Heard(payload string) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	overdue := d.clock.Now().Add(-stampWait)
 	for _, stamp := range stamps {
 		event := d.eventLocked(eventKey{id: stamp[1], created: stamp[2]})
 		if !event.committed.IsZero() {
 			continue
 		}
 		event.committed = time.UnixMicro(stamp[0])
-		d.giveUpWaitingLocked(event, overdue)
 		for _, delivery := range event.waiting {
 			d.observe(delivery, event.committed)
 		}
@@ -255,7 +251,6 @@ func (d *LiveDelivery) Delivered(path DeliveryPath, id int64, created, subscribe
 	case d.waiting == d.bound:
 		d.giveUpLocked(delivery)
 	default:
-		delivery.since = d.clock.Now()
 		event.waiting = append(event.waiting, delivery)
 		d.waiting++
 	}
@@ -292,28 +287,17 @@ func (d *LiveDelivery) forgetOldestLocked() {
 
 func (d *LiveDelivery) forgetFirstLocked(keys *[]eventKey) {
 	key := (*keys)[0]
+	event := d.events[key]
 	*keys = (*keys)[1:]
-	d.giveUpWaitingLocked(d.events[key], d.clock.Now())
 	delete(d.events, key)
-}
-
-func (d *LiveDelivery) giveUpWaitingLocked(event *timedEvent, by time.Time) {
-	event.waiting = slices.DeleteFunc(event.waiting, func(delivery liveDelivery) bool {
-		if delivery.since.After(by) {
-			return false
-		}
+	for _, delivery := range event.waiting {
 		d.giveUpLocked(delivery)
-		d.waiting--
-		return true
-	})
+	}
+	d.waiting -= len(event.waiting)
 }
 
 func (d *LiveDelivery) giveUpLocked(delivery liveDelivery) {
 	if delivery.created.Before(d.listening) {
-		if delivery.created.Before(delivery.subscribed) {
-			d.Untimed(delivery.path, UntimedReplay)
-			return
-		}
 		d.seconds[delivery.path].Observe(max(delivery.at.Sub(delivery.created), 0).Seconds())
 		d.beforeStart.Inc([2]string{"path", string(delivery.path)})
 		return
@@ -359,19 +343,15 @@ func (d *LiveDelivery) Run(ctx context.Context, db execer) {
 	}
 }
 
-// SendLast sends the stamps that are unsent, once and within ctx, and then gives up on the deliveries
-// that still wait for a stamp. The caller makes it after Run returned and after the process's last
-// commit.
+// SendLast sends the stamps that are unsent, once and within ctx. The caller makes it after Run
+// returned and after the process's last commit.
 func (d *LiveDelivery) SendLast(ctx context.Context, db execer) {
 	err := d.send(ctx, db)
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, event := range d.events {
-		d.giveUpWaitingLocked(event, d.clock.Now())
-	}
 	if err == nil {
 		return
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.abandoned.Add(int64(len(d.unsent)), [2]string{"reason", "shutdown"})
 	slog.Warn("dispatch: stopped with commit times unsent", "events", len(d.unsent), "error", err)
 }
@@ -379,26 +359,19 @@ func (d *LiveDelivery) SendLast(ctx context.Context, db execer) {
 func (d *LiveDelivery) giveUpOverdue() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	now := d.clock.Now()
-	overdue := now.Add(-stampWait)
+	overdue := d.clock.Now().Add(-stampWait)
 	for len(d.mentioned) > 0 {
 		key := d.mentioned[0]
 		event := d.events[key]
-		if event.mentioned.After(overdue) {
+		switch {
+		case event.mentioned.After(overdue):
 			return
-		}
-		d.mentioned = d.mentioned[1:]
-		if !event.committed.IsZero() {
+		case event.committed.IsZero():
+			d.forgetFirstLocked(&d.mentioned)
+		default:
+			d.mentioned = d.mentioned[1:]
 			d.timed = append(d.timed, key)
-			continue
 		}
-		d.giveUpWaitingLocked(event, overdue)
-		if len(event.waiting) == 0 {
-			delete(d.events, key)
-			continue
-		}
-		event.mentioned = now
-		d.mentioned = append(d.mentioned, key)
 	}
 }
 

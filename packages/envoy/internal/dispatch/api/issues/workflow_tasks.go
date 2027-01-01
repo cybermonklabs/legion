@@ -66,10 +66,6 @@ func (s *Server) authorizeTaskLaunch(ctx context.Context, target core.RunReportT
 		if _, err := authorizeCurrentTaskLaunch(ctx, tx, workflow, target, number, task, writer, headers); err != nil {
 			return err
 		}
-		if headers.Get("X-Dispatch-Task-Binding") != "" {
-			text, err = workflowstore.ReadTaskText(ctx, tx, target.Issue, target.Run, number)
-			return err
-		}
 		text, err = workflowstore.ReadTaskTextTimes(ctx, tx, target.Issue, target.Run, number)
 		return err
 	})

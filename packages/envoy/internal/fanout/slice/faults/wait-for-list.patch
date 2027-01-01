@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -419,6 +419,9 @@
+@@ -428,6 +428,9 @@
  		}
  	}
  	verdict, err := c.route.Apply(m)

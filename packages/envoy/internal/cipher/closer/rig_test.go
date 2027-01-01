@@ -44,9 +44,8 @@ type hub struct {
 	names []string
 	urls  map[string]string
 
-	mu      sync.Mutex
-	logins  map[string]login
-	refuses bool
+	mu     sync.Mutex
+	logins map[string]login
 }
 
 func startHub(t *testing.T, static ...testnats.StaticUser) *hub {
@@ -122,7 +121,6 @@ func (h *hub) judge(issuer nkeys.KeyPair, request string) (string, error) {
 	}
 	h.mu.Lock()
 	in, known := h.logins[cmp.Or(claims.ConnectOptions.Token, claims.ConnectOptions.Password)]
-	known = known && !h.refuses
 	h.mu.Unlock()
 	response := jwt.NewAuthorizationResponseClaims(claims.UserNkey)
 	response.Audience = claims.Server.ID
@@ -156,12 +154,6 @@ func (h *hub) token(in login) string {
 	token := fmt.Sprintf("token-%d", len(h.logins))
 	h.logins[token] = in
 	return token
-}
-
-func (h *hub) refuse(everyone bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.refuses = everyone
 }
 
 func (h *hub) cutLogin() []nats.Option {

@@ -25,7 +25,6 @@ go_library(
         "markdown_round_trip.go",
         "near_copy_checks.go",
         "person_nodes.go",
-        "person_nodes_kept.go",
         "question_map_etag.go",
         "read_bounds.go",
         "read_classes.go",

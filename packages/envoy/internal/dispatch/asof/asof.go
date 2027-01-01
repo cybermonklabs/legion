@@ -11,8 +11,7 @@ import (
 const cutLayout = "2006-01-02T15:04:05.000000Z07:00"
 
 type Cut struct {
-	t               time.Time
-	workflowRecords bool
+	t time.Time
 }
 
 func ParseCut(raw string) (Cut, error) {

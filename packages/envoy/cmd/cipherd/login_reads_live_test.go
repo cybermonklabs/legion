@@ -34,15 +34,6 @@ func (s *pathStand) reads(t *testing.T) map[string]float64 {
 	return counts
 }
 
-func (s *pathStand) requireMetricsOfThePool(t *testing.T, name string) {
-	t.Helper()
-	shown := scrapeMetric(t, s.brokers[0].MetricsAddr(t), "broker_nats_path_pool_connections")
-	want := []string{`pool="` + name + `",state="busy"`, `pool="` + name + `",state="idle"`, `pool="` + name + `",state="opening"`}
-	if got := slices.Sorted(maps.Keys(shown)); !slices.Equal(got, want) {
-		t.Errorf("the metrics show the connections %v, want %v", got, want)
-	}
-}
-
 func (s *pathStand) countedSince(t *testing.T, before map[string]float64) map[string]float64 {
 	t.Helper()
 	rose := map[string]float64{}
@@ -384,7 +375,6 @@ func TestOneSlowReadCountsBesideThoseThatAreAnswered(t *testing.T) {
 	t.Parallel()
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
 	s.start(t, []string{offersNative, startsOnNative})
-	s.requireMetricsOfThePool(t, "paths")
 	slow, moved, other := s.session(t, "ses_slow"), s.session(t, "ses_moved"), s.session(t, "ses_other")
 	tokens := map[string]string{}
 	for _, p := range []pathSession{slow, moved, other} {
@@ -447,7 +437,6 @@ func TestABrokerWithoutAHubCountsThePathsThatItReadsForTokens(t *testing.T) {
 		t.Fatalf("a token names the path %q and the problem %q, want legacy", told, problem)
 	}
 	s.requireCounted(t, "the token request", counted, map[string]float64{"path ok": 1})
-	s.requireMetricsOfThePool(t, "login")
 }
 
 func TestTheListOfProjectsCountsUnderAWordOfItsOwn(t *testing.T) {

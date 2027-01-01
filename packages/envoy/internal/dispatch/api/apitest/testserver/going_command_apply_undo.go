@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -36,16 +35,6 @@ type CommandWitness struct {
 	AliceCookie *http.Cookie
 	Person      func(login string) http.Handler
 	Server      *api.ServerForTest
-	writes      *atomic.Pointer[http.ServeMux]
-}
-
-func swappableWrites(server *api.ServerForTest) *atomic.Pointer[http.ServeMux] {
-	held, front := new(atomic.Pointer[http.ServeMux]), http.NewServeMux()
-	routes := api.ServerGoingWritesForTest(server)
-	held.Store(*routes)
-	front.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) { held.Load().ServeHTTP(out, r) })
-	*routes = front
-	return held
 }
 
 func NewCommandWitness(t *testing.T) CommandWitness {
@@ -95,7 +84,7 @@ func NewCookieCommandWitnessOn(t *testing.T, options TestServerOptions) CommandW
 	}
 	aliceCookie, alice := signIn(apitest.CommandWitnessAlice)
 	_, bob := signIn(apitest.CommandWitnessBob)
-	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served, writes: swappableWrites(served)}
+	return CommandWitness{Db: db, Alice: alice, Bob: bob, Handler: mux, AliceCookie: aliceCookie, Server: served}
 }
 
 func NewHeaderCommandWitnessWithOptions(t *testing.T, options TestServerOptions) CommandWitness {
@@ -114,7 +103,7 @@ func HeaderCommandWitness(mux http.Handler, db *store.Store, served *api.ServerF
 			mux.ServeHTTP(w, r)
 		})
 	}
-	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served, writes: swappableWrites(served)}
+	return CommandWitness{Db: db, Alice: asPerson(apitest.CommandWitnessAlice), Bob: asPerson(apitest.CommandWitnessBob), Person: asPerson, Server: served}
 }
 
 func (w CommandWitness) Issues(t *testing.T) []apitest.CommandIssue {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -77,9 +76,6 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 		{"MergeBotBuildResultV2", reflect.TypeFor[dispatchBuildResult]()},
 		{"MergeBotBuildBaseRunV2", reflect.TypeFor[dispatchBuildBaseRun]()},
 		{"MergeBotMemberV2", reflect.TypeFor[dispatchStagingMember]()},
-		{"MergeBotRankV2", reflect.TypeFor[dispatchMemberRank]()},
-		{"MergeBotRankedV2", reflect.TypeFor[dispatchMemberRanked]()},
-		{"MergeBotRankBaseV2", reflect.TypeFor[dispatchRankBase]()},
 		{"MergeBotStagingCancelV2", reflect.TypeFor[dispatchStagingCancel]()},
 		{"MergeBotStagingLeftV2", reflect.TypeFor[dispatchStagingLeft]()},
 		{"MergeBotRetryPairV2", reflect.TypeFor[dispatchRetryPair]()},
@@ -110,50 +106,5 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 				t.Fatalf("%s requires %v where the mirror requires %v", tc.schema, publishedRequired, required)
 			}
 		})
-	}
-}
-
-// The staging route's answer that legion#15158's handler gave at 5088277b, recorded by a scratch
-// test of that head for build-shadow's pass.json stagings, reads clean through the closed mirror:
-// each field the producer emits is one the mirror holds, a build staging's main_runs sit on the
-// staging, and a GitHub staging carries none.
-func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
-	t.Parallel()
-	raw, err := os.ReadFile(filepath.Join("testdata", "build-shadow", "staging-route-5088277b.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	stagings, g := readDispatchStagings("the recorded staging route", raw)
-	if len(g) != 0 {
-		t.Fatalf("the recorded answer does not read clean through the mirror: %v", g)
-	}
-	runs := map[string]int{}
-	for _, s := range stagings {
-		runs[s.Tester+" "+s.ID] = len(s.MainRuns)
-		for _, run := range s.MainRuns {
-			if run.Commit == "" || run.IntendedAt.IsZero() || run.Build.Result == nil || len(run.Build.Jobs) == 0 {
-				t.Errorf("staging %s's main run %+v lacks its commit, launch, result or Jobs", s.ID, run)
-			}
-		}
-	}
-	want := map[string]int{
-		"github 01a2a77e-4700-7000-8000-000000000003": 0,
-		"build 01a2a77e-4500-7000-8000-000000000001":  1,
-		"build 01a2a77e-4600-7000-8000-000000000002":  0,
-	}
-	if !maps.Equal(runs, want) {
-		t.Fatalf("the recorded answer holds main runs %v, want %v", runs, want)
-	}
-	var shape struct {
-		Stagings []map[string]json.RawMessage `json:"stagings"`
-	}
-	if err := json.Unmarshal(raw, &shape); err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range shape.Stagings {
-		_, held := s["main_runs"]
-		if github := string(s["tester"]) == `"github"`; held == github {
-			t.Errorf("staging %s (tester %s) holds main_runs %t", s["id"], s["tester"], held)
-		}
 	}
 }

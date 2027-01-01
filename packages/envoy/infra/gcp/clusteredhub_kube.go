@@ -24,7 +24,6 @@ import (
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
@@ -489,10 +488,6 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 		"env":       env,
 	})
-	setAnnotations := pulumi.Map{clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name))}
-	if s.chartValuesHash != "" {
-		setAnnotations[accountgate.ChartValuesAnnotation] = pulumi.String(s.chartValuesHash)
-	}
 	return pulumi.Map{
 		"fullnameOverride": pulumi.String(s.name),
 		"natsBox":          pulumi.Map{"enabled": pulumi.Bool(false)},
@@ -512,7 +507,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"service":             pulumi.Map{"enabled": pulumi.Bool(true), "name": pulumi.String(s.serviceName), "ports": servicePorts},
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
-		"statefulSet":         pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": setAnnotations}}},
+		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
+			clusteredHubDependsOnAnnotation: pulumi.String(clusteredHubConfigMapRef(s.namespace, s.name)),
+		}}}},
 	}
 }
 

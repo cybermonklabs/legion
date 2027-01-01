@@ -601,12 +601,15 @@ func rawFieldMatch(carrier reflect.Type, name string, field reflect.StructField,
 }
 
 func (e *openAPIEmitter) resolveRawFields(routes []core.ApiRoute) error {
-	declarers := openAPIDeclarersOf(routes)
+	var declarers map[reflect.Type]bool
+	if e.version == core.ApiV2 {
+		declarers = openAPIDeclarersOf(routes)
+	}
 	keys := openAPISortedRawFieldKeys()
 	for _, pass := range []bool{false, true} {
 		for _, key := range keys {
 			row := rawFieldSchemas[key]
-			if (row.GoType != nil) != pass || !declarers[key.Owner] {
+			if (row.GoType != nil) != pass || (declarers != nil && !declarers[key.Owner]) {
 				continue
 			}
 			schema := row.Fragment

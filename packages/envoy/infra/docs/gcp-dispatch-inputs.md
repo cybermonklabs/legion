@@ -170,9 +170,7 @@ dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-list
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
-Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>`, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
-The hub refuses it each other family of that lane that `contracts.SubjectProjectFamilies` names.
-Of a family that the table lacks, it refuses each subject but those with as many tokens as these copies have.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>` alone, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
 Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
 Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
 A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
@@ -196,8 +194,6 @@ Change the entry in this order:
    `listener-grant.json` of each release holds the rights of a `dispatch-listener` entry, so a deployment can compare the listener's release with the auth service's first.
 
 Go back in the other order: first the listener, then the old entry, and the auth service's release last.
-Where the auth service must go back to 79.2.0 at once, the hub's other listeners go on serving, and only the listener beside Dispatch has to go back before it.
-Under 79.2.0 the hub's other listeners lack one right that they use, the write of the record `_listeners` in the presence store, as long as they run without the intake settings.
 
 `natsAudience` must be the broker's `BROKER_NATS_K8S_AUDIENCE`, the broker's
 `BROKER_K8S_OIDC_ISSUER` must be the issuer of the cluster Dispatch runs in, the
@@ -254,6 +250,34 @@ setting's value as `role_delivery` on `/healthz`.
 Turn `ownReplyInbox` on first too. An image that knows the setting refuses to start at `service`
 without `ENVOY_MACHINE_ID`, and the component does not check that both inputs are set.
 Each change between `listener` and `service` replaces the app's pods once.
+
+`sessionDelivery` says how Dispatch reaches sessions: `listener`, the default, through the listener's
+routes, or `envoy`, through Envoy's public interfaces. At `envoy` the component sets
+`DISPATCH_SESSION_DELIVERY=envoy` on `envoy-dispatch` in the Deployment of every `roles` entry, and on
+the migrate Job with `migrateStep`. At `listener`, or unset, it leaves the variable unset. It refuses
+any other value.
+`dispatchEndpoints`, `false` by default, sets `ENVOY_DISPATCH_ENDPOINTS=on` on `<hostname>-listener`, which
+then answers what Dispatch asks at `envoy`. It needs `natsAudience`: only the login that `natsAudience`
+gives the listener may read the list of private projects, and the endpoints do not start without that
+list. `clusterOnly` refuses both inputs.
+Turn them on in this order, each in an update of its own:
+
+1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
+   later on every other listener that serves the hub's sessions, so that each writes presence records.
+2. `ownReplyInbox`, as above, and `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's
+   `/healthz` says that it serves them.
+3. `sessionDelivery: envoy`. The component does not check that the first two are done. An image that
+   knows the setting refuses to start at `envoy` without `ENVOY_MACHINE_ID`.
+
+The update is done once `/readyz` of each new Dispatch pod names nothing in `missing`, and one message to
+a running session has arrived once. Without `migrateStep` the pods' readiness probe reads `/healthz`, whose
+status does not change for a missing right, so read `/readyz` yourself, and alert on the ERROR
+`dispatch: NATS access is missing`. Turn them off in the other order.
+At `envoy`, Dispatch stores what it sends to one session on `notifications.dispatch.agent.<project>.<session>`,
+also while `DISPATCH_SESSION_COPY_FORM` is unset, so go back to no image of a listener that does not read that
+subject.
+Each change of `sessionDelivery` replaces the app's pods once, and each of `dispatchEndpoints` the
+listener's.
 
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
@@ -604,7 +628,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), which the server divides into a request pool of 4 (`store.requestPartSize`) and a system pool of 38, the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (52), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), which the server divides into a request pool of 4 (`store.requestPartSize`) and a system pool of 38, the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 11 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 5: 2 for the request pool and 3 for the system pool.
@@ -832,13 +856,11 @@ With two or more pods, one is active and the others are Ready standbys when:
 
 - The listener's NATS user may read and write its machine's keys in the bucket `envoy_listener`:
   the lease, the hand-back and standby marks, the delivery ledger and the renewal records (`natsgrant.ListenerState`).
-  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`).
+  It may also read and write every session's record in the bucket `envoy_last_seen` (`natsgrant.LastSeen`), which no listener in this repository opens yet (`bus.LastSeenBucket`).
   The hub's renderer gives these grants to a static user, and the NATS auth service gives them to a pod behind it under a `dispatch` entry (`natsgrant.Dispatch`), since both read `natsgrant`;
   the envoy image does not (`packages/envoy/infra/docs/nats-hub.md`, "Updating a hub").
-  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the same calls of both buckets but the create of `envoy_last_seen`.
-  No session registers at this listener.
-  A role claim sent to it refreshes the claimant's entry and its last-seen record.
-  Deploy an auth service that gives the calls of `envoy_last_seen` before the listener: under an older one the listener logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying`, and each pod keeps its sessions' last-seen times in its own memory.
+  Under a `dispatch-listener` entry the auth service's grant (`natsgrant.DispatchListener`) holds the keys in `envoy_listener` and leaves out `envoy_last_seen`.
+  The listener of #17818 opens `envoy_last_seen`: under that entry it logs `last-seen bucket refused by the NATS grant; keeping last-seen in process and retrying`, and each pod keeps its sessions' last-seen times in its own memory.
   A pod that starts before its user holds the grant logs `listener lease unavailable` once and delivers without a lease until it restarts.
 
 `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 by default, are the app pod's pre-stop wait and its termination grace period (`newDispatchDrain`, `packages/envoy/infra/gcp/dispatch.go`).
@@ -978,7 +1000,7 @@ Its bounded startup check still refuses a confirmed missing notification stream 
 The hub must hold every store that these programs need before you turn the input on.
 Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the auth service runs in that mode.
 The auth service then removes stream create, update, delete and restore permissions from every client's grant but the operator's and the topology Job's.
-The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table and the update of `ENVOY_NOTIFICATIONS`, by name, and holds no restore and no delete of a stream but `ENVOY_CI_REVISIONS`, [a leftover](nats-hub.md#the-auth-service).
+The topology Job (`envoy-infra topology apply`) keeps the create and update of each stream in its table and the update of `ENVOY_NOTIFICATIONS`, by name, and holds no delete or restore.
 The two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
 [The auth service](nats-hub.md#the-auth-service) says how to make a store that the Job does not make.
 Unset or `false` renders no `ENVOY_STREAMS_OPERATOR_MADE` variable.
@@ -1735,7 +1757,8 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `sessionDelivery` other than `listener` or
+`envoy`, `dispatchEndpoints` without `natsAudience`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a

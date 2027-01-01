@@ -95,7 +95,6 @@ type Recorder struct {
 	callerEnded bool
 	quiet       bool
 	carried     bool
-	podCluster  time.Duration
 
 	status  int
 	holding bool
@@ -169,27 +168,6 @@ func (rec *Recorder) Arrived(clk clock.Clock) time.Time {
 		return clk.Now()
 	}
 	return rec.arrived
-}
-
-// NotePodClusterCall adds took to the time that the request has spent in calls to the cluster of the
-// persons' pods.
-func (rec *Recorder) NotePodClusterCall(took time.Duration) {
-	if rec == nil {
-		return
-	}
-	rec.mu.Lock()
-	rec.podCluster += took
-	rec.mu.Unlock()
-}
-
-// PodClusterTime is the time that the request has spent in calls to the cluster of the persons' pods.
-func (rec *Recorder) PodClusterTime() time.Duration {
-	if rec == nil {
-		return 0
-	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	return rec.podCluster
 }
 
 func (rec *Recorder) NoteCaller(class, id string) {

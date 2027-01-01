@@ -21,7 +21,7 @@ type roomServer struct {
 	*websocket.Server
 	closeGateSeams
 	beforeClose func(room string)
-	afterUse    func(room string)
+	afterUse    func()
 	gatesMu     sync.Mutex
 	gates       map[string]*closeGate
 }
@@ -50,18 +50,18 @@ func newRoomServer(server *websocket.Server) *roomServer {
 // Apply, like Inject, keeps the room open until it returns. A close for the limit that meets it
 // gives way, so the limit is checked again then.
 func (r *roomServer) Apply(ctx context.Context, room string, fn func(doc *crdt.Doc, transact func(func(*crdt.Transaction)))) error {
-	defer r.used(room)
+	defer r.used()
 	return r.Server.Apply(ctx, room, fn)
 }
 
 func (r *roomServer) Inject(ctx context.Context, in cluster.Inbound) error {
-	defer r.used(in.Room)
+	defer r.used()
 	return r.Server.Inject(ctx, in)
 }
 
-func (r *roomServer) used(room string) {
+func (r *roomServer) used() {
 	if r.afterUse != nil {
-		r.afterUse(room)
+		r.afterUse()
 	}
 }
 
@@ -136,15 +136,11 @@ func (r *roomServer) closeWithin(room string, doc *crdt.Doc) (bool, error) {
 	return err == nil, err
 }
 
-func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, tryGate bool, unadopted func() bool) (bool, error) {
+func (r *roomServer) retireInstance(ctx context.Context, room string, doc *crdt.Doc, unadopted func() bool) (bool, error) {
 	gate := r.acquireGate(room)
 	defer r.releaseGate(room, gate)
-	if !tryGate {
-		if err := gate.acquire(ctx); err != nil {
-			return false, err
-		}
-	} else if !gate.TryAcquire(wholeCloseGate) {
-		return false, nil
+	if err := gate.acquire(ctx); err != nil {
+		return false, err
 	}
 	defer gate.Release(wholeCloseGate)
 	if r.GetDoc(room) != doc || !unadopted() {

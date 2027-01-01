@@ -83,6 +83,9 @@ func TestHubRuleCarriesOnlyMarkedPatchedBuilds(t *testing.T) {
 	if !rule.Carries(build, member) {
 		t.Fatal("the decoded mark does not admit its exact listed build")
 	}
+	if len(hubRule.Marks) != 0 {
+		t.Fatal("the compiled hub rule must mark no build")
+	}
 	cloned := rule.clone()
 	cloned.Marks[0].Members[0] = "changed"
 	cloned.Marks[0].Build.GitCommit = "changed"

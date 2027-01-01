@@ -86,12 +86,7 @@ func referenceTargetsV2ETag(answer core.Page[displaymodel.ReferenceTarget]) stri
 }
 
 func (s *Server) postMarkdownRoundTripV2(w http.ResponseWriter, r *http.Request) {
-	input := core.V2Body[markdownRoundTripV2Input](r)
-	if input.File != nil {
-		s.AnswerFileRoundTrip(w, r, FileRoundTripInput{File: *input.File, NewDocument: input.NewDocument})
-		return
-	}
-	s.AnswerMarkdownRoundTrip(w, r, MarkdownRoundTripInput{Markdown: *input.Markdown, NewDocument: input.NewDocument})
+	s.AnswerMarkdownRoundTrip(w, r, core.V2Body[MarkdownRoundTripInput](r))
 }
 
 func (s *Server) postFileRoundTripV2(w http.ResponseWriter, r *http.Request) {

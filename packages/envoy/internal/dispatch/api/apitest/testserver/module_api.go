@@ -13,6 +13,9 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/me/marks/{kind}/{id}": {Target: "/api/v2/me/marks/document/$notes", Statement: apitest.StatementOf(`\bfrom\s+user_document_reads\b`)},
 	"GET /api/v2/agents/{session_id}/check-ins": {Target: "/api/v2/agents/$session/check-ins",
 		Statement: apitest.StatementOf(`\bfrom\s+public\.check_ins\s+ci\b`), Volatile: []apitest.VolatileMember{{Path: "now", Reason: apitest.ReadTime}}},
+	"GET /api/v2/issues/{key}/check-in": {Target: "/api/v2/issues/$issue/check-in", Statement: apitest.StatementOf(`\bfrom\s+public\.check_ins\s+ci\b`)},
+	"GET /api/v2/issues/{key}/check-in/reminders": {Target: "/api/v2/issues/$issue/check-in/reminders",
+		Statement: apitest.StatementOf(`\bfrom\s+check_ins\s+ci\s+cross\s+join\s+lateral\b`)},
 	"GET /api/internal/openapi": {
 		Target: "/api/internal/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	},

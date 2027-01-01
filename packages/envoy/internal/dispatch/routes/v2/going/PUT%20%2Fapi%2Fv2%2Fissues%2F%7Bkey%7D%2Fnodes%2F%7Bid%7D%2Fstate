@@ -1,1 +1,1 @@
-POST /api/v2/issues/{key}/node-operations
+PATCH /api/v2/nodes

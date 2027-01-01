@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -104,7 +105,7 @@ func (w CommandWitness) FileIssue(t *testing.T, title string) string {
 }
 
 func (w CommandWitness) AnswerFirstWrite(code apicode.Code, words string) *atomic.Int32 {
-	routes, writes := w.writes.Load(), new(atomic.Int32)
+	routes, writes := *api.ServerGoingWritesForTest(w.Server), new(atomic.Int32)
 	first := http.NewServeMux()
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if writes.Add(1) == 1 {
@@ -113,12 +114,12 @@ func (w CommandWitness) AnswerFirstWrite(code apicode.Code, words string) *atomi
 		}
 		routes.ServeHTTP(out, r)
 	})
-	w.writes.Store(first)
+	*api.ServerGoingWritesForTest(w.Server) = first
 	return writes
 }
 
 func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words string) {
-	routes, refusing := w.writes.Load(), http.NewServeMux()
+	routes, refusing := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux()
 	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/issues/"+issue {
 			core.WriteErrorForTest(out, r, code, words)
@@ -126,7 +127,7 @@ func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words st
 		}
 		routes.ServeHTTP(out, r)
 	})
-	w.writes.Store(refusing)
+	*api.ServerGoingWritesForTest(w.Server) = refusing
 }
 
 type recordedAnswer struct {
@@ -146,7 +147,7 @@ func (a *recordedAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 }
 
 func (w CommandWitness) RecordWrites() func() []string {
-	routes, recording := w.writes.Load(), http.NewServeMux()
+	routes, recording := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux()
 	var held sync.Mutex
 	var told []string
 	recording.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
@@ -156,7 +157,7 @@ func (w CommandWitness) RecordWrites() func() []string {
 		defer held.Unlock()
 		told = append(told, fmt.Sprintf("%d %s", answer.status, answer.code.Name()))
 	})
-	w.writes.Store(recording)
+	*api.ServerGoingWritesForTest(w.Server) = recording
 	return func() []string {
 		held.Lock()
 		defer held.Unlock()

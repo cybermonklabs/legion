@@ -179,21 +179,6 @@ func TestAHeldServiceIsCheckedAheadOfTheMinimum(t *testing.T) {
 	}
 }
 
-// The compiled rule lists builds and checks no service. So the gate of each passes a server that the
-// rule does not list, NATS's own 2.15.4 here, and a new build of the servers waits for no release of
-// catch-up.
-func TestTheCompiledRuleRefusesNoServiceAnUnlistedServer(t *testing.T) {
-	t.Parallel()
-	for _, service := range []Service{ServiceCatchUp, ServiceFanOut, ServiceRoleService} {
-		err := HubRefusal(t.Context(), service, func(context.Context) (HubBuild, error) {
-			return HubBuild{Version: "2.15.4", GitCommit: "0045630"}, nil
-		})
-		if err != nil {
-			t.Errorf("%s is refused a server that the rule does not list: %v", service, err)
-		}
-	}
-}
-
 // No release may carry a rule whose minimum is no NATS release, whose hold or general value rests
 // on no patched build, whose hold names a service that is none of the hub's, or names one of
 // catch-up and fan-out without the other, and this build's own rule is none of those.

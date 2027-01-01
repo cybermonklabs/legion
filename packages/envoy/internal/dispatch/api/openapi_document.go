@@ -126,7 +126,7 @@ func internalOpenAPIDocument(routes []core.ApiRoute) (*openAPIEmitter, *openapi3
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
 		}
-		item := spec.PathsEns().MapOfPathItemValues[mount.Pattern]
+		item := openapi31.PathItem{}
 		if err := item.SetOperation(strings.ToLower(mount.Method), operation); err != nil {
 			return nil, nil, fmt.Errorf("%s %s: %w", mount.Method, mount.Pattern, err)
 		}
@@ -153,7 +153,7 @@ func internalOpenAPIInfo() openapi31.Info {
 func openAPIDocumentFor(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, *openapi31.Spec, error) {
 	var codes []apicode.Code
 	if version == core.ApiV2 {
-		codes = slices.DeleteFunc(apicode.All(), apicode.Code.OnlyInternal)
+		codes = apicode.All()
 	}
 	emitter, spec, err := emitOpenAPIDocument(version, routes, openAPIInfo(version), codes)
 	if err != nil {

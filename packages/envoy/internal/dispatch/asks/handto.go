@@ -23,15 +23,15 @@ func HandTo(ctx context.Context, u *Unsent, lock store.OwnerLock, id, login stri
 	var waitedOn string
 	var assignee *string
 	var now time.Time
-	var everyoneReads bool
+	var guarded bool
 	if err := u.writes.Tx().QueryRow(ctx, `
-		select `+rows.AskedOfPersonExpression+`, i.assignee, now(), `+EveryoneReadsSQL+`
+		select `+rows.AskedOfPersonExpression+`, i.assignee, now(), `+GuardedSQL+`
 		from asks a`+rows.AskedOfPersonJoins+`
 		where a.id = $1
-	`, id).Scan(&waitedOn, &assignee, &now, &everyoneReads); err != nil {
+	`, id).Scan(&waitedOn, &assignee, &now, &guarded); err != nil {
 		return Ask{}, nil, fmt.Errorf("read who ask %s waits on: %w", id, err)
 	}
-	if !everyoneReads {
+	if guarded {
 		asked := current.ask
 		asked.AskedOf = &login
 		if err := RefuseUnread(ctx, u.writes.Tx(), asked); err != nil {

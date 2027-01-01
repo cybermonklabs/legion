@@ -259,7 +259,7 @@ func TestARoundCountsTheItemsOfEveryProjectAndNamesNone(t *testing.T) {
 	mustExec(t, database.Pool, `update embeddings set pending_since = now() - interval '13 hours' where kind = 'comment_block'`)
 	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1
 		where kind = 'message_block'`, configuredIdentity)
-	keepReleasedRecount(t, database)
+	recountCounts(t, database)
 
 	ticks := clocktest.New(reportStart)
 	worker := startReport(t, ticks, database, database)
@@ -378,15 +378,10 @@ func TestARoundChoosesAndReadsItsCountsInOneSnapshot(t *testing.T) {
 	}
 }
 
-func keepReleasedRecount(t *testing.T, database *store.Store) {
-	t.Helper()
-	mustExec(t, database.Pool, `insert into search_coverage_counts (kind, model, matched, dead, items) values ($1, '', false, false, 0)`, recountedKind)
-}
-
 func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	keepReleasedRecount(t, database)
+	recountCounts(t, database)
 	ticks := clocktest.New(reportStart)
 	const later = 5 * time.Minute
 	first := startReport(t, ticks, database, database)
@@ -412,7 +407,7 @@ func TestTwoWorkersWriteEachRoundOnce(t *testing.T) {
 func TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	keepReleasedRecount(t, database)
+	recountCounts(t, database)
 	ticks := clocktest.New(reportStart)
 	stalled, release := holdOnlyConnection(t, database)
 	defer release()

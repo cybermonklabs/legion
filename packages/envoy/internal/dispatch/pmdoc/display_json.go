@@ -25,11 +25,27 @@ func DisplayJSONOf(sum [32]byte, markdown string, mode DisplayMode) json.RawMess
 	if markdown == "" {
 		return nil
 	}
-	tree, schema := readUnderOneSchema(func(schema Schema) json.RawMessage {
-		return DisplayJSONUnder(schema, sum, markdown, mode)
-	})
-	PutStoredDisplayTreeUnder(schema, sum, mode, tree)
+	key := displayCacheKey{sum: sum, mode: mode}
+	if tree, held := displayCache().Get(key); held {
+		return tree
+	}
+	countDisplayTreeBuild()
+	tree := encodeDisplayTree(markdown, mode)
+	if tree == nil {
+		return nil
+	}
+	keepDisplayTree(key, tree)
 	return tree
+}
+
+func DisplayTreeToStore(markdown string, mode DisplayMode) json.RawMessage {
+	if markdown == "" {
+		return nil
+	}
+	if tree, held := displayCache().Get(displayCacheKey{sum: TextSum(markdown), mode: mode}); held {
+		return tree
+	}
+	return encodeDisplayTree(markdown, mode)
 }
 
 func encodeDisplayTree(markdown string, mode DisplayMode) json.RawMessage {
@@ -41,31 +57,15 @@ func encodeDisplayTree(markdown string, mode DisplayMode) json.RawMessage {
 	return tree
 }
 
-// HeldDisplayTreeUnder reads only a tree made under the captured effective schema.
-func HeldDisplayTreeUnder(schema Schema, sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
-	return displayCache().Get(displayCacheKey{sum: schema.DisplaySum(sum), mode: mode})
+func HeldDisplayTree(sum [32]byte, mode DisplayMode) (json.RawMessage, bool) {
+	return displayCache().Get(displayCacheKey{sum: sum, mode: mode})
 }
 
-// PutStoredDisplayTreeUnder labels a stored reading with the schema used to find it.
-func PutStoredDisplayTreeUnder(schema Schema, sum [32]byte, mode DisplayMode, tree json.RawMessage) {
-	if len(tree) == 0 || ServedSchema() != schema {
+func PutStoredDisplayTree(sum [32]byte, mode DisplayMode, tree json.RawMessage) {
+	if len(tree) == 0 {
 		return
 	}
-	keepDisplayTree(displayCacheKey{sum: schema.DisplaySum(sum), mode: mode}, tree)
-}
-
-// DisplayJSONUnder builds under the current manifest without keeping its result. The caller
-// checks its captured schema before publishing or keeping the resulting bytes.
-func DisplayJSONUnder(schema Schema, sum [32]byte, markdown string, mode DisplayMode) json.RawMessage {
-	if markdown == "" || ServedSchema() != schema {
-		return nil
-	}
-	if tree, held := HeldDisplayTreeUnder(schema, sum, mode); held {
-		return tree
-	}
-	countDisplayTreeBuild()
-	tree := encodeDisplayTree(markdown, mode)
-	return tree
+	keepDisplayTree(displayCacheKey{sum: sum, mode: mode}, tree)
 }
 
 const DisplayHighlightMark = "searchHighlight"

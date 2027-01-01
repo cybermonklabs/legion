@@ -759,7 +759,7 @@ nats_baseline() {
 run_nats_mutant() {
 	local name="$1" patch_file="$2" started="$3"
 	local entries=() entry package test key bin log status base deadline detail line=""
-	local missed="" missed_log="" missed_build_log="" holes="" unknown="" unknown_log="" caught=""
+	local missed="" missed_log="" holes="" unknown="" unknown_log="" caught=""
 	local -A bins=()
 	mapfile -t entries < <(nats_plan "$name" "$patch_file")
 	for entry in "${entries[@]}"; do
@@ -767,22 +767,12 @@ run_nats_mutant() {
 		nats_baseline "$package" "$test"
 		key="$package $test"
 		if [[ "${BASE_RESULT[$key]}" != passed ]]; then
-			if [[ -z "${BASE_BIN[$package]}" ]]; then
-				missed_build_log="${missed_build_log:-${BASE_LOG[$key]}}"
-			fi
 			missed+="${missed:+, }$package $test (${BASE_RESULT[$key]}${BASE_NOTE[$key]})"
 			missed_log="${missed_log:-${BASE_LOG[$key]}}"
 		fi
 	done
 	if [[ -n "$missed" ]]; then
-		# A compiler error names none of the grep's words, and a module download's path can
-		# ("go: downloading github.com/pkg/errors"), so where a package's test binary did not build,
-		# the first such build's log gives its last lines instead.
-		if [[ -n "$missed_build_log" ]]; then
-			detail="$(tail -n 3 "$missed_build_log" | tr '\n' ' ' || true)"
-		else
-			detail="$(grep -m1 -E 'connect|Error|error|panic' "$missed_log" | cut -c1-160 || true)"
-		fi
+		detail="$(grep -m1 -E 'connect|Error|error|panic' "$missed_log" | cut -c1-160 || true)"
 		echo "UNKNOWN: $name — its named tests fail without the mutant: $missed${detail:+; $detail}"
 		unrun+=("$name")
 		return 0

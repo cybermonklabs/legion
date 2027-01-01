@@ -22,11 +22,11 @@ func verdictDayAt(clock string) time.Time {
 
 func TestVerdictTimeTakesNoSourceEventOrSampleFromADerivedPeerReadRow(t *testing.T) {
 	t.Parallel()
-	plain := verdictRecordWithManifest(t, "pass")
-	derived := verdictRecordWithManifest(t, "pass")
+	plain := verdictRecordWithLabelCoverage(t, "pass")
+	derived := verdictRecordWithLabelCoverage(t, "pass")
 	at := time.Date(2026, 12, 7, 23, 0, 0, 0, time.UTC)
 	derived.Decisions = append(derived.Decisions, journalRow{Number: 12, Head: "h12b", Kind: peerReadDecisionKind, Source: "dispatch",
-		EventAt: at, DecidedAt: &at})
+		EventAt: at, DecidedAt: &at, Verdict: "free", Changed: true})
 	want, got := checkVerdictTime(&plain, options{}), checkVerdictTime(&derived, options{})
 	timing := func(summary []string) []string {
 		return slices.DeleteFunc(slices.Clone(summary), func(line string) bool {
@@ -60,9 +60,10 @@ func TestVerdictTimeReadsADerivedRowWhoseTimesDisagreeAsUnknown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := verdictRecordWithManifest(t, "pass")
+			r := withoutVerdictLabelWriter(readFixture[verdictTimeRecord](t, "verdict-time", "pass"))
+			r.SourceManifest = readFixture[verdictSourceManifest](t, "verdict-time", "source-manifest").Events
 			r.Decisions = append(r.Decisions, journalRow{Number: 12, Head: "h12b", Kind: peerReadDecisionKind, Source: "dispatch",
-				EventAt: *tc.eventAt, DecidedAt: tc.decided})
+				EventAt: *tc.eventAt, DecidedAt: tc.decided, Verdict: "free", Changed: true})
 			out := checkVerdictTime(&r, options{})
 			named := slices.ContainsFunc(out.unknown, func(u string) bool { return strings.Contains(u, "derived peer_read_decision row of #12") })
 			if named != tc.unknown || len(out.failures) != 0 {

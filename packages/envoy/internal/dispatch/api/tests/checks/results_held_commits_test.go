@@ -199,36 +199,27 @@ func TestOnlyAnAnswerOfMergedPullRequestsIsHeldForWeeks(t *testing.T) {
 	for _, row := range []struct {
 		name, project                     string
 		none, closedBeside, commitsUnread bool
-		noIssue, noIssueBeside            bool
 		asksAfterSeventyThreeHours        int
 	}{
 		{name: "merged pull requests", project: "MRGD"},
 		{name: "a merged pull request whose commits were not read", project: "MRGU", commitsUnread: true, asksAfterSeventyThreeHours: 1},
 		{name: "a merged pull request beside a closed one", project: "MRGC", closedBeside: true, asksAfterSeventyThreeHours: 1},
-		{name: "a merged pull request of no issue", project: "MRGN", noIssue: true, asksAfterSeventyThreeHours: 1},
-		{name: "a merged pull request of the issue beside one of no issue", project: "MRGB", noIssueBeside: true, asksAfterSeventyThreeHours: 1},
 		{name: "no pull request", project: "NONE", none: true, asksAfterSeventyThreeHours: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newHeldRig(t, row.project, true)
 			named := rig.issue.Key
-			if row.noIssue || row.commitsUnread {
-				named = "Undecided"
-			}
 			if row.commitsUnread {
+				named = "Undecided"
 				rig.standIn.Fake.ListsCommits(func(string, string) string { return "{" })
 			}
 			merged := strings.Replace(behindPullAt(97, named, apitest.NewHeadCommit, "")("acme/widgets", ""),
 				`"state":"open"`, `"state":"closed","merged_at":"2026-11-05T07:15:08Z"`, 1)
-			if row.closedBeside || row.noIssueBeside {
-				beside, mergedAt := named, `null`
-				if row.noIssueBeside {
-					beside, mergedAt = "Undecided", `"2026-11-05T07:15:08Z"`
-				}
-				second := strings.Replace(behindPullAt(96, beside, apitest.NewHeadCommit, "")("acme/widgets", ""),
-					`"state":"open"`, `"state":"closed","merged_at":`+mergedAt, 1)
-				merged = strings.TrimSuffix(merged, "]") + "," + strings.TrimPrefix(second, "[")
+			if row.closedBeside {
+				closed := strings.Replace(behindPullAt(96, named, apitest.NewHeadCommit, "")("acme/widgets", ""),
+					`"state":"open"`, `"state":"closed","merged_at":null`, 1)
+				merged = strings.TrimSuffix(merged, "]") + "," + strings.TrimPrefix(closed, "[")
 			}
 			if row.none {
 				merged = "[]"

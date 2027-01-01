@@ -298,7 +298,9 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		if !socket.writeFrame(ctx, frame.Wire) {
 			return false
 		}
-		if socket.Delivery != nil {
+		if frame.Subscribed.IsZero() {
+			socket.Delivery.Untimed(events.DeliveredSocket, events.UntimedReplay)
+		} else if socket.Delivery != nil {
 			socket.Delivery.Delivered(events.DeliveredSocket, frame.Position, frame.CreatedAt, frame.Subscribed, socket.RelayClock.Now())
 		}
 		queued.from.progress.Written = frame.Position

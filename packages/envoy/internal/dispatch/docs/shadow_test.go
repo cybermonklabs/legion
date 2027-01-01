@@ -221,25 +221,3 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 		t.Errorf("a class past the window is stored as %+v, want the class its observer recorded", closed[0])
 	}
 }
-
-func TestACommittedForkJudgesItsWriteOnlyOnceItsShadowHasMeasuredNothing(t *testing.T) {
-	t.Parallel()
-	if shadow := (*roomShadow)(nil); !shadow.unsharedFork() {
-		t.Error("a write with no shadow cannot judge its own fork")
-	}
-	for _, measured := range []bool{false, true} {
-		base := documentOf(t, "First.\n")
-		shadow := &roomShadow{doc: base.Clone(documentCopyOptions(maxUpdateItems)...), installed: true}
-		_, added := peerEdit(t, base, appendBlocks(t, "Second.\n"))
-		if shadow.unsharedFork() {
-			t.Error("the write judges a fork on which its room can still measure an update")
-		}
-		if measured {
-			shadow.measure("room", &queuedClass{documentUpdateClass: documentUpdateClass{update: added}}, nil)
-		}
-		shadow.release()
-		if unshared := shadow.unsharedFork(); unshared == measured {
-			t.Errorf("after its release, the fork is the write's own: %t; its shadow measured an update on it: %t", unshared, measured)
-		}
-	}
-}

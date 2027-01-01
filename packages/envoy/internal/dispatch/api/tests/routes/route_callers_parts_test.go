@@ -18,10 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+// callerDeal is a kind of mounts that parts of their own send. The start of a world takes most of a
+// part's time: reads that share one fill their parts, and a mount that is alone brings its own.
 type callerDeal int
 
 const (
-	// The start of a world takes most of a part's time, so the reads that share one have parts of their own.
 	callerReadsTogether callerDeal = iota
 	callerReadsAlone
 	callerWritesAlone
@@ -1241,8 +1242,9 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerfi
 	return problems
 }
 
-// A part whose test no group holds would run in the package's own shards, among its other tests and
-// under the race detector.
+// TestEveryPartOfTheWriteWalkIsInAGroup holds the tests that walk the writes of callerParts to the
+// groups caller_writes_1, caller_writes_2 and so on, each test in one of them. A part whose test no
+// group holds would run in the package's own shards, among its other tests and under the race detector.
 func TestEveryPartOfTheWriteWalkIsInAGroup(t *testing.T) {
 	t.Parallel()
 	var want, held []string
@@ -1429,9 +1431,9 @@ func compareCallerPart(t *testing.T) {
 		reads = callerfixture.NewCallerReads(t, part.server, service, iap, callerfixture.CallerQuiet)
 	}
 	sent := map[callerMounted]bool{}
-	whole, limited := false, false
+	whole, chosen := false, false
 	for _, mount := range part.sends(mounts) {
-		whole, limited = whole || mount.Whole, limited || !mount.Whole
+		whole, chosen = whole || mount.Whole, chosen || !mount.Whole
 		sent[callerMounted{part.server, mount.Name()}] = true
 		t.Run(mount.Name(), func(t *testing.T) {
 			world := reads
@@ -1450,7 +1452,7 @@ func compareCallerPart(t *testing.T) {
 	if !whole {
 		passes = slices.DeleteFunc(passes, func(pass string) bool { return pass == passMalformed })
 	}
-	if limited && part.server == (callerfixture.CallerServer{}) {
+	if chosen && part.server == (callerfixture.CallerServer{}) {
 		passes = append(passes, passTold)
 	}
 	if !t.Failed() {

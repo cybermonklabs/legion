@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// CloseTables gives each named table, which no migration closes yet, the key columns that it lacks, and the key stamps and the
-// row policies that its class has in the end. A row from before has no keys, so a test closes the tables before it writes one.
+// CloseTables gives each named table, which no migration closes yet, the key stamps and the row policies that its class has
+// in the end. A row from before has no keys, so a test closes the tables before it writes one.
 func CloseTables(t testing.TB, database *store.Store, names ...string) {
 	t.Helper()
 	closing, err := store.RowSecurityClosingSQLForTest(names...)

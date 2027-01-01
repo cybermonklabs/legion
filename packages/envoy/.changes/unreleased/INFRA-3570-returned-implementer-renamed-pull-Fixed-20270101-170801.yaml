@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    Dispatch confirms an implementer's assigned pull by its recorded GitHub repository and pull request IDs. After a repository rename, it can return the new repository name and the verified head of the original pull request.
-time: 2027-01-01T17:08:01Z
-custom:
-    Issue: INFRA-3570

@@ -8,6 +8,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
+type IssueTextReadOptions struct {
+	Lock bool
+
+	includeItemMarks bool
+	hooks            runnerHooks
+}
+
 type IssueTextState struct {
 	Start       IssueQueueStart
 	Marks       []IssueTextMark
@@ -28,15 +35,16 @@ var markTexts = ` from search_upkeep_marks m
 		select case when m.source = 'issue_text' then issue_embedding_text(m.title, md.markdown) end offset 0
 	) body(text)`
 
-var issueTextMarks = `select m.key, m.source, m.id, m.written_at,
-	encode(sha256(convert_to(body.text, 'UTF8')), 'hex')` + markTexts + `
-	where m.source = any($1) and m.source in ('issue_text', 'issue_item')
+var issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
+	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'),
+	coalesce(octet_length(md.markdown), 0)` + markTexts + `
+	where m.source = any($1) and m.source in ('issue_text', 'issue_item') and (m.source = 'issue_text' or $3)
 	  and m.key = any($2) order by m.id`
 
 const issueVectors = `select id, embedded_hash, case when embedding is not null then embedded_hash end
-	from embeddings where kind = 'issue' and id = any($1) order by id for share`
+	from embeddings where kind = 'issue' and id = any($1)`
 
-const issueQueueAndCurrent = `select k.key, q.content_hash,
+const issueQueueAndCurrent = `select k.key, q.content_hash, coalesce(q.dead, false),
 	encode(sha256(convert_to(body.text, 'UTF8')), 'hex')
 	from unnest($1::text[]) k(key)
 	left join embedding_queue q on q.kind = 'issue' and q.id = k.key
@@ -45,7 +53,7 @@ const issueQueueAndCurrent = `select k.key, q.content_hash,
 		select case when i.key is not null then ` + currentIssueText + ` end offset 0
 	) body(text)`
 
-func (r *runner) readIssueTexts(ctx context.Context, tx pgx.Tx, keys []string) (map[string]*IssueTextState, error) {
+func ReadIssueTextStates(ctx context.Context, tx pgx.Tx, keys []string, opts IssueTextReadOptions) (map[string]*IssueTextState, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -53,33 +61,41 @@ func (r *runner) readIssueTexts(ctx context.Context, tx pgx.Tx, keys []string) (
 	for _, key := range keys {
 		states[key] = &IssueTextState{}
 	}
-	rows, err := tx.Query(ctx, issueTextMarks, OwnSources, keys)
+	rows, err := tx.Query(ctx, issueTextMarks, OwnSources, keys, opts.includeItemMarks)
 	if err != nil {
 		return nil, err
 	}
 	var key, source string
 	var mark IssueTextMark
-	var marked []string
-	_, err = pgx.ForEachRow(rows, []any{&key, &source, &mark.ID, &mark.WrittenAt, &mark.Hash}, func() error {
+	var markedWorkerKeys []string
+	_, err = pgx.ForEachRow(rows, []any{&key, &source, &mark.ID, &mark.XID, &mark.WrittenAt, &mark.Hash, &mark.MarkdownBytes}, func() error {
 		state := states[key]
-		state.markIDs = append(state.markIDs, mark.ID)
+		if opts.includeItemMarks {
+			state.markIDs = append(state.markIDs, mark.ID)
+		}
 		if source == "issue_text" {
-			if len(state.Marks) == 0 {
-				marked = append(marked, key)
+			if opts.includeItemMarks && len(state.Marks) == 0 {
+				markedWorkerKeys = append(markedWorkerKeys, key)
 			}
 			state.Marks = append(state.Marks, mark)
 		}
 		return nil
 	})
-	if err = r.runAfterIssueMarks(ctx, marked, err); err != nil {
+	if err = opts.hooks.runAfterIssueMarks(ctx, markedWorkerKeys, err); err != nil {
 		return nil, err
 	}
 
-	if len(marked) == 0 {
-		return states, nil
+	if opts.includeItemMarks {
+		keys = markedWorkerKeys
+		if len(keys) == 0 {
+			return states, nil
+		}
 	}
-
-	rows, err = tx.Query(ctx, issueVectors, marked)
+	vectorSQL := issueVectors
+	if opts.Lock {
+		vectorSQL += ` order by id for share`
+	}
+	rows, err = tx.Query(ctx, vectorSQL, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -93,14 +109,14 @@ func (r *runner) readIssueTexts(ctx context.Context, tx pgx.Tx, keys []string) (
 		return nil, err
 	}
 
-	rows, err = tx.Query(ctx, issueQueueAndCurrent, marked)
+	rows, err = tx.Query(ctx, issueQueueAndCurrent, keys)
 	if err != nil {
 		return nil, err
 	}
-	var queuedHash, currentHash *string
-	_, err = pgx.ForEachRow(rows, []any{&key, &queuedHash, &currentHash}, func() error {
+	var queue QueueEnd
+	_, err = pgx.ForEachRow(rows, []any{&key, &queue.Hash, &queue.Dead, &mark.Hash}, func() error {
 		state := states[key]
-		state.Start.QueuedHash, state.CurrentHash = queuedHash, currentHash
+		state.Start.Queue, state.CurrentHash = queue, mark.Hash
 		return nil
 	})
 	if err != nil {

@@ -156,10 +156,6 @@ func TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) {
 					_, err := tokens.LiveSessionHolder(ctx, stored)
 					return err
 				}},
-				{"a read of who holds many sessions' names", func(stored, unknown string) error {
-					_, err := tokens.LiveSessionHolders(ctx, []string{stored, unknown})
-					return err
-				}},
 			}
 			read := func() (rows int) {
 				t.Helper()

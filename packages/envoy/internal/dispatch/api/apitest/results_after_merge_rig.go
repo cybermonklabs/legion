@@ -29,7 +29,6 @@ type AfterMergeGitHub struct {
 	PullReads         map[int]int
 	commitPulls       map[string][]map[string]any
 	BeforeExactBranch func()
-	BeforeCompare     func()
 	replaced          map[string]afterMergeReplacement
 	renamed           map[string]afterMergeRename
 	asks              map[string]int
@@ -331,11 +330,7 @@ func (g *AfterMergeGitHub) Compare(w http.ResponseWriter, r *http.Request) {
 			found, behind = replacement.compare(base, head)
 		}
 	}
-	before := g.BeforeCompare
 	g.Mu.Unlock()
-	if before != nil {
-		before()
-	}
 	switch {
 	case failing:
 		w.WriteHeader(http.StatusBadGateway)

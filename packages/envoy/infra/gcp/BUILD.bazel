@@ -61,6 +61,8 @@ go_library(
         "eventstore_backup.go",
         "eventstore_keeper.go",
         "eventstore_kube.go",
+        "fanout.go",
+        "fanout_kube.go",
         "listener_alarms.go",
         "nats_credential.go",
         "natshub.go",
@@ -221,6 +223,7 @@ go_test(
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",
         "dispatch_service_identity_test.go",
+        "dispatch_session_delivery_test.go",
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
@@ -232,6 +235,7 @@ go_test(
         "eventstore_backup_test.go",
         "eventstore_test.go",
         "export_test.go",
+        "fanout_test.go",
         "fetch_key_test.go",
         "listener_alarms_test.go",
         "listener_grace_test.go",
@@ -273,10 +277,6 @@ go_test(
     env = _PROGRAMS_ENV,  # keep
     shards = 4,  # keep
     tags = ["resources:memory:1300"],  # keep
-    tools = [
-        "curl",
-        "jq",
-    ],  # keep
     deps = [
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/buckets",
@@ -331,8 +331,10 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource/plugin",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/property",
+        "@com_github_pulumi_pulumi_sdk_v3//go/propertyrpc",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/provider",
         "@com_github_pulumi_pulumi_sdk_v3//proto/go",
         "@com_github_pulumi_pulumi_tailscale_sdk//go/tailscale",
         "@com_github_stretchr_testify//assert",

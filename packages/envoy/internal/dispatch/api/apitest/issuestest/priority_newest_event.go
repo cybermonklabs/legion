@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func ReadPriorityWalkStarts(t *testing.T, database *store.Store, priorities []string) (keys, ids []string) {
+func PriorityCorpusSeed(t *testing.T, database *store.Store, priorities []string) (keys, ids []string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
 		`with recursive `+PriorityMemberTerms+` select key, priority from members_seed order by key, priority`, priorities)

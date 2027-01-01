@@ -2,13 +2,10 @@ package gcp_test
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -217,9 +214,7 @@ func TestAccountGateCompareRegistersHooksThatEndADeploy(t *testing.T) {
 
 // The hub says itself which accounts its file declares: none where the file names none, with a login level
 // or without one, and else the digest that AccountGate asks each server for. It says too which ConfigMap
-// holds that file: one of its own where the file declares accounts, and else the one of the chart. Where the
-// file declares accounts, it gives the hash that its StatefulSet shows outside the pod template. That hash is of
-// the chart's file, by the name that holds its version, and of every value that the chart is given.
+// holds that file: one of its own where the file declares accounts, and else the one of the chart.
 func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 	t.Parallel()
 	for name, level := range loginLevelNames() {
@@ -237,31 +232,11 @@ func TestAccountGateCompareIsToldTheAccountsByTheHub(t *testing.T) {
 					file, err = hubfile.ConfigMapName("envoy-nats", []byte(resolved.AuthConf))
 					require.NoError(t, err)
 				}
-				var hash *string
-				m, err := runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
+				_, err = runClustered(t, "example-clustered-hub", args, func(h *gcp.ClusteredNatsHub) {
 					require.Equal(t, want, awaitAny(t, h.Accounts))
 					require.Equal(t, file, awaitAny(t, h.FileConfigMapName))
-					hash, _ = awaitAny(t, h.ChartValuesHash).(*string)
 				})
 				require.NoError(t, err)
-				given := chartValues(t, m)
-				annotationsOf := func(object string) map[string]any {
-					merge := given[object].(map[string]any)["merge"].(map[string]any)
-					return merge["metadata"].(map[string]any)["annotations"].(map[string]any)
-				}
-				require.NotContains(t, annotationsOf("podTemplate"), accountgate.ChartValuesAnnotation, "a new hash restarts no server")
-				shown, shows := annotationsOf("statefulSet")[accountgate.ChartValuesAnnotation]
-				require.Equal(t, step != natslayout.StepNone, shows)
-				if !shows {
-					require.Nil(t, hash)
-					return
-				}
-				require.Equal(t, shown, *hash)
-				delete(annotationsOf("statefulSet"), accountgate.ChartValuesAnnotation)
-				archive := filepath.Base(normalizedProperty(m.One(t, chartType).Inputs["chart"]).(string))
-				hashed, err := json.Marshal(map[string]any{"chart": archive, "values": given})
-				require.NoError(t, err)
-				require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(hashed)), *hash)
 			})
 		}
 	}

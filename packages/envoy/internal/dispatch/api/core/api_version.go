@@ -8,6 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
+type ApiVersion int
+
+const (
+	ApiV1 ApiVersion = 1
+	ApiV2 ApiVersion = 2
+)
+
+type MountKey struct{}
+
 type Mount struct {
 	Version   ApiVersion              `json:"-" dispatch:"private"`
 	Route     *ApiRoute               `json:"-" dispatch:"private"`
@@ -31,11 +40,18 @@ func ContextAPIVersion(ctx context.Context) ApiVersion {
 	return ApiV1
 }
 
+func (version ApiVersion) refusalForm() refusalform.Form {
+	if version == ApiV2 {
+		return refusalform.V2
+	}
+	return refusalform.V1
+}
+
 func (route ApiRoute) RefusalFormForAPI() refusalform.Form {
 	if route.V2Bound() {
 		return refusalform.V2Problem
 	}
-	return route.Version.RefusalForm()
+	return route.Version.refusalForm()
 }
 
 func RequestRefusalForm(r *http.Request) refusalform.Form {
@@ -49,7 +65,7 @@ func RequestRefusalForm(r *http.Request) refusalform.Form {
 	case served.Route != nil:
 		return served.Route.RefusalFormForAPI()
 	}
-	return served.Version.RefusalForm()
+	return served.Version.refusalForm()
 }
 
 func MountedRoute(ctx context.Context) (*ApiRoute, bool) {

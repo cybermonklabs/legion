@@ -38,36 +38,9 @@ type dispatchStaging struct {
 
 type dispatchStagingMember struct {
 	closedObject
-	Number int                `json:"number"`
-	Head   string             `json:"head"`
-	Rank   dispatchMemberRank `json:"rank"`
-}
-
-// dispatchMemberRank is a member's delivery rank as the staging route serves it: MergeBotRankV2.
-type dispatchMemberRank struct {
-	closedObject
-	Known            bool                  `json:"known"`
-	Unread           string                `json:"unread"`
-	HasIssue         bool                  `json:"has_issue"`
-	IssueKey         string                `json:"issue_key"`
-	Project          string                `json:"project"`
-	ResolvedPriority *int                  `json:"resolved_priority"`
-	BoardRank        string                `json:"board_rank"`
-	Ranked           *dispatchMemberRanked `json:"ranked"`
-}
-
-type dispatchMemberRanked struct {
-	closedObject
-	Own       dispatchRankBase `json:"own"`
-	Effective dispatchRankBase `json:"effective"`
-}
-
-type dispatchRankBase struct {
-	closedObject
-	Issue     string    `json:"issue"`
-	Project   string    `json:"project"`
-	Board     string    `json:"board"`
-	CreatedAt time.Time `json:"created_at"`
+	Number int    `json:"number"`
+	Head   string `json:"head"`
+	Rank   int    `json:"rank"`
 }
 
 type dispatchStagingPush struct {
@@ -198,27 +171,19 @@ func readDispatchStagings(source string, raw []byte) ([]dispatchStaging, gaps) {
 		_, pushes := uniqueBy(at+".pushes", staging.Pushes, func(p dispatchStagingPush) int { return p.N })
 		g = append(g, pushes.under("").from(source)...)
 		for j, push := range staging.Pushes {
-			if push.Build != nil {
-				g = append(g, buildRunRepeats(source, fmt.Sprintf("%s.pushes[%d].build", at, j), *push.Build)...)
+			if push.Build == nil {
+				continue
 			}
-		}
-		for j, run := range staging.MainRuns {
-			g = append(g, buildRunRepeats(source, fmt.Sprintf("%s.main_runs[%d].build", at, j), run.Build)...)
+			pushAt := fmt.Sprintf("%s.pushes[%d].build", at, j)
+			_, jobs := uniqueBy(pushAt+".jobs", push.Build.Jobs, func(job dispatchBuildJob) string { return job.Run })
+			g = append(g, jobs.from(source)...)
+			for k, job := range push.Build.Jobs {
+				_, objects := uniqueBy(fmt.Sprintf("%s.jobs[%d].objects", pushAt, k), job.Objects, func(o dispatchBuildObject) string { return o.Name })
+				g = append(g, objects.from(source)...)
+			}
 		}
 	}
 	return view.Stagings, g
-}
-
-// buildRunRepeats reports a Job run key, or an object name of one Job, that a build-service run
-// names twice.
-func buildRunRepeats(source, at string, run dispatchBuildRun) gaps {
-	_, g := uniqueBy(at+".jobs", run.Jobs, func(job dispatchBuildJob) string { return job.Run })
-	g = g.from(source)
-	for k, job := range run.Jobs {
-		_, objects := uniqueBy(fmt.Sprintf("%s.jobs[%d].objects", at, k), job.Objects, func(o dispatchBuildObject) string { return o.Name })
-		g = append(g, objects.from(source)...)
-	}
-	return g
 }
 
 type dispatchJournal struct {

@@ -133,7 +133,7 @@ func documentedRoutes(checkout string) (map[string]sidebyside.PlanRoute, error) 
 		method, pattern, _ := strings.Cut(name, " ")
 		add(method, pattern)
 	}
-	for _, document := range []string{"dispatch-openapi", "dispatch-openapi-v2", "dispatch-openapi-internal"} {
+	for _, document := range []string{"dispatch-openapi", "dispatch-openapi-v2"} {
 		dir := filepath.Join(checkout, "packages", "contracts", "schemas", document, "paths")
 		files, err := os.ReadDir(dir)
 		if err != nil {

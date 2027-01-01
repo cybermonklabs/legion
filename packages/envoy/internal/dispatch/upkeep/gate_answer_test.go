@@ -144,22 +144,23 @@ func TestTheUpkeepWritesNothingAfterItMayNoLonger(t *testing.T) {
 
 func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
 	t.Parallel()
-	const old = `select count(*) from search_upkeep_mark_texts`
-	leave := func(w *wokenWorker) {
-		exec(t, w.Pool, `insert into search_upkeep_mark_texts (mark_id, markdown) values (-1, 'the text of a mark that is gone')`)
+	const old = `select count(*) from search_upkeep_enqueues where written_at < now() - interval '7 days'`
+	expired := func(w *wokenWorker) {
+		exec(t, w.Pool, `insert into search_upkeep_enqueues (write_xid, written_at, kind, id, content_hash, outcome)
+			values (pg_current_xact_id(), now() - interval '8 days', 'issue', 'an old record', '', 'queued')`)
 	}
 	serving := openWokenWorker(t, openBeforeUpkeepSwitch(t))
-	leave(serving)
+	expired(serving)
 	serving.look(t)
 	serving.look(t)
 	if left := number(t, serving.fixture, old); left != 0 {
-		t.Fatalf("with no older process, an empty look left %d texts without a mark, want none", left)
+		t.Fatalf("with no older process, an empty look left %d old enqueue records, want none", left)
 	}
 
 	deletes := func(w *wokenWorker) int {
 		sent := 0
 		for _, sql := range w.statements.Statements() {
-			if strings.HasPrefix(strings.TrimSpace(sql), "delete from search_upkeep_mark_texts") {
+			if strings.HasPrefix(sql, "delete from search_upkeep_enqueues where written_at") {
 				sent++
 			}
 		}
@@ -168,12 +169,12 @@ func TestAnEmptyLookDeletesNothingOnceAnOlderProcessRegistered(t *testing.T) {
 	for range 5 {
 		w := openWokenWorker(t, openBeforeUpkeepSwitch(t))
 		registerOlder(t, w.fixture)
-		leave(w)
+		expired(w)
 		before := deletes(w)
 		w.look(t)
 		w.look(t)
 		if number(t, w.fixture, old) == 0 {
-			t.Fatal("an empty look deleted a text without a mark after an older process registered")
+			t.Fatal("an empty look deleted an old enqueue record after an older process registered")
 		}
 		if deletes(w) > before {
 			return

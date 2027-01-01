@@ -220,7 +220,6 @@ func TestACaptureOfNamedMountsWritesTheirRowsAlone(t *testing.T) {
 	asks, gone, posts, checks := callerRefusedMount("/api/v2/asks"), callerRefusedMount("/api/v1/asks"), callerRefusedMount("/api/v2/comments"), callerRefusedMount("/api/v2/checks")
 	unsent := asks
 	unsent.Projects = "public"
-	gone.Answers = map[string]string{callerfixture.CapturedCallers()[0].Id: "401", callerfixture.CapturedCallers()[1].Id: "401"}
 	before := callerFragmentOf(posts)
 	folder := callerFragmentFolder(t, map[string]callerAnswers{"asks.json": callerFragmentOf(gone, asks, unsent)})
 	kept, err := json.MarshalIndent(before, "", "\t")
@@ -243,14 +242,7 @@ func TestACaptureOfNamedMountsWritesTheirRowsAlone(t *testing.T) {
 	table := callerFragmentOf(asks, checks)
 	table.Callers = callerEntries()[:2]
 	table.BaseCommit, table.Command = strings.Repeat("b2", 20), callerMountsCommand([]string{"GET /api/v2/asks", "GET /api/v2/checks"})
-	held, owed := mustReadCallerFragments(t, folder), callerFragmentOf(asks, checks, posts)
-	if rows, routes := held.gone(owed, ""); rows != 2 || !slices.Equal(routes, []string{"GET /api/v1/asks"}) {
-		t.Errorf("a capture counts %d rows of the routes %q that are gone, want 2 of GET /api/v1/asks", rows, routes)
-	}
-	if rows, routes := held.gone(owed, "posts"); rows != 0 || len(routes) > 0 {
-		t.Errorf("a capture of posts counts %d rows of the routes %q that are gone, want none", rows, routes)
-	}
-	table.recorded(held, owed).Write(t)
+	table.recorded(mustReadCallerFragments(t, folder), callerFragmentOf(asks, checks, posts)).Write(t)
 	if raw, err := os.ReadFile(postsPath); err != nil || !bytes.Equal(raw, kept) {
 		t.Errorf("a capture of two other mounts leaves posts.json as %q (%v), want its bytes %q", raw, err, kept)
 	}

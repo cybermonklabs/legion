@@ -191,7 +191,6 @@ func drainBlockIndex(t *testing.T, service *Service, what string) int {
 		cursor = tick.Cursor.Documents
 		t.Logf("%s: tick %d indexed %d document(s), %d owed after it", what, ticks, tick.Documents, tick.OwedDocuments)
 		if tick.Documents == 0 && tick.OwedDocuments == 0 {
-			reconcileObjectNodes(t, service)
 			return ticks
 		}
 	}

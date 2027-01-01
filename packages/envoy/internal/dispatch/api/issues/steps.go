@@ -365,76 +365,61 @@ func (s *Server) stepConversationSessions(ctx context.Context, w http.ResponseWr
 	if err != nil || viewer.Restricted {
 		return nil, err
 	}
+	var sessions []string
+	for _, task := range tasks {
+		for _, run := range task.Steps {
+			if run.Session != "" {
+				sessions = append(sessions, run.Session)
+			}
+		}
+	}
 	handoffs, err := s.readHandoffSummaries(ctx, key)
 	if err != nil {
 		return nil, err
-	}
-	recorded, err := recordedStepConversations(ctx, s.Deps.Store.Pool, viewer, StepRecordsOf(tasks), handoffs)
-	if err != nil {
-		return nil, err
-	}
-	return s.openStepConversations(ctx, w, viewer, recorded)
-}
-
-type stepConversations struct {
-	rooted   []string
-	rootless map[string]struct{}
-}
-
-func recordedStepConversations(ctx context.Context, q store.Queryer, viewer model.Viewer, runs []model.StepRecord, handoffs []model.HandoffSummary) (stepConversations, error) {
-	var sessions []string
-	for _, run := range runs {
-		if run.Session != "" {
-			sessions = append(sessions, run.Session)
-		}
 	}
 	for _, handoff := range handoffs {
 		if handoff.StepSession != nil {
 			sessions = append(sessions, *handoff.StepSession)
 		}
 	}
-	recorded := stepConversations{rootless: make(map[string]struct{})}
 	if len(sessions) == 0 {
-		return recorded, nil
+		return nil, nil
 	}
 
 	roots := seenStepConversationRoots
 	if access.SeesEveryRow(viewer) {
 		roots = everyStepConversationRoots
 	}
-	rows, err := q.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	rows, err := s.Deps.Store.Pool.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
-		return stepConversations{}, fmt.Errorf("read recorded conversations: %w", err)
+		return nil, fmt.Errorf("read recorded conversations: %w", err)
 	}
+	recorded := make(map[string]struct{})
+	var historical []string
 	var id string
 	var hasRoot bool
 	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
 		if text.IsSessionID(id) && id != "." && id != ".." {
 			if hasRoot {
-				recorded.rooted = append(recorded.rooted, id)
+				historical = append(historical, id)
 			} else {
-				recorded.rootless[id] = struct{}{}
+				recorded[id] = struct{}{}
 			}
 		}
 		return nil
 	}); err != nil {
-		return stepConversations{}, fmt.Errorf("collect recorded conversations: %w", err)
+		return nil, fmt.Errorf("collect recorded conversations: %w", err)
 	}
-	return recorded, nil
-}
-
-func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWriter, viewer model.Viewer, recorded stepConversations) ([]string, error) {
-	open := recorded.rooted
-	if len(recorded.rootless) == 0 {
-		slices.Sort(open)
-		return open, nil
+	if len(recorded) == 0 {
+		slices.Sort(historical)
+		return historical, nil
 	}
 
 	roster := s.RouteRosterOrUnknown(ctx)
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {
-			if _, matches := recorded.rootless[session.SessionID]; matches {
+			if _, matches := recorded[session.SessionID]; matches {
 				listed = append(listed, session.SessionID)
 			}
 		}
@@ -447,9 +432,9 @@ func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWrite
 	if err != nil {
 		return nil, err
 	}
-	open = append(open, s.sessionsWithLiveReplay(ctx, readable)...)
-	slices.Sort(open)
-	return open, nil
+	historical = append(historical, s.sessionsWithLiveReplay(ctx, readable)...)
+	slices.Sort(historical)
+	return historical, nil
 }
 
 func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {

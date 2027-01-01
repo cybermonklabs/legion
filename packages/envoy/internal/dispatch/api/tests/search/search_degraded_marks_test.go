@@ -159,7 +159,7 @@ func TestADegradedPageLostToALaterReadIsNotCounted(t *testing.T) {
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := searchRecordThroughAPI(t, handler, oneSearchRecord(t, database, "words = $1", "lighthouse").ID)
-	if record.Status != core.SearchOutcomeFailedForTest || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
+	if record.Status != searchkit.SearchOutcomeFailedForTest || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
 		t.Errorf("the lost search's record holds status %q, degraded %q and cause %q, want failed, embedder_unavailable and no_embedder",
 			record.Status, core.DerefForTest(record.Degraded), core.DerefForTest(record.DegradedCause))
 	}

@@ -1364,8 +1364,7 @@ func readsByIndexRanges(t testing.TB, plan json.RawMessage, subject string) {
 // person's event of the window (readsPublishedEventsThroughBoundedIndexes). The controls must fail
 // their checks under both plans: the position that joins the cursor's table rather than read its
 // one row, and the walk that compares a touched thread's comments by an expression no index holds,
-// which Postgres can only read whole. A thousand threads hold one comment each: where a few threads
-// hold all comments, reading their index whole costs no more than reading a range of it.
+// which Postgres can only read whole.
 func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -1376,8 +1375,6 @@ func TestAnAfterReadReadsEachArmByAnIndexRange(t *testing.T) {
 		       jsonb_build_object('id', gen_random_uuid()::text), false, now(), now()
 		from generate_series(1, 8) n
 	`)
-	f.exec(`insert into asks (issue_key, author, question) select $1, '{"kind":"user","id":"alice"}', 'A thread of its own?' from generate_series(1, 1000)`, f.items.onIssue.IssueKey)
-	f.exec(`insert into comments (issue_key, author, body, ask_id) select issue_key, author, 'Noted.', id from asks where question = 'A thread of its own?'`)
 	f.send()
 	if _, err := f.database.Pool.Exec(ctx, `select pg_clear_relation_stats('public', 'event_recipients_catch_up')`); err != nil {
 		t.Fatalf("clear the catch-up cursor's statistics: %v", err)

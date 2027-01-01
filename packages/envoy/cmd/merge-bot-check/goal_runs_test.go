@@ -157,11 +157,10 @@ func TestGoalJudgesAWindowOfStagingPushRunsAlone(t *testing.T) {
 	r := newGoalBuild().pr(1, 1, goalAt(-time.Hour), goalAt(2*time.Hour)).group("ready", goalAt(time.Hour), goalIn(1)).record()
 	r.Runs = got
 	report := goalReport(r)
-	if want := "group runs cancelled: 1 of 4 (25.0%)"; !strings.Contains(report, want) {
-		t.Errorf("the report omits %q:\n%s", want, report)
-	}
-	if strings.Contains(report, "group runs cancelled (at least") {
-		t.Errorf("the report judges the cancelled share, which v155 only reports:\n%s", report)
+	for _, want := range []string{"group runs cancelled: 1 of 4", "FAIL: 1 of 4 group runs cancelled (at least 20%)"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("the report omits %q:\n%s", want, report)
+		}
 	}
 }
 

@@ -78,9 +78,60 @@ func TestTheStepRecordsAMarkedBuildOnALargeTableWithoutBuildingIt(t *testing.T) 
 	}
 }
 
+// The embeddings window's two marked builds are built in the step whatever embeddings' size while
+// the transactional drops of their indexes, 20261124011837 and 20261124011838, are pending, since
+// those drops name each index with no if exists: an empty database migrated to the version before
+// 20261118011208, embeddings filled past a bound the test sets above every other table's size,
+// and MigrateThrough(20261124011838) returns nil, with one built line for each of the two. The
+// control is a runner with no such exception, which records both as owed by their size, so the
+// drop of 20261124011837 fails on an index that does not exist.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the step's lines.
+func TestTheEmbeddingsWindowIndexesBuildInTheStepWhileTheirDropsArePending(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	ctx := context.Background()
+	store := openMigratedTestStore(t, versionBefore(t, 20261118011208))
+	var largest int64
+	if err := store.Pool.QueryRow(ctx, `select coalesce(max(pg_total_relation_size(c.oid)), 0) from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> 'embeddings'`).Scan(&largest); err != nil {
+		t.Fatalf("read the largest table's size: %v", err)
+	}
+	store.largeTableBytes = 2*largest + 1<<20
+	for batch := 0; ; batch++ {
+		var bytes int64
+		if err := store.Pool.QueryRow(ctx, "select pg_total_relation_size('embeddings')").Scan(&bytes); err != nil {
+			t.Fatalf("read embeddings' size: %v", err)
+		}
+		if bytes > store.largeTableBytes {
+			break
+		}
+		if _, err := store.Pool.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash)
+			select 'issue', 'IB-' || $1::int || '-' || i, repeat('window text ', 20), 'h' || i from generate_series(1, 5000) i`, batch); err != nil {
+			t.Fatalf("fill embeddings: %v", err)
+		}
+	}
+	if err := store.MigrateThrough(ctx, 20261124011838); err != nil {
+		t.Fatalf("MigrateThrough(20261124011838) over a large embeddings = %v, want nil", err)
+	}
+	built := loggedLines(records, builtInTheStep)
+	for _, prefix := range []string{"20261118011208_", "20261118011258_"} {
+		count := 0
+		for _, record := range built {
+			if strings.HasPrefix(loggedAttr(t, record, "migration").String(), prefix) {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("the run logged %d built lines for %s, want one", count, prefix)
+		}
+	}
+}
+
 // The owable indexes leave out what retirement names and nothing else: the embedded set's hold
-// issues_project_status, with its table, version and migration, and none of RetiredIndexes; a
-// store that retires issues_project_status (WithRetiredIndexes) and adds a marked build of the
+// graph_tuples_current_in, with its table, version and migration, and none of RetiredIndexes; a
+// store that retires graph_tuples_current_in (WithRetiredIndexes) and adds a marked build of the
 // retired embeddings_cosine owes neither. A set whose later migration drops a marked build's index
 // through if exists, without retiring it, still owes it, since the store reads no later
 // migration's SQL. The control is a rule that also leaves out a build a later migration drops,
@@ -100,39 +151,39 @@ func TestTheOwableIndexesLeaveOutTheRetiredAlone(t *testing.T) {
 		return names
 	}
 	embedded := names(t, &Store{})
-	if !slices.Contains(embedded, "public.issues_project_status") {
-		t.Errorf("the embedded set's owable indexes %v do not hold public.issues_project_status", embedded)
+	if !slices.Contains(embedded, "public.graph_tuples_current_in") {
+		t.Errorf("the embedded set's owable indexes %v do not hold public.graph_tuples_current_in", embedded)
 	}
 	for _, retired := range RetiredIndexes() {
 		if slices.Contains(embedded, retired) {
 			t.Errorf("the embedded set's owable indexes hold %s, which RetiredIndexes retires", retired)
 		}
 	}
-	var status OwableIndex
+	var graph OwableIndex
 	owable, err := (&Store{}).OwableIndexes()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, index := range owable {
-		if index.Index == "issues_project_status" {
-			status = index
+		if index.Index == "graph_tuples_current_in" {
+			graph = index
 		}
 	}
-	if status.Table != "issues" || status.Version != 20261223213700 || !strings.HasPrefix(status.Migration, "20261223213700_") || status.Unique {
-		t.Errorf("issues_project_status reads as %+v, want its table issues, its version 20261223213700 and its migration's name, not unique", status)
+	if graph.Table != "graph_tuples" || graph.Version != 20261220000107 || !strings.HasPrefix(graph.Migration, "20261220000107_") || graph.Unique {
+		t.Errorf("graph_tuples_current_in reads as %+v, want its table graph_tuples, its version 20261220000107 and its migration's name, not unique", graph)
 	}
 
 	listed, _ := openStepTestStore(t,
 		WithExtraMigrations(fstest.MapFS{"29991231000003_retired_cosine.up.sql": {Data: markedBuildText("embeddings_cosine", "embeddings using hnsw (embedding vector_cosine_ops) where embedding is not null")}}),
-		WithRetiredIndexes("public.issues.issues_project_status"))
+		WithRetiredIndexes("public.graph_tuples.graph_tuples_current_in"))
 	held := names(t, listed)
-	for _, left := range []string{"public.issues_project_status", "public.embeddings_cosine"} {
+	for _, left := range []string{"public.graph_tuples_current_in", "public.embeddings_cosine"} {
 		if slices.Contains(held, left) {
-			t.Errorf("the owable indexes of a store that retires embeddings_cosine and issues_project_status hold %s", left)
+			t.Errorf("the owable indexes of a store that retires embeddings_cosine and graph_tuples_current_in hold %s", left)
 		}
 	}
 	if len(held) != len(embedded)-1 {
-		t.Errorf("that store owes %d indexes, want the embedded set's %d less issues_project_status", len(held), len(embedded))
+		t.Errorf("that store owes %d indexes, want the embedded set's %d less graph_tuples_current_in", len(held), len(embedded))
 	}
 	set, err := extendedMigrations(fstest.MapFS{
 		"29991231000004_spelled.up.sql": {Data: markedBuildText("ib_spelled", "issues (title)")},
@@ -220,4 +271,19 @@ func TestAVersionAnotherProcessRecordsBeforeTheStepsRecordIsJudgedByItsIdentity(
 			}
 		})
 	}
+}
+
+func versionBefore(t *testing.T, version int) int {
+	t.Helper()
+	embedded, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("the embedded set: %v", err)
+	}
+	before := 0
+	for _, migration := range embedded {
+		if migration.Version < version {
+			before = migration.Version
+		}
+	}
+	return before
 }

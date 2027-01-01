@@ -41,10 +41,6 @@ type SearchEngineFieldsForTest struct {
 	Ranked string
 }
 
-const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
-
-const SearchOutcomeFailedForTest = SearchOutcomeFailed
-
 const SearchOutcomeOKForTest = SearchOutcomeOK
 
 const SearchOutcomeTimedOutForTest = SearchOutcomeTimedOut
@@ -67,6 +63,8 @@ type ServerSearchStateFieldsForTest struct {
 	SearchCutKeywordBudget time.Duration
 	SearchFallbackBudget   time.Duration
 }
+
+const ServiceLoginPrefixForTest = ServiceLoginPrefix
 
 func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
 

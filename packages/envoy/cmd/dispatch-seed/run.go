@@ -34,6 +34,8 @@ type seedRun struct {
 
 	tableRow string
 
+	searchItems, fileText, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed, deliveryState bool
+
 	upkeepTriggers upkeepTriggerSwitch
 
 	subject subjects
@@ -80,6 +82,27 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	r.form = form
+	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
+		return err
+	}
+	if r.fileText, err = schemaCarriesTable(ctx, r.database, "file_text"); err != nil {
+		return err
+	}
+	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
+		return err
+	}
+	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
+		return err
+	}
+	if r.taskProgressOwed, err = schemaCarriesTable(ctx, r.database, "task_progress_owed"); err != nil {
+		return err
+	}
+	if r.deliveryState, err = schemaCarriesTable(ctx, r.database, "event_delivery_state"); err != nil {
+		return err
+	}
 	if r.upkeepTriggers, err = readUpkeepTriggers(ctx, r.database); err != nil {
 		return err
 	}
@@ -102,7 +125,7 @@ func (r *seedRun) do(ctx context.Context) error {
 	}{
 		{"search upkeep state", r.resetUpkeepState},
 		{"projects", r.writeProjects},
-		{"meaning vector partitions", r.database.EnsureMeaningVectorPartitions},
+		{"meaning vector partitions", r.ensureMeaningVectorPartitions},
 		{"architecture", r.writeArchitecture},
 		{"issues", r.writeIssues},
 		{"issue links", r.writeIssueLinks},
@@ -134,11 +157,23 @@ func (r *seedRun) do(ctx context.Context) error {
 }
 
 func (r *seedRun) resetUpkeepState(ctx context.Context) error {
-	_, err := r.database.Pool.Exec(ctx, `
+	present, err := schemaCarriesTable(ctx, r.database, "search_upkeep_state")
+	if err != nil || !present {
+		return err
+	}
+	_, err = r.database.Pool.Exec(ctx, `
 		update search_upkeep_state
 		   set marking = true, holder = null, activated_at = null, ages_filled_at = null, ages_cursor = null
 		 where id`)
 	return err
+}
+
+func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
+	present, err := schemaCarriesTable(ctx, r.database, "meaning_vectors")
+	if err != nil || !present {
+		return err
+	}
+	return r.database.EnsureMeaningVectorPartitions(ctx)
 }
 
 func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, write func(context.Context, pgx.Tx, int, int) error) error {
@@ -229,6 +264,17 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (r *seedRun) hasColumn(ctx context.Context, table, column string) (bool, error) {
+	var has bool
+	if err := r.database.Pool.QueryRow(ctx, `select exists (
+		select 1 from information_schema.columns
+		where table_schema = current_schema() and table_name = $1 and column_name = $2
+	)`, table, column).Scan(&has); err != nil {
+		return false, fmt.Errorf("read whether %s carries %s: %w", table, column, err)
+	}
+	return has, nil
 }
 
 const progressInterval = 5 * time.Second

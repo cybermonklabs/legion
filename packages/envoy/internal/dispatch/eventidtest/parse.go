@@ -364,10 +364,10 @@ func (p *Parser) dollarQuotedBody(statement, body string, from int) (int, bool, 
 // scanner reads outside strings and comments to `record;`, in a declaration or anywhere else in
 // the body, before libpg_query parses the routine. libpg_query reads a routine with no catalog, so
 // it takes a relation's row type for a scalar and refuses the whole routine at an assignment to one
-// of its fields; a record's fields resolve when the routine runs. The replaced text holds only
-// names, dots, `%`, `rowtype` and the comments between them, never a call or a string, so the
-// rewrite takes away nothing the walk must visit, in a declaration or in a statement such as
-// `x := y % rowtype;`. Each line break of the
+// of its fields, as in the real migration 20261212052520_meaning_vectors.up.sql; a record's fields
+// resolve when the routine runs. The replaced text holds only names, dots, `%`, `rowtype` and the
+// comments between them, never a call or a string, so the rewrite takes away nothing the walk must
+// visit, in a declaration or in a statement such as `x := y % rowtype;`. Each line break of the
 // replaced text is kept, so the parsed routine's lines are the lines readRecordDefaults scans. A
 // declaration with a default is not rewritten and stays a scalar, whose default the walk reads. A
 // body the scanner cannot read is left as it is, for the parse and readRecordDefaults to report;

@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,7 +109,6 @@ func TestTodaysServersAloneFinishNothing(t *testing.T) {
 				t.Error("the look for the other list is finished by the answers of today's servers")
 			}
 			s.requireNoneOverdue(t, "once each end is finished")
-			s.brokers[0].AwaitRecord(t, cutAsksTodaysAlone, map[string]any{"unset": config.NativeNATSServerNamesVariable})
 		})
 	}
 }

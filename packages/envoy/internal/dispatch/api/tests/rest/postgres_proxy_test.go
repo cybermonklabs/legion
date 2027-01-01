@@ -208,21 +208,8 @@ func (p *postgresProxy) serve(client net.Conn) {
 	}
 }
 
-type flushingReader struct {
-	from io.Reader
-	to   *bufio.Writer
-}
-
-func (r flushingReader) Read(b []byte) (int, error) {
-	if err := r.to.Flush(); err != nil {
-		return 0, err
-	}
-	return r.from.Read(b)
-}
-
 func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dropping, splitting *atomic.Bool) {
-	forward := bufio.NewWriter(client)
-	reader := bufio.NewReader(flushingReader{upstream, forward})
+	reader := bufio.NewReader(upstream)
 	for pid.Load() == 0 {
 		message, err := readTypedMessage(reader)
 		if err != nil {
@@ -231,7 +218,7 @@ func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dr
 		if message[0] == 'K' && len(message) >= 9 {
 			pid.Store(binary.BigEndian.Uint32(message[5:9]))
 		}
-		if _, err := forward.Write(message); err != nil {
+		if _, err := client.Write(message); err != nil {
 			return
 		}
 	}
@@ -249,7 +236,7 @@ func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dr
 				splitting.Store(false)
 				if errored {
 					errored = false
-					if err := forward.Flush(); err != nil || !p.readyAfterError.wait(p.stopped) {
+					if !p.readyAfterError.wait(p.stopped) {
 						return
 					}
 				}
@@ -258,7 +245,7 @@ func (p *postgresProxy) answer(upstream, client net.Conn, pid *atomic.Uint32, dr
 		if dropping.Load() {
 			continue
 		}
-		if _, err := forward.Write(message); err != nil {
+		if _, err := client.Write(message); err != nil {
 			return
 		}
 	}

@@ -130,12 +130,7 @@ func TestARowNoEventNamesGetsItsNodeOnceTheObjectPassIntervalPasses(t *testing.T
 	if alone := awaitedBlockIndexTick(t, service); alone.ObjectNodes != 0 {
 		t.Fatalf("a tick within the interval wrote %d object node(s), want none", alone.ObjectNodes)
 	}
-	another := blockIndexProcess(t, database, "")
-	another.now = fake.Now
-	if started := awaitedBlockIndexTick(t, another); started.ObjectNodes != 0 {
-		t.Fatalf("the first tick of a second process of the build wrote %d object node(s) within the interval, want none: one pass serves all processes of a build", started.ObjectNodes)
-	}
-	requireProjectComplete(t, database, missing, "within the interval of the build's last pass")
+	requireProjectComplete(t, database, missing, "within the interval of the process's last pass")
 
 	fake.Advance(objectPassInterval)
 	if due := awaitedBlockIndexTick(t, service); due.AnotherBuild || due.ObjectNodes != 3 {
@@ -376,16 +371,19 @@ func requireTheRollTicksObjectPassLockOrder(t *testing.T) {
 	running, stop := context.WithTimeout(ctx, 2*lockstep.Wait)
 	defer stop()
 	done := make(chan error, 1)
-	var tick ObjectNodesTick
+	var tick BlockIndexTick
 	go func() {
 		var err error
-		tick, err = service.ReconcileObjectNodes(running)
+		tick, err = service.ReconcileBlockIndex(running, BlockIndexCursors{}, liveAheadDocuments{})
 		done <- err
 	}()
 	lockstep.Follow(t, database, "the roll tick's object pass", pid, done, []*lockstep.Hold{owner, &node, &state, project})
 
-	if tick.ObjectNodes != 1 {
-		t.Errorf("the object pass wrote %d object node(s), want the document's node", tick.ObjectNodes)
+	if !tick.AnotherBuild || tick.ObjectNodes != 1 {
+		t.Errorf("the roll tick wrote %d object node(s) and found another build %t, want the document's node and another build", tick.ObjectNodes, tick.AnotherBuild)
+	}
+	if cursor := blockIndexEventCursor(t, database, ""); cursor == 0 {
+		t.Errorf("the tick's event read left no cursor: the pass was not followed after the event read's transaction")
 	}
 	held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !found || held.State != graphstore.StateLive || held.Project != "CORE" || held.SourceEvent != created {

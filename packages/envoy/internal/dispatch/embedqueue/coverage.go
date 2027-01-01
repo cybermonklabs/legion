@@ -40,7 +40,32 @@ var (
 	windowUnembedded = windowItems + " and (embedding is null or embedded_hash is distinct from content_hash)"
 )
 
+var windowKindArray = "'{" + strings.Join(windowCoverageKinds, ",") + "}'::text[]"
+
+const issueSourceFrom = `issues i
+	left join lateral (
+		select v.id, v.xmin
+		from artifact_versions v
+		where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
+		order by v.number desc
+		limit 1
+	) spec on true
+	left join embeddings e on e.kind = '` + issueKind + `' and e.id = i.key
+	left join embedding_issue_sources r on r.key = i.key`
+
+const issueSource = `coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::text, '-') || ':' || coalesce(e.content_hash, '-') || ':' || i.title`
+
 var issueTextHash = contentHash(issueText)
+
+var recordIssueSources = `
+	insert into embedding_issue_sources (key, source)
+	select i.key, ` + issueSource + `
+	from ` + issueSourceFrom + `
+	where e.content_hash is not null
+	  and case when r.source is distinct from (` + issueSource + `) then e.content_hash = ` + issueTextHash + ` else false end
+	limit $1
+	on conflict (key) do update set source = excluded.source
+	where embedding_issue_sources.source is distinct from excluded.source`
 
 var foreignRows = func() string {
 	probe := func(table, rows, test, order string) string {
@@ -159,6 +184,10 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	if err != nil {
 		return identityRun{}, err
 	}
+	recorded, err := recordKeptSources(ctx, deps)
+	if err != nil {
+		return identityRun{}, err
+	}
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return identityRun{}, err
@@ -166,7 +195,7 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	steps.held = blankHeld || issuesHeld
 	changed := []any{
 		"identity", identity, "activeIdentity", steps.active, "repaired", repaired,
-		"foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
+		"issueSourcesRecorded", recorded, "foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
 		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped, "heldOwnersSkipped", steps.held,
 	}
 	report, err := Coverage(ctx, deps.Store, identity)
@@ -197,9 +226,14 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 	if err != nil {
 		return steps, err
 	}
-	if steps.dropped > 0 || steps.readmitted > 0 {
+	recorded, err := recordKeptSources(ctx, deps)
+	if err != nil {
+		return steps, err
+	}
+	if steps.dropped > 0 || steps.readmitted > 0 || recorded > 0 {
 		slog.Info("dispatch embedqueue: coverage identity recheck",
-			"identity", identity, "foreignVectorsDropped", steps.dropped, "foreignDeadReadmitted", steps.readmitted)
+			"identity", identity, "foreignVectorsDropped", steps.dropped, "foreignDeadReadmitted", steps.readmitted,
+			"issueSourcesRecorded", recorded)
 	}
 	return steps, nil
 }

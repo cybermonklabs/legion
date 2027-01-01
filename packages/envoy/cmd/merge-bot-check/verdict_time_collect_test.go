@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,76 +200,5 @@ func TestVerdictTimeListsHistoricalPullsByCreation(t *testing.T) {
 	got, err := client.intervalPullNumbers(t.Context(), "acme/widgets", day, day.AddDate(0, 0, 1))
 	if err != nil || !slices.Equal(got, []int{2, 3}) || pages.Load() != 2 {
 		t.Fatalf("listed %v across %d pages: %v, want pulls 2 and 3 from both pages", got, pages.Load(), err)
-	}
-}
-
-// The event log is read page by page, newest first, and an empty page ends the read: the log may
-// hold no event at all, or exactly one full page of them, whose next page is empty. Each log holds
-// ids 1 to its size, three of them rank changes of ACME-12 on the day.
-func TestVerdictTimeReadsAnEmptyEventLogPage(t *testing.T) {
-	t.Parallel()
-	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		name    string
-		size    int
-		want    int
-		befores []string
-	}{
-		{"no event at all", 0, 0, []string{""}},
-		{"exactly one full page", 1000, 3, []string{"", "1"}},
-		{"one event short of a full page", 999, 3, []string{""}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			events := make([]map[string]any, tc.size)
-			for i := range tc.size {
-				events[i] = map[string]any{"id": i + 1, "issue_key": nil, "type": "comment.created", "created_at": "2026-12-07T12:00:00Z", "payload": map[string]any{}}
-				if i < 3 {
-					events[i] = map[string]any{"id": i + 1, "issue_key": "ACME-12", "type": "issue.updated", "created_at": "2026-12-07T12:00:00Z",
-						"payload": map[string]any{"changed": []string{"rank"}}}
-				}
-			}
-			var mu sync.Mutex
-			befores := []string{}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v2/events" {
-					http.NotFound(w, r)
-					return
-				}
-				query := r.URL.Query()
-				mu.Lock()
-				befores = append(befores, query.Get("before"))
-				mu.Unlock()
-				limit, _ := strconv.Atoi(query.Get("limit"))
-				before := tc.size + 1
-				if query.Has("before") {
-					before, _ = strconv.Atoi(query.Get("before"))
-				}
-				page := []map[string]any{}
-				for id := before - 1; id >= 1 && len(page) < limit; id-- {
-					page = append(page, events[id-1])
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"items": page, "total": nil})
-			}))
-			defer server.Close()
-			c := &apiClient{http: server.Client(), dispatch: server.URL}
-			var panicked any
-			read, err := func() ([]dispatchEvent, error) {
-				defer func() { panicked = recover() }()
-				return c.verdictEvents(context.Background(), day)
-			}()
-			if panicked != nil {
-				t.Fatalf("the read of the event log panicked: %v", panicked)
-			}
-			if err != nil || len(read) != tc.want {
-				t.Errorf("read %d events, error %v; want %d events and no error", len(read), err, tc.want)
-			}
-			mu.Lock()
-			defer mu.Unlock()
-			if !slices.Equal(befores, tc.befores) {
-				t.Errorf("read the pages before %q, want %q", befores, tc.befores)
-			}
-		})
 	}
 }

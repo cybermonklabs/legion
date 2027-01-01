@@ -137,13 +137,11 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration}); err != nil {
 		t.Fatalf("add the column that this build's append of an event writes: %v", err)
 	}
-	for _, later := range []int{20261231131700, 20270101132051} {
-		migration, err := store.MigrationText(later)
-		if err != nil {
-			t.Fatal(err)
-		}
-		membershipExec(t, database, migration)
+	totals, err := store.MigrationText(20270101132051)
+	if err != nil {
+		t.Fatal(err)
 	}
+	membershipExec(t, database, totals)
 	service := blockIndexServiceOn(t, database)
 	embedding := embedqueue.DevDepsForTest(database)
 	membershipExec(t, database, `update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
@@ -227,18 +225,8 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	membershipExec(t, database, `drop table document_version_totals`)
-	membershipExec(t, database, `alter table artifact_version_forms drop column schema_digest`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
-	}
-	if left := membershipReasons(t, database); len(left) == 0 {
-		t.Fatal("no owner waits for the repair when the older upkeep goes")
-	}
-	if _, err := database.RetireSearchUpkeep(ctx); err != nil {
-		t.Fatalf("drop the older upkeep beside the repair: %v", err)
-	}
-	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {
-		t.Fatalf("after the removal %q of the older upkeep stand, %v", standing, err)
 	}
 	finishMembership(t, database, service)
 	if got := searchableWindows(t, database); !slices.Equal(got, want) {

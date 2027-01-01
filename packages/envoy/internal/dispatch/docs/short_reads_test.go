@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -26,19 +27,48 @@ import (
 const (
 	shortReadBound = 2 * time.Second
 	bigReadBound   = 10 * time.Second
+
+	documentChecksName = "document-checks"
 )
 
 type rowFetchGate struct {
-	reusableGate
-	waiting atomic.Int32
+	mu      sync.Mutex
+	release chan struct{}
+	held    int
 }
 
-func (g *rowFetchGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL != rowsBehindStatement {
+func (g *rowFetchGate) hold() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.release, g.held = make(chan struct{}), 0
+}
+
+func (g *rowFetchGate) holds() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.held
+}
+
+func (g *rowFetchGate) open() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.release != nil {
+		close(g.release)
+		g.release = nil
+	}
+}
+
+func (g *rowFetchGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if len(data.Args) < 2 || !strings.Contains(conn.Config().RuntimeParams["application_name"], documentChecksName) {
 		return ctx
 	}
-	if release, held := g.closed(); held {
-		g.waiting.Add(1)
+	g.mu.Lock()
+	release := g.release
+	if release != nil {
+		g.held++
+	}
+	g.mu.Unlock()
+	if release != nil {
 		<-release
 	}
 	return ctx
@@ -205,6 +235,17 @@ func (f *shortReadFixture) requireRoomsUntouched(t *testing.T, before acquireCou
 	}
 }
 
+func (f *shortReadFixture) documentChecks(t *testing.T) *pgxpool.Stat {
+	t.Helper()
+	for _, pool := range f.reader.store.Pool.Stats() {
+		if pool.Name == documentChecksName {
+			return pool.Stat
+		}
+	}
+	t.Fatalf("the store has no pool named %s", documentChecksName)
+	return nil
+}
+
 //nolint:paralleltest // it holds each short read to two seconds, which the package's parallel tests would spend on its behalf.
 func TestShortReadsNeverWaitBehindLoads(t *testing.T) {
 	f := newShortReadFixture(t, 0)
@@ -220,12 +261,8 @@ func TestShortReadsNeverWaitBehindLoads(t *testing.T) {
 
 //nolint:paralleltest // it holds each short read to two seconds, which the package's parallel tests would spend on its behalf.
 func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
-	f := newShortReadFixture(t, store.DocumentChecksPoolSize)
+	f := newShortReadFixture(t, documentChecksConnections)
 	before := acquireCountsOf(f.rooms)
-	checks, err := f.reader.store.Pool.DocumentChecks()
-	if err != nil {
-		t.Fatalf("open the pool of the document checks: %v", err)
-	}
 
 	readBig := func() chan error {
 		answers := make(chan error, len(f.big))
@@ -248,10 +285,10 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 
 	f.gate.hold()
 	beside := readBig()
-	testwait.Eventually(t, "reads of the big rooms to hold every document-checks connection", func() bool {
-		return f.gate.waiting.Load() == store.DocumentChecksPoolSize
+	testwait.Eventually(t, "the row fetch of each big room to hold a document-checks connection", func() bool {
+		return f.gate.holds() == documentChecksConnections
 	})
-	full := checks.Stat().EmptyAcquireCount()
+	full := f.documentChecks(t)
 	type started struct {
 		read shortRead
 		id   uint64
@@ -281,11 +318,34 @@ func TestShortReadsAnswerBesideReadsOfRoomsBehind(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if checks.Stat().EmptyAcquireCount() == full {
+	if after := f.documentChecks(t); after.EmptyAcquireCount() == full.EmptyAcquireCount() {
 		t.Error("no read waited for a document-checks connection: the pool was never full, so this test shows nothing")
 	}
 	f.requireRoomsUntouched(t, before)
 	f.finishLoads(t)
+}
+
+func TestAResidentReadSeesAnotherProcessesCommitBeforeItsSignal(t *testing.T) {
+	t.Parallel()
+	pair := newReadPair(t)
+	const written = "Second, written on the other process."
+	pair.leaveReaderBehind(t, "the writer's edit", func() {
+		if _, err := joinedApplyOps(pair.writer, pair.artifactID, []model.EditOp{
+			{Op: "replace", Find: "Second.", With: written},
+		}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+			t.Fatalf("edit through the writer: %v", err)
+		}
+	})
+	if text := readText(t, pair.reader, pair.artifactID); !strings.Contains(text, written) {
+		t.Fatalf("a read before the signal is taken in = %q, want the other process's commit", text)
+	}
+	if text := liveMarkdownOf(t, pair.reader, pair.artifactID); strings.Contains(text, written) {
+		t.Fatalf("the room = %q before its catch-up, so the read showed nothing about the store", text)
+	}
+	pair.gate.open()
+	testwait.Eventually(t, "the room itself to hold the other process's commit", func() bool {
+		return strings.Contains(liveMarkdownOf(t, pair.reader, pair.artifactID), written)
+	})
 }
 
 func TestAResidentReadAfterARebuildReadsTheNewHistory(t *testing.T) {
@@ -295,7 +355,7 @@ func TestAResidentReadAfterARebuildReadsTheNewHistory(t *testing.T) {
 	pair.leaveReaderBehind(t, "the rebuild", func() {
 		replaceStoredHistory(t, pair.database, pair.artifactID, "The rebuilt text.\n")
 	})
-	text := documentText(t, pair.reader, pair.artifactID)
+	text := readText(t, pair.reader, pair.artifactID)
 	if !strings.Contains(text, "The rebuilt text.") || strings.Contains(text, "brown fox") {
 		t.Fatalf("a read of the open room after the rebuild = %q, want only the new text", text)
 	}
@@ -339,7 +399,16 @@ func TestAJoinedReadNeverShowsARowThatRolledBack(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("roll the transaction back: %v", err)
 	}
-	if text := documentText(t, pair.reader, pair.artifactID); strings.Contains(text, rolledBack) || !strings.Contains(text, "brown fox") {
+	if text := readText(t, pair.reader, pair.artifactID); strings.Contains(text, rolledBack) || !strings.Contains(text, "brown fox") {
 		t.Fatalf("a read after the rollback = %q, want the committed text alone", text)
 	}
+}
+
+func readText(t *testing.T, service *Service, artifactID string) string {
+	t.Helper()
+	text, _, err := service.TextWithBlocks(context.Background(), artifactID)
+	if err != nil {
+		t.Fatalf("read the document: %v", err)
+	}
+	return text
 }

@@ -5,7 +5,6 @@ import (
 
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -45,19 +44,16 @@ func (s *Server) RoomReadBy(w http.ResponseWriter, r *http.Request, reader model
 func (s *Server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	project, _, err := artifactProject(ctx, s.Deps.Store.Pool, room)
-	if err != nil {
-		return false, err
+	if err != nil || project == "" {
+		return err == nil, err
 	}
+	return s.callerReads(ctx, caller, project)
+}
+
+func (s *Server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
 	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}
-	if project != "" {
-		return viewer.Reads(project), nil
-	}
-	if access.SeesEveryRow(viewer) {
-		return true, nil
-	}
-	_, reads, err := core.ReadSightRow(ctx, s.Deps.Store.Pool, core.ProjectPathArtifact, core.StepPath{"id": room}, viewer)
-	return reads, err
+	return viewer.Reads(project), nil
 }

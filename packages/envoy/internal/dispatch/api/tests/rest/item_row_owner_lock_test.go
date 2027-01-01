@@ -71,7 +71,7 @@ var itemRowLockTable = []itemRowLockCase{
 	},
 	{
 		name:     "the mention reply route",
-		file:     "internal/dispatch/api/conversations/comment_delivery_reply.go",
+		file:     "internal/dispatch/api/conversations/comment_delivery.go",
 		function: "answerCommentDelivery",
 		ready:    readyCommentReply,
 	},

@@ -159,7 +159,6 @@ var relatedHiddenStatusRow = `(s.kind = 'comment' and ` + refs.StatusCommentAuth
               and (coalesce(s.search @@ (select h.query from hidden_keys h), false) or (select h.keyless from hidden_keys h)))`
 
 func readRelatedHiddenKeyWords(ctx context.Context, q core.Queryer, viewer model.Viewer) (words []string, keyless bool, err error) {
-	defer core.AuthTimeOf(ctx).Span()()
 	err = store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
 		return q.QueryRow(ctx, relatedHiddenKeyWordsSQL, access.VisibilityArgument(viewer)).Scan(&words, &keyless)
 	})

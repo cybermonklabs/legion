@@ -109,24 +109,19 @@ func SightRowRefusal(ctx context.Context, q core.Queryer, route core.ApiRoute, p
 }
 
 func (s *Server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
-	return CarryViewer(func(r *http.Request) (*http.Request, error) {
-		r, _, _, err := s.RequestViewerOf(r)
-		return r, err
-	}, s.WriteAuthenticationError, next)
-}
-
-// CarryViewer serves next with the request that viewerOf answers, which carries what its caller may see. It refuses no caller for that:
-// next judges each row that it gives. refuse answers a read that failed.
-func CarryViewer(viewerOf func(*http.Request) (*http.Request, error),
-	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, err := viewerOf(r)
+		r, _, _, err := s.RequestViewerOf(r)
 		if err != nil {
-			refuse(w, r, err)
+			s.WriteAuthenticationError(w, r, err)
 			return
 		}
 		next(w, r)
 	}
+}
+
+func (s *Server) HoldUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
+	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
+	return s.HoldForFullMembers(sightUntilPrivateMessage(what), viewerOf, refuse, next)
 }
 
 func SightClassMessage(route core.ApiRoute) (string, bool) {
@@ -134,11 +129,15 @@ func SightClassMessage(route core.ApiRoute) (string, bool) {
 	name := method + " " + pattern
 	switch route.Sight {
 	case routing.SightUntilPrivate:
-		return name + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member", true
+		return sightUntilPrivateMessage(name), true
 	case routing.SightOpenOnly:
 		return name + " is served to no restricted member", true
 	}
 	return "", false
+}
+
+func sightUntilPrivateMessage(what string) string {
+	return what + " does not yet hold what it answers to the projects its caller sees, so it answers no restricted member"
 }
 
 var (

@@ -9,7 +9,6 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/pgmigrate",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -29,6 +28,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",

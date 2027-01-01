@@ -85,7 +85,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if err := ledger.writes.Refusal(); err != nil {
 		return err
 	}
-	ctx = context.WithValue(withOwnerVerified(ctx), openRoomWaitedKey{}, &openRoomWaited{})
+	ctx = withOwnerVerified(ctx)
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	listed, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)

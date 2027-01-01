@@ -62,12 +62,11 @@ type Deps struct {
 	// and the topology service is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
-	// the create and update of each stream of its table by name, the update of the log, to which it
-	// adds lanes, and the delete of topology.LeftoverStream, since the topology Job makes the first
-	// and removes the last. It is for a hub whose every other program beside the auth service
-	// starts with ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the
-	// default, answers each its grant whole, stream calls included, so a program that makes its own
-	// streams keeps the calls its start sends.
+	// the create and update of each stream of its table by name, since the topology Job makes those
+	// streams, and the update of the log, to which it adds lanes. It is for a hub whose every other program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
+	// each its grant whole, stream calls included, so a program that makes its own streams keeps the
+	// calls its start sends.
 	StreamsOperatorMade bool
 	ClickHouseIssuer    string
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
@@ -451,8 +450,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
-// but those two makes or changes a stream, and only the operator's removes one, beside the topology
-// service's delete of topology.LeftoverStream, while what a kind
+// but those two makes or changes a stream, and only the operator's removes one, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
 // phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no

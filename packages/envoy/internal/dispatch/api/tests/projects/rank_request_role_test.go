@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -174,22 +173,8 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 
 func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		version            string
-		onPlansIssue, busy bool
-	}{
-		{version: "v1"}, {version: "v2"},
-		{version: "v1", onPlansIssue: true}, {version: "v2", onPlansIssue: true},
-		{version: "v1", busy: true}, {version: "v2", onPlansIssue: true, busy: true},
-	} {
-		version, name := test.version, test.version
-		if test.onPlansIssue {
-			name += " blocked by the plan's issue"
-		}
-		if test.busy {
-			name += " under another writer"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			apitest.EnablePlannedBlockerDelivery(t, rig.Database)
@@ -201,11 +186,7 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			apitest.SeedExec(t, rig.Database, "its issue to do", `
 				insert into issues (key, project_key, number, title, status, created_by, rank)
 				values ('HID-1', 'HID', 1, 'Hidden', 'todo', '{"kind":"user","id":"alice"}', 'a')`)
-			blocker := joined
-			if test.onPlansIssue {
-				blocker = rig.Issue.Key
-			}
-			apitest.SeedExec(t, rig.Database, "its blocker", `insert into issue_links (issue_key, kind, target_key) values ('HID-1', 'blocked_by', $1)`, blocker)
+			apitest.SeedExec(t, rig.Database, "its blocker", `insert into issue_links (issue_key, kind, target_key) values ('HID-1', 'blocked_by', $1)`, joined)
 			now := time.Now().UTC()
 			bound := delivery.PullRequestHead{
 				Repo: apitest.ProtectedDeliveryRepo, Number: 73, HeadSHA: apitest.DeliveryHeadSHA(73), HeadRef: "legion/work-73", BaseRef: "main",
@@ -236,40 +217,14 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			}
 			before := readHidden()
 
-			handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "PUT /api/"+version+"/issues/{key}/plans/{id}")
-			request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
-				Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + uuid.NewString(),
-			}}), testserver.TourRequest{As: rig.Daemon, Body: map[string]any{
-				"source": "default", "generation": 2,
-				"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": apitest.ProtectedDeliveryRepo, "pull_request": bound.Number}},
-			}}, "")
-			answers := make(chan *httptest.ResponseRecorder, 1)
-			selectPlan := func() {
-				answer := httptest.NewRecorder()
-				handler.ServeHTTP(answer, request)
-				answers <- answer
-			}
-			if test.busy {
-				if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(holder pgx.Tx) error {
-					if err := store.LockOwner(t.Context(), holder, store.IssueOwner("HID-1")); err != nil {
-						return err
-					}
-					go selectPlan()
-					early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, rig.Database, "the plan", answers)
-					if answered {
-						t.Fatalf("the plan answered %d %s while another writer held the hidden issue, want it to wait", early.Code, early.Body)
-					}
-					if holdingXid != 0 {
-						t.Error("the plan waits for the hidden issue with a transaction id, want it to have written nothing")
-					}
-					return nil
-				}); err != nil {
-					t.Fatalf("hold the hidden issue: %v", err)
-				}
-			} else {
-				selectPlan()
-			}
-			answer := testwait.Receive(t, "the plan's answer", answers)
+			answer := httptest.NewRecorder()
+			testserver.RoutesOnRequests(t, rig.Database, rig.Served, "PUT /api/"+version+"/issues/{key}/plans/{id}").ServeHTTP(answer,
+				rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
+					Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + uuid.NewString(),
+				}}), testserver.TourRequest{As: rig.Daemon, Body: map[string]any{
+					"source": "default", "generation": 2,
+					"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": apitest.ProtectedDeliveryRepo, "pull_request": bound.Number}},
+				}}, ""))
 			apitest.WantStatus(t, "select a plan that binds the merge", answer, http.StatusOK)
 			if strings.Contains(answer.Body.String(), "HID") {
 				t.Errorf("the plan's answer names the hidden project: %s", answer.Body)

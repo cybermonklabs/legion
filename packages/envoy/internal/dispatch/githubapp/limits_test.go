@@ -312,8 +312,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 }
 
 // A primary GraphQL limit is held for the installation whose token met it, as GitHub counts the
-// points: per installation
-// (https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api). Its scope is
+// points: per installation (client.go's recordGraphQLLimit names the sources). Its scope is
 // `graphql:installation:<id>`, a key every process and every release reads in
 // github_rate_limits, so the row pins it. The other process's query with that installation's
 // token is held, and its query with another installation's token is sent. A limit met with a

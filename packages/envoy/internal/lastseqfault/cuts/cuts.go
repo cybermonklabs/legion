@@ -1,10 +1,9 @@
 // Package cuts reads the record the repository keeps of each cut of nats-server's release line that
-// a go.mod replace names or natsversion's hub rule lists: one file per cut, named for the cut's
-// commit in its seven-character form, in packages/envoy/internal/testnats/testdata/hooked/cuts,
-// which the pull request that first makes the replace name the cut or lists it writes and no later
-// pull request removes. A record states, one statement a line, in either order, whether the cut
-// carries the member of the fix of nats-server's LoadLastSeq fault (nats-io/nats-server#9072) and
-// whether its base release carries the fix:
+// a go.mod replace names: one file per cut, named for the cut's commit in its seven-character form,
+// in packages/envoy/internal/testnats/testdata/hooked/cuts, which the pull request that makes the
+// replace name the cut writes and no later pull request removes. A record states, one statement a
+// line, in either order, whether the cut carries the member of the fix of nats-server's LoadLastSeq
+// fault (nats-io/nats-server#9072) and whether its base release carries the fix:
 //
 //	member: yes
 //	base: no

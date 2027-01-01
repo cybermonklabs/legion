@@ -24,7 +24,7 @@ type InternalMount struct {
 	Description string
 	// Query is the one key of the query, which the call requires.
 	Query, QueryDescription string
-	Body, Answer, Redirect  string
+	Body, Answer            string
 	// Refusals are the codes of the handler and of its look at the caller.
 	Refusals []apicode.Code
 }
@@ -41,7 +41,6 @@ var RUMForward = InternalMount{
 	QueryDescription: "The path and the query that the browser's RUM library sends to its intake: /api/v2/rum with the library's own keys, with no origin and no fragment.",
 	Body:             "The batch as the library wrote it. Dispatch sends it on unread, with the request's Content-Type.",
 	Answer:           "The intake took the batch. The answer has the intake's own status and no body.",
-	Redirect:         "The intake answered with a redirect. The answer has the intake's own status, no Location and no body. Dispatch does not follow it.",
 	Refusals: []apicode.Code{
 		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 		apicode.RUMDisabled, apicode.InvalidQuery, apicode.RequestTooLarge, apicode.RequestBodyUnreadable,
@@ -75,10 +74,6 @@ func (mount InternalMount) operation(e *openAPIEmitter) (*openapi31.Operation, e
 	responses := &openapi31.Responses{}
 	responses.WithMapOfResponseOrReferenceValuesItem("2XX", openapi31.ResponseOrReference{
 		Response: (&openapi31.Response{Headers: openAPIAnswerHeaders()}).WithDescription(mount.Answer)})
-	if mount.Redirect != "" {
-		responses.WithMapOfResponseOrReferenceValuesItem("3XX", openapi31.ResponseOrReference{
-			Response: (&openapi31.Response{Headers: openAPIAnswerHeaders()}).WithDescription(mount.Redirect)})
-	}
 	responses.WithDefault(refusalResponse(refusalform.ProblemContentType, refusal, problemRefusalDescription))
 	operation.Responses = responses
 	return operation, nil

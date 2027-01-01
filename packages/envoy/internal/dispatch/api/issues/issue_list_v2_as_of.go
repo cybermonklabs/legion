@@ -27,8 +27,8 @@ const IssueListAtACutText = "At a cut the route lists the issues that existed th
 	"cut. A project made after the cut lists nothing. last_event_id " +
 	"is absent, since it is the cursor of changed_after, which reads the present alone. Each of these is 400 " +
 	"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, " +
-	"changed_after, continuation=true, page_token, include=steps, include=plan_facts, include=billing_owner_email, " +
-	"include=check_in, check_in, q, open_asks=true, roots=true, claim=unclaimed and ancestor."
+	"changed_after, continuation=true, page_token, include=steps, include=plan_facts, include=billing_owner_email, q, " +
+	"open_asks=true, roots=true, claim=unclaimed and ancestor."
 
 const issueRefAtACutText = " ref= follows the links of that time."
 
@@ -60,8 +60,6 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 		refuse(slices.Contains(filters.Include, "steps"), "include=steps", "a step's record is rewritten in place, so no record gives the steps at a past time"),
 		refuse(slices.Contains(filters.Include, "plan_facts"), "include=plan_facts", "a run's record is rewritten in place, so no record gives the facts of an issue's plans and runs at a past time"),
 		refuse(slices.Contains(filters.Include, "billing_owner_email"), "include=billing_owner_email", "a project's default assignee keeps no history"),
-		refuse(slices.Contains(filters.Include, "check_in"), "include=check_in", "a check-in keeps only its newest state"),
-		refuse(filters.CheckIn != nil, "check_in", "a check-in keeps only its newest state, so a list at a past time cannot filter by it"),
 		refuse(strings.TrimSpace(filters.Q) != "", "q", notFiltered),
 		refuse(filters.OpenAsks, "open_asks", notFiltered),
 		refuse(filters.Roots, "roots", notFiltered),

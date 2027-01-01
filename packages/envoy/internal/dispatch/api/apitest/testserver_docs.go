@@ -25,8 +25,6 @@ type DocsTestOptions struct {
 	BrowserPeers          bool
 	NoCompactionQueue     bool
 	DocumentRoomIdle      time.Duration
-	RoomIdleClock         clock.Clock
-	OpenDocumentsLimit    int64
 	Rooms                 roombus.Transport
 	RoomQueryDeadline     clock.Deadline
 
@@ -54,8 +52,6 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
 	deps.NoCompactionQueue = options.NoCompactionQueue
 	deps.TestHooks = options.DocumentTestHooks
 	deps.RoomIdleTimeout = options.DocumentRoomIdle
-	deps.RoomIdleClock = options.RoomIdleClock
-	deps.OpenDocumentsLimit = options.OpenDocumentsLimit
 	deps.Rooms = cmp.Or(options.Rooms, roombus.None())
 	deps.RoomQueryDeadline = options.RoomQueryDeadline
 	return deps

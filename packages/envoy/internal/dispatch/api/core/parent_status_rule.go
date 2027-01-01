@@ -212,3 +212,10 @@ func (rule ParentStatusRule) AncestorsToReopen(chain []string, rows map[string]I
 		}
 	}
 }
+
+func IssueBelowForComment(commentProject, key string) string {
+	if LegionProjectOf(key) != commentProject {
+		return "an issue"
+	}
+	return key
+}

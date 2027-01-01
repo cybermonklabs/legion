@@ -91,7 +91,7 @@ func (c *ComparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 		return commitDiscovery{learned: written > 0, failed: true}
 	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
 		until := delivery.CommitPullHeldUntil(sha, claimed)
-		if allMergedForIssues(pulls) {
+		if allMerged(pulls) {
 			until = delivery.CommitPullMergedHeldUntil(sha, claimed)
 		}
 		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
@@ -161,9 +161,9 @@ func (c *ComparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
 }
 
-func allMergedForIssues(pulls delivery.CommitPulls) bool {
+func allMerged(pulls delivery.CommitPulls) bool {
 	return len(pulls.Heads) > 0 && !slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return head.State != "merged" || head.IssueKey == nil
+		return head.State != "merged"
 	})
 }
 

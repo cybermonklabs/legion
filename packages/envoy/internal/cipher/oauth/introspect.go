@@ -22,13 +22,12 @@ func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identi
 	return p.introspectAs(ctx, token, reader, func(error) {}, noPath)
 }
 
-// IntrospectReading is IntrospectAs for a sign-in at the hub. Its answer never says
-// SessionHeldByAnother, which nobody reads there. And it says how the read of the token's record
-// ended: read is called with its error, before the hold of the token's person is asked for. For a
-// record that does not read that is ErrStoredClaimMalformed, also where the answer is another error
-// or not live. It is not called for a token that no record can match.
+// IntrospectReading is IntrospectAs that says how the read of the token's record ended: read is
+// called with its error, before the hold of the token's person is asked for. For a record that does
+// not read that is ErrStoredClaimMalformed, also where the answer is another error or not live. It is
+// not called for a token that no record can match.
 func (p *Provider) IntrospectReading(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, error) {
-	return p.introspectAs(ctx, token, reader, read, hubSignIn)
+	return p.introspectAs(ctx, token, reader, read, noPath)
 }
 
 func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, error) {
@@ -38,11 +37,11 @@ func (p *Provider) introspectAs(ctx context.Context, token string, reader identi
 		read(err)
 		return oauthwire.Introspection{}, err
 	}
-	answer, authorizedAt, err := p.introspect(ctx, token, reader, read, asks)
+	answer, authorizedAt, err := p.introspect(ctx, token, reader, read)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
-	if asks == storedPath || asks == servedPath {
+	if asks != noPath {
 		answer = p.withStoredPath(ctx, answer, asks, asked)
 	}
 	answers := []IntrospectionResult{{Answer: answer, authorizedAt: authorizedAt}}
@@ -88,7 +87,7 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, time.Time, error) {
+func (p *Provider) introspect(ctx context.Context, token string, reader identity.Account, read func(error)) (oauthwire.Introspection, time.Time, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, time.Time{}, nil
 	}
@@ -122,7 +121,7 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	if err != nil || !answer.Active {
 		return answer, time.Time{}, err
 	}
-	if asks != hubSignIn && namesPersonAndSession(answer) {
+	if namesPersonAndSession(answer) {
 		held, err := p.store.LiveSessionHolder(ctx, answer.Session)
 		if err != nil {
 			return oauthwire.Introspection{}, time.Time{}, err

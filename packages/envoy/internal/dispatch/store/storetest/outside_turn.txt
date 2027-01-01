@@ -20,6 +20,7 @@ internal/dispatch/api/issues.(*Server).appendTestEvent
 internal/dispatch/api/issues.(*Server).commitRunReport
 internal/dispatch/api/issues.(*Server).putIssuePlanUnderSchema
 internal/dispatch/api/issues.(*issueStateRun).attempt
+internal/dispatch/api/issues/issuekit.(*Server).CreateIssueFrom
 internal/dispatch/api/issues/issuekit.(*Server).writeIssueTransaction
 internal/dispatch/api/legion.(*Server).joinExistingOutage
 internal/dispatch/api/legion.(*Server).mutateTeamTask

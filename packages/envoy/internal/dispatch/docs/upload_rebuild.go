@@ -18,6 +18,9 @@ import (
 
 func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
+	if !op.write.cold {
+		return nil, 0, capRebuildRefused(op.capRebuild, roomOpenHere)
+	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
 	if err != nil {
@@ -34,9 +37,6 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	}
 	if err != nil {
 		return nil, 0, err
-	}
-	if cause == "" {
-		cause = s.closeKeptForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	}
 	if cause != "" {
 		return nil, 0, capRebuildRefused(op.capRebuild, cause)

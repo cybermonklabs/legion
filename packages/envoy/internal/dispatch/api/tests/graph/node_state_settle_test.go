@@ -127,7 +127,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	}
 	requireRefusedSettle := func(name, blockID string, response *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
-		refusal := apitest.RequireRefused(t, response, status, code)
+		refusal := apitest.RequireRefusedNaming(t, name, response, status, code)
 		if !strings.Contains(refusal.Error, requirement(blockID)) {
 			t.Fatalf("%s is refused %q, which does not name the node %s", name, refusal.Error, requirement(blockID))
 		}
@@ -330,9 +330,7 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	answered := map[string]string{}
 	for _, lens := range []issues.LensInvokedForTest{ownOnly, holding} {
 		response := asFirst(routes.State(issue.Key, lens.Address, graphstore.StateGone))
-		t.Run("the first agent's gone on its own lens "+lens.Address, func(t *testing.T) {
-			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
-		})
+		apitest.RequireRefusedNaming(t, "the first agent's gone on its own lens "+lens.Address, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
 		if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != graphstore.StateLive {
 			t.Errorf("the first agent's refused gone left its lens %s at %s, want live", lens.Address, state)
@@ -420,7 +418,7 @@ func aTokenThatProvesNoIDOfItsOwnSettlesWhatItWroteOn(t *testing.T, routes apite
 	refused := func(as writer, address, whose string) {
 		t.Helper()
 		response := settle(as, address)
-		refusal := apitest.RequireRefused(t, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
+		refusal := apitest.RequireRefusedNaming(t, as.name+"'s settle of "+whose, response, http.StatusForbidden, apicode.SettleNotPermitted.V1Name())
 		if !strings.Contains(refusal.Error, address) {
 			t.Fatalf("%s's settle of %s is refused %q, which does not name the node %s", as.name, whose, refusal.Error, address)
 		}
@@ -580,10 +578,8 @@ func aBrokerSessionOfAWorkloadIsNotThatWorkloadOn(t *testing.T, routes apitest.N
 		requireAnswersAsALensNobodyWrote(t, as.name+"'s read of the pod's lens", lens, func(address string) *httptest.ResponseRecorder {
 			return read(as, address)
 		})
-		settle := as.send(routes.Settle(issue, lens))
-		t.Run(as.name+"'s settle of the pod's lens", func(t *testing.T) {
-			apitest.RequireRefused(t, settle, http.StatusForbidden, contracts.DispatchSignInRequired, workload)
-		})
+		apitest.RequireRefusedNaming(t, as.name+"'s settle of the pod's lens", as.send(routes.Settle(issue, lens)),
+			http.StatusForbidden, contracts.DispatchSignInRequired, workload)
 		if state := testserver.StoredNodeOf(t, rig.Database, lens).State; state != graphstore.StateProposed {
 			t.Fatalf("%s's refused settle left the pod's lens at %s, want proposed", as.name, state)
 		}

@@ -54,7 +54,7 @@ func parseIssueCreationExternal(raw string) (issueCreationExternal, error) {
 }
 
 func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string) error {
-	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('issue-create-external:' || $1, 0)`, Arg: reference})
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('issue-create-external:' || $1, 0))`, reference)
 }
 
 func (s *Server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Request, input CreateIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) {
@@ -74,7 +74,11 @@ func (s *Server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Req
 	s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor, opening)
 }
 
-func (s *Server) answerExternalCreateRace(w http.ResponseWriter, r *http.Request, input CreateIssueInput, external issueCreationExternal, actor model.Actor) {
+func (s *Server) answerExternalCreateRace(w http.ResponseWriter, r *http.Request, tx pgx.Tx, input CreateIssueInput, external issueCreationExternal, actor model.Actor) {
+	if err := tx.Rollback(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	existingKey, err := s.ResolveIssueRef(r.Context(), external.reference)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

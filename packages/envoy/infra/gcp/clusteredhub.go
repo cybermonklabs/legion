@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
-	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -36,8 +35,6 @@ const (
 	minClusteredHubTailnetReplicas     = 2
 	defaultClusteredHubListenerCPU     = "500m"
 	defaultClusteredHubListenerMemory  = "1Gi"
-
-	clusteredHubPulumiVersion = "3.217.0"
 
 	clusteredHubReloaderCPU    = "50m"
 	clusteredHubReloaderMemory = "64Mi"
@@ -255,7 +252,6 @@ type ClusteredNatsHub struct {
 	TailnetEnvoyUrl   pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
 	Accounts          pulumi.StringOutput    `pulumi:"accounts"`
 	FileConfigMapName pulumi.StringOutput    `pulumi:"fileConfigMapName"`
-	ChartValuesHash   pulumi.StringPtrOutput `pulumi:"chartValuesHash"`
 }
 
 type clusteredHubSettings struct {
@@ -274,7 +270,6 @@ type clusteredHubSettings struct {
 	metricsNamespaces            []string
 	authConf                     string
 	fileConfigMap                string
-	chartValuesHash              string
 	podAnnotations               map[string]string
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
@@ -396,13 +391,12 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	return "", false
 }
 
-func refuseClusteredHubCluster(args *ClusteredNatsHubArgs) error {
-	g := args.GkeCluster
+func refuseCluster(component string, kubeconfig pulumi.StringInput, g *ClusteredHubGkeClusterArgs) error {
 	switch {
-	case args.Kubeconfig != nil && g != nil:
-		return core.InputErrorf("gkeCluster", "kubeconfig and gkeCluster are both set: the hub builds its own Kubernetes provider from one of them, so set one alone")
-	case args.Kubeconfig == nil && g == nil:
-		return core.InputErrorf("kubeconfig", "kubeconfig or gkeCluster is required: the hub builds its own Kubernetes provider from one of them")
+	case kubeconfig != nil && g != nil:
+		return core.InputErrorf("gkeCluster", "kubeconfig and gkeCluster are both set: %s builds its own Kubernetes provider from one of them, so set one alone", component)
+	case kubeconfig == nil && g == nil:
+		return core.InputErrorf("kubeconfig", "kubeconfig or gkeCluster is required: %s builds its own Kubernetes provider from one of them", component)
 	case g == nil:
 		return nil
 	}
@@ -413,7 +407,7 @@ func refuseClusteredHubCluster(args *ClusteredNatsHubArgs) error {
 		{"gkeCluster.endpoint", g.Endpoint}, {"gkeCluster.clusterCaCertificate", g.ClusterCaCertificate}, {"gkeCluster.name", g.Name},
 	} {
 		if in.value == nil {
-			return core.InputErrorf(in.input, "%s is required with gkeCluster: the hub renders its kubeconfig from the cluster's endpoint, CA certificate and name", in.input)
+			return core.InputErrorf(in.input, "%s is required with gkeCluster: %s renders its kubeconfig from the cluster's endpoint, CA certificate and name", in.input, component)
 		}
 	}
 	return nil
@@ -423,7 +417,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
 	}
-	if err := refuseClusteredHubCluster(args); err != nil {
+	if err := refuseCluster("the hub", args.Kubeconfig, args.GkeCluster); err != nil {
 		return clusteredHubSettings{}, err
 	}
 	if len(args.Name) > maxClusteredHubNameBytes || !dns1035LabelRule.MatchString(args.Name) {
@@ -586,9 +580,6 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
-	}
-	if s.fileConfigMap != "" {
-		s.chartValuesHash = chartValuesDigest(pulumi.Map{"chart": pulumi.String(natschart.Archive), "values": clusteredHubChartValues(s)})
 	}
 	return s, nil
 }
@@ -829,10 +820,6 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}
 
-	if err := ctx.RequirePulumiVersion(">=" + clusteredHubPulumiVersion); err != nil {
-		return nil, fmt.Errorf("%s %s needs version %s or later of the Pulumi CLI: %w", clusteredHubType, name, clusteredHubPulumiVersion, err)
-	}
-
 	comp := &ClusteredNatsHub{}
 	if err := ctx.RegisterComponentResource(clusteredHubType, name, comp, opts...); err != nil {
 		return nil, err
@@ -842,10 +829,6 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
 	comp.Accounts = pulumi.String(accounts).ToStringOutput()
 	comp.FileConfigMapName = pulumi.String(s.fileHolder()).ToStringOutput()
-	comp.ChartValuesHash = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
-	if s.chartValuesHash != "" {
-		comp.ChartValuesHash = pulumi.StringPtr(s.chartValuesHash).ToStringPtrOutput()
-	}
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {

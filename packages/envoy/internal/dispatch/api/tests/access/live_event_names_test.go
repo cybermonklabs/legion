@@ -69,12 +69,11 @@ func (socket eventSocket) rowsThrough(t *testing.T, last plantedEvent) map[int64
 }
 
 // TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open
-// socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so do a limited member of the
-// visible project and an agent whose token names only another project, though its person is on the list. What the event says of the
-// visible project stays, and so do its authors. The event of a step that a writer of the hidden project recorded reaches none of them. A
-// limited member, and an agent whose token lacks its person's scope, get no answer of the conversation with the visible agent, which acts
-// for another person. Controls: the member on the list and an agent of theirs on the project get each event whole but the title of a
-// delivery to a role, which nobody gets while a project is private, and the full members get each whole once the project is public.
+// socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so does an agent whose
+// token names only another project, though its person is on the list. What the event says of the visible project stays, and so do its
+// authors. The event of a step that a writer of the hidden project recorded reaches none of them. An agent whose token lacks its person's scope gets no answer of the conversation with the visible agent, which acts for
+// another person. Controls: the member on the list and an agent of theirs on the project get each event whole but the title of a delivery
+// to a role, which nobody gets while a project is private, and the others get each whole once the project is public.
 func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -96,7 +95,6 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	for _, reader := range unseen {
 		require(reader, false)
 	}
-	require(personReader(t, apitest.SightRestricted), false)
 	require(personReader(t, apitest.SightControl), true)
 	require(agentReader(t, f, f.Hidden.Key), true)
 	require(tokenReader(t, f, apitest.LiveNamedToken, f.Hidden.Key), true)
@@ -107,9 +105,9 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	}
 }
 
-// TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject has the pages of an outsider, of a limited member and of the member on
-// the list open before the events of TestEventListsNameNothingOfAHiddenProject are planted, so that each socket gets every event as it
-// happens and replays none. A planted row wakes the event relay as a real write does, by the server's read of the log (events.LogWaker).
+// TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject has the page of an outsider and the page of the member on the list
+// open before the events of TestEventListsNameNothingOfAHiddenProject are planted, so that each socket gets every event as it happens
+// and replays none. A planted row wakes the event relay as a real write does, by the server's read of the log (events.LogWaker).
 func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -119,7 +117,7 @@ func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.
 	readers := []struct {
 		eventReader
 		sees bool
-	}{{personReader(t, apitest.SightOutsider), false}, {personReader(t, apitest.SightRestricted), false}, {personReader(t, apitest.SightControl), true}}
+	}{{personReader(t, apitest.SightOutsider), false}, {personReader(t, apitest.SightControl), true}}
 	sockets := make([]eventSocket, len(readers))
 	for index, reader := range readers {
 		sockets[index] = openEventSocket(t, f, server, reader.eventReader)
@@ -137,11 +135,11 @@ func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.
 
 // TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject holds a socket's writes until the planted events of
 // TestEventListsNameNothingOfAHiddenProject wait behind the start of the page, and ends the access that the socket holds, so that the
-// server reads each waiting event again. An outsider and a limited member get each without what it holds of the hidden project. Control:
-// the member on the list gets each whole but the title of a delivery to a role.
+// server reads each waiting event again. An outsider gets each without what it holds of the hidden project. Control: the member on the
+// list gets each whole but the title of a delivery to a role.
 func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
-	for login, sees := range map[string]bool{apitest.SightOutsider: false, apitest.SightRestricted: false, apitest.SightControl: true} {
+	for login, sees := range map[string]bool{apitest.SightOutsider: false, apitest.SightControl: true} {
 		t.Run(login, func(t *testing.T) {
 			t.Parallel()
 			f, reader := testserver.NewSightFixture(t), personReader(t, login)

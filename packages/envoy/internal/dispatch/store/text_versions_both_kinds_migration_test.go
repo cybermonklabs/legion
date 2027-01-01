@@ -110,8 +110,8 @@ func TestTheRepairOfTheEndsGivesWayToASaveThatHoldsItsRow(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			store := storeWithVersionsOfBothKinds(t)
-			if err := store.migrate(t.Context(), migrationsThrough(t, bothKindsRepair-1)); err != nil {
-				t.Fatalf("migrate to %d: %v", bothKindsRepair-1, err)
+			if err := store.migrate(t.Context(), migrationsThrough(t, bothKindsFunctions)); err != nil {
+				t.Fatalf("migrate to %d: %v", bothKindsFunctions, err)
 			}
 			files := migrationsThrough(t, bothKindsRepair)
 			if !c.givesWay {

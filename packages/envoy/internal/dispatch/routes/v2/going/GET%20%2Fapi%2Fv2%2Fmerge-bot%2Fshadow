@@ -1,1 +1,1 @@
-for programs: GET /api/internal/merge-bot/shadow
+for programs: GET /api/internal/merges

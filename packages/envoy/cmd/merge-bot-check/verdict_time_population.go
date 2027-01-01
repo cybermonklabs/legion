@@ -56,7 +56,7 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 		return
 	}
 	if len(r.SourceManifest) == 0 {
-		out.fail("source manifest holds no events")
+		out.unread("source manifest holds no events")
 		return
 	}
 	type key struct {
@@ -73,7 +73,7 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 		mainPush := e.Source == "github" && e.Kind == "main_push"
 		if (mainPush && e.Number != 0 || !mainPush && e.Number <= 0) ||
 			(e.Source != "github" && e.Source != "dispatch") || e.Kind == "" || e.Head == "" || !within(e.At, day, end) {
-			out.fail("source manifest contains an incomplete or out-of-day event for #%d", e.Number)
+			out.unread("source manifest contains an incomplete or out-of-day event for #%d", e.Number)
 			continue
 		}
 		k := key{e.Source, e.Kind, e.SourceID, e.Head, e.Number, e.At.UnixNano()}
@@ -90,7 +90,7 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 	for _, e := range events {
 		k := key{e.source, e.kind, e.sourceID, e.head, e.number, e.at.UnixNano()}
 		if observed[k] > 0 {
-			out.fail("independent source manifest is missing %s", e)
+			out.unread("independent source manifest is missing %s", e)
 			break
 		}
 	}

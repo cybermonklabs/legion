@@ -213,14 +213,10 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 
 func (r *sidesRig) signedIn(t *testing.T, session string, projects ...string) string {
 	t.Helper()
-	token := "sides-token-of-" + session + "-" + strings.Join(projects, "-")
+	token := "sides-token-of-" + session
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
-	scope := ciphertoken.ProjectScopeNamed
-	if len(projects) > 1 {
-		scope = ciphertoken.ProjectScopePerson
-	}
-	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = scope, projects, time.Now().UnixMilli()
-	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: scope, Projects: projects, OnBehalfOf: "person:outside@example.com"})
+	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = ciphertoken.ProjectScopeNamed, projects, time.Now().UnixMilli()
+	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:outside@example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

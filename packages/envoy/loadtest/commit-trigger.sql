@@ -12,7 +12,8 @@
 -- counter in the run. The pattern extracts the whole marker, nonce included, so each run reads
 -- back only its own rows, also from a database that earlier runs wrote to without a reset.
 --
--- events: id bigserial, type text, payload jsonb.
+-- events: id bigserial, type text, payload jsonb
+-- (internal/dispatch/store/migrations/0001_init.up.sql).
 -- loadgen seed-finish installs it after the seed's outbox has drained; loadgen trigger-sql prints it.
 --
 -- Every object below is in public, the schema Dispatch's own tables are in, and this file creates

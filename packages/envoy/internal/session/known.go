@@ -599,17 +599,18 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 }
 
 // KnownLook is one look at whether the store's copy can be served. A request that reads several sessions
-// takes one, so that each of them gets the same answer also where the copy turns under the request.
+// takes one and judges each of them by that state, also where the copy turns under the request.
 type KnownLook struct {
-	store *KnownSessions
-	err   error
+	store   *KnownSessions
+	err     error
+	missing bool
 }
 
 // Look looks at the copy. A missing bucket holds no record, which can be served.
 func (s *KnownSessions) Look() KnownLook {
 	look := KnownLook{store: s}
 	if watcher := s.watch(); watcher == nil {
-		if !s.BucketMissing() {
+		if look.missing = s.BucketMissing(); !look.missing {
 			look.err = ErrKnownSessionsUnavailable
 		}
 	} else if err := watcher.Servable(); err != nil {
@@ -622,10 +623,14 @@ func (s *KnownSessions) Look() KnownLook {
 // where the copy of an opened bucket fills again.
 func (l KnownLook) Err() error { return l.err }
 
+// BucketMissing says that the store had found no bucket.
+func (l KnownLook) BucketMissing() bool { return l.missing }
+
 // Lookup answers a session's record, or that the store holds none, and Err where the copy could not be
-// served. A copy that fills again keeps its records until the new read has completed.
+// served. A copy that fills again keeps its records until the new read has completed. A look at a missing
+// bucket finds no record, also once the bucket has opened, since that copy can be half filled.
 func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
-	if l.err != nil {
+	if l.err != nil || l.missing {
 		return KnownSession{}, false, l.err
 	}
 	row, held := l.store.cached(sessionID)

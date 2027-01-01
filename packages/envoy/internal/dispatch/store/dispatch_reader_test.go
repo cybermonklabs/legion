@@ -89,7 +89,8 @@ select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
   join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
  where n.nspname = 'public' and c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relispartition
-   and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')`
+   and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+ order by 1`
 
 const readerGrantCensus = `
 select g.what || ' ' || x.privilege_type || ' to ' || case x.grantee when 0 then 'PUBLIC' else 'dispatch_reader' end

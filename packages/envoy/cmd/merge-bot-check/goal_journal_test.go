@@ -141,7 +141,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			r.PullRequests[1].MergeCommitSHA = ""
 		}, fixtureCase{"no merge commit", 3, "#2 merged at 2026-12-09T07:00:00Z in the window with no merge_commit_sha in its GitHub facts"}},
 		{"a landing with no recorded evidence", nil, func(t *testing.T, r *goalRecord) { r.Landed = nil },
-			fixtureCase{"no evidence", 3, "outcome (b) of staging " + staging + " is UNKNOWN: its merges #1, #2, #3 have no readable evidence: no landed record holds that staging"}},
+			fixtureCase{"no evidence", 3, "the week's failed-test rule is UNKNOWN: staging " + staging + "'s merges #1, #2, #3 have no readable evidence: no landed record holds that staging"}},
 		{"a landed record at another commit", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Commit = "landed-2" },
 			fixtureCase{"another commit", 3, "its landed record names commit landed-2 at 2026-12-09T07:00:00Z, not its last merge landed-c at 2026-12-09T07:00:00Z"}},
 		{"a landed record at another time", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].MergedAt = r.Landed[0].MergedAt.Add(time.Minute) },
@@ -166,19 +166,11 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		{"a pull request run is not staging evidence", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Run.Event = "pull_request" },
 			fixtureCase{"pull request run", 3, `its staging run 201 has event "pull_request", not push`}},
 		{"a last commit whose tree is not the run's", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].EvidenceTree = "tree-other" },
-			fixtureCase{"tree differs", 1, "after staging " + staging + "'s last merge, commit landed-c, no full run tested the new main: its staging run 201 tested tree tree-other, and the new main has tree tree-c"}},
+			fixtureCase{"tree differs", 3, `its last commit landed-c has tree "tree-c", and its staging run's tree is "tree-other"`}},
 		{"a tree that is not the staging's", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Tree = "tree-other" },
 			fixtureCase{"staging tree", 3, `its last commit landed-c has tree "tree-c", and the staging's tree is "tree-other"`}},
-		{"a staging whose pushes were not read", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Pushes = nil },
-			fixtureCase{"pushes unread", 3, "its staging run cannot be read: staging " + staging + " has no exact-tree evidence run"}},
-		{"a staging that records no push", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Pushes = []stagingPushRead{} },
-			fixtureCase{"no push", 1, "after staging " + staging + "'s last merge, commit landed-c, no full run tested the new main: the staging records no run of its commit"}},
-		{"a staging the build service tested, with no runs of main read", nil, func(t *testing.T, r *goalRecord) {
-			r.Stagings[0].Tester = "build"
-			r.Stagings[0].Pushes = []stagingPushRead{{N: 1, IntendedAt: goalAt(66 * time.Minute), Build: goalServiceRun("passed")}}
-		}, fixtureCase{"build tester", 3, "Dispatch's staging record holds no main_runs for staging " + staging + ", which the build service tested, so its runs of main were not read"}},
-		{"a staging another tester tested", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Tester = "other" },
-			fixtureCase{"other tester", 3, "staging " + staging + " was tested by \"other\", a tester goal does not know"}},
+		{"a staging with no push run", nil, func(t *testing.T, r *goalRecord) { r.Stagings[0].Pushes = nil },
+			fixtureCase{"no run", 3, "its staging run cannot be read: staging " + staging + " has no exact-tree evidence run"}},
 		{"an evidence run of no jobs", nil, func(t *testing.T, r *goalRecord) { r.Landed[0].Evidence.Jobs = nil },
 			fixtureCase{"no jobs", 3, "landed commit landed-c evidence: run 201 enumerated no jobs"}},
 		{"a staging's merges not on main's first-parent history", nil, func(t *testing.T, r *goalRecord) {
@@ -207,7 +199,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 				tc.base(r)
 			}
 			tc.edit(t, r)
-			checkGoalWeekReplay(t, r, replayGoal(t, r, nil), tc.want)
+			checkGoalReplay(t, replayGoal(t, r, nil), tc.want)
 		})
 	}
 }
@@ -225,15 +217,15 @@ func TestGoalReportsPartialGroupsAndOtherIdentities(t *testing.T) {
 			[]string{"landed through the merge journal: staging " + staging + " merged #1, #2, #3; its last commit landed-c"},
 			[]string{"partial", "by another identity"}},
 		{"a group that landed in part", goalStopped,
-			[]string{"landed through the merge journal: staging " + staging + " merged #1, #2 of its 3 members, partial; its last commit landed-2"}, []string{"judged on staging run"}},
+			[]string{"landed through the merge journal: staging " + staging + " merged #1, #2 of its 3 members, partial, judged on staging run 201; its last commit landed-2"}, nil},
 		{"a person's merge that matches no receipt", goalPersonMerge("sjawhar", goalPersonAccount),
-			[]string{"merged into main by another identity, outside the two outcomes: #5 by sjawhar"}, nil},
+			[]string{"merged into main by another identity, outside the failed-test rule: #5 by sjawhar"}, nil},
 		{"a receipt whose merge a person made", goalFoundDoneByPerson, nil, []string{"by another identity"}},
-		{"a week whose outcomes are UNKNOWN", goalEdits(goalStopped, goalNoStagingRun), []string{
-			"top-ranked 10%: 1 of 3 ready pull requests; wait from the first ready head to the merge: median 1h0m0s, largest 1h0m0s (#1)",
-			"merges a day into main on main's first-parent history at origin/main, from 2026-12-09T05:00:00Z: 2, 0, 0, 0, 0, 0, 0",
-			"ready pull requests not merged: 0 at the start; at each day's end: 0, 0, 0, 0, 0, 0, 0",
-			"group runs cancelled: 0 of 2 (0.0%)",
+		{"a week whose failed-test rule is UNKNOWN", goalEdits(goalStopped, goalNoStagingRun), []string{
+			"top-ranked 10%: 1 of 3 ready pull requests; median wait 1h0m0s",
+			"merges a day: 0.29; the week before's: 0.29",
+			"ready and not merged: 0 at the start, 0 at the end",
+			"group runs cancelled: 0 of 2",
 		}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -262,8 +254,8 @@ func TestGoalRefusesAMergeItCannotAttribute(t *testing.T) {
 	r := goalWeekRecord(t)
 	r.PullRequests[1].MergedBy = ""
 	goalWithoutReceipt(2)(r)
-	checkGoalWeekReplay(t, r, replayGoal(t, r, nil), fixtureCase{"merged_by unread", 3, "#2 merged into main at 2026-12-09T07:00:00Z and the identity that merged it was not read"})
+	checkGoalReplay(t, replayGoal(t, r, nil), fixtureCase{"merged_by unread", 3, "#2 merged into main at 2026-12-09T07:00:00Z and the identity that merged it was not read"})
 	r = goalWeekRecord(t)
 	goalPersonMerge("sjawhar", "")(r)
-	checkGoalWeekReplay(t, r, replayGoal(t, r, nil), fixtureCase{"merged_by.type unread", 3, "#5 merged into main at 2026-12-09T07:30:00Z as commit admin-c by sjawhar, whose account type was not read, and no receipt of the merge bot holds it"})
+	checkGoalReplay(t, replayGoal(t, r, nil), fixtureCase{"merged_by.type unread", 3, "#5 merged into main at 2026-12-09T07:30:00Z as commit admin-c by sjawhar, whose account type was not read, and no receipt of the merge bot holds it"})
 }

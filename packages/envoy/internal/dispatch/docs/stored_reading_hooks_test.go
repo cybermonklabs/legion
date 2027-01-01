@@ -500,37 +500,15 @@ func TestAStoredReadingOfSomethingElseIsNotUsed(t *testing.T) {
 	}
 }
 
-func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeTextInQuarter1(t *testing.T) {
+func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeText(t *testing.T) {
 	t.Parallel()
-	requireStoredReadingsOfTheCorpusQuarter(t, 0)
-}
-
-func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeTextInQuarter2(t *testing.T) {
-	t.Parallel()
-	requireStoredReadingsOfTheCorpusQuarter(t, 1)
-}
-
-func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeTextInQuarter3(t *testing.T) {
-	t.Parallel()
-	requireStoredReadingsOfTheCorpusQuarter(t, 2)
-}
-
-func TestTheStoredReadingOfEachCorpusTextIsTheOneOfTheWholeTextInQuarter4(t *testing.T) {
-	t.Parallel()
-	requireStoredReadingsOfTheCorpusQuarter(t, 3)
-}
-
-// requireStoredReadingsOfTheCorpusQuarter takes every fourth of the corpus's parts from quarter on. Each quarter is a
-// test of its own, because the time limit of a test counts all its subtests.
-func requireStoredReadingsOfTheCorpusQuarter(t *testing.T, quarter int) {
-	t.Helper()
-	const quarters, parts, mostlyStripped = 4, 8, "typed-blocks-of-every-type.md"
+	const parts, mostlyStripped = 8, "typed-blocks-of-every-type.md"
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")
 	if err != nil || len(paths) == 0 {
 		t.Fatalf("corpus: %v (%d documents)", err, len(paths))
 	}
 	service, logs := newClosedService(t)
-	for part := quarter; part < parts; part += quarters {
+	for part := range parts {
 		t.Run(fmt.Sprintf("part %d", part), func(t *testing.T) {
 			t.Parallel()
 			compared := 0

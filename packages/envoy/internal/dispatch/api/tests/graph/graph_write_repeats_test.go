@@ -693,7 +693,7 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			return err
 		})
 		apitest.RequireTaken(t, "the other session's read of the lens once its kind is gone", read(t, other, lensAddress(t, first)), http.StatusOK)
-		apitest.RequireRefused(t, other(t, http.MethodPost, path, "", body),
+		apitest.RequireRefusedNaming(t, "the other session's fresh lens of the gone kind", other(t, http.MethodPost, path, "", body),
 			http.StatusBadRequest, apicode.InvalidPointer.V1Name(), kind)
 		requireWithheld(t, "the other session's repeat once the kind is gone", first, other(t, http.MethodPost, path, key, body), kind)
 	})

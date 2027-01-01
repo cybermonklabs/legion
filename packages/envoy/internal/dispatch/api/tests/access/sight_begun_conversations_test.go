@@ -508,10 +508,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 			t.Errorf("%s the first attempt is refused with %d %s, want 403", what, first.Code, first.Body.String())
 		}
 		stored, missing := probe(2), probe(999)
-		unnamed := func(answer *httptest.ResponseRecorder, attempt string) string {
-			return strings.ReplaceAll(strings.ReplaceAll(answer.Body.String(), toHidden.id, "the message"), attempt, "the attempt")
-		}
-		if stored.Code != http.StatusNotFound || missing.Code != stored.Code || unnamed(missing, "attempt 999") != unnamed(stored, "attempt 2") {
+		if stored.Code != http.StatusNotFound || missing.Code != stored.Code || strings.ReplaceAll(missing.Body.String(), "999", "2") != stored.Body.String() {
 			t.Errorf("%s the second attempt is refused with %d %s, and of one that there never was with %d %s", what, stored.Code, stored.Body.String(), missing.Code, missing.Body.String())
 		}
 	}

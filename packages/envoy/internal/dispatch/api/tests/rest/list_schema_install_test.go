@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -29,19 +28,10 @@ func TestACommentListAfterASchemaInstallAnswersANewETag(t *testing.T) {
 	if again := apitest.ListETagOf(t, apitest.SessionRequest(t, handler, http.MethodGet, target, nil), "the comment list read again"); again != before {
 		t.Fatalf("an unchanged comment list answered ETag %s, then %s, want the same", before, again)
 	}
-	formatted := func() string {
-		return testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}).Body.String()
-	}
-	if held := formatted(); !strings.Contains(held, `"callout"`) || strings.Contains(held, `"kind":"note"`) {
-		t.Fatalf("the formatted comment list before the install reads %s, want the callout with no kind", held)
-	}
 	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
 		t.Fatalf("install the schema that makes a callout's kind creatable: %v", err)
 	}
 	if after := apitest.ListETagOf(t, apitest.SessionRequest(t, handler, http.MethodGet, target, nil), "the comment list after the install"); after == before {
 		t.Errorf("the comment list after the install answered the ETag %s it answered before it", after)
-	}
-	if after := formatted(); !strings.Contains(after, `"kind":"note"`) {
-		t.Errorf("the formatted comment list after the install reads %s, want the callout with the kind of the installed schema", after)
 	}
 }

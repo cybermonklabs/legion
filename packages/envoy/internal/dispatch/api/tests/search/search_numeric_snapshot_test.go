@@ -211,7 +211,7 @@ func (w *numericSnapshotWorld) Read(t *testing.T, arm numericSnapshotArm, route,
 	}
 	if arm.embedderError && (core.DerefForTest(record.FallbackReason) != searchkit.SearchFallbackEmbedFailedForTest ||
 		!slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
-			return step.Name == searchkit.SearchStepEmbedForTest && step.Outcome == core.SearchOutcomeFailedForTest
+			return step.Name == searchkit.SearchStepEmbedForTest && step.Outcome == searchkit.SearchOutcomeFailedForTest
 		})) {
 		t.Errorf("%s records fallback=%q steps=%+v; want the embedder-error keyword answer", target, core.DerefForTest(record.FallbackReason), record.Steps)
 	}

@@ -205,7 +205,7 @@ var callerValueChecks = []callerValueCheck{
 	{code: apicode.RunReportForbidden, check: "the hold of a report to its launch's worker, or to the issue's daemon forwarding that worker's report (reportSubmitter, readRunReport)",
 		value:   "the launch the path or the body names, and the session a forwarding daemon's body names",
 		why:     "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
-		mounts:  []string{callerfixture.ReportWriteRow, apitest.LatestReportReadRow, apitest.ReceiptReportReadRow, apitest.InternalReportReadRow},
+		mounts:  []string{callerfixture.ReportWriteRow, apitest.LatestReportReadRow, apitest.ReceiptReportReadRow},
 		witness: callerMounted{mount: callerfixture.ReportWriteRow},
 		vary: func(t *testing.T, v callerVary) callerfixture.CallerReply {
 			built := v.fresh(t)
@@ -492,6 +492,20 @@ var callerHandlerChecks = []callerHandlerCheck{
 			api.ServerDepsForTest(v.w.Served).OutageIssueProjects = append(slices.Clone(prior), key)
 			defer func() { api.ServerDepsForTest(v.w.Served).OutageIssueProjects = prior }()
 			return v.Send(t, callerSendRekeyed(v.built.Send), v.built.Target)
+		}},
+	{code: apicode.CheckInNotOwner, check: "the check-in removal's hold of the caller to the person who turned the check-in on (deleteCheckIn)",
+		why:     "the person rule admits every person who may see the issue, and only the write's transaction reads, under the issue's lock, who owns the issue's check-in",
+		mounts:  []string{"DELETE /api/v2/issues/{key}/check-in"},
+		witness: callerMounted{server: callerfixture.CallerServer{Public: true}, mount: "DELETE /api/v2/issues/{key}/check-in"},
+		admit: func(t *testing.T, v callerVary) callerfixture.CallerReply {
+			built := v.fresh(t)
+			person := v.credentialActor(t, built)
+			login := person.ID
+			if person.Owner != nil {
+				login = *person.Owner
+			}
+			v.Exec(t, `update check_ins set owner_login = $2 where issue_key = $1`, v.mount.PathValue(built.Send.Target, "{key}"), model.CanonicalLogin(login))
+			return v.Send(t, built.Send, built.Target)
 		}},
 	{code: apicode.CheckInOtherSession, check: "the reminder's hold of the caller to the session the check-in names (recordCheckInReminder)",
 		why:     "the bearer rule admits every bearer credential that proves or names a session, and only the record's transaction reads, under the issue's lock and the check-in's row lock, which session the check-in names",

@@ -289,6 +289,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 
 	var held requestedDocuments
 	var waitingOnPerson string
+	var handedOn bool
 	var formSummary *core.SpecFormSummary
 	requesting, err := conversationkit.Of(s.Server).AskUses().RequestApproval(r.Context(), asking.ApprovalRequest{
 		Summary: summary,
@@ -310,15 +311,11 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			}
 			if open == nil {
 				on := core.OwnerForArtifact(held.artifact)
-				if waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID}); err != nil {
-					return "", err
-				}
-				return "", refuseUnreadApprover(ctx, tx, held, nil, waitingOnPerson)
-			}
-			if waitingOnPerson, err = asks.WaitsOn(ctx, tx, *open); err != nil {
+				waitingOnPerson, err = asks.WaitsOn(ctx, tx, asks.Ask{IssueKey: on.IssueKey, ArtifactID: on.ArtifactID})
 				return "", err
 			}
-			if err := refuseUnreadApprover(ctx, tx, held, open, waitingOnPerson); err != nil {
+			handedOn = open.AskedOf != nil
+			if waitingOnPerson, err = asks.WaitsOn(ctx, tx, *open); err != nil {
 				return "", err
 			}
 			facts, err := asks.FactsUnchecked(ctx, tx, open.ID)
@@ -331,6 +328,10 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			return taskApprovalRequestChanged(ctx, tx, previous, current)
 		},
 	}, actor, readBack)
+	var unread asks.Unread
+	if errors.As(err, &unread) {
+		err = unreadApproverRefusal(r.Context(), held.Owner, handedOn, unread.Person)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -355,23 +356,16 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 	return status, answer, true
 }
 
-func refuseUnreadApprover(ctx context.Context, tx pgx.Tx, held requestedDocuments, open *asks.Ask, person string) error {
-	if held.everyoneReads || person == "" {
-		return nil
-	}
-	err := asks.RefuseUnread(ctx, tx, asks.Ask{IssueKey: held.Owner.IssueKey, ArtifactID: held.Owner.ArtifactID, AskedOf: &person})
-	if !errors.As(err, new(asks.Unread)) {
-		return err
-	}
+func unreadApproverRefusal(ctx context.Context, owner asking.Owner, handedOn bool, person string) error {
 	who := strconv.Quote(person) + ", whom the approval request would wait on,"
 	if _, restricted := core.RestrictedPersonViewer(ctx); restricted {
 		who = "the person whom the approval request would wait on"
 	}
 	instead := "assign the issue to somebody who can"
 	switch {
-	case open != nil && open.AskedOf != nil:
+	case handedOn:
 		instead = "hand the open request on to somebody who can"
-	case held.Owner.IssueKey == nil:
+	case owner.IssueKey == nil:
 		instead = "make somebody who can the project's default assignee"
 	}
 	return core.Errorf(apicode.AssigneeNotAllowed, "%s can't read this project: %s, then ask again", who, instead)
@@ -379,8 +373,7 @@ func refuseUnreadApprover(ctx context.Context, tx pgx.Tx, held requestedDocument
 
 type requestedDocuments struct {
 	asking.Requested
-	everyoneReads bool
-	artifact      model.Artifact
+	artifact model.Artifact
 	// taskSlots says whether the document's issue holds a task slot. A request moves only the
 	// readiness of task slots (taskApprovalRequestChanged, through workflowstore.TaskReadinessChanged),
 	// so for an issue that never selected a task-form workflow the request reads nothing more.
@@ -419,9 +412,9 @@ func (s *Server) holdRequestedDocuments(
 	applyApproval := core.QueueApprovals(ctx, batch, []*model.Artifact{&requested.artifact},
 		func(*model.Artifact) int { return documents[0].Version })
 	batch.Queue(`select now(), `+refs.IssueSpec(`$1::text`)+`,
-		exists (select 1 from workflow_task_slots where issue_key = $1::text), `+asks.EveryoneReadsSQL,
+		exists (select 1 from workflow_task_slots where issue_key = $1::text), `+asks.GuardedSQL,
 		owner.IssueKey).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&requested.At, &spec, &requested.taskSlots, &requested.everyoneReads)
+		return row.Scan(&requested.At, &spec, &requested.taskSlots, &requested.Guarded)
 	})
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return refused(err)

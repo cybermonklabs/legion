@@ -157,7 +157,7 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 	return Position{Kind: kind, ID: id}, nil
 }
 
-var placedIssue = `select exists(select from issues i where i.key=$1 and ` + VisibleIssue("i", "$2", "$3") + `)`
+var placedIssue = `select exists(select from issues i where i.key=$1 and ` + visibleIssue("i", "$2", "$3") + `)`
 
 var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5")
 
@@ -279,9 +279,7 @@ func eligibleBlock(alias, actor string) string {
 		refs.VisibleKind("block", alias+".node_id", actor)
 }
 
-// VisibleIssue is the SQL test that a reader may see the issue row alias: actor and viewer name the
-// parameters that hold the reader and the projects they see.
-func VisibleIssue(alias, actor, viewer string) string {
+func visibleIssue(alias, actor, viewer string) string {
 	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
 }
 
@@ -290,7 +288,7 @@ func visibleTreePosition(position, issue, actor, viewer string) string {
 	return `(case ` + kind + `
 		when 'issue' then exists (
 			select from issues placement_issue where placement_issue.key=` + id + ` and placement_issue.key=` + issue + `
-			and ` + VisibleIssue("placement_issue", actor, viewer) + `)
+			and ` + visibleIssue("placement_issue", actor, viewer) + `)
 		when 'artifact' then exists (
 			select from artifacts placement_document
 			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + `

@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -94,23 +92,19 @@ func mergeOf(update mainUpdate, merges map[string][]writerPull, commit string) (
 	return nil, update.Actor
 }
 
-// intervalMerges names what a live read needs to judge the interval's commits from the cutover's
-// write (or where the phase is not known): the head of each pull request merged then, whose bot
-// check runs decide whether it merged within the known limit, and the login of each person who
-// made a commit then, whose permission decides whether it went through the admin bypass.
-func intervalMerges(r *writerRecord, from, until time.Time, phases []phaseChange) (heads, logins []string) {
+func intervalMerges(r *writerRecord, from, until time.Time, phases []phaseChange, target writerTarget) (heads, logins []string) {
 	arrival := arrivals(r.Main, r.Activity, r.ForceBases)
 	for _, commit := range r.Main {
 		landed, arrived := landing(arrival, commit.SHA)
 		if !arrived || !within(landed, from, until) {
 			continue
 		}
+		pull, actor := mergeOf(arrival[commit.SHA], r.Merges, commit.SHA)
+		if pull != nil && target.isBot(pull.MergedBy) {
+			heads = append(heads, pull.Head.SHA)
+		}
 		if phase, known := phaseIn(phases, landed); known && phase != phaseFromWrite {
 			continue
-		}
-		pull, actor := mergeOf(arrival[commit.SHA], r.Merges, commit.SHA)
-		if pull != nil && !slices.Contains(heads, pull.Head.SHA) {
-			heads = append(heads, pull.Head.SHA)
 		}
 		if actor != nil && actor.Login != "" && !appBotUser(actor.Login) && !slices.Contains(logins, actor.Login) {
 			logins = append(logins, actor.Login)
@@ -299,10 +293,6 @@ func (d *writerDay) phaseAt(out *result, commit string, landed time.Time) (write
 	return phase, known
 }
 
-// checkOutside judges a commit that no journal row holds. Before the cutover's write and after a
-// rollback, the rules decide and it is listed. From the write, it is a human admin's merge or push
-// through the bypass, or a pull request's merge within the known limit, whoever merged it; else it
-// fails. Only an admin's commit needs its actor: a merge within the known limit needs no one's.
 func (d *writerDay) checkOutside(out *result, commit string, phase writerPhase) {
 	pull, actor := mergeOf(d.ix.arrival[commit], d.r.Merges, commit)
 	kind := "push"
@@ -319,54 +309,34 @@ func (d *writerDay) checkOutside(out *result, commit string, phase writerPhase) 
 		out.summary = append(out.summary, fmt.Sprintf("%s, %s: commit %s (%s)", label, phase, commit, what))
 		return
 	}
-	if admin {
-		out.summary = append(out.summary, fmt.Sprintf("admin's %s, %s: commit %s (%s)", kind, phase, commit, what))
-		return
-	}
-	permissionUnread := actor != nil && actor.Login != "" && !appBotUser(actor.Login) && d.r.Permissions[actor.Login] == ""
-	unreadPermission := func() {
-		out.unread("the repository permission of %s, who made commit %s on %s, was not read", actor.Login, commit, d.target.Branch)
-	}
-	if pull != nil {
-		listed, unknown, fault := d.knownLimit(commit, *pull, what)
-		switch {
-		case listed != "":
-			out.summary = append(out.summary, listed)
-		case permissionUnread:
-			unreadPermission()
-		case unknown != "":
-			out.unread("%s", unknown)
-		default:
-			out.fail("%s", fault)
-		}
-		return
-	}
 	switch {
+	case pull != nil && d.target.isBot(pull.MergedBy):
+		d.checkKnownLimit(out, commit, *pull, what)
+		return
 	case actor == nil || actor.Login == "":
 		out.unread("who made commit %s on %s was not read", commit, d.target.Branch)
 		return
-	case permissionUnread:
-		unreadPermission()
+	case admin:
+		out.summary = append(out.summary, fmt.Sprintf("admin's %s, %s: commit %s (%s)", kind, phase, commit, what))
 		return
 	}
 	who := actor.Login
 	if !appBotUser(actor.Login) {
-		who = fmt.Sprintf("%s (%s permission)", actor.Login, d.r.Permissions[actor.Login])
+		permission := d.r.Permissions[actor.Login]
+		if permission == "" {
+			out.unread("the repository permission of %s, who made commit %s on %s, was not read", actor.Login, commit, d.target.Branch)
+			return
+		}
+		who = fmt.Sprintf("%s (%s permission)", actor.Login, permission)
 	}
-	out.fail("commit %s on %s (%s) has no journal row, and from the cutover's write a %s by %s is neither a merge within the known limit nor an admin's through the bypass", commit, d.target.Branch, what, kind, who)
+	out.fail("commit %s on %s (%s) has no journal row, and from the cutover's write a %s by %s is neither App %d's merge within the known limit nor an admin's through the bypass", commit, d.target.Branch, what, kind, who, d.target.AppID)
 }
 
-// knownLimit judges a pull request's merge with no journal row from the cutover's write: it is
-// within the known limit where it is one squash commit with one parent of a head on which a success
-// of the bot's check from its App stood when the branch took it. It returns the line that lists
-// such a merge, or what could not be read, or the fault.
-func (d *writerDay) knownLimit(commit string, pull writerPull, what string) (listed, unknown, fault string) {
-	if parents := len(d.walk[d.at[commit]].Parents); parents != 1 {
-		return "", "", fmt.Sprintf("commit %s on %s (%s) has no journal row and %d parents: from the cutover's write a merge within the known limit is one squash commit with one parent", commit, d.target.Branch, what, parents)
-	}
+func (d *writerDay) checkKnownLimit(out *result, commit string, pull writerPull, what string) {
 	runs, read := d.ownRuns(pull.Head.SHA)
 	if !read {
-		return "", fmt.Sprintf("%s check runs at #%d's merged head %s were not read", d.target.Check, pull.Number, pull.Head.SHA), ""
+		out.unread("%s check runs at #%d's merged head %s were not read", d.target.Check, pull.Number, pull.Head.SHA)
+		return
 	}
 	took, _ := landing(d.ix.arrival, commit)
 	started := make([]judgedRun, 0, len(runs))
@@ -381,110 +351,14 @@ func (d *writerDay) knownLimit(commit string, pull writerPull, what string) (lis
 		run := runs[i]
 		switch {
 		case len(g) > 0 || run.Status == "completed" && (run.Conclusion == "" || run.CompletedAt == nil || run.CompletedAt.Before(run.StartedAt)):
-			return "", fmt.Sprintf("%s check run %d on #%d's merged head %s has unreadable completion evidence", d.target.Check, run.ID, pull.Number, pull.Head.SHA), ""
+			out.unread("%s check run %d on #%d's merged head %s has unreadable completion evidence", d.target.Check, run.ID, pull.Number, pull.Head.SHA)
+			return
 		case stood && run.Status == "completed":
-			return fmt.Sprintf("within the known limit, %s: commit %s (%s), under %s success (check run %d, posted %s)",
-				phaseFromWrite, commit, what, d.target.Check, run.ID, run.StartedAt.UTC().Format(time.RFC3339)), "", ""
+			out.summary = append(out.summary, fmt.Sprintf("within the known limit, %s: commit %s (%s), under %s success (check run %d, posted %s)",
+				phaseFromWrite, commit, what, d.target.Check, run.ID, run.StartedAt.UTC().Format(time.RFC3339)))
+			return
 		}
 	}
-	return "", "", fmt.Sprintf("commit %s on %s (%s) has no journal row, and no %s success of App %d stood on #%d's head %s when it merged: %s took it at %s",
+	out.fail("commit %s on %s (%s) has no journal row, and no %s success of App %d stood on #%d's head %s when it merged: %s took it at %s",
 		commit, d.target.Branch, what, d.target.Check, d.target.AppID, pull.Number, pull.Head.SHA, d.target.Branch, took.Format(time.RFC3339))
-}
-
-// checkTrainMerges judges the times of the train's merges that the merge-bot session's record gives
-// for each UTC day, from the train's own log: none may be from the cutover's write until a way
-// back. Each day of the span that reaches the write needs the record's times for it; a day wholly
-// before the write, or after a rollback, needs none. A day the record gives as null or as anything
-// but a list of times is unreadable.
-func (d *writerDay) checkTrainMerges(out *result) {
-	var raw map[string]json.RawMessage
-	if d.r.Session != nil {
-		raw = d.r.Session.TrainMerges
-	}
-	given := map[string][]time.Time{}
-	for _, key := range slices.Sorted(maps.Keys(raw)) {
-		var times []time.Time
-		if err := json.Unmarshal(raw[key], &times); err != nil || times == nil {
-			var compact bytes.Buffer
-			text := strings.TrimSpace(string(raw[key]))
-			if json.Compact(&compact, raw[key]) == nil {
-				text = compact.String()
-			}
-			out.unread("the merge-bot session's record gives %s for the train's merges on %s, not a list of times", text, key)
-			continue
-		}
-		given[key] = times
-		day, err := time.Parse(time.DateOnly, key)
-		if err != nil {
-			out.unread("the merge-bot session's record gives the train's merges under %q, which is no UTC day YYYY-MM-DD", key)
-			continue
-		}
-		for _, at := range times {
-			if !utcDay(at).Equal(day) {
-				out.unread("the merge-bot session's record lists a merge of the train at %s under %s, another day", at.UTC().Format(time.RFC3339), key)
-			}
-		}
-	}
-	for day := utcDay(d.start); day.Before(d.end); day = day.AddDate(0, 0, 1) {
-		key := day.Format(time.DateOnly)
-		if _, present := raw[key]; present {
-			if _, readable := given[key]; !readable {
-				continue
-			}
-		}
-		times, ok := given[key]
-		if !ok {
-			from, until := day, day.AddDate(0, 0, 1)
-			if d.start.After(from) {
-				from = d.start
-			}
-			if d.end.Before(until) {
-				until = d.end
-			}
-			switch {
-			case !reachesFromWrite(d.phases, from, until):
-			case d.r.Session == nil:
-				out.unread("the merge-bot session's record was not read, so the train's merges on %s, a day from the cutover's write, are unknown", key)
-			default:
-				out.unread("the merge-bot session's record gives no times of the train's merges on %s, a day from the cutover's write", key)
-			}
-			continue
-		}
-		var listed []string
-		for _, at := range slices.SortedFunc(slices.Values(times), time.Time.Compare) {
-			stamp := at.UTC().Format(time.RFC3339)
-			if !utcDay(at).Equal(day) {
-				continue
-			}
-			if !within(at, d.start, d.end) {
-				listed = append(listed, stamp+", outside the span")
-				continue
-			}
-			phase, known := phaseIn(d.phases, at)
-			switch {
-			case !known:
-				out.unread("ruleset %d's history holds no version from before %s, when the train merged", d.target.RulesetID, stamp)
-				listed = append(listed, stamp+", in no phase the ruleset's history gives")
-				continue
-			case phase == phaseFromWrite:
-				out.fail("the merge-bot session's record gives a merge of the train at %s, %s: between the cutover and a way back the train merges nothing", stamp, phase)
-			}
-			listed = append(listed, stamp+", "+phase.String())
-		}
-		if len(listed) == 0 {
-			listed = []string{"none"}
-		}
-		out.summary = append(out.summary, fmt.Sprintf("the train's merges on %s, from the merge-bot session's record: %s", key, strings.Join(listed, "; ")))
-	}
-}
-
-// reachesFromWrite reports whether any instant from from until until falls in a phase from the
-// cutover's write. phases are in time order, each holding until the next.
-func reachesFromWrite(phases []phaseChange, from, until time.Time) bool {
-	for i, change := range phases {
-		if change.phase == phaseFromWrite && change.at.Before(until) && (i+1 == len(phases) || phases[i+1].at.After(from)) {
-			return true
-		}
-	}
-	return false
 }

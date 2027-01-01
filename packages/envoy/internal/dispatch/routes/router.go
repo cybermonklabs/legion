@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
@@ -119,7 +120,7 @@ type AppContextOptions struct {
 	SignIn                   *oidc.CodeFlow
 	SignInRule               identity.SignInRule
 	GitHubLink               GitHubLink
-	Store, Requests          *store.Store
+	Store, System, Requests  *store.Store
 	AgentTokens              *auth.SharedAgentTokens
 	ServerURL                string
 	ServedOrigins            []string
@@ -132,6 +133,7 @@ type AppContextOptions struct {
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
+	EnvoyDirectory           func(*envoy.Client) envoy.Directory
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
 	Events                   *events.Broker
@@ -222,6 +224,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
+		System:                   opts.System,
 		Requests:                 opts.Requests,
 		Identity:                 opts.Identity,
 		IdentityCache:            opts.IdentityCache,
@@ -237,6 +240,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
+		EnvoyDirectory:           opts.EnvoyDirectory,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
 		Events:                   opts.Events,

@@ -1,1 +1,1 @@
-PUT /api/v2/assistant-runs/{id}/reversal
+PATCH /api/v2/assistant-runs/{id}

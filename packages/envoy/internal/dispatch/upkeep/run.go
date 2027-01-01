@@ -45,7 +45,6 @@ type Config struct {
 	Wake           <-chan struct{}
 	Logger         *slog.Logger
 	ReleaseTimeout time.Duration
-	configHooks
 }
 
 func (c Config) releaseBound() time.Duration {
@@ -58,12 +57,12 @@ func (c Config) releaseBound() time.Duration {
 type runner struct {
 	Config
 	runnerHooks
-	holder        uuid.UUID
-	warnedOlder   bool
-	warnedOwed    bool
-	markBatchSize int
-	markAfter     int64
-	activity      string
+	holder             uuid.UUID
+	warnedOlder        bool
+	reconcileBatchSize int
+	markBatchSize      int
+	markAfter          int64
+	activity           string
 }
 
 func Run(ctx context.Context, cfg Config) {
@@ -158,12 +157,8 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 		if errors.Is(err, duty.ErrHoldLost) {
 			return err
 		}
-		owed := errors.Is(err, store.ErrOlderUpkeepOwed)
-		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) && !(owed && r.warnedOwed) {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, errGateChanged) {
 			r.Logger.Warn("dispatch upkeep: work did not commit", "error", err)
-		}
-		if periodic {
-			r.warnedOwed = owed
 		}
 		periodic = false
 		select {

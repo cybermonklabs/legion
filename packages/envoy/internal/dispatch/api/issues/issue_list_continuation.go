@@ -81,7 +81,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			if page, pageKeys, err = keepContinuedList(ctx, tx, read, row); err != nil {
 				return err
 			}
-			items, err = s.readFirstPageItems(ctx, tx, read, pageKeys)
+			items, err = readFirstPageItems(ctx, tx, read, pageKeys)
 			return err
 		})
 		if err != nil {
@@ -105,7 +105,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 				if page, pageKeys, err = keepRouteStatusList(ctx, tx, read, candidates, roster, row); err != nil {
 					return nil, err
 				}
-				return s.readFirstPageItems(ctx, tx, read, pageKeys)
+				return readFirstPageItems(ctx, tx, read, pageKeys)
 			})
 		if !ok {
 			return
@@ -233,7 +233,7 @@ func readKeyStatementBatch(results pgx.BatchResults, settings bool, scan func(pg
 	return nil
 }
 
-func (s *Server) readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
+func readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2IssueListRead, pageKeys []string) ([]issueListItemV2, error) {
 	if len(pageKeys) == 0 {
 		return nil, nil
 	}
@@ -245,7 +245,7 @@ func (s *Server) readFirstPageItems(ctx context.Context, tx pgx.Tx, read v2Issue
 	if !ok {
 		return nil, errFirstPageKeysUnread
 	}
-	return items, s.addListedIssueFields(ctx, tx, items, read.include)
+	return items, addListedIssueFields(ctx, tx, items, read.include)
 }
 
 func keepContinuedList(ctx context.Context, tx pgx.Tx, read v2IssueListRead, row issueContinuationRow) (continuedFirstPage, []string, error) {
@@ -502,7 +502,7 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 			if page, err = readLaterIssuePage(ctx, tx, r, token, owner, viewer, filters); err != nil {
 				return err
 			}
-			return s.addListedIssueFields(ctx, tx, page.items, include)
+			return addListedIssueFields(ctx, tx, page.items, include)
 		})
 	} else {
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)

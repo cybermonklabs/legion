@@ -5,7 +5,6 @@ package projects_test
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -204,11 +203,6 @@ func printAppendCost(arm string, took []time.Duration) time.Duration {
 		readMilliseconds(nearestRank(sorted, 0.5)), readMilliseconds(p90), readMilliseconds(nearestRank(sorted, 0.99)),
 		readMilliseconds(sorted[len(sorted)-1]))
 	return p90
-}
-
-func nearestRank(sorted []time.Duration, quantile float64) time.Duration {
-	rank := int(math.Ceil(quantile*float64(len(sorted)))) - 1
-	return sorted[max(rank, 0)]
 }
 
 func alternateArms(run int) []bool {

@@ -81,9 +81,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"cannot see; and the error of a read that failed is one fixed sentence, which does not give the " +
 			"daemon's error. A project that names no daemon is not refused: its issue answers " +
 			"configured false, state null and read null, whatever rows an earlier daemon left, and its runs_revision. " +
-			"The read gives " + apiissues.CheckInMemberText + " (check_in is also the member of the issue lists' include=check_in " +
-			"and of the answer of a PATCH of check_in); and " + apiissues.CheckInRemindersText + ". " +
-			"Each of the two reads check_ins only when include= names it. 404 ISSUE_NOT_FOUND for an issue " +
+			"404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +
 			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +

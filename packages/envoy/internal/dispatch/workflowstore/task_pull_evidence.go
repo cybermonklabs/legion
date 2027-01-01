@@ -18,9 +18,6 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	if !w.Plan.TaskForm() {
 		return w.readLegacyTaskPulls(ctx, q)
 	}
-	if err := w.readTaskLaunchPulls(ctx, q); err != nil {
-		return err
-	}
 	var repositories []string
 	var numbers []int
 	var issueRepositories []string
@@ -46,11 +43,6 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		}
 		slot := w.Slot(attempt.TaskKey)
 		selected := selectedAttempt(slot, attempt)
-		if attempt.BoundPull != nil {
-			subject := *attempt.BoundPull
-			subject.Repository = attempt.Definition.Repository
-			addSubject(subject, false)
-		}
 		if slot != nil && !slot.Cancelled && PlanTask(attempt.Definition).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull

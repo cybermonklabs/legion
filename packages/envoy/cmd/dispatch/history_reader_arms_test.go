@@ -277,9 +277,9 @@ func costBlockIndexDrained(t *testing.T, arm *costArm) {
 
 const costLeaseWait = 5 * time.Minute
 
-func costHoldPasses(t *testing.T, arm *costArm) func() {
+func costHoldBlockIndex(t *testing.T, arm *costArm) func() {
 	t.Helper()
-	return holdPassLeases(t, arm.pool, arm.name, costLeaseWait, arm.server.Output.String)
+	return holdBlockIndexLease(t, arm.pool, arm.name, costLeaseWait, arm.server.Output.String)
 }
 
 func (a *costArm) vacuumAnalyze(t *testing.T) {

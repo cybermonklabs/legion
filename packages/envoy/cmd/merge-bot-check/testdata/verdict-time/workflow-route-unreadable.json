@@ -611,6 +611,5 @@
       "check_runs": []
     }
   ],
-  "workflow_changes": null,
-  "adjacent_workflow_changes": []
+  "workflow_changes": null
 }

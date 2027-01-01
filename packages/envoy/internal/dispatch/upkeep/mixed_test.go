@@ -120,7 +120,7 @@ func requireEmbedderMarks(t *testing.T, f *fixture, rejected string) {
 func (f *fixture) stopBeforeCommit(t *testing.T, w *upkeep.TestWorker, hold *duty.Hold) (*upkeep.TestWorker, *duty.Hold) {
 	t.Helper()
 	marks := number(t, f, ownMarks, upkeep.OwnSources)
-	enqueues := number(t, f, `select count(*) from enqueues`)
+	enqueues := number(t, f, `select count(*) from search_upkeep_enqueues`)
 	entered := make(chan struct{})
 	w.BeforeBatchCommit(func(ctx context.Context) error {
 		close(entered)
@@ -135,7 +135,7 @@ func (f *fixture) stopBeforeCommit(t *testing.T, w *upkeep.TestWorker, hold *dut
 	if err := testwait.Receive(t, "the stopped batch to return", stopped); !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped batch: %v", err)
 	}
-	if got, queued := number(t, f, ownMarks, upkeep.OwnSources), number(t, f, `select count(*) from enqueues`); got != marks || queued != enqueues {
+	if got, queued := number(t, f, ownMarks, upkeep.OwnSources), number(t, f, `select count(*) from search_upkeep_enqueues`); got != marks || queued != enqueues {
 		t.Fatalf("the stopped batch left %d marks and %d enqueues; want its %d and %d, nothing of it committed", got, queued, marks, enqueues)
 	}
 	must(t, hold.Release(t.Context()))
@@ -208,8 +208,11 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 	return windows
 }
 
-func (f *fixture) embedding(t *testing.T, embedder embed.Embedder) embedqueue.Deps {
+// storeAndMarkDead has the embedder store a vector for every queued item and mark rejected dead,
+// and returns the embedder's identity.
+func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
 	t.Helper()
+	dev := badVectorEmbedder{Embedder: embed.NewDev()}
 	leases := storetest.RawLeases(t, f.Pool)
 	id := uuid.New()
 	hold, err := duty.TryHold(t.Context(), leases, embedqueue.HoldName, id, duty.HoldOptions{
@@ -220,22 +223,8 @@ func (f *fixture) embedding(t *testing.T, embedder embed.Embedder) embedqueue.De
 		t.Fatal("the embedding hold was not available")
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
-	return embedqueue.Deps{Store: f.Store, Embedder: embedder, Holder: id, Leases: leases}
-}
-
-func (f *fixture) cover(t *testing.T) {
-	t.Helper()
-	must(t, embedqueue.Cover(t.Context(), f.embedding(t, embed.NewDev())))
-}
-
-// storeAndMarkDead has the embedder store a vector for every queued item and mark rejected dead,
-// and returns the embedder's identity.
-func (f *fixture) storeAndMarkDead(t *testing.T, rejected model.Issue) string {
-	t.Helper()
-	dev := badVectorEmbedder{Embedder: embed.NewDev()}
-	deps := f.embedding(t, dev)
 	for range retry.DeadLetterAttempts {
-		_, _, _, _, err := embedqueue.ProcessBatch(t.Context(), deps)
+		_, _, _, _, err := embedqueue.ProcessBatch(t.Context(), embedqueue.Deps{Store: f.Store, Embedder: dev, Holder: id, Leases: leases})
 		must(t, err)
 		exec(t, f.Pool, `update embedding_queue set next_attempt_at=now() where not dead`)
 	}

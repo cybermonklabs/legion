@@ -10,6 +10,31 @@ import (
 	"testing"
 )
 
+func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
+	for _, direction := range []string{"up", "down"} {
+		t.Run(direction, func(t *testing.T) {
+			var rendered string
+			var err error
+			if direction == "up" {
+				rendered, err = RowSecurityIssueSessionsSQL(beforeOnePlan(RowSecurityClasses))
+			} else {
+				rendered, err = RowSecurityIssueSessionsDownSQL()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := "migrations/20261229080225_issue_sessions_parent." + direction + ".sql"
+			stored, err := migrationFiles.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(stored) != rendered {
+				t.Fatalf("%s differs from the canonical issue-session maintenance builder", path)
+			}
+		})
+	}
+}
+
 // TestTheStepForErrorAuthorsWritesNoOtherTable: no comment counts as changed and nothing is queued for the search. The
 // control has the trigger function from before the step's migration, and the fill refuses what that would mark.
 func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
