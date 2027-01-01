@@ -3,16 +3,21 @@
 `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
 The deadline is each package's own, and the time that its test binary waits for slots of [the test connection budget](the-test-connection-budget.md) counts against it.
 
-The tests of `packages/envoy/internal/dispatch/api` are in one package for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
-`access`, `asks`, `checks`, `conversations`, `delivery`, `dependencies`, `documents`, `github`, `going`, `graph`, `inbox`, `issuelists`, `issues`, `issuestate`, `legion`, `plain`, `projects`, `rest`, `roundtrips`, `routes` and `search`.
-Four of them hold the tests of issues and projects, and a new test goes to the one of its topic:
+The tests of `packages/envoy/internal/dispatch/api` are in packages below `packages/envoy/internal/dispatch/api/tests/`, one for each subject or more.
+A new test of a subject that has more than one goes to the one of its topic:
 
 |Package|What it tests|
 |---|---|
+|`documents`|a document's text, blocks, anchors and edits|
+|`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
 |`issues`|an issue's fields, tree, links and steps|
 |`issuelists`|the lists of issues and their query plans|
 |`issuestate`|status changes, closes, claims and role holders|
+|`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
+|`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
 |`projects`|projects, priorities and ranks|
+|`rest`|the server beside its subjects: turns, rooms, sockets and answers|
+|`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
 
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
@@ -57,8 +62,8 @@ send the label of that group's target instead, which `packages/envoy/internal/di
 Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
 A name filter that matches no test of the target fails rather than returning a pass.
 
-The write matrices of `rest` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `rest_test`'s limit.
-A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
+The write matrices of `writes` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `writes_test`'s limit.
+A new test in one of the files below needs its empty file in that file's group, or it runs in `writes_test`:
 `write_matrix` for `write_matrix_*_test.go`, and `write_rows` for every other `write_*_test.go` and each other file that has a test in `test_membership/write_rows/`.
 The exception is `write_check_test.go`, whose tests run in `rest_test`.
 

@@ -200,7 +200,7 @@ func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
 	} {
 		answer := h.Ask(h.ctx, c.session, c.told)
 		answer.Back = sessionpath.Return{}
-		require.Equal(t, sessionpath.Answer{Lack: c.lacks}, answer, "%s told %+v", c.session, *c.told)
+		require.Equal(t, sessionpath.Answer{Lack: c.lacks, Moved: c.session == "ses_back"}, answer, "%s told %+v", c.session, *c.told)
 	}
 	h.fails(down)
 	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead}, h.Ask(h.ctx, "ses_none", tryAgain(path("none"))))
@@ -226,7 +226,7 @@ func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
 	says(old, true, h.Hear(session, false))
 
 	h.putRecord(session)
-	open := sessionpath.Answer{Side: sessionpath.NotOld}
+	open := sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}
 	require.Equal(t, open, h.Ask(h.ctx, session, nil), "the record alone")
 	open.Word = true
 	says(open, true, h.Hear(session, true))

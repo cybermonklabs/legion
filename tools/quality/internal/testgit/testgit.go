@@ -46,7 +46,7 @@ func guarded(key string) bool {
 
 func keptByGuard(key string) bool {
 	switch key {
-	case "GITHUB_ACTIONS", "LEGION_DEADLINE_END":
+	case "GITHUB_ACTIONS", "LEGION_DEADLINE_END", "LEGION_DEADLINE_BUDGET":
 		return true
 	}
 	return strings.HasPrefix(key, "LEGION_TEST_") || strings.HasPrefix(key, "LEGION_E2E")
@@ -66,8 +66,8 @@ var fences = []string{
 
 // Guard unsets the process's variables that Env withholds from git commands, other than HOME and
 // the XDG directories, and sets Env's git fences. It keeps GITHUB_ACTIONS, LEGION_TEST_*,
-// LEGION_E2E* and LEGION_DEADLINE_END, which bazel/sh/deadline.sh sets, for the tests that Main
-// runs after Guard.
+// LEGION_E2E*, and LEGION_DEADLINE_END and LEGION_DEADLINE_BUDGET, which bazel/sh/deadline.sh
+// sets, for the tests that Main runs after Guard.
 func Guard() error {
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")

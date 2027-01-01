@@ -991,18 +991,6 @@
   },
   {
     "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/writes/write-groups.ts",
-    "to": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
-    "from": "packages/dispatch/web/src/features/writes/write-store.ts",
-    "to": "packages/dispatch/web/src/features/writes/write-groups.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "no-circular",
     "from": "packages/dispatch/web/src/hooks/userPreference.ts",
     "to": "packages/dispatch/web/src/api/queries.ts",
     "owner": "INFRA-7732"
@@ -1815,18 +1803,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/panel-room.ts",
     "to": "packages/dispatch/web/src/features/doc/readers-place.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/read-again-focus.ts",
-    "to": "packages/dispatch/web/src/features/conversation/held-composer.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/read-again-focus.ts",
-    "to": "packages/dispatch/web/src/features/shell/roving.ts",
     "owner": "INFRA-7732"
   },
   {

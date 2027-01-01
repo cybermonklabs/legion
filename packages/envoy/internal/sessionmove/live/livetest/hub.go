@@ -14,9 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -26,12 +28,14 @@ import (
 )
 
 // Session is the session that moves, Topic one that it follows, and Token the tool's token. Words
-// are the text of each message in the log, which no output may hold.
+// are the text of each message in the log, which no output may hold. Machine is the listener that the
+// row of FollowsToo names, so the caller's listener takes that name.
 const (
 	Session = "ses_moved"
 	Topic   = "notifications.example.mail"
 	Token   = "the-token-of-the-tool"
 	Words   = "words-of-a-message-6e811ef5"
+	Machine = "moves-a"
 )
 
 // Hub is a server with the log and the buckets that a move reads or writes. Its methods act for the
@@ -187,6 +191,20 @@ func (s *Hub) Put(t testing.TB, bucket string, value any) uint64 {
 		t.Fatal(err)
 	}
 	return revision
+}
+
+// FollowsToo has the session follow topic beside Follows. stands is its consumer.
+func (s *Hub) FollowsToo(t testing.TB, stands *nats.ConsumerInfo, topic string) {
+	t.Helper()
+	if stands == nil {
+		t.Fatalf("%s has no consumer that can follow %s", s.ID, topic)
+	}
+	config := stands.Config
+	config.FilterSubjects = bus.SessionConsumerFilters(bus.SessionOwnSubjects(s.ID), append(contracts.GithubSessionTopics(topic), s.Follows))
+	if _, err := s.JS.UpdateConsumer(bus.Stream, &config); err != nil {
+		t.Fatal(err)
+	}
+	s.Put(t, bus.InterestBucket, store.Interest{SessionID: s.ID, MachineID: Machine, UpdatedAt: 1, Topics: []string{s.Follows, topic}})
 }
 
 // PutInPieces stores value as the listener stores one that is longer than a message, and gives the

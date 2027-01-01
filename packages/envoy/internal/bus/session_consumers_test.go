@@ -896,11 +896,17 @@ func TestAReadByNameKeepsTheMarkOfAnUnansweredUpdate(t *testing.T) {
 	if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
 		t.Fatalf("delete the consumer: %v", err)
 	}
-	if info, err := consumers.InfoByName(ctx, name); !errors.Is(err, ErrSessionConsumerNotFound) {
-		t.Fatalf("the read of a consumer that is gone = %+v, %v; want ErrSessionConsumerNotFound", info, err)
-	}
-	if left := consumers.filterUnanswered(name).filters; !slices.Equal(left, sent) {
-		t.Errorf("after the read the update marked as unanswered has the filters %q, want %q", left, sent)
+	for read, gone := range map[string]func() error{
+		"InfoByName":  func() error { _, err := consumers.InfoByName(ctx, name); return err },
+		"NotReturned": func() error { _, err := consumers.NotReturned(ctx, SessionConsumerStart{Name: name}, 0); return err },
+	} {
+		if err := gone(); !errors.Is(err, ErrSessionConsumerNotFound) {
+			t.Fatalf("%s of a consumer that is gone = %v, want ErrSessionConsumerNotFound", read, err)
+		}
+		if left := consumers.filterUnanswered(name).filters; !slices.Equal(left, sent) {
+			t.Errorf("after %s the update marked as unanswered has the filters %q, want %q", read, left, sent)
+		}
+		consumers.setFilterUnanswered(name, unansweredFilter{filters: sent})
 	}
 }
 
