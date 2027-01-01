@@ -11,7 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -97,7 +98,7 @@ func TestAPrivateProjectsDaemonReadsItsProjectAndItsEventsForAPersonWhoDoesNotSe
 	rig.MakePrivate(t)
 
 	named, creates := apitest.LiveNamedToken(rig.Caller.Jkt), testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project)
-	named.Projects, creates.Scope = []string{project}, ciphertoken.ScopeLegionStatus+" "+ciphertoken.ScopeIssueCreate
+	named.Projects, creates.Scope = []string{project}, cipheroauth.ScopeLegionStatus+" "+cipheroauth.ScopeIssueCreate
 	for _, reader := range []struct {
 		name, token string
 		answer      ciphertoken.Introspection

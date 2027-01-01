@@ -601,10 +601,10 @@ func TestFailedPassAndRecoveryBothCountInNextRest(t *testing.T) {
 }
 
 // TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes counts the tries of an owed pass whose apply fails
-// each time, as a transition outside a fact's settle failed 4,586 times in 90 s (INFRA-9179). Each try waits the rest,
-// 2 s here, doubled for each failure in a row before it, up to five minutes, and the loop keeps trying every five
-// minutes while the pass stays owed. In the first ten minutes that is nine tries, not one each rest. Its log holds one
-// warning at the first failure, one error once the wait reaches five minutes, and one line when a try applies again.
+// each time. Each try waits the rest, 2 s here, doubled for each failure in a row before it, up to five minutes, and
+// the loop keeps trying every five minutes while the pass stays owed. In the first ten minutes that is nine tries, not
+// one each rest. Its log holds one warning at the first failure, one error once the wait reaches five minutes, and one
+// line when a try applies again.
 func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.T) {
 	t.Parallel()
 	r := newOwedPassRig(t, "boot-a")
@@ -660,7 +660,7 @@ func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.
 
 // TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes: an owed pass whose apply takes 3 min and fails
 // rests twice that, 6 min, longer than five minutes. Its retry waits five minutes from the failure, not the rest: the
-// interval between retries is at most five minutes (INFRA-3570 R39). The error line that the wait reached its longest
+// interval between retries is at most five minutes. The error line that the wait reached its longest
 // comes at the first failure and names five minutes.
 func TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes(t *testing.T) {
 	t.Parallel()
@@ -688,7 +688,7 @@ func TestAnOwedPassWhoseRestIsOverFiveMinutesRetriesAfterFiveMinutes(t *testing.
 // TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere: an owed pass fails three times in a row, and then a rank
 // read's pass pays the count it failed on before its next try. Its failures end there: the loop writes the one line that
 // ends them, naming the other pass, and the next owe rests the rest from that pass's end, not the wait of a fourth
-// failure in a row (INFRA-9179: the loop stopped with no line and kept its failures for the next owe).
+// failure in a row.
 func TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere(t *testing.T) {
 	t.Parallel()
 	r := newOwedPassRig(t, "boot-a")

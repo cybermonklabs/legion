@@ -353,7 +353,7 @@ func TestAFailedDescribeCostsOneCloseAndNoSecondParse(t *testing.T) {
 			replacing := &replacingPrepareTracer{}
 			pool, faults, wire := failedPreparationPool(t, database, func(config *pgxpool.Config) {
 				if row.replaces {
-					config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(replacing)))
+					config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(replacing, requestTimer{})))
 				}
 			})
 			conn, err := pool.pool.Acquire(ctx)
