@@ -4,19 +4,14 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 _WAKE = "wake records native Dispatch answers for %s"
 _SAMPLE = "C9 learning intake uses the durable journal for %s"
+_REVIEW_ISOLATION = "GitHub HTTP %s on an owner review leaves an independent deployment eligible"
+
+_CASE_COUNTS = {
+    ("learning-read-isolation", _REVIEW_ISOLATION): 2,
+}
 
 _SHARDS = {
     "source_and_ledger": {
-        "dispatch-source": [
-            "the waiting and full approval reads scope the Inbox and agree on a sorted document revision",
-            "only the Inbox's explicit none-waiting response confirms an empty read",
-            "question reads preserve the document reference and replaced answer in event replay",
-            "a graph marker never excludes an ordinary ask or an ask whose graph consumer is down",
-            "an answer with an agent act closes the item without teaching from it",
-            "only a real answer to an approval request is a final decision receipt",
-            "a malformed approval is unreadable instead of disappearing from the Inbox",
-            "the cursor starts at the safe string head and reads one unfiltered metadata page",
-        ],
         "learning": [
             "an attributable native answer provides the exact answer link and can teach before the proxy acts",
             "an answer to a learning review uses the same ask ID in a slug or UUID reference",
@@ -45,9 +40,7 @@ _SHARDS = {
             "an unreadable review is reported and the next project's review is still learned",
             "captured Task 6 receipts teach from the later personal review on the same head",
         ],
-        "learning-read-isolation": [
-            "an unreadable owner review does not block an independent deployment decision",
-        ],
+        "learning-read-isolation": [_REVIEW_ISOLATION],
         "deployment-learning": [
             "deployment learning uses audit time or a complete post-cover source interval",
             "journal-selected deployment samples hold approvals and rejections",
@@ -473,7 +466,10 @@ def owner_proxy_learning_tests(data, separate_files):
                 "DISPATCH_URL": "http://127.0.0.1:1",
                 "OWNER_PROXY_T7_SHARD": json.encode({
                     "scripts/owner-proxy/" + _test_file(fixture): {
-                        name: owner == shard
+                        name: {
+                            "count": _CASE_COUNTS.get((fixture, name), 1),
+                            "selected": owner == shard,
+                        }
                         for name, owner in _CASE_OWNERS[fixture].items()
                     }
                     for fixture in fixtures

@@ -7,11 +7,12 @@ const plan = process.env.OWNER_PROXY_T7_SHARD;
 if (!plan || !reportPath) {
   throw new Error("The learning shard needs its expected cases and JUnit report");
 }
-const expected = JSON.parse(plan) as Record<string, Record<string, boolean>>;
+type ExpectedCase = { count: number; selected: boolean };
+const expected = JSON.parse(plan) as Record<string, Record<string, ExpectedCase>>;
 if (Object.keys(expected).length === 0) throw new Error("The learning shard has no fixtures");
 
 const xml = await Bun.file(reportPath).text();
-const seen = new Map(Object.keys(expected).map((file) => [file, new Set<string>()]));
+const seen = new Map(Object.keys(expected).map((file) => [file, new Map<string, number>()]));
 let passed = 0;
 let filtered = 0;
 const entities: Record<string, string> = {
@@ -45,15 +46,17 @@ for (const match of xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testca
       `Unexpected learning case in ${file ?? "unknown file"}: ${name ?? "missing name"}`
     );
   }
-  if (titles.has(name)) throw new Error(`${file}: duplicate case ${JSON.stringify(name)}`);
-  titles.add(name);
+  const { count, selected } = expected[file][name];
+  const reported = (titles.get(name) ?? 0) + 1;
+  if (reported > count) throw new Error(`${file}: duplicate case ${JSON.stringify(name)}`);
+  titles.set(name, reported);
 
   const result = match[2] ?? "";
   if (/<(?:error|failure)\b/.test(result)) {
     throw new Error(`${file}: case failed ${JSON.stringify(name)}`);
   }
   const skipped = /<skipped\b/.test(result);
-  if (expected[file][name]) {
+  if (selected) {
     if (skipped) throw new Error(`${file}: selected case did not run ${JSON.stringify(name)}`);
     passed++;
   } else {
@@ -63,8 +66,9 @@ for (const match of xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testca
 }
 
 for (const [file, titles] of seen) {
-  for (const name of Object.keys(expected[file])) {
-    if (!titles.has(name)) throw new Error(`${file}: missing case ${JSON.stringify(name)}`);
+  for (const [name, { count }] of Object.entries(expected[file])) {
+    if ((titles.get(name) ?? 0) !== count)
+      throw new Error(`${file}: missing case ${JSON.stringify(name)}`);
   }
 }
 console.log(
