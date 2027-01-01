@@ -123,7 +123,7 @@ func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func
 		  and w.answerer = e.payload->'answer'->>'user'
 		  and w.answered_at = (e.payload->'answer'->>'at')::timestamptz)`
 	from, filter := eventsSource(ctx)
-	withdrawals := `with withdrawals as materialized (
+	withdrawals := `withdrawals as materialized (
 		select e.payload->>'id' as ask_id, e.payload->'withdrawn_answer'->>'user' as answerer,
 		       (e.payload->'withdrawn_answer'->>'at')::timestamptz as answered_at, min(e.created_at) as withdrawn_at
 		from ` + from + `
@@ -131,15 +131,13 @@ func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func
 		group by 1, 2, 3
 	)
 	`
-	statement := withdrawals + rows.AnswerEvents(columns, from, filter)
+	statement := `with ` + withdrawals + rows.AnswerEvents(columns, from, filter)
 	if _, atCut := asof.CutFrom(ctx); !atCut {
-		statement = withdrawals + `,
-		answer_events as materialized (
+		statement = `with answer_events as materialized (
 			select e.id, e.type, e.payload, e.actor
 			from events e
 			where e.type = 'ask.answered' and ` + filter + `
-		)
-		` + rows.AnswerEvents(columns, `answer_events e`, `true`)
+		), ` + withdrawals + rows.AnswerEvents(columns, `answer_events e`, `true`)
 	}
 	type answered struct {
 		answer model.AskAnswer
