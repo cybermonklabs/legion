@@ -19,6 +19,10 @@ bun run build:server -- ./dist/server
 
 To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
 
+The store tests (`*.clickhouse.test.ts`) send SQL to the ClickHouse server whose HTTP URL `ACTIVITY_TEST_CLICKHOUSE_URL` names, and they skip without it.
+`bazel test //packages/activity:bun_test_clickhouse` starts the repository's test server (`//bazel/clickhouse:server`) and gives them its URL; CI runs that target.
+Its check (`scripts/clickhouse-cases-check.py`) fails the target when a case skips or when no case runs.
+
 The store-fixture cases (`storeTest` in `server/sources/store-fixture.test-helper.ts`) send SQL to a ClickHouse kept for tests.
 They skip unless `ACTIVITY_TEST_STORE_URL` names one, such as `http://127.0.0.1:8123/`, and they never read `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store.
 The test store needs a `transcripts` database (`CREATE DATABASE transcripts`) and no credential.

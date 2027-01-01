@@ -1,3 +1,4 @@
+load("@rules_itest//:itest.bzl", "named_port")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":preview.bzl", "activity_preview_targets")
@@ -26,6 +27,9 @@ _WARMING_TESTS = [
 
 _SOURCE_NAMES_TESTS = ["scripts/source-names.test.ts"]
 
+# The store tests, which run against the ClickHouse server that bun_test_clickhouse starts.
+_CLICKHOUSE_TESTS = glob(["**/*.clickhouse.test.ts"])
+
 _TEST_PATTERNS = [
     "**/*.test.ts",
     "**/*.test.tsx",
@@ -52,6 +56,7 @@ _SURFACE_TESTS = {
             for pattern in _TEST_PATTERNS
         ],
         allow_empty = True,
+        exclude = _CLICKHOUSE_TESTS,
     )
     for name in _SURFACE_NAMES
 }
@@ -81,7 +86,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _CLICKHOUSE_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -161,6 +166,20 @@ bun_test(
     size = "small",
     srcs = _WARMING_TESTS,
     data = _TEST_DATA,
+)
+
+# Its check fails the run when a case skips: each store test skips without a ClickHouse URL.
+bun_test(
+    name = "bun_test_clickhouse",
+    size = "small",
+    srcs = _CLICKHOUSE_TESTS,
+    check = "scripts/clickhouse-cases-check.py",
+    data = _TEST_DATA,
+    env = {
+        "ACTIVITY_TEST_CLICKHOUSE_URL": "http://127.0.0.1:" + named_port("//bazel/clickhouse:server", "http") + "/",
+    },
+    services = ["clickhouse"],
+    tags = ["resources:memory:1500"],
 )
 
 bun_test(
