@@ -165,7 +165,7 @@ func TestWhatElseDecidesASend(t *testing.T) {
 		{"other words under its id were confirmed", sending(t, atWork, fromSession, confirmed(said("other words"))), "refused", "key_taken", false, false},
 		{"other words under its id were confirmed, and it was stored after that end", sending(t, atWork, fromSession, alreadyThere, confirmed(said("other words"))), "refused", "key_taken", false, false},
 		{"it was confirmed, and other words were stored after that end", sending(t, away, fromSession, otherWordsThere, confirmed(said("these words"))), "delivered", "", false, false},
-		{"other words were answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0", Words: said("other words")})), "stored", "", true, true},
+		{"other words were answered for a mailbox that is gone", sending(t, away, fromSession, recorded(rolelease.Outcome{Answer: was, Mailbox: "stream-0", Words: said("other words")})), "refused", "key_taken", false, false},
 		{"other words are there under its id", sending(t, away, fromSession, otherWordsThere), "refused", "key_taken", false, false},
 		{"other words are there, and the sender lost the project", sending(t, atWork, fromSession, otherWordsThere, func(in *rolelease.SendInput) { in.By.Projects = nil }), "refused", "topic_not_in_project", false, false},
 		{"it is there, and other words were refused under its id", sending(t, atWork, fromDaemon, alreadyThere, recorded(rolelease.Outcome{Answer: unclaimed, Mailbox: "stream-1", Words: said("other words")})), "delivered", "", false, true},

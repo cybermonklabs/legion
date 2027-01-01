@@ -3,10 +3,10 @@
 # must fail: TestWhichProjectsATextNames/an_event_for_no_login
 --- a/packages/envoy/internal/roleservice/message.go
 +++ b/packages/envoy/internal/roleservice/message.go
-@@ -104,5 +104,5 @@
- func mentionsOf(origin string, text []byte) rolelease.Mentions {
- 	read := frameprojects.Read(text)
- 	named, err := read.Projects()
+@@ -130,5 +130,5 @@
+ 			named = append(named, project)
+ 		}
+ 	}
 -	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
 +	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil}
  }

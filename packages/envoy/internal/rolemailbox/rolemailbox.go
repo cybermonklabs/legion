@@ -160,8 +160,8 @@ type Reader interface {
 // that is stored at its sequence when the end is recorded, and it is ErrGone for a copy that is not. An
 // end that stands for a copy with a lower sequence stands for this one too: this copy was stored again
 // after that end, by a send that had started before it. Stands returns the end that stands for a copy,
-// and records none. Tell tells the sender of a copy that ended without a receipt, and NoteGap notes at
-// the time of the end that a copy expired.
+// and records none. Tell tells the sender of a copy that ended without a receipt, and NoteGap notes
+// that a copy expired.
 //
 // Each method can be called more than once for one copy. None writes into the store
 // whose copies it ends: once that is full, nothing could end there any more, and only an

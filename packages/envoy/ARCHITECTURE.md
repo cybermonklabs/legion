@@ -4244,7 +4244,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a role's holder reads goes by the person behind its session (`member` in its token), not by the listener that stands before it.
   A session whose token lacks the word counts as a limited one: a word that is missing opens nothing.
   The lease keeps the word beside the holder's projects (`rolelease.Visibility`), since the service also judges a push and a wake, which the holder does not ask for.
-  The projects that a message names are judged by `rolelease.MaySee`, and the text of a page by `internal/visible`, as the listener judges it.
+  The projects that a message names are judged by `rolelease.MaySee`, and its text, for a page, a receipt and a refusal alike, by `internal/visible`, as the listener judges it.
   A page reads the text on the subject of the role's mailbox and not on the role's topic, because a text on a role's topic may not name a role and one in a mailbox may.
   A message in a mailbox counts as addressed to the role's holder, as one on a role's topic does, so a limited session also reads one that names no project.
 
@@ -4259,6 +4259,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A holder delivers a message before it sends its receipt, so the promise ends at the write of the end: a receipt that comes after the end of the age belongs to a message that was delivered and whose sender hears that it expired.
   A sender that sends a confirmed message again within 72 hours of its end hears its first answer, or that it was stored where that answer was lost.
   A copy that such a send stored after the end goes without a second notice.
+  Another text under the id of a message hears that the id is taken (`key_taken`), also once that message has ended, and one from Dispatch hears what became of the first.
+  A copy of such a text that was stored after that end reaches no holder.
+  Once a mailbox is lost, the id of a message that lay there stays taken for other words: a new mailbox can give a copy the number of a lost one, and a late receipt could then confirm a text that nobody read.
 
 - In the role service, what nobody can know now is unknown, and unknown refuses nothing, grants nothing and ends nothing.
   Only the leader of a stream can say that a record is absent; a record that cannot be read, a lost answer and a server that lags say nothing.

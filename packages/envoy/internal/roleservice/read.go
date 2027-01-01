@@ -59,8 +59,7 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 	if err != nil {
 		return r.passOver(ctx, c, err)
 	}
-	answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx))
-	if answer != rolelease.Yes || r.page == nil {
+	if answer := rolelease.MaySee(record.Mentions, r.by, r.public(ctx)); answer != rolelease.Yes {
 		return rolemailbox.Answer(answer)
 	}
 	if _, err := native.ParsePublicationDigest(string(c.ID)); err != nil {
@@ -74,6 +73,8 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 		return r.passOver(ctx, c, verdict.Err)
 	case verdict.Answer == visible.Withheld:
 		return rolemailbox.No
+	case r.page == nil:
+		return rolemailbox.Yes
 	}
 	project := r.facts.Lease.Role.Project
 	if project == contracts.NoProject {
@@ -87,8 +88,10 @@ func (r *reader) MaySee(ctx context.Context, c rolemailbox.Copy) rolemailbox.Ans
 }
 
 func (r *reader) passOver(ctx context.Context, c rolemailbox.Copy, why error) rolemailbox.Answer {
-	r.signals.passedOver.Inc()
-	r.logger.ErrorContext(ctx, "a copy cannot be read, and its reader reads on after it", "role", r.facts.Lease.Role.Key(), "copy", c.ID, "error", why)
+	if r.page != nil {
+		r.signals.passedOver.Inc()
+		r.logger.ErrorContext(ctx, "a copy cannot be read, and its reader reads on after it", "role", r.facts.Lease.Role.Key(), "copy", c.ID, "error", why)
+	}
 	return rolemailbox.No
 }
 

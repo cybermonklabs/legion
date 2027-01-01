@@ -59,11 +59,8 @@ Only a send stores a copy, so the sends also bound the copy numbers, the generat
 
 | Messages | Sends | New holders |
 | --- | --- | --- |
-| One from a daemon | 2 | 2 |
+| One from a session, one from a daemon | 2 | 2 |
 | One from a session | 1 | 3 |
-
-So `ci` leaves out two messages at once and a second send of a session's message, which `deep` covers.
-Each message has its own copies, outcome and end, so two messages meet only in the two acts that the replicas can have under way.
 
 `role_service_ci.qnt` holds no other instance, because each check at `ci` loads the whole file, and the planted faults run one after another.
 `role_service_checks.qnt` holds the instances of `deep` and of the replay.
@@ -112,7 +109,8 @@ The test is a target of its own, `//packages/envoy/modelreplay/roleservice:roles
 
 ## What the model leaves out
 
-- Texts, projects, principals, links, pages, sizes, pushes, wakes and the key of a group. None of them can break one of these properties.
+- Projects, principals, links, pages, sizes, pushes, wakes and the key of a group. None of them can break one of these properties.
+- A second text under the id of a message. The model takes each repeat as the same message. The code answers `key_taken` to other words, also once the first message has ended, and the tests of `rolelease.Send` and of the engine check it.
 - A role that a listener serves. Its old messages end in the same order, but no lease notes the gap, since the role has none.
 - A second process of one session. It counts as another session.
 - The answer `unavailable`, for a presence or a store that cannot be read. It decides nothing.

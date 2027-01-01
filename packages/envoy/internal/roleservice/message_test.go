@@ -18,6 +18,9 @@ func TestWhichProjectsATextNames(t *testing.T) {
 	protectedBy := func(list string) string {
 		return event(`\"issue_key\":\"ACME-1\",\"protected_projects\":` + list + `,`)
 	}
+	tells := func(kind, payload string) string {
+		return strings.NewReplacer("comment.created", kind, `\"payload\":{}`, `\"payload\":`+payload).Replace(event(`\"issue_key\":\"ACME-1\",`))
+	}
 	many := make([]string, native.RoleSendProjectsMax+6)
 	for i := range many {
 		many[i] = fmt.Sprintf("P%02d", i)
@@ -41,6 +44,9 @@ func TestWhichProjectsATextNames(t *testing.T) {
 		{"an event for no login", session, protectedBy(`[\"login:\"]`), []string{"ACME"}, true, "login:"},
 		{"an event that asks the login in no known form", session, protectedBy(`[\"login:PRIV,\"]`), nil, false, ""},
 		{"an event whose list of protecting projects nobody can read", session, protectedBy(`\"PRIV\"`), nil, false, ""},
+		{"an event that was not delivered, of a project that it names beside two entries that name none", session, tells("role.undelivered", `{\"event_projects\":[\"PRIV\",\"\",\"no project\"]}`), []string{"ACME", "PRIV"}, true, ""},
+		{"an event that was not delivered and names no project", session, tells("role.undelivered", `{\"event_id\":7}`), []string{"ACME"}, true, ""},
+		{"what became of a delivery to another project's role", session, tells("comment.delivery", `{\"target\":\"role:PRIV.reviewer\",\"session_id\":\"ses_a\"}`), []string{"ACME"}, true, ""},
 		{"another project in the subject of its publish alone", "notifications.dispatch.issue.PRIV.PRIV-1.comment", `{` + lane + `}`, []string{"ACME", "PRIV"}, true, ""},
 		{"such a subject, and a text that nobody can read", "notifications.dispatch.issue.PRIV.PRIV-1.comment", `not JSON`, []string{"PRIV"}, false, ""},
 	} {
