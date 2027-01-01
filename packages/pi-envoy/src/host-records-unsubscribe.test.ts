@@ -787,6 +787,21 @@ test(
 );
 
 test(
+  "a person's unsubscribe that the session gets after a restart on the relay leaves what the agent followed after it",
+  inRow(async () => {
+    const { dispatch } = requestingDispatch();
+    const host = await bootRecordedHost("followed-later", new ConfirmedJournal(), { dispatch });
+    const askedAt = Date.now() - MINUTE;
+    await host.follow(TOPIC);
+    const options = { dispatch, followedAtListener: [RECORDED_AGENT, ...FORMS] };
+    const back = await bootRecordedHost("followed-later-back", await killed(host), options);
+    await settlement(back, back.relay(1, removalNotice(askedAt)));
+    await settle();
+    expect(followsIn(back.journal().rows)?.topics).toEqual([RECORDED_AGENT, ...FORMS]);
+  })
+);
+
+test(
   "a follow whose save waits for an earlier one is saved with the time of its ask",
   inRow(async () => {
     const { dispatch } = requestingDispatch();
@@ -1056,6 +1071,34 @@ describe("a person's unsubscribe on the native path", () => {
         await host.follow(TOPIC);
         await settle();
         expect(await restarted("unlisted", host, "as a message", askedAt)).toEqual(FORMS);
+      })
+    );
+
+    test(
+      "leaves what the agent followed after it, where Envoy had given no list and the restart is on the relay",
+      inRow(async () => {
+        const earlier = new ConfirmedJournal();
+        earlier.append("message", { message: { role: "user", content: "earlier words" } });
+        const unlisted = earlier.reopened("all");
+        const { host, envoy } = await start("unlisted-relay", new StandInEnvoy(), {}, unlisted);
+        expect(await envoy.library.options.host.wholeList()).toBe("not-known");
+        const askedAt = Date.now() - MINUTE;
+        await host.follow(TOPIC);
+        await settle();
+        const { dispatch } = requestingDispatch();
+        const { host: back } = await start(
+          "unlisted-relay-back",
+          new StandInEnvoy("legacy"),
+          { dispatch },
+          await killed(host)
+        );
+        await until(
+          "the registration at the listener",
+          rowProbe(() => topicsOf(back).includes(TOPIC))
+        );
+        await settlement(back, back.relay(1, removalNotice(askedAt)));
+        await settle();
+        expect(keptIn(back)).toEqual(FORMS);
       })
     );
 

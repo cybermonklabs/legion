@@ -911,6 +911,25 @@ test.each([
   expect(registered.flat()).not.toContain(TEAM_TOPIC)
 })
 
+test("a removal by Dispatch from before a follow that was made before the list came leaves the topic after a restart on the relay", async () => {
+  const first = await startUnlisted()
+  const askedAt = Date.now() - 60_000
+  await tool(first, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
+  await first.process.kill()
+  const envoy = new StandInEnvoy("legacy")
+  const { process } = await startSession({ envoy, machine: first.machine })
+  await relayOpens(envoy)
+  envoy.relay.emitRelay(SESSION, {
+    subject: legacyAgentSubject(SESSION),
+    seq: 1,
+    reply: "_INBOX.removal",
+    storedAt: new Date(askedAt).toISOString(),
+    raw: removalNotice([ISSUE_MESSAGE_TOPIC], askedAt),
+  })
+  expect(await envoy.relay.settled("_INBOX.removal")).toBe("done")
+  expect(process.session.topics()).toContain(ISSUE_MESSAGE_TOPIC)
+})
+
 test.each([
   { when: "in one program", isRestarted: false },
   { when: "after a restart", isRestarted: true },
