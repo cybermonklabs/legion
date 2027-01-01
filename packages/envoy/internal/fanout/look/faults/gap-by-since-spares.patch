@@ -1,0 +1,10 @@
+diff --git a/packages/envoy/internal/fanout/look/unchecked.go b/packages/envoy/internal/fanout/look/unchecked.go
+--- a/packages/envoy/internal/fanout/look/unchecked.go
++++ b/packages/envoy/internal/fanout/look/unchecked.go
+@@ -33,5 +33,5 @@
+ // Spares says whether a gap that stands in a session's mailbox already tells what asked asks for. since is the
+ // gap's own, in milliseconds since 1970, and at is when it was stored.
+ func Spares(since uint64, at time.Time, asked Asked, now time.Time) bool {
+-	return since <= asked.Since && now.Sub(at) < GapSpares && uint64(at.UnixMilli()) >= asked.Written+uint64(LossMargin.Milliseconds())
++	return since <= asked.Since && now.Sub(at) < GapSpares
+ }
