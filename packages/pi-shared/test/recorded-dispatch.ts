@@ -22,15 +22,18 @@ export class RecordedDispatch {
   readonly accepts: string[] = [];
   readonly reads: string[] = [];
   silent = false;
-  refusesReads: { readonly status: 403 | 404; readonly code: string } | undefined;
+  refusesReads: { readonly status: 401 | 403 | 404; readonly code: string } | undefined;
   refusesReplies: { readonly status: 403 | 503; readonly code: string } | undefined;
+  keepsRefusals = false;
   refusesTakes: { readonly status: 401 | 503; readonly code: string } | undefined;
   readonly refusedReplies: { readonly code: string; readonly body: Reply }[] = [];
   readsWaitFor: Promise<void> | undefined;
+  repliesWaitFor: Promise<void> | undefined;
   oncePerMessage: boolean;
   refusesWithdrawn: boolean;
   readonly #attempts: Map<string, StoredAttempt>;
   readonly #replyKeys: Set<string>;
+  readonly #refusedKeys = new Map<string, NonNullable<RecordedDispatch["refusesReplies"]>>();
 
   constructor(earlier?: RecordedDispatch) {
     this.oncePerMessage = earlier?.oncePerMessage ?? false;
@@ -232,12 +235,15 @@ export class RecordedDispatch {
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
     if (init?.method === "POST" && (path[2] === "reply" || path[2] === "direct-replies")) {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
-      if (this.refusesReplies !== undefined) {
-        const { status, code } = this.refusesReplies;
+      const refusal = this.#refusedKeys.get(key ?? "") ?? this.refusesReplies;
+      if (refusal !== undefined) {
+        const { status, code } = refusal;
+        if (this.keepsRefusals && key !== null) this.#refusedKeys.set(key, refusal);
         this.refusedReplies.push({ code, body });
         return Response.json({ code, error: "the reply is refused" }, { status, headers });
       }
-      return this.#reply(url.pathname, id, body, key, headers);
+      const reply = (): Response => this.#reply(url.pathname, id, body, key, headers);
+      return this.repliesWaitFor?.then(reply) ?? reply();
     }
     if (path[2] === undefined) return this.#read(id, headers);
     return Response.json({ code: "NOT_FOUND", error: "no message" }, { status: 404, headers });

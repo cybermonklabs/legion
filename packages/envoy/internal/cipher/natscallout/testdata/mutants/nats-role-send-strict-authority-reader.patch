@@ -3,14 +3,14 @@
 # must fail: TestASessionOfAPersonWhoseNameJSONEscapesGetsItsRoleSend
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -369,8 +369,8 @@
+@@ -496,8 +496,8 @@
  	if len(authority) == 0 {
- 		return grant, nil
+ 		return nil, nil
  	}
 -	var stated native.TokenAnswer
 -	if err := json.Unmarshal(authority, &stated); err != nil {
 +	stated, err := native.DecodeTokenAnswer(authority)
 +	if err != nil {
- 		return grant, err
+ 		return nil, err
  	}
- 	contextID, err := stated.ContextID(session)
+ 	return &stated, nil

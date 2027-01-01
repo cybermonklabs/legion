@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -79,10 +80,25 @@ func (r *statesProof) prepareStatesTesterPane(target statesPaneTarget) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	p.runtime.dispatchURL, p.runtime.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
+	p.runtime.dispatchURL = r.cfg.DispatchURL
+	p.runtime.environment = append(p.runtime.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
 	p.runtime.standsIn = func(token claim.Token) bool { return token != p.token }
-	p.call = p.model.arm("Phase: testing.", map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(target.issue.key, "test", target.pull.head))}, true)
+	p.call = p.model.arm(handoffReportMarker, map[string]any{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(target.issue.key, "test", target.pull.head))}, true)
+	p.call.again = true
 	r.t.Cleanup(p.call.release)
+	if !r.row(statesTesterPaneStack, r.planStatesTester) {
+		r.t.FailNow()
+	}
+}
+
+func (r *statesProof) planStatesTester() {
+	target := r.pane.target
+	r.approveDocuments(target.issue.key, target.issue.checks)
+	team := r.newStatesTeam()
+	team.plan(target.issue.key,
+		dispatch.WorkflowTask{ID: "work", Role: "implementer", Type: "implementation", Agent: "implementer", Needs: []string{}, Merges: new(false), Repository: target.pull.repo},
+		dispatch.WorkflowTask{ID: "check", Role: "tester", Type: "testing", Agent: "tester", Needs: []string{"work"}, Attests: []string{"work"}, Merges: new(false), Repository: target.pull.repo})
+	team.complete(target.issue.key, "work", statesPull{repo: target.pull.repo, head: target.pull.head})
 }
 
 func (r *statesProof) awaitStatesTesterPane() {
@@ -114,6 +130,9 @@ func (r *statesProof) finishStatesTesterPane() {
 		r.t.Fatal(err)
 	}
 	r.statesTesterCLI("handoff-write", "--issue", issue.key, "--phase", "test", "--body-file", path)
+	if handoffTaskReport(r.t, r.pane.call) == nil {
+		r.fail("tester-completion", "the tester's brief carries no report identity")
+	}
 	r.pane.call.release()
 	result := r.pane.call.awaitResult(r.t, 2*time.Minute)
 	if result.isError {

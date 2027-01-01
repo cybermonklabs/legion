@@ -19,6 +19,8 @@ import (
 type Store struct {
 	pool   *store.Pool
 	broker *events.Broker
+
+	mainFailureWriter func(context.Context, mergebot.Staging, int, string, map[string]string) error
 }
 
 var _ mergebot.Store = (*Store)(nil)
@@ -31,7 +33,9 @@ func (s *Store) WithEvents(broker *events.Broker) *Store {
 	if broker == nil {
 		return s
 	}
-	return &Store{pool: s.pool, broker: broker}
+	copy := *s
+	copy.broker = broker
+	return &copy
 }
 
 func groupRecordedPayloadOf(g mergebot.Group) model.GroupRecordedPayload {
@@ -144,12 +148,12 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `insert into merge_bot_judgements (repo, judgement) values ($1, 0)
-		on conflict (repo) do nothing`, g.Repo); err != nil {
+	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, judgement) values ($1, 'judgement', 0)
+		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
 	}
 	var latest int64
-	if err := tx.QueryRow(ctx, `select judgement from merge_bot_judgements where repo = $1 for update`, g.Repo).Scan(&latest); err != nil {
+	if err := tx.QueryRow(ctx, `select judgement from merge_bot_marks where repo = $1 and kind = 'judgement' for update`, g.Repo).Scan(&latest); err != nil {
 		return false, err
 	}
 	if latest > g.Judgement {
@@ -160,7 +164,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		return false, fmt.Errorf("record group of %s: judgement %d has no PassAt", g.Repo, g.Judgement)
 	}
 	if isJudgedPass {
-		if _, err := tx.Exec(ctx, `update merge_bot_judgements set judgement = $2 where repo = $1`, g.Repo, g.Judgement); err != nil {
+		if _, err := tx.Exec(ctx, `update merge_bot_marks set judgement = $2 where repo = $1 and kind = 'judgement'`, g.Repo, g.Judgement); err != nil {
 			return false, err
 		}
 	}

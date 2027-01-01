@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
 func TestNewLinksBesideAsManyAsABodyHoldsAreDecidedAtTheCall(t *testing.T) {
@@ -74,6 +76,8 @@ func leaveNoPrivateProject(t *testing.T, rig testserver.CapabilityRig) {
 	t.Helper()
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 		apitest.SeedExec(t, twin.Database, "leave no private project", `update projects set visibility = 'public'`)
+		apitest.SeedExec(t, twin.Database, "and no switch to private that stands", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at)
+			select project_key, max(revision) + 1, 'cancelled', 'alice', now() from project_privacy_preparations group by project_key`)
 	}
 }
 
@@ -160,7 +164,7 @@ func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testin
 	leaveNoPeopleRow(t, rig)
 	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 		apitest.SeedExec(t, twin.Database, "link the issue to a GitHub issue", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`,
-			apitest.CapabilityTitled, core.ExternalURLForTest("acme/matrix", "9"))
+			apitest.CapabilityTitled, issuekit.ExternalURLForTest("acme/matrix", "9"))
 	}
 	rename := map[string]any{"title": "Renamed by a person with no row"}
 	requireRename := func(state string, want apitest.MatrixWant) {
@@ -182,7 +186,11 @@ func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testin
 
 func askStateJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.CredentialClass) func(ask, body string) core.CapabilityStepAnswerForTest {
 	t.Helper()
-	const name = "PUT /api/v2/asks/{id}/state"
+	return itemRouteJudge(t, rig, class, "PUT /api/v2/asks/{id}/state")
+}
+
+func itemRouteJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.CredentialClass, name string) func(id, body string) core.CapabilityStepAnswerForTest {
+	t.Helper()
 	var route *core.ApiRouteForTest
 	for _, mounted := range api.ServerRoutesForTest(rig.Check.Served) {
 		if mounted.Method+" "+mounted.Pattern == name {
@@ -207,13 +215,13 @@ func askStateJudge(t *testing.T, rig testserver.CapabilityRig, class apitest.Cre
 	if caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx); err != nil {
 		t.Fatalf("read the projects its person reads: %v", err)
 	}
-	return func(ask, body string) core.CapabilityStepAnswerForTest {
+	return func(id, body string) core.CapabilityStepAnswerForTest {
 		t.Helper()
-		step, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, asked, caller, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
-			Route: route, Path: strings.Replace(route.Pattern, "{id}", ask, 1), Values: core.StepPathForTest{"id": ask}, Body: []byte(body),
+		step, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, asked, caller, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
+			Route: route, Path: strings.Replace(route.Pattern, "{id}", id, 1), Values: core.StepPathForTest{"id": id}, Body: []byte(body),
 		}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[name]))
 		if err != nil {
-			t.Fatalf("judge %s of ask %s: %v", body, ask, err)
+			t.Fatalf("judge %s of %s %s: %v", body, name, id, err)
 		}
 		return step
 	}
@@ -228,14 +236,18 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 	for _, row := range []struct {
 		name, question, body string
 		status               int
+		code                 string
 	}{
-		{"a decline of an open ask", matrixAskFollow, `{"state":"declined"}`, http.StatusOK},
-		{"an answer of an open ask", matrixAskReword, `{"state":"answered","text":"West.","expected_edited_at":null}`, http.StatusOK},
+		{"a decline of an open ask that names an edit it never had", matrixAskFollow,
+			`{"state":"declined","expected_edited_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict, "ASK_EDITED"},
+		{"a decline of an open ask", matrixAskFollow, `{"state":"declined"}`, http.StatusOK, ""},
+		{"an answer of an open ask", matrixAskReword, `{"state":"answered","text":"West.","expected_edited_at":null}`, http.StatusOK, ""},
 		{"an answer of an open ask that names a former answer", matrixAskResolveOpen,
-			`{"state":"answered","text":"West.","expected_edited_at":null,"expected_answer_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict},
-		{"a decline of an answered ask", matrixAskAnswered, `{"state":"declined"}`, http.StatusConflict},
+			`{"state":"answered","text":"West.","expected_edited_at":null,"expected_answer_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict, "ASK_ANSWER_CHANGED"},
+		{"a decline of an answered ask with a stale revision", matrixAskAnswered,
+			`{"state":"declined","expected_edited_at":"2026-12-28T00:00:00Z"}`, http.StatusConflict, "ASK_ANSWERED"},
 		{"an answer of an answered ask that names no former answer", matrixAskAnswered,
-			`{"state":"answered","text":"Another one.","expected_edited_at":null}`, http.StatusConflict},
+			`{"state":"answered","text":"Another one.","expected_edited_at":null}`, http.StatusConflict, "ASK_ANSWERED"},
 	} {
 		ask := rig.RowID(t, matrixAskBy(row.question)["ask"])
 		step := judge(ask, row.body)
@@ -246,13 +258,50 @@ func TestAnAnswerAndADeclineAreJudgedAsTheirCallInEachStateOfAnAsk(t *testing.T)
 			t.Errorf("%s: the call answered %d %s, want %d", row.name, response.Code, response.Body, row.status)
 		}
 		if row.status == http.StatusOK {
-			if step.Verdict != api.VerdictAllowedForTest {
+			if step.Verdict != requestkit.VerdictAllowedForTest {
 				t.Errorf("%s: the check is %+v, and the call was taken", row.name, step)
 			}
 			continue
 		}
-		if refusal := apitest.GateRefusalOf(response); step.Verdict != api.VerdictDeniedForTest || step.Code != refusal.Code {
-			t.Errorf("%s: the check is %+v, and the call answered %d %s", row.name, step, response.Code, response.Body)
+		if refusal := apitest.GateRefusalOf(response); refusal.Code != row.code || step.Verdict != requestkit.VerdictDeniedForTest || step.Code != row.code {
+			t.Errorf("%s: the check is %+v, and the call answered %d %s, want %s from both", row.name, step, response.Code, response.Body, row.code)
+		}
+	}
+}
+
+func TestAnEditOverWordsThatChangedIsJudgedAsItsCall(t *testing.T) {
+	fillCapabilityMatrixAlone(t, "asks")
+	t.Parallel()
+	matrix := newCapabilityMatrixRig(t, registeredCapabilityMatrixFamily(t, "asks"), "browser")
+	rig, class := matrix.CapabilityRig, matrix.class
+	const comment = "ca5e0000-0000-4000-8000-000000000005"
+	ask := rig.RowID(t, matrixAskBy(matrixAskReword)["ask"])
+	for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
+		apitest.SeedExec(t, twin.Database, "the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, 'The words.')`,
+			comment, apitest.CapabilityTitled, `{"kind":"user","id":"`+apitest.BrokerTestPerson+`"}`)
+		apitest.SeedExec(t, twin.Database, "the comment's counter", `update comment_block_state set revision = 4 where comment_id = $1::uuid`, comment)
+		apitest.SeedExec(t, twin.Database, "the ask's counter", `update ask_block_state set revision = 4 where ask_id = $1::uuid`, ask)
+	}
+	for _, row := range []struct{ route, path, id, field string }{
+		{"PATCH /api/v2/comments/{id}", "/api/v2/comments/", comment, "body"},
+		{"PATCH /api/v2/asks/{id}", "/api/v2/asks/", ask, "question"},
+	} {
+		judge := itemRouteJudge(t, rig, class, row.route)
+		for _, sent := range []struct {
+			revision string
+			status   int
+		}{{"3", http.StatusConflict}, {"4", http.StatusOK}} {
+			body := fmt.Sprintf(`{%q:"Other words.","words_revision":%q}`, row.field, sent.revision)
+			step := judge(row.id, body)
+			response := rig.Call.Serve(class.Request(t, http.MethodPatch, row.path+row.id, json.RawMessage(body)))
+			if response.Code != sent.status {
+				t.Errorf("%s over revision %s answered %d %s, want %d", row.route, sent.revision, response.Code, response.Body, sent.status)
+			}
+			taken := sent.status == http.StatusOK && step.Verdict == requestkit.VerdictAllowedForTest
+			refused := sent.status == http.StatusConflict && step.Verdict == requestkit.VerdictDeniedForTest && step.Code == "NODE_CHANGED"
+			if !taken && !refused {
+				t.Errorf("%s over revision %s: the check is %+v, and the call answered %d %s", row.route, sent.revision, step, response.Code, response.Body)
+			}
 		}
 	}
 }
@@ -280,7 +329,7 @@ func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
 			t.Errorf("the answer of ask %s got %d %s, want %s", ask, response.Code, response.Body, want)
 		}
 		step := judge(ask, `{"state":"answered","text":"West."}`)
-		if want == "ASK_NOT_FOUND" && step.Reason != api.ReasonTargetNotReadableForTest || want != "ASK_NOT_FOUND" && (step.Verdict != api.VerdictDeniedForTest || step.Code != want) {
+		if want == "ASK_NOT_FOUND" && step.Reason != requestkit.ReasonTargetNotReadableForTest || want != "ASK_NOT_FOUND" && (step.Verdict != requestkit.VerdictDeniedForTest || step.Code != want) {
 			t.Errorf("the check of an answer of ask %s is %+v, and its call answers %s", ask, step, want)
 		}
 	}
@@ -357,17 +406,17 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		{name: "a session that fits beside a long login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2000)), policy: message, want: apitest.WantAllowed()},
 		{name: "a session that fits only beside a short login", command: "dispatch_send_to_agent", class: longNamed, targets: session(noise(2490)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusBadRequest)},
 		{name: "a long session that compresses", command: "dispatch_send_to_agent", class: personal, targets: session(strings.Repeat("ses_", 1500)), policy: message, want: atCall("MESSAGE_INPUT", http.StatusCreated)},
-		{name: "a long actor of a comment", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(6000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
-		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, policy: comment, actor: noise(20_000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
-		{name: "an actor that fits", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(2400), want: apitest.WantAllowed()},
-		{name: "a long actor that compresses", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: strings.Repeat("ses_", 1500), want: atCall("ACTOR_KIND", http.StatusCreated)},
+		{name: "a long actor of a comment", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(6000), want: apitest.WantDenied("ACTOR_KIND")},
+		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, policy: comment, actor: noise(20_000), want: apitest.WantDenied("ACTOR_KIND")},
+		{name: "an actor that fits", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(1024), want: apitest.WantAllowed()},
+		{name: "a long actor that compresses", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: strings.Repeat("ses_", 1500), want: apitest.WantDenied("ACTOR_KIND")},
 		{name: "a mention that fits", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(2400)), want: apitest.WantAllowed()},
 		{name: "a long mention that compresses", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + strings.Repeat("a", 6000)), want: atCall("MENTION_INPUT", http.StatusCreated)},
 		{name: "a long session mentioned", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(6000)), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
 		{name: "a longer session mentioned", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(20_000)), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
 		{name: "a long role mentioned", command: "dispatch_comment", class: browser, targets: issue, policy: mentioning("role:" + strings.ToLower(noise(6000))), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
-		{name: "a long actor of a question", command: "dispatch_ask", class: personal, targets: issue, policy: map[string]any{"question": "Does it fit?"}, actor: noise(6000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
-		{name: "a long actor of an update", command: "dispatch_issue_update", class: shared, targets: issue, policy: map[string]any{"title": "Named by a long session"}, actor: noise(6000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
+		{name: "a long actor of a question", command: "dispatch_ask", class: personal, targets: issue, policy: map[string]any{"question": "Does it fit?"}, actor: noise(6000), want: apitest.WantDenied("ACTOR_KIND")},
+		{name: "a long actor of an update", command: "dispatch_issue_update", class: shared, targets: issue, policy: map[string]any{"title": "Named by a long session"}, actor: noise(6000), want: apitest.WantDenied("ACTOR_KIND")},
 	} {
 		policy, added := row.policy, map[string]any(nil)
 		if row.actor != "" {

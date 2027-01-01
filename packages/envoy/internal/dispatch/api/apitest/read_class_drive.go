@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -23,7 +22,6 @@ type RowDrive struct {
 	AlsoStatement    *regexp.Regexp
 	FromMemory       string
 	Status           int
-	PersonalRefusal  apicode.Code
 	ReadOnlyRefused  bool
 	Volatile         []VolatileMember
 	Credential       *CredentialAnswer
@@ -69,7 +67,7 @@ var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
 
 const (
 	TaskLaunchReadRow        = "GET /api/v2/issues/{key}/runs/{run}/launches/{number}"
-	TaskTextReadRow          = "POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text"
+	AgentTaskReadRow         = "GET /api/internal/agents/{session_id}/task"
 	RunReportReadRow         = LatestReportReadRow
 	ReceiptReadRow           = ReceiptReportReadRow
 	OutsideTaskGrantsReadRow = "GET /api/v2/projects/{key}/outside-task-grants"
@@ -92,6 +90,12 @@ var GetWriteDrives = map[string]RowDrive{
 		Target: "/api/v2/going-requests/$going/stream",
 		Stored: "select count(*) from going_events where request_id = '$going'::uuid",
 	},
+	AgentTaskReadRow: {
+		Target:    "/api/internal/agents/$taskSession/task",
+		Statement: StatementOf(`\bupdate\s+workflow_launch_task_texts\s+set\s+read_at\b`),
+		Stored: "select count(*) from workflow_launch_task_texts t join workflow_run_launches l using (issue_key, run_id, launch) " +
+			"where l.session = '$taskSession' and t.read_at is not null",
+	},
 }
 
 func HoldsReadAndNotApprove(answer map[string]any) string {
@@ -113,7 +117,6 @@ func SendsItsRow(rows *http.ServeMux, pattern, target string) bool {
 
 type DriveSend struct {
 	Who      string
-	Personal bool
 	ReadOnly bool
 	Request  func(t *testing.T, target string) *http.Request
 }

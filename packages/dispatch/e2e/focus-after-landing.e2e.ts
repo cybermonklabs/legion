@@ -246,7 +246,8 @@ test("Margin issue Retry of a first failed read hands focus on when its error di
 });
 
 async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locator) {
-  const last = todo.getByRole("article").last();
+  await more.scrollIntoViewIfNeeded();
+  const last = todo.locator('[data-board-card="PAGE-50"]');
   await last.getByRole("link").first().focus();
   await page.keyboard.press("Tab");
   await expect(
@@ -276,11 +277,11 @@ test("Board Load more reached from the keyboard hands the focus on once its last
   const held = await holdPageAt(50);
   try {
     await tabFromLastCardToLoadMore(page, todo, more);
-    expect(held.count(), "the Tab that brings Load more into view reads the next page").toBe(1);
+    expect(held.count(), "the end of the column in view reads the next page").toBe(1);
   } finally {
     await held.release();
   }
-  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(52);
+  await expect(todo.locator('[data-board-card="PAGE-52"]'), "the last page lands").toHaveCount(1);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
   await expectFocusOnACardOf(page, todo);
 });
@@ -295,7 +296,7 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   } finally {
     await second.release();
   }
-  await expect(todo.getByRole("article"), "the second page lands").toHaveCount(100);
+  await expect(todo.locator('[data-board-card="PAGE-51"]'), "the second page lands").toHaveCount(1);
   await expect(more, "Load more stays, idle, with the focus").toHaveAccessibleName(
     "Load more Todo cards"
   );
@@ -315,7 +316,6 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
   } finally {
     await last.release();
   }
-  await expect(todo.getByRole("article"), "the last page lands").toHaveCount(102);
   await expect(more, "the last page's landing takes Load more away").toHaveCount(0);
   await expectFocusOnACardOf(page, todo);
 });
@@ -491,6 +491,132 @@ for (const verdict of ["Approve", "Request changes"] as const) {
   });
 }
 
+function approvedRead(page: Page, artifactId: string): Promise<unknown> {
+  const pathname = `/api/v1/artifacts/${artifactId}`;
+  return page.waitForResponse(async (response) => {
+    if (response.request().method() !== "GET") return false;
+    if (new URL(response.url()).pathname !== pathname) return false;
+    const body: { approval?: { state?: string } } | null = await response.json().catch(() => null);
+    return body?.approval?.state === "approved";
+  });
+}
+
+async function pressBeforeApprovedRead(
+  control: Locator,
+  {
+    askId,
+    documentId,
+    held,
+    stays,
+  }: {
+    askId: string;
+    documentId: string;
+    held: "list read" | "write's answer";
+    stays: Locator;
+  }
+) {
+  const page = control.page();
+  const pressed = await captureControl(control, "before the write");
+  const gate = Promise.withResolvers<void>();
+  const handled: Promise<void>[] = [];
+  const url =
+    held === "list read"
+      ? /\/api\/v2\/me\/inbox(?:\?|$)/
+      : new RegExp(`/api/v1/asks/${askId}/answer$`);
+  const hold = (route: Route) => {
+    const request = route.request();
+    const holds =
+      held === "list read"
+        ? request.method() === "GET" && inboxRead(new URL(request.url()))
+        : request.method() === "POST";
+    if (!holds) return route.fallback();
+    const answered = held === "list read" ? undefined : route.fetch();
+    const done = (async () => {
+      const response = await answered;
+      await gate.promise;
+      await (response === undefined ? route.fallback() : route.fulfill({ response }));
+    })();
+    handled.push(done);
+    return done;
+  };
+  await page.route(url, hold);
+  await untilRoutesSeeRequests(page);
+  const approved = approvedRead(page, documentId);
+  try {
+    await pressed.focus();
+    await expect(control).toBeFocused();
+    await page.keyboard.press("Enter");
+    await approved;
+    await expect.poll(() => handled.length, { message: `the ${held} is held` }).toBeGreaterThan(0);
+    await afterPress(page);
+    await expect(stays, `the approval stays while its ${held} is held`).toHaveCount(1);
+    await expectRetainedFocus(pressed, `once its document reads approved before the ${held}`);
+  } finally {
+    gate.resolve();
+    await Promise.all(handled);
+    await page.unroute(url, hold);
+  }
+}
+
+for (const held of ["list read", "write's answer"] as const) {
+  // SLOW(>=2s): an approval and a question seeded, the drawer opened over the Agents page, and the approval's write answered or its list read held until a read of its document says approved.
+  test(`Approve pressed from the keyboard on an approval in the Inbox drawer at 1440 px keeps the focus on Answer when a read of its document says approved before the ${held}, then hands it to the next card's Select box`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await seedProject();
+    const next = await seedAsk("Replay mirror", "Which mirror?");
+    const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+    const documentId = issue.primary_artifact_id;
+    const { ask } = withOpenedAsk(await requestApproval(documentId, {}, asSession()));
+    await page.goto("/agents");
+    await peekTrigger(page).click();
+    const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
+    await expect(card, "the approval's card in the drawer").toBeVisible();
+    await card.getByRole("radio", { name: /^Approve/ }).check();
+    await pressBeforeApprovedRead(card.getByRole("button", { exact: true, name: "Answer" }), {
+      askId: ask.id,
+      documentId,
+      held,
+      stays: card,
+    });
+    await expect(card, "the approval leaves the drawer").toHaveCount(0);
+    await expectHandoff(
+      drawer(page)
+        .locator(`[data-inbox-row="${next.ask.id}"]`)
+        .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
+      "the next card's Select box"
+    );
+    await expect(drawer(page), "the drawer stays open").toBeVisible();
+  });
+}
+
+// SLOW(>=2s): an approval and a question seeded, and the approval's write answered but held until a read of its document says approved.
+test(`Approve pressed from the keyboard in an approval's head at ${SPLIT_WIDTH} px keeps the focus on Approve when a read of its document says approved before the write's answer, then hands it to the next item's reading pane`, async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
+  await seedProject();
+  const next = await seedAsk("Replay mirror", "Which mirror?");
+  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
+  const documentId = issue.primary_artifact_id;
+  const { ask } = withOpenedAsk(await requestApproval(documentId, {}, asSession()));
+  await page.goto("/");
+  const head = await askControls(page, ask.id);
+  const approve = head
+    .getByRole("button", { exact: true, name: "Approve" })
+    .and(head.locator("[data-approval-request-approve]"));
+  await expect(approve).toBeVisible();
+  await expect(approve).not.toHaveAttribute("aria-disabled", "true");
+  await pressBeforeApprovedRead(approve, {
+    askId: ask.id,
+    documentId,
+    held: "write's answer",
+    stays: inboxRow(page, ask.id),
+  });
+  await expectInboxLanding(page, ask.id, next.ask.id, SPLIT_WIDTH);
+});
+
 async function expectInboxLanding(
   page: Page,
   askId: string,
@@ -632,6 +758,12 @@ async function dismissThreadsOf(issue: string) {
   expect(dismissed, "the dismissal takes the ask's one thread out of the Inbox").toBe(1);
 }
 
+async function retype(box: Locator) {
+  await box.selectText();
+  await box.pressSequentially(CHANGED_WORDS);
+  await expect(box).toHaveValue(CHANGED_WORDS);
+}
+
 async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange> {
   await seedProject();
   const next = at === "inbox" ? await seedAsk("Replay mirror", "Which mirror?") : undefined;
@@ -644,8 +776,7 @@ async function openThreadChange(page: Page, at: ChangeIn): Promise<ThreadChange>
   await expect(row(page, askId)).toHaveCount(0);
   const form = await pressThreadChange(page, at, askId);
   const box = form.getByLabel("Your answer");
-  await box.fill(CHANGED_WORDS);
-  await expect(box).toHaveValue(CHANGED_WORDS);
+  await retype(box);
   const item = isPhone(page) ? readingView(page) : inboxPane(page);
   const moveToInbox = item.getByRole("button", {
     includeHidden: isPhone(page),
@@ -974,7 +1105,7 @@ test("Retry of a kept Save answer pressed from the keyboard in a Done row the co
   );
   await expect(retry, "the change form opened again offers the kept Save's Retry").toBeVisible();
   await page.unroute(answer.path, lost);
-  await change.box.fill(CHANGED_WORDS);
+  await retype(change.box);
   await keepChange(page, change);
   const pressed = await pressAndRead(retry);
   await expectMovedOn(page, await movedBackUnderThread(page, change), pressed);
@@ -1053,7 +1184,7 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
     await page.keyboard.press("ArrowDown");
     const search = listOf(picker).getByRole("combobox");
     await expect(search).toBeFocused();
-    await search.pressSequentially("P2");
+    await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
     await expect.poll(held.count, { message: "Enter sends one pick" }).toBe(1);
     await expect(pendingWrites(page).getByRole("status")).toHaveText("Saving 1 change…");

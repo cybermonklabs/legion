@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -52,6 +52,11 @@ function freshDir(name: string): string {
 }
 
 describe("judge-omp", () => {
+  const made = path.join(scratch, "mktemp.log");
+  const judgeKeyDirectory = () =>
+    readFileSync(made, "utf8")
+      .split("\n")
+      .findLast((name) => name.startsWith("/dev/shm/skill-scenarios-judge."));
   let capBin = "";
   let work = "";
   let outside = "";
@@ -71,6 +76,11 @@ exec "$@"
       { mode: 0o755 }
     );
     writeFileSync(path.join(capBin, "docker"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
+    writeFileSync(
+      path.join(capBin, "mktemp"),
+      `#!/bin/bash\nset -eu\ndir=$(${Bun.which("mktemp")} "$@")\nprintf '%s\\n' "$dir" >>${JSON.stringify(made)}\nprintf '%s\\n' "$dir"\n`,
+      { mode: 0o755 }
+    );
     work = freshDir("judge-work");
     key = path.join(scratch, "anthropic-key");
     writeFileSync(key, "sk-ant-rig-test-0000000000000000\n", { mode: 0o600 });
@@ -97,9 +107,9 @@ probe() { if "\${@:2}" >/dev/null 2>&1; then echo "probe $1 allowed"; else echo 
   probe read-skill cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/skills/asd-ste100/SKILL.md"
   probe read-models cat "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
   key=$(sed -n 's/.*!exec \\(.*\\)"$/\\1/p' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml" | head -1)
-  probe key-command test -x "$key"
+  probe key-command sh -c "$key"
   probe gateway-base-url grep -q 'baseUrl: https://gateway.internal.example/anthropic' "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml"
-  probe token-is-jwt bash -c '[[ "$("$1")" =~ ^eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$ ]]' - "$key"
+  probe token-is-jwt bash -c '[[ "$(sh -c "$1")" =~ ^eyJ[A-Za-z0-9_-]*\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$ ]]' - "$key"
   probe dbus-set test -n "\${DBUS_SESSION_BUS_ADDRESS:-}"
   printf 'mode %s\\n' "key-dir $(stat -c %a /opt/key 2>/dev/null || echo none)" \\
     "token $(stat -c %a /opt/key/token 2>/dev/null || echo none)"
@@ -206,6 +216,11 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
         { mode: 0o755 }
       );
     });
+    const cacheOf = (kind: string) =>
+      readlinkSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`));
+    afterAll(() => {
+      for (const kind of ["ste", "bare"]) rmSync(cacheOf(kind), { recursive: true, force: true });
+    });
     const gatewayJudge = (kind: string, dir: string, env: Record<string, string> = {}) =>
       judge(kind, dir, "answer.json", {
         PATH: `${fakeBin}:${capBin}:${callerPath}`,
@@ -252,8 +267,12 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
         "token-is-jwt": "allowed",
         "dbus-set": "denied",
       });
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
       expect(readFileSync(path.join(dir, "answer.json"), "utf8")).not.toMatch(/eyJ[\w-]*\./);
+      expect(cacheOf("ste")).toStartWith("/dev/shm/skill-scenarios-key.");
+      expect(
+        Bun.spawnSync(["grep", "-rlE", "eyJ[A-Za-z0-9_-]+[.]", gatewayWork]).stdout.toString()
+      ).toBe("");
     });
 
     test("the token file is the owner's alone while the judge runs", () => {
@@ -261,26 +280,20 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
       const result = gatewayJudge("bare", dir);
       expect(judged(result)).toEqual(judgedCleanly);
       expect(recorded(dir, "mode")).toEqual(["key-dir 700", "token 600"]);
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
     });
 
     test("removes the token file when the judge fails, and starts no judge when the key command fails", () => {
       const dir = gatewayDir();
       writeFileSync(path.join(dir, "exit-status"), "3\n");
       expect(gatewayJudge("bare", dir).exitCode).toBe(3);
-      expect(existsSync(`${dir}.key`)).toBe(false);
+      expect(existsSync(judgeKeyDirectory() ?? "/")).toBe(false);
       const refused = gatewayDir();
-      const broken = freshDir("judge-gateway-broken");
-      writeFileSync(path.join(broken, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
+      writeFileSync(path.join(fakeBin, "hawk-token"), "#!/usr/bin/env bash\nexit 1\n", {
         mode: 0o755,
       });
-      rmSync(path.join(gatewayWork, "judge-profiles/cache"), { recursive: true, force: true });
-      for (const kind of ["ste", "bare"])
-        rmSync(path.join(gatewayWork, `judge-profiles/${kind}/cache`), {
-          recursive: true,
-          force: true,
-        });
-      const result = gatewayJudge("ste", refused, { PATH: `${broken}:${capBin}:${callerPath}` });
+      rmSync(cacheOf("ste"), { recursive: true, force: true });
+      const result = gatewayJudge("ste", refused);
       expect(result.exitCode).toBe(1);
       expect(result.stderr.toString()).toContain(
         "judge-omp: the gateway's key command gave no key"

@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -70,10 +71,10 @@ func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 func linkGateToPullRequest(t *testing.T, r *stagingRig, gc gateCase, number, daemonPR int) {
 	t.Helper()
 	for _, query := range []string{
-		`insert into projects(key,name,default_assignee,visibility,owner) values('GATE','Gate','alice','public','alice')`,
-		`insert into issues(key,project_key,number,title,status,created_by,rank) values('GATE-1','GATE',1,'Gate','todo','{"kind":"user","id":"alice"}','U')`,
+		`insert into projects(key,name,default_assignee,visibility,owner,default_repo) values('GATE','Gate','alice','public','alice',$1)`,
+		`insert into issues(key,project_key,number,title,status,created_by,rank,repo) values('GATE-1','GATE',1,'Gate','todo','{"kind":"user","id":"alice"}','U',$1)`,
 	} {
-		if _, err := r.p.Exec(t.Context(), query); err != nil {
+		if _, err := r.p.Exec(t.Context(), query, r.group.Repo); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -105,7 +106,7 @@ func linkGateToPullRequest(t *testing.T, r *stagingRig, gc gateCase, number, dae
 	pr := &r.readiness.Snapshot.PullRequests[index]
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "GATE-1"
 	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}
 }
 
@@ -117,7 +118,7 @@ func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 		args []any
 	}{
 		{`insert into projects(key,name,default_assignee,visibility,owner) values($1,$1,'alice','public','alice') on conflict do nothing`, []any{project}},
-		{`insert into issues(key,project_key,number,title,status,created_by,rank) values($1,$2,1,$1,'todo','{"kind":"user","id":"alice"}','U')`, []any{key, project}},
+		{`insert into issues(key,project_key,number,title,status,created_by,rank,repo) values($1,$2,1,$1,'todo','{"kind":"user","id":"alice"}','U',$3)`, []any{key, project, r.group.Repo}},
 		{`insert into design_gate_publications(issue,published_at,open,open_present) values($1,now(),true,true)`, []any{key}},
 	} {
 		if _, err := r.p.Exec(t.Context(), q.sql, q.args...); err != nil {
@@ -128,10 +129,15 @@ func publishOpenGate(t *testing.T, r *stagingRig, key string) {
 
 func requireDesignGateCheck(r *stagingRig, check string) {
 	r.readiness.Snapshot.RequiredChecks = append(slices.Clone(r.readiness.Snapshot.RequiredChecks), check)
+	r.readiness.Snapshot.Producer.DispatchApp = mergewindowtest.DispatchApp
 	for i := range r.readiness.Snapshot.PullRequests {
 		pr := &r.readiness.Snapshot.PullRequests[i]
-		pr.PassedChecks = append(slices.Clone(pr.PassedChecks), check)
-		pr.SuccessfulChecks = append(slices.Clone(pr.SuccessfulChecks), check)
+		o := pr.GitHubReadiness
+		o.Rules.Required = append(o.Rules.Required, check)
+		o.Rules.Checks.CheckApps[check] = []int64{mergewindowtest.DispatchApp}
+		o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+			Name: check, Run: 10, App: mergewindowtest.DispatchApp, State: "COMPLETED", Conclusion: "SUCCESS",
+		})
 	}
 }
 
@@ -240,9 +246,7 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			head := strings.Repeat("a", 40)
 			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
 			pr.HeadRef, pr.StoredHeadRef = branch, branch
-			for i := range pr.Approvals {
-				pr.Approvals[i].Commit = head
-			}
+			setStagingGitHubInputs(pr, r.readiness.Snapshot.BaseSHA)
 			for i := range r.readiness.Evaluation.Admissions {
 				if r.readiness.Evaluation.Admissions[i].Number == number {
 					r.readiness.Evaluation.Admissions[i].Head = head
@@ -255,7 +259,7 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			}); err != nil {
 				t.Fatal(err)
 			}
-			r.b.Results = apiMoveDelivery.NewGateReader(core.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
+			r.b.Results = apidelivery.NewGateReader(core.Deps{Store: &store.Store{Pool: r.p}, Attributor: delivery.NewAttributor()}, nil).ResultsAt
 			if tc.pass {
 				actor := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
 				if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
@@ -358,12 +362,19 @@ func TestMergeBotReadyRereadsTheDesignGateBeforeTheMerge(t *testing.T) {
 		{gateCase{"closed", true, true, new(false)}, "Dispatch verification", false},
 	} {
 		t.Run(fmt.Sprintf("%s/check=%s", row.gc.name, row.check), func(t *testing.T) {
-			r, g := newLandingRig(t)
+			r, g := newLandingRigWithSize(t, 2)
 			linkGate(t, r, row.gc, 2)
 			if row.check != "" {
 				requireDesignGateCheck(r, row.check)
 			}
 			r.step(t)
+			if row.merged && len(g.merges()) == 1 {
+				r.readiness.Snapshot.BaseSHA = g.main
+				for i := range r.readiness.Snapshot.PullRequests {
+					r.readiness.Snapshot.PullRequests[i].GitHubReadiness.Base = g.main
+				}
+				r.step(t)
+			}
 			merged := len(g.merges()) == len(r.group.Members)
 			if merged != row.merged || !row.merged && (g.check("head-2") == "success" || r.first(t).Verdict != mergebot.StagingNotReady) {
 				t.Fatalf("merges=%v staging=%+v; want the group merged %t", g.merges(), r.first(t), row.merged)
@@ -443,7 +454,7 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, members int) (*staging
 	pr := &snapshot.PullRequests[members-1]
 	pr.Head, pr.FactsHead, pr.ChecksHead = ciGateHead, ciGateHead, ciGateHead
 	pr.StoredHeadRef = pr.HeadRef
-	pr.Approvals[0].Commit = ciGateHead
+	mergewindowtest.SetGitHubInputs(pr, snapshot.BaseSHA)
 	snapshot.EventCIEvidence = eventCI
 	pr.SuccessfulChecks = append(pr.SuccessfulChecks, ciGateRun)
 	evaluation.Admissions[members-1].Head = ciGateHead
@@ -506,7 +517,7 @@ func ciGateStagingWithMembers(t *testing.T, eventCI bool, members int) (*staging
 		t.Fatalf("commit the Verification document: %v", err)
 	}
 	evidence := &failingGateCIRead{store: cievents.StoreReader{Queryer: r.p}}
-	r.b.Results = apiMoveDelivery.NewGateReader(core.Deps{
+	r.b.Results = apidelivery.NewGateReader(core.Deps{
 		Store: db, Docs: documents, Attributor: delivery.NewAttributor(),
 		StagedCI: true, CIEvidence: evidence, CIRecords: evidence,
 	}, nil).ResultsAt
@@ -518,8 +529,8 @@ type ciGateLandWrites struct {
 	landing *landingGitHub
 }
 
-func (w ciGateLandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
-	return w.landing.PostCheck(ctx, repo, post)
+func (w ciGateLandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	return w.landing.PostCheck(ctx, repo, post, beforeSend)
 }
 
 func TestMergeBotBlocksLandingWhenTheCIReadFails(t *testing.T) {
@@ -627,12 +638,12 @@ func TestMergeBotRereadsCIForTheNextLandingUnit(t *testing.T) {
 				}
 			}
 
-			r.step(t)
+			r.landSteps(t, g, 2)
 
 			if !scenario.fail {
 				want := []string{"merge #1 head-1", "merge #2 " + ciGateHead}
 				if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
-					t.Fatalf("control with readable CI: merge writes = %v, want %v in one pass; failure=%q logs=%s",
+					t.Fatalf("control with readable CI: merge writes = %v, want %v, the second after the window read main at the first's merge; failure=%q logs=%s",
 						got, want, landingFailure(t, r), r.logs.String())
 				}
 				return
@@ -652,9 +663,253 @@ func TestMergeBotRereadsCIForTheNextLandingUnit(t *testing.T) {
 
 func recheckGroup(t *testing.T, r *stagingRig) {
 	t.Helper()
-	r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = r.group.Judgement, r.group.PassAt
-	mergebot.StagingEvaluationForTest(r.b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+	r.evaluate(t, r.b)
 	if !mergebot.RecordGroupForTest(t.Context(), r.b, stagingRepo) {
 		t.Fatalf("recording the group failed: %s", r.logs.String())
 	}
+}
+
+type taskReadinessReview struct {
+	version      int
+	state        string
+	person       bool
+	answers      bool
+	verification bool
+}
+
+type taskReadinessCase struct {
+	name         string
+	positional   bool
+	steps        []string
+	versions     int
+	verification bool
+	request      int
+	reviews      []taskReadinessReview
+	standing     *bool
+	attempts     []string
+	ready        bool
+}
+
+// An issue whose work runs as tasks is ready once its work has started and, where its project
+// gates a step, the step's document has had its first authorized approval. A later draft or a later
+// version sent back does not close it, and the daemon's design gate publication changes no answer.
+// An issue whose newest plan is not in task form still takes its answer from the publication alone.
+func TestMergeBotReadyAnswersATaskIssuesDesignReadinessFromDispatch(t *testing.T) {
+	t.Parallel()
+	approvedByAPerson := taskReadinessReview{version: 1, state: "approved", person: true}
+	verificationApproved := taskReadinessReview{version: 1, state: "approved", person: true, verification: true}
+	work, spec := []string{"implementer"}, []string{model.GatedStepSpec}
+	specAndCriteria := []string{model.GatedStepSpec, model.GatedStepCriteria}
+	cases := []taskReadinessCase{
+		{name: "approval required and never given", steps: spec, versions: 1, attempts: work},
+		{name: "approval required and given only by an agent", steps: spec, versions: 1,
+			reviews: []taskReadinessReview{{version: 1, state: "approved"}}, attempts: work},
+		{name: "first approval given and work started", steps: spec, versions: 1,
+			reviews: []taskReadinessReview{approvedByAPerson}, standing: new(true), attempts: work, ready: true},
+		{name: "a newer draft after the first approval", steps: spec, versions: 2,
+			reviews: []taskReadinessReview{approvedByAPerson}, attempts: work, ready: true},
+		{name: "a newer version waiting for its approval", steps: spec, versions: 2, request: 2,
+			reviews: []taskReadinessReview{approvedByAPerson}, attempts: work, ready: true},
+		{name: "a newer version sent back after the first approval", steps: spec, versions: 2, request: 2,
+			reviews:  []taskReadinessReview{approvedByAPerson, {version: 2, state: "changes_requested", person: true, answers: true}},
+			standing: new(false), attempts: work, ready: true},
+		{name: "first approval given and no work started", steps: spec, versions: 1,
+			reviews: []taskReadinessReview{approvedByAPerson}},
+		{name: "a required step with no document", steps: specAndCriteria, versions: 1,
+			reviews: []taskReadinessReview{approvedByAPerson}, attempts: work},
+		{name: "the spec approved and the Verification document not", steps: specAndCriteria, versions: 1, verification: true,
+			reviews: []taskReadinessReview{approvedByAPerson}, attempts: work},
+		{name: "the spec and the Verification document approved", steps: specAndCriteria, versions: 1, verification: true,
+			reviews: []taskReadinessReview{approvedByAPerson, verificationApproved}, attempts: work, ready: true},
+		{name: "approval not required and work started", versions: 1, attempts: work, ready: true},
+		{name: "approval not required and only the plan started", versions: 1, attempts: []string{"planner"}},
+		{name: "approval not required and no work started", versions: 1},
+	}
+	publications := []gateCase{
+		{"no publication", false, false, nil},
+		{"publication open=false", true, true, new(false)},
+		{"publication open=true", true, true, new(true)},
+	}
+	for _, mode := range []string{mergebot.ModeStage, mergebot.ModeLand} {
+		for _, tc := range cases {
+			for _, publication := range publications {
+				t.Run(fmt.Sprintf("%s/%s/%s", mode, tc.name, publication.name), func(t *testing.T) {
+					t.Parallel()
+					assertTaskReadiness(t, mode, tc, publication, tc.ready)
+				})
+			}
+		}
+		positional := taskReadinessCase{name: "no task-form plan", positional: true, steps: spec, versions: 1,
+			reviews: []taskReadinessReview{approvedByAPerson}, attempts: work}
+		for _, publication := range publications {
+			t.Run(fmt.Sprintf("%s/%s/%s", mode, positional.name, publication.name), func(t *testing.T) {
+				t.Parallel()
+				assertTaskReadiness(t, mode, positional, publication, publication.open != nil && *publication.open)
+			})
+		}
+	}
+}
+
+func assertTaskReadiness(t *testing.T, mode string, tc taskReadinessCase, publication gateCase, ready bool) {
+	t.Helper()
+	const issue, number = "GATE-1", 2
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mode
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: len(r.group.Members)}
+	linkGateToPullRequest(t, r, publication, number, 0)
+	pulls := r.readiness.Snapshot.PullRequests
+	pulls[slices.IndexFunc(pulls, func(pr mergewindow.PullRequest) bool { return pr.Number == number })].StoredHeadRef = "legion/" + issue
+	seedTaskReadiness(t, r, issue, tc)
+
+	recheckGroup(t, r)
+	group, found, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil || !found {
+		t.Fatalf("last group = %v %v", found, err)
+	}
+	member := slices.ContainsFunc(group.Members, func(m mergebot.Member) bool { return m.Number == number })
+	held := slices.ContainsFunc(group.LeftOut, func(l mergebot.LeftOut) bool {
+		return l.Number == number && l.Reason == mergebot.LeftOutDesignGateNotOpen
+	})
+	if member != ready || held == ready {
+		t.Fatalf("group = %+v; want #%d a member %t, left out for its design %t", group, number, ready, !ready)
+	}
+}
+
+func seedTaskReadiness(t *testing.T, r *stagingRig, issue string, tc taskReadinessCase) {
+	t.Helper()
+	ctx := t.Context()
+	gated := append([]string{}, tc.steps...)
+	daemon := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
+	plans := [][]workflowstore.PlanTask{{{ID: "build", Role: "implementer"}}}
+	if tc.positional {
+		plans = append(plans, []workflowstore.PlanTask{{ID: "build", Steps: []string{"implementer"}}})
+	}
+	var planID, document, verification string
+	if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update projects set gated_steps = $2 where key = split_part($1, '-', 1)`, issue, gated); err != nil {
+			return err
+		}
+		for generation, tasks := range plans {
+			plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+				ID: uuid.NewString(), Issue: issue, Generation: new(int64(generation + 1)), Source: new(workflowstore.PlanSourceDefault),
+				Tasks: tasks,
+			}, daemon, botPassAt)
+			if err != nil {
+				return err
+			}
+			planID = plan.ID
+		}
+		if err := tx.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			select key, project_key, 'spec-md', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}' from issues where key = $1
+			returning id::text`, issue).Scan(&document); err != nil || !tc.verification {
+			return err
+		}
+		return tx.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
+			select key, project_key, 'verification-md', 'verification.md', 'doc', $2, '{"kind":"user","id":"alice"}' from issues where key = $1
+			returning id::text`, issue, model.ArtifactRoleVerification).Scan(&verification)
+	}); err != nil {
+		t.Fatalf("seed %s's project, plans and documents: %v", issue, err)
+	}
+	if plan, err := workflowstore.NewestPlan(ctx, r.p, issue); err != nil || plan == nil || plan.ID != planID || plan.TaskForm() == tc.positional {
+		t.Fatalf("%s's newest plan = %+v, %v; want %s, in task form %t", issue, plan, err, planID, !tc.positional)
+	}
+	documents := docs.New(docs.Deps{Store: &store.Store{Pool: r.p}, Events: events.NewBroker()})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	for _, written := range []struct {
+		id       string
+		versions int
+	}{{document, tc.versions}, {verification, 1}} {
+		if written.id == "" {
+			continue
+		}
+		for version := 1; version <= written.versions; version++ {
+			if err := writeDocumentVersion(ctx, r.p, documents, written.id, version); err != nil {
+				t.Fatalf("write version %d of %s's document %s: %v", version, issue, written.id, err)
+			}
+		}
+		var latest int
+		if err := r.p.QueryRow(ctx, `select coalesce(max(number), 0) from artifact_versions where artifact_id = $1`, written.id).Scan(&latest); err != nil || latest != written.versions {
+			t.Fatalf("%s's document %s holds %d versions, %v; want %d", issue, written.id, latest, err, written.versions)
+		}
+	}
+	var request *string
+	if tc.request > 0 {
+		approval := fmt.Sprintf(`{"artifact_id":%[1]q,"name":"spec.md","version":%[2]d,"requested_version":%[2]d,
+			"documents":[{"artifact_id":%[1]q,"name":"spec.md","version":%[2]d,"requested_version":%[2]d}]}`, document, tc.request)
+		request = new("")
+		if err := r.p.QueryRow(ctx, `insert into asks (issue_key, author, question, kind, approval)
+			values ($1, '{"kind":"session","id":"legion-daemon:GATE","proven":true}', 'Approve the spec?', 'approval', $2::jsonb)
+			returning id::text`, issue, approval).Scan(request); err != nil {
+			t.Fatalf("ask a person to approve version %d of %s's spec: %v", tc.request, issue, err)
+		}
+	}
+	for _, review := range tc.reviews {
+		actor := `{"kind":"session","id":"legion-daemon:GATE","proven":true}`
+		if review.person {
+			actor = `{"kind":"user","id":"alice"}`
+		}
+		var answers *string
+		if review.answers {
+			answers = request
+		}
+		target := document
+		if review.verification {
+			target = verification
+		}
+		if _, err := r.p.Exec(ctx, `insert into artifact_reviews (artifact_id, version, state, kind, actor, ask_id)
+			values ($1, $2, $3, 'person', $4::jsonb, $5::uuid)`, target, review.version, review.state, actor, answers); err != nil {
+			t.Fatalf("record %+v on %s's document %s: %v", review, issue, target, err)
+		}
+	}
+	if tc.standing != nil {
+		if basis, err := core.ReadTaskApprovalBasis(ctx, r.p, document); err != nil || basis.Approved != *tc.standing {
+			t.Fatalf("the rule a task's start reads finds %s's spec approved %t at version %d, %v; want approved %t",
+				issue, basis.Approved, basis.Version, err, *tc.standing)
+		}
+	}
+	for _, role := range tc.attempts {
+		id, key := "build", "default/build"
+		if role == "planner" {
+			id, key = workflowstore.PlanningTaskKey, workflowstore.PlanningTaskKey
+		}
+		if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $3) on conflict do nothing`,
+				issue, key, id); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `with attempt as (
+					insert into workflow_task_attempts (issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+					values ($1, $2, $3, gen_random_uuid(), split_part($1, '-', 1), $5, 1, jsonb_build_object('id', $3::text, 'role', $4::text))
+					returning id
+				)
+				update workflow_task_slots s set attempt = attempt.id from attempt where s.issue_key = $1 and s.task_key = $2`,
+				issue, key, id, role, planID)
+			return err
+		}); err != nil {
+			t.Fatalf("start a %s attempt on %s: %v", role, issue, err)
+		}
+	}
+}
+
+func writeDocumentVersion(ctx context.Context, p *store.Pool, documents *docs.Service, document string, version int) error {
+	var replaced *model.EditPrecondition
+	if version > 1 {
+		_, token, err := documents.TextWithToken(ctx, document)
+		if err != nil {
+			return err
+		}
+		replaced = &model.EditPrecondition{Document: token}
+	}
+	tx, err := p.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documents.Join(ctx, tx)
+	defer ledger.Discard()
+	text := fmt.Sprintf("# Design\n\nVersion %d of the document.\n", version)
+	if _, err := docs.WriteDocumentText(joined, documents, document, text, model.Actor{Kind: "user", ID: "alice"}, nil, version == 1, replaced); err != nil {
+		return err
+	}
+	return ledger.Commit(ctx)
 }

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -146,11 +145,11 @@ type uploadRow struct {
 	orphaned                  bool
 }
 
-func requireUploadRows(t *testing.T, rows []uploadRow) {
+func requireUploadRows(t *testing.T, server *testserver.AnchorServer, rows []uploadRow) {
 	t.Helper()
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, row.seed)
+			rig := server.Rig(t, row.seed)
 			comment := rig.Comment(t, "On "+row.quote+".", row.quote, new(row.occurrence))
 			held := *comment.Anchor.BlockID
 
@@ -182,9 +181,11 @@ const (
 
 func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion(t *testing.T) {
 	t.Parallel()
+	server := testserver.NewAnchorServer(t, testserver.TestServerOptions{})
+	peers := testserver.NewPeerAnchorServer(t)
 
 	t.Run("split, mark in the first half, by replace", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedSplit)
+		rig := server.Rig(t, seedSplit)
 		comment := rig.Comment(t, "On Alpha.", "Alpha", nil)
 		held := *comment.Anchor.BlockID
 
@@ -200,7 +201,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("split, mark in the later half, by replace", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedSplit)
+		rig := server.Rig(t, seedSplit)
 		comment := rig.Comment(t, "On gamma.", "gamma", nil)
 
 		rig.Edit(t, "split the paragraph with blocks before the marked words",
@@ -212,7 +213,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("split, mark in the later half, by accept", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{Settle: time.Hour}, seedSplit)
+		rig := peers.Rig(t, seedSplit)
 		comment := rig.Comment(t, "On gamma.", "gamma", nil)
 		suggestion := rig.Suggestion(t, " beta ", "beta\n\nExtra.", nil)
 
@@ -228,7 +229,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("split, mark in the later half, by a peer", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		peer := rig.Peer(t)
 
@@ -241,7 +242,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("merge into the block before, by a peer", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		before := rig.BlockID(t, "Intro.")
 		peer := rig.Peer(t)
@@ -258,7 +259,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("merge by accept", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedShort)
+		rig := server.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		suggestion := rig.Suggestion(t, "Intro. Alpha", "Intro. Alpha", nil)
 
@@ -271,7 +272,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("delete by delete", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedShort)
+		rig := server.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 
 		rig.Edit(t, "delete the anchored block",
@@ -283,7 +284,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("delete by a peer", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		peer := rig.Peer(t)
 
@@ -297,7 +298,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("delete, then a callout under the deleted block's id", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedShort)
+		rig := server.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 
@@ -312,7 +313,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("the marked words deleted, the block kept", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedSplit)
+		rig := server.Rig(t, seedSplit)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 
@@ -325,7 +326,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("two peer updates before one settlement", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -342,19 +343,19 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("resolve, delete, then a callout under the id, for a comment", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedShort)
+		rig := server.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
 
 		rig.Edit(t, "delete the resolved comment's block", map[string]any{"op": "delete", "block": held})
 		rig.RequireComment(t, "after the resolved comment's block was deleted", comment.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 
 		rig.Edit(t, "write a callout under the deleted block's id",
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 		rig.RequireComment(t, "after a callout was written under the resolved comment's block id", comment.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 	})
 
 	t.Run("an accept that replaces the suggestion's block, then a callout under its id", func(t *testing.T) {
@@ -381,7 +382,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 			}},
 		} {
 			t.Run(made.name, func(t *testing.T) {
-				rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{Settle: time.Hour}, seedShort)
+				rig := peers.Rig(t, seedShort)
 				suggestion := made.make(t, rig, apitest.CalloutHolding("written-callout", "Replaced."))
 				held := *suggestion.Anchor.BlockID
 
@@ -405,7 +406,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 	})
 
 	t.Run("a peer's deletion, a plain resolve, then a callout under the id, for a comment", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -418,13 +419,13 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 		rig.SettlePeerUpdates(t)
 
 		rig.RequireComment(t, "after a peer deleted the block, the comment was resolved and a peer wrote the id again",
-			comment.ID, apitest.Placement{Quote: "beta"})
+			comment.ID, apitest.Placement{Quote: "beta", Orphaned: true})
 		rig.RequireCleared(t, "after a peer deleted the block and the comment was resolved",
 			"comments", comment.ID, held)
 	})
 
 	t.Run("a peer's change of the marked text, then the upload", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, "red Q; blue X\n")
+		rig := peers.Rig(t, "red Q; blue X\n")
 		comment := rig.Comment(t, "On the red Q.", "Q", nil)
 		peer := rig.Peer(t)
 
@@ -455,7 +456,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 		},
 	} {
 		t.Run(literal.name, func(t *testing.T) {
-			rig := testserver.NewPeerAnchorRig(t, literal.seed)
+			rig := peers.Rig(t, literal.seed)
 			comment := rig.Comment(t, "On the red text.", literal.marked, nil)
 			held := *comment.Anchor.BlockID
 			peer := rig.Peer(t)
@@ -487,7 +488,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 		},
 	} {
 		t.Run("an upload that deletes "+nested.name+" and changes the other", func(t *testing.T) {
-			rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, nested.seed)
+			rig := server.Rig(t, nested.seed)
 			seeded := rig.Blocks(t)
 			for _, block := range *seeded.Blocks {
 				t.Logf("the seed's %s %s holds %q", block.Type, block.ID, seeded.Markdown[block.From:block.To])
@@ -509,7 +510,8 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 
 func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadOverRepeatedText(t *testing.T) {
 	t.Parallel()
-	requireUploadRows(t, []uploadRow{
+	server := testserver.NewAnchorServer(t, testserver.TestServerOptions{})
+	requireUploadRows(t, server, []uploadRow{
 		{
 			name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
 			seed: "Q\n\n- Q\n\n  red\n- Z\n", upload: "Q\n\n- Q\n\n  red!\n", quote: "Q", occurrence: 1,
@@ -666,7 +668,9 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadOverRepeatedTex
 
 func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOrAPeersSplit(t *testing.T) {
 	t.Parallel()
-	requireUploadRows(t, []uploadRow{
+	server := testserver.NewAnchorServer(t, testserver.TestServerOptions{})
+	peers := testserver.NewPeerAnchorServer(t)
+	requireUploadRows(t, server, []uploadRow{
 		{
 			name:   "an item's paragraph whose copy sits deeper in its own changed item, the other item, which holds neither, deleted",
 			seed:   "- Q\n\n  - Q\n\n  red\n- Z\n",
@@ -752,7 +756,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a resolved orphan, then the upload", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Q Q\n\nQ\n")
+		rig := server.Rig(t, "Q Q\n\nQ\n")
 		comment := rig.Comment(t, "On the last Q of the first paragraph.", "Q", new(1))
 		first := *comment.Anchor.BlockID
 
@@ -796,7 +800,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 			}},
 		} {
 			t.Run(mark.name, func(t *testing.T) {
-				rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedSplit)
+				rig := server.Rig(t, seedSplit)
 				comment := rig.Comment(t, "On beta.", "beta", nil)
 				held := *comment.Anchor.BlockID
 				rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
@@ -809,7 +813,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 
 				mark.take(t, rig)
 
-				after := apitest.Placement{Quote: "beta", Block: new("")}
+				after := apitest.Placement{Quote: "beta", Orphaned: true, Block: new("")}
 				if mark.name == "its mark standing" {
 					after = apitest.Placement{Quote: "beta", Block: new(held), AnchorBlock: held}
 				}
@@ -818,22 +822,12 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 				if cleared := rig.ClearEvents(t, comment.ID); len(cleared) != 0 {
 					t.Errorf("the row's events record the clears %v, want none: an empty block id names no block", cleared)
 				}
-
-				report, err := rig.Documents.BackfillAnchorBlocks(context.Background())
-				if err != nil {
-					t.Fatalf("run the anchor block backfill: %v", err)
-				}
-				if report.Comments != 0 {
-					t.Errorf("the backfill pinned %d comments, want none: it pins a row only to the block holding its own mark", report.Comments)
-				}
-				rig.RequireComment(t, "after the anchor block backfill", comment.ID, after)
-				rig.RequireCleared(t, "after the anchor block backfill", "comments", comment.ID, "")
 			})
 		}
 	})
 
 	t.Run("a mark across top-level blocks whose block goes", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, "Intro.\n\nOne two three four.\n\nOutro.\n")
+		rig := peers.Rig(t, "Intro.\n\nOne two three four.\n\nOutro.\n")
 		comment := rig.Comment(t, "On the marked words.", "two three four", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -856,7 +850,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a mark across two paragraphs whose words an accept deletes", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedLong)
+		rig := peers.Rig(t, seedLong)
 		comment, held, _ := rig.MarkAcrossTwoParagraphs(t)
 		suggestion := rig.Suggestion(t, "beta gamma delta", "omega", nil)
 
@@ -878,7 +872,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a mark across two paragraphs whose words a peer deletes", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedLong)
+		rig := peers.Rig(t, seedLong)
 		comment, held, peer := rig.MarkAcrossTwoParagraphs(t)
 
 		peer.Edit(t, dropMarkedRuns)
@@ -895,14 +889,14 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a peer's split into a paragraph with no id, then a named version", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
 
 		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", "") })
 		peer.Barrier(t)
-		rig.Post(t, "name a version of the document", "/api/v1/artifacts/"+rig.Spec+"/versions",
+		rig.Post(t, "name a version of the document", "/api/v2/artifacts/"+rig.Spec+"/versions",
 			map[string]any{"summary": "Named before the settlement"})
 
 		rig.RequireComment(t, "after a named version written before the settlement", comment.ID,
@@ -924,7 +918,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 			name, quote string
 		}{{name: "the mark in the first half", quote: "Alpha"}, {name: "the mark in the second half", quote: "beta"}} {
 			t.Run(half.name, func(t *testing.T) {
-				rig := testserver.NewPeerAnchorRig(t, seedShort)
+				rig := peers.Rig(t, seedShort)
 				comment := rig.Comment(t, "On "+half.quote+".", half.quote, nil)
 				resolved := rig.Comment(t, "Resolved on "+half.quote+".", half.quote, nil)
 				rig.Post(t, "resolve the comment", "/api/v1/comments/"+resolved.ID+"/resolve", map[string]any{})
@@ -941,7 +935,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 
 				peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", held) })
 				peer.Barrier(t)
-				rig.Post(t, "name a version of the document", "/api/v1/artifacts/"+rig.Spec+"/versions",
+				rig.Post(t, "name a version of the document", "/api/v2/artifacts/"+rig.Spec+"/versions",
 					map[string]any{"summary": "Named before the settlement"})
 
 				if half.quote == "Alpha" {
@@ -970,7 +964,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 	})
 
 	t.Run("a create inside a peer's repeat of the id, then the settlement", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		held := rig.BlockID(t, "Alpha beta.")
 		peer := rig.Peer(t)
 
@@ -1006,42 +1000,8 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 
 func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUpload(t *testing.T) {
 	t.Parallel()
-
-	t.Run("the block-id backfill's repair of a repeat", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
-		comment := rig.Comment(t, "On beta.", "beta", nil)
-		open := rig.Ask(t, "Is beta right?", "beta")
-		closed := rig.Ask(t, "Was beta right?", "beta")
-		rig.Post(t, "resolve the ask", "/api/v1/asks/"+closed.ID+"/resolve",
-			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
-		held := *comment.Anchor.BlockID
-		peer := rig.Peer(t)
-
-		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", held) })
-		peer.Barrier(t)
-		reports, err := rig.Documents.BackfillBlockIDs(context.Background())
-		if err != nil {
-			t.Fatalf("run the block id backfill: %v", err)
-		}
-		for _, report := range reports {
-			if report.Err != nil {
-				t.Fatalf("backfill document %s: %v", report.ArtifactID, report.Err)
-			}
-		}
-
-		repaired := rig.BlockID(t, "beta.")
-		if repaired == held {
-			t.Fatalf("the backfill left the repeated id %q on the later half", held)
-		}
-		moved := apitest.Placement{Quote: "beta", Block: new(repaired), AnchorBlock: repaired}
-		rig.RequireComment(t, "at once after the block id backfill repaired the repeat", comment.ID, moved)
-		for state, ask := range map[string]model.Ask{"open": open, "closed": closed} {
-			rig.RequireAsk(t, "at once after the block id backfill repaired the repeat ("+state+" ask)", ask.ID, moved)
-			if block, _ := rig.EventAnchorBlock(t, "ask.anchor_refreshed", ask.ID); block != repaired {
-				t.Errorf("the refresh event of the %s ask names the block %q, want %q", state, block, repaired)
-			}
-		}
-	})
+	server := testserver.NewAnchorServer(t, testserver.TestServerOptions{})
+	peers := testserver.NewPeerAnchorServer(t)
 
 	t.Run("a rebuild that writes no version", func(t *testing.T) {
 		handler, database, broken := testserver.NewBrokenTestServer(t)
@@ -1054,7 +1014,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 
 		broken.FailNextLoad(rig.Spec)
 		rebuilt := rig.Post(t, "rebuild the document from its latest version",
-			"/api/v1/artifacts/"+rig.Spec+"/rebuild", map[string]any{})
+			"/api/v2/artifacts/"+rig.Spec+"/rebuilds", map[string]any{})
 		if !strings.Contains(rebuilt.Body.String(), `"source_version":`) {
 			t.Fatalf("the rebuild answered %s, want the report of a rebuild from the latest version", rebuilt.Body.String())
 		}
@@ -1075,7 +1035,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a resolved comment, a peer's split, then the upload", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
@@ -1089,13 +1049,13 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 			t.Fatalf("the uploaded Alpha holds the id %q, want %q, the paragraph's own", kept, held)
 		}
 		rig.RequireComment(t, "after an upload that deleted the half holding the resolved comment's mark",
-			comment.ID, apitest.Placement{Quote: "beta", Block: new(held), AnchorBlock: held})
+			comment.ID, apitest.Placement{Quote: "beta", Orphaned: true, Block: new(held), AnchorBlock: held})
 		rig.RequireCleared(t, "after an upload that deleted the half holding the resolved comment's mark",
 			"comments", comment.ID, "")
 	})
 
 	t.Run("a peer's split, then the resolve before the settlement", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		peer := rig.Peer(t)
 
@@ -1110,7 +1070,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a plainly resolved suggestion, then a split", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedSplit)
+		rig := server.Rig(t, seedSplit)
 		suggestion := rig.Suggestion(t, "gamma", "delta", nil)
 		rig.Post(t, "resolve the suggestion without accepting or rejecting it",
 			"/api/v1/comments/"+suggestion.ID+"/resolve", map[string]any{})
@@ -1125,7 +1085,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a resolved comment, then a split", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedSplit)
+		rig := server.Rig(t, seedSplit)
 		comment := rig.Comment(t, "On gamma.", "gamma", nil)
 		rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
 
@@ -1139,7 +1099,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a peer's split, then a server delete of the marked half", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -1158,7 +1118,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a peer's split that repeats the id, then an edit that deletes the marked first half", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On Alpha.", "Alpha", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -1180,7 +1140,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a peer's split that repeats the id, then an accept that replaces the marked first half", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On Alpha.", "Alpha", nil)
 		held := *comment.Anchor.BlockID
 		suggestion := rig.Suggestion(t, "Alpha", apitest.CalloutHolding("written-callout", "Replaced."), nil)
@@ -1191,20 +1151,20 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 		rig.Post(t, "accept the suggestion over the whole of the first half",
 			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
 
-		if later := rig.BlockID(t, "beta."); later != held {
-			t.Fatalf("the later half holds %q after the accept, want the id %q the peer's split left on it", later, held)
+		if later := rig.BlockID(t, "beta."); later == held {
+			t.Fatalf("the later half still holds the first half's id %q after the accept, want the id that the settlement before it gave", held)
 		}
-		stood := apitest.Placement{Quote: "Alpha", Orphaned: true, Block: new(held), AnchorBlock: held}
+		stood := apitest.Placement{Quote: "Alpha", Orphaned: true}
 		rig.RequireComment(t, "at once after an accept replaced the half holding the mark", comment.ID, stood)
 		rig.RequireCleared(t, "at once after an accept replaced the half holding the mark",
-			"comments", comment.ID, "")
+			"comments", comment.ID, held)
 		rig.SettleNow(t)
 		rig.RequireComment(t, "after the settlement that followed the accept", comment.ID, stood)
 		rig.RequireOrphanStaysPut(t, comment.ID, stood)
 	})
 
 	t.Run("a peer's split that repeats the id, then an accept that replaces the marked half", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		suggestion := rig.Suggestion(t, "beta.", apitest.CalloutHolding("written-callout", "Replaced."), nil)
@@ -1217,15 +1177,16 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 
 		stood := apitest.Placement{Quote: "beta", Orphaned: true}
 		rig.RequireComment(t, "at once after an accept replaced the half holding the mark", comment.ID, stood)
-		rig.RequireCleared(t, "at once after an accept replaced the half holding the mark",
-			"comments", comment.ID, held)
+		if cleared := rig.ClearedBlockID(t, "comments", comment.ID); cleared == "" || cleared == held {
+			t.Errorf("the comment records cleared_block_id %q, want the id that the settlement before the accept gave the later half, not the first half's %q", cleared, held)
+		}
 		rig.SettleNow(t)
 		rig.RequireComment(t, "after the settlement that followed the accept", comment.ID, stood)
 		rig.RequireOrphanStaysPut(t, comment.ID, stood)
 	})
 
 	t.Run("one batch that splits and then deletes the marked half", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedSplit)
+		rig := server.Rig(t, seedSplit)
 		comment := rig.Comment(t, "On gamma.", "gamma.", nil)
 		held := *comment.Anchor.BlockID
 
@@ -1242,7 +1203,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("one batch that splits and then deletes the marked words", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{Settle: time.Hour}, seedLong)
+		rig := peers.Rig(t, seedLong)
 		comment := rig.Comment(t, "On gamma.", "gamma", nil)
 		held := *comment.Anchor.BlockID
 
@@ -1289,7 +1250,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 				}},
 		} {
 			t.Run(closed.name, func(t *testing.T) {
-				rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{Settle: time.Hour}, seedLong)
+				rig := peers.Rig(t, seedLong)
 				id, held := closed.make(t, rig)
 
 				rig.Edit(t, "split the paragraph, then delete the marked words, in one batch",
@@ -1303,14 +1264,14 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 					t.Fatalf("the first half holds %q, want the paragraph's own id %q", first, held)
 				}
 				const when = "after one batch split the paragraph and deleted the closed row's marked words"
-				closed.read(t, rig, id, when, apitest.Placement{Quote: "gamma", Block: new(held), AnchorBlock: held})
+				closed.read(t, rig, id, when, apitest.Placement{Quote: "gamma", Orphaned: true, Block: new(held), AnchorBlock: held})
 				rig.RequireCleared(t, when, closed.table, id, "")
 			})
 		}
 	})
 
 	t.Run("one batch that deletes the anchored block and writes its id again", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedShort)
+		rig := server.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 
@@ -1327,7 +1288,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("one batch that splits, deletes the first half and the marked words, then a callout under the first half's id", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{Settle: time.Hour}, seedLong)
+		rig := peers.Rig(t, seedLong)
 		comment := rig.Comment(t, "On gamma.", "gamma", nil)
 		held := *comment.Anchor.BlockID
 
@@ -1349,7 +1310,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a peer's rewrite under a new id, with the markdown unchanged", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		rig.Edit(t, "insert an unopened question and a paragraph citing it",
@@ -1423,7 +1384,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a peer's move of the mark, then a reopen", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, "Alpha passage.\n\nBravo passage.\n")
+		rig := peers.Rig(t, "Alpha passage.\n\nBravo passage.\n")
 		comment := rig.Comment(t, "On Alpha.", "Alpha", nil)
 		into := rig.BlockID(t, "Bravo passage.")
 		rig.Post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
@@ -1444,7 +1405,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("a peer's deletion, the ask closed, then a callout under the id, for an ask", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		ask := rig.Ask(t, "Is beta right?", "beta")
 		held := *ask.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -1469,28 +1430,30 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	})
 
 	t.Run("resolve, delete, then a callout under the id, for an ask", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, seedShort)
+		rig := server.Rig(t, seedShort)
 		ask := rig.Ask(t, "Is beta right?", "beta")
 		held := *ask.Anchor.BlockID
 		rig.Post(t, "resolve the ask", "/api/v1/asks/"+ask.ID+"/resolve",
 			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
 
 		rig.Edit(t, "delete the resolved ask's block", map[string]any{"op": "delete", "block": held})
-		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta"})
+		rig.RequireAsk(t, "after the resolved ask's block was deleted", ask.ID, apitest.Placement{Quote: "beta", Orphaned: true})
 		rig.RequireCleared(t, "after the resolved ask's block was deleted", "asks", ask.ID, held)
 
 		rig.Edit(t, "write a callout under the deleted block's id",
 			map[string]any{"op": "insert", "markdown": apitest.CalloutHolding(held, "beta"), "after": "end"})
 		rig.RequireAsk(t, "after a callout was written under the resolved ask's block id", ask.ID,
-			apitest.Placement{Quote: "beta"})
+			apitest.Placement{Quote: "beta", Orphaned: true})
 	})
 }
 
 func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesItsBlocks(t *testing.T) {
 	t.Parallel()
+	server := testserver.NewAnchorServer(t, testserver.TestServerOptions{})
+	peers := testserver.NewPeerAnchorServer(t)
 
 	t.Run("upload, red Q and blue Q", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "red Q\n\nblue Q\n")
+		rig := server.Rig(t, "red Q\n\nblue Q\n")
 		comment := rig.Comment(t, "On the red Q.", "Q", new(0))
 
 		rig.Upload(t, "blue Q!\n")
@@ -1502,7 +1465,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, two equal paragraphs", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Same.\n\nSame.\n")
+		rig := server.Rig(t, "Same.\n\nSame.\n")
 		comment := rig.Comment(t, "On the first Same.", "Same.", new(0))
 
 		rig.Upload(t, "Same.\n")
@@ -1513,7 +1476,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("an orphan first, then the upload", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Same. x\n\nSame.\n")
+		rig := server.Rig(t, "Same. x\n\nSame.\n")
 		comment := rig.Comment(t, "On x.", "x", nil)
 		first := *comment.Anchor.BlockID
 
@@ -1529,7 +1492,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("a peer's deletion, then the upload before the settlement", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, "Same. x\n\nSame.\n")
+		rig := peers.Rig(t, "Same. x\n\nSame.\n")
 		comment := rig.Comment(t, "On x.", "x", nil)
 		peer := rig.Peer(t)
 
@@ -1545,7 +1508,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("one id on two live blocks", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, "Same.\n\nSame. x\n")
+		rig := peers.Rig(t, "Same.\n\nSame. x\n")
 		comment := rig.Comment(t, "On x.", "x", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -1570,7 +1533,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("a peer's split, then the upload before the settlement", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
+		rig := peers.Rig(t, seedShort)
 		comment := rig.Comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -1591,7 +1554,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("two list items swapped", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, "- Alpha one\n\n  Alpha two\n- Bravo one\n\n  Bravo two\n")
+		rig := peers.Rig(t, "- Alpha one\n\n  Alpha two\n- Bravo one\n\n  Bravo two\n")
 		comment := rig.Comment(t, "On the two paragraphs of the first item.", "one Alpha", nil)
 		item := *comment.Anchor.BlockID
 		peer := rig.Peer(t)
@@ -1645,7 +1608,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 		}},
 	} {
 		t.Run("upload, a quote across "+across.name, func(t *testing.T) {
-			rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Intro.\n\n"+across.blocks+"\nOutro.\n")
+			rig := server.Rig(t, "Intro.\n\n"+across.blocks+"\nOutro.\n")
 			comment := rig.Comment(t, "On one Bravo.", "one Bravo", nil)
 			holder := across.holder(t, rig)
 			if held := *comment.Anchor.BlockID; held != holder {
@@ -1660,7 +1623,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	}
 
 	t.Run("upload, a list item between the two a quote crosses", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
+		rig := server.Rig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
 		comment := rig.Comment(t, "On one Bravo.", "one Bravo", nil)
 		list := *comment.Anchor.BlockID
 
@@ -1673,7 +1636,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, the two items a quote crosses made one item of two paragraphs", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
+		rig := server.Rig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
 		comment := rig.Comment(t, "On one Bravo.", "one Bravo", nil)
 
 		rig.Upload(t, "Intro, changed.\n\n- Alpha one\n\n  Bravo two\n\nOutro.\n")
@@ -1688,7 +1651,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, the quote a mark crosses written anew inside one stand-in", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Intro.\n\n> # Head one\n>\n> Bravo two\n")
+		rig := server.Rig(t, "Intro.\n\n> # Head one\n>\n> Bravo two\n")
 		comment := rig.Comment(t, "On one Bravo.", "one Bravo", nil)
 		held := *comment.Anchor.BlockID
 
@@ -1700,7 +1663,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, Q then Q", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Q then Q\n")
+		rig := server.Rig(t, "Q then Q\n")
 		comment := rig.Comment(t, "On the first Q.", "Q", new(0))
 
 		rig.Upload(t, "Q\n")
@@ -1711,7 +1674,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, a callout under the paragraph's id", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Q then Q\n")
+		rig := server.Rig(t, "Q then Q\n")
 		comment := rig.Comment(t, "On the first Q.", "Q", new(0))
 		held := *comment.Anchor.BlockID
 
@@ -1723,7 +1686,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, another typed block's id", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, apitest.CalloutHolding("old", "Q")+"\n")
+		rig := server.Rig(t, apitest.CalloutHolding("old", "Q")+"\n")
 		comment := rig.Comment(t, "On Q.", "Q", nil)
 		paragraph := *comment.Anchor.BlockID
 
@@ -1734,7 +1697,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, two changed and one added", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "red Q\n\nblue Q\n")
+		rig := server.Rig(t, "red Q\n\nblue Q\n")
 		comment := rig.Comment(t, "On the red Q.", "Q", new(0))
 
 		rig.Upload(t, "blue Q!\n\nUnrelated.\n")
@@ -1746,7 +1709,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, two adjacent paragraphs changed", func(t *testing.T) {
-		rig := testserver.NewAnchorRig(t, testserver.TestServerOptions{}, "Alpha one.\n\nBeta two.\n")
+		rig := server.Rig(t, "Alpha one.\n\nBeta two.\n")
 		first := rig.Comment(t, "On one.", "one", nil)
 		second := rig.Comment(t, "On two.", "two", nil)
 

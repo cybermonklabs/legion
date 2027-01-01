@@ -36,7 +36,8 @@ export function dispatch_artifact() {
       "Attach a document, picture or file to an issue or project. Use dispatch doc-edit to change part of a live document. " +
       `${ARTIFACT_SOURCE_RULE} Without --path, missing or blank content cannot replace an existing artifact, even with --force and a token.\n\n` +
       'To replace an entire artifact, use --force and --precondition-json \'{"document":"sha256:…"}\' with the `Document token:` from dispatch doc-read. ' +
-      "A replacement without a token does not check which version it replaces. On PRECONDITION_FAILED, read again before replacing. " +
+      "Dispatch refuses a document replacement without a token with PRECONDITION_REQUIRED. " +
+      "A file or picture replacement without a token does not check which version it replaces. On PRECONDITION_FAILED, read again before replacing. " +
       "For a first upload, omit the token. If a successful read of a file or picture reports no token, use --force alone. " +
       "Use a new name to change the kind, except for a file or picture at an issue's plan or Verification slug. Convert it by uploading Markdown with --force and no token.\n\n" +
       `A Markdown document can hold ${MARKDOWN_DOCUMENT_MAX_BYTES / (1 << 20)} MiB. A file or picture can hold 25 MiB. ` +
@@ -66,7 +67,7 @@ export function dispatch_artifact() {
           "Store this text as Markdown. Use a .md or .markdown name, or a name without an extension. Ignore trailing numeric extensions. " +
             "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
             `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
-            "If Dispatch would change other text, it refuses the upload and shows the first difference. " +
+            "If Dispatch would change other text, it refuses the upload and lists each line that differs. " +
             "Resend the displayed text only if the refusal shows it in full. If it says the text is cut, edit the original and resend the full text. " +
             "To keep the original bytes, upload with --path as a non-Markdown file."
         )

@@ -38,7 +38,8 @@ import { useAgentText } from "../refs/AgentName";
 import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
@@ -171,7 +172,13 @@ function ReplyThread({
     <EntryView
       entry={{ ...post, tree: post.body_tree }}
       key={post.id}
-      source={textSourceOf(parentKind, post.id, post.issue_key, post.question_document)}
+      source={textSourceOf(
+        parentKind,
+        post.id,
+        post.issue_key,
+        post.question_document,
+        post.author.kind
+      )}
     />
   );
   return (

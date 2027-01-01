@@ -8,21 +8,23 @@ import { GATED_STEPS } from "./legion-roles";
 type SettingBase = {
   readonly scope: "project" | "deployment";
   readonly read: string;
-} & (
-  | { readonly paged: true; readonly projectField?: string }
-  | { readonly paged?: never; readonly projectField?: never }
-);
+  readonly list?: "projects" | "sources";
+};
 type WritableSetting = SettingBase & {
   readonly write: string;
   readonly sessionQuery?: "always" | "unset";
   readonly noContentOnDelete?: boolean;
 };
 export type DispatchSetting =
-  | (SettingBase & { readonly shape: "readonly"; readonly readOnlyReason: string })
+  | (SettingBase & {
+      readonly shape: "readonly";
+      readonly field: string;
+      readonly readOnlyReason: string;
+    })
   | (WritableSetting & { readonly shape: "source"; readonly field: string })
   | (WritableSetting & {
       readonly shape: "boolean";
-      readonly projectField: string;
+      readonly field: string;
       readonly unset: "false";
     })
   | (WritableSetting & {
@@ -32,17 +34,17 @@ export type DispatchSetting =
     })
   | (WritableSetting & {
       readonly shape: "object";
+      readonly list?: never;
       readonly fields: readonly string[];
-      readonly readOnlyFields: readonly string[];
       readonly requiredStringFields?: readonly string[];
-      readonly unset: "delete" | "unsupported";
+      readonly unset: "delete";
     });
 
 export function dispatchSettingWriteMethods(
   setting: DispatchSetting
 ): readonly ("PUT" | "PATCH" | "DELETE")[] {
   if (setting.shape === "readonly") return [];
-  if (setting.projectField !== undefined) return ["PATCH"];
+  if (setting.list === "projects") return ["PATCH"];
   if (setting.shape === "source" || setting.unset === "delete") return ["PUT", "DELETE"];
   return ["PUT"];
 }
@@ -60,47 +62,45 @@ export const DISPATCH_SETTINGS = {
   "default-repository": {
     scope: "project",
     read: "/api/v2/projects",
-    paged: true,
+    list: "projects",
     write: "/api/v2/projects/{key}",
     shape: "string",
     field: "default_repository",
-    projectField: "default_repository",
     unset: "null",
   },
   "default-assignee": {
     scope: "project",
     read: "/api/v2/projects?include=default_assignee",
-    paged: true,
+    list: "projects",
     write: "/api/v2/projects/{key}",
     shape: "string",
     field: "default_assignee",
-    projectField: "default_assignee",
     unset: "unsupported",
     sessionQuery: "always",
   },
   "gated-steps": {
     scope: "project",
     read: "/api/v2/projects",
-    paged: true,
+    list: "projects",
     shape: "readonly",
     readOnlyReason:
       "gated-steps is read-only: the daemon publishes its configured steps at every boot.",
-    projectField: "gated_steps",
+    field: "gated_steps",
   },
   "proven-sessions": {
     scope: "project",
     read: "/api/v2/projects",
-    paged: true,
+    list: "projects",
     write: "/api/v2/projects/{key}",
     shape: "boolean",
-    projectField: "proven_sessions",
+    field: "proven_sessions",
     unset: "false",
     sessionQuery: "unset",
   },
   "architecture-sources": {
     scope: "project",
     read: "/api/v2/projects/{key}/architecture-sources",
-    paged: true,
+    list: "sources",
     write: "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
     shape: "source",
     field: "branch",
@@ -121,36 +121,9 @@ export const DISPATCH_SETTINGS = {
     write: "/api/v2/settings/new-issue",
     shape: "object",
     fields: ["label", "session"],
-    readOnlyFields: [],
     requiredStringFields: ["label", "session"],
     unset: "delete",
     noContentOnDelete: true,
-  },
-  delivery: {
-    scope: "deployment",
-    read: "/api/v2/settings/delivery",
-    write: "/api/v2/settings/delivery",
-    shape: "object",
-    fields: [
-      "deploy_repo",
-      "deploy_workflow_path",
-      "production_job_names",
-      "production_apply_step_name",
-      "pr_checks_workflow_path",
-      "population_authors",
-      "excluded_repos",
-      "staging_e2e_job_name",
-      "staging_apply_job_name",
-      "pr_checks_rollup_job_name",
-    ],
-    readOnlyFields: [
-      "last_event_at",
-      "last_reconcile_at",
-      "last_error",
-      "updated_by",
-      "updated_at",
-    ],
-    unset: "unsupported",
   },
 } as const satisfies Readonly<Record<string, DispatchSetting>>;
 

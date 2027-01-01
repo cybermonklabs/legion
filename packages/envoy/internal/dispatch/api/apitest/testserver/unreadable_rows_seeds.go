@@ -97,7 +97,7 @@ func (s *UnreadableRowSeeds) Question(words string) apitest.UnreadableRowSeed {
 
 func (s *UnreadableRowSeeds) ApprovalRequest(title string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
-		issue := apitest.CreatedIssue(t, "file "+title, s.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		issue := apitest.CreatedIssue(t, "file "+title, s.Rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": place.Project, "title": title + " in " + place.Project, "spec": "# Spec\n\nA passage to approve.\n", "force": true,
 		}))
 		return OpenApprovalAsk(t, s.Rig.Handler, issue.PrimaryArtifactID), ""
@@ -240,6 +240,29 @@ func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 		s.byRoute[write.Route] = write
 	}
 	return writes
+}
+
+// CheckInWrites are the writes of an issue's check-in, which hide a row as the other routes that
+// declare HidesRow do and are named by the issue's key.
+func (s *UnreadableRowSeeds) CheckInWrites() []UnreadableRowWrite {
+	return []UnreadableRowWrite{
+		{Route: "PUT /api/v2/issues/{key}/check-in", Method: http.MethodPut, Path: "/api/v2/issues/{key}/check-in",
+			Body: map[string]any{"interval_hours": 4}, PersonScope: true, Missing: apicode.IssueNotFound, Seed: s.CheckIn("The changed check-in's issue")},
+		{Route: "DELETE /api/v2/issues/{key}/check-in", Method: http.MethodDelete, Path: "/api/v2/issues/{key}/check-in",
+			PersonScope: true, Missing: apicode.IssueNotFound, Seed: s.CheckIn("The removed check-in's issue")},
+	}
+}
+
+// CheckIn seeds an issue of its own, since an issue holds one check-in, with a check-in that the
+// person turns on, and names that issue.
+func (s *UnreadableRowSeeds) CheckIn(title string) apitest.UnreadableRowSeed {
+	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
+		issue := s.Rig.Issue(t, place.Project, title+" in "+place.Project, map[string]any{"spec": "# Spec\n\nAn issue with a check-in.\n"})
+		thread := SeededID(t, s.Rig.BrokerTokenRig, "comment", "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Report here."})
+		apitest.RequireTaken(t, "turn on the check-in of "+issue, s.Rig.AsPerson(t, http.MethodPut, "/api/v2/issues/"+issue+"/check-in",
+			map[string]any{"thread_id": thread, "session_id": apitest.BrokerTestSession}), http.StatusCreated)
+		return issue, ""
+	}
 }
 
 func (s *UnreadableRowSeeds) As(route, row string, seed apitest.UnreadableRowSeed) UnreadableRowWrite {
@@ -520,6 +543,8 @@ func (s *UnreadableRowSeeds) Sessions() {
 		apitest.UnreadableRowSesPub, apitest.UnreadableRowSesPubOwner, apitest.BrokerTestProject)
 	apitest.SeedExec(s.T, s.Rig.Database, "the sessions' ties", `insert into session_owners (session_id, login) values ($1, $3), ($2, $4)`,
 		apitest.UnreadableRowSesPub, apitest.UnreadableRowSesPubOwner, apitest.UnlistedPerson, apitest.BrokerTestPerson)
+	apitest.SeedExec(s.T, s.Rig.Database, "the projects that the owner's session was let into", `insert into agent_sessions (id, project_key, target_project_keys) values ($1, $2, array[$2::text, $3::text])`,
+		apitest.UnreadableRowSesPubOwner, apitest.BrokerTestProject, apitest.PrivateTestProject)
 	SeedMember(s.T, s.Rig.Database, s.Rig.Deps, apitest.ListedPerson, "full", "")
 }
 

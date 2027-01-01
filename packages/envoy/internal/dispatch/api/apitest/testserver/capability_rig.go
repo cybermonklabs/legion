@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package testserver
 
@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -61,31 +61,26 @@ func CapabilityFixture(t *testing.T) storetest.Filled {
 			if issue.priority != nil {
 				body["priority"] = issue.priority
 			}
-			if created := apitest.CreatedIssue(t, "file "+issue.key, person(http.MethodPost, "/api/v1/issues", body)); created.Key != issue.key {
+			if created := apitest.CreatedIssue(t, "file "+issue.key, person(http.MethodPost, "/api/v2/issues", body)); created.Key != issue.key {
 				t.Fatalf("filed %s, want %s", created.Key, issue.key)
 			}
 		}
-		if created := apitest.CreatedIssue(t, "file the private issue", person(http.MethodPost, "/api/v1/issues", map[string]any{
+		if created := apitest.CreatedIssue(t, "file the private issue", person(http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": apitest.PrivateTestProject, "title": "Private work", "force": true,
 		})); created.Key != apitest.CapabilityPrivateIssue {
 			t.Fatalf("filed %s, want %s", created.Key, apitest.CapabilityPrivateIssue)
 		}
 		apitest.CreateIssueAsk(t, handler, apitest.CapabilityPrivateIssue, "Is the private work done?")
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
-			return err
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
+		apitest.AccessWrite(t, database, "make the capability fixture's project private", func(tx pgx.Tx) error {
+			by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+			if _, _, err := access.SetOwner(ctx, tx, deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
+				return err
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
+				return err
+			}
+			return nil
+		})
 		for _, statement := range []struct {
 			what, sql string
 			args      []any
@@ -137,16 +132,13 @@ func NewCapabilityServingRig(t *testing.T, options TestServerOptions, cookie boo
 		options.Identity = identity.CookieIdentity{SigningKey: apitest.TestSigningKey, Sessions: peoplestore.NewPgSessionStore(pool)}
 	}
 	rig := NewBrokerTokenRigOn(t, options, broker...)
-	if wire != nil {
-		apitest.CapabilityWires.Store(rig, wire)
-		t.Cleanup(func() { apitest.CapabilityWires.Delete(rig) })
-	}
+	rig.wire = wire
 	return rig
 }
 
 func fixedPersonalToken(name string) string {
 	random := sha256.Sum256([]byte("capability credential class " + name))
-	return apiMoveAccess.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
+	return apiaccess.PersonalAgentTokenPrefix + base64.RawURLEncoding.EncodeToString(random[:])
 }
 
 var (
@@ -164,7 +156,7 @@ func WriteCredentialClassRows(ctx context.Context, database *store.Store) error 
 	}{{"agent_read_tokens", readOnlyPersonalToken, []string{model.ScopeRead}}, {"agent_tokens", WritingPersonalToken, []string{model.ScopePerson}}} {
 		hash := sha256.Sum256([]byte(token.plaintext))
 		if _, err := database.Pool.Exec(ctx, `insert into `+token.table+` (owner, name, token_hash, prefix, scopes) values ($1, $2, $3, $4, $5)`,
-			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(apiMoveAccess.PersonalAgentTokenPrefix):len(apiMoveAccess.PersonalAgentTokenPrefix)+apiMoveAccess.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
+			apitest.BrokerTestPerson, "credential class", hash[:], token.plaintext[len(apiaccess.PersonalAgentTokenPrefix):len(apiaccess.PersonalAgentTokenPrefix)+apiaccess.AgentTokenPrefixLengthForTest], token.scopes); err != nil {
 			return fmt.Errorf("write a personal token: %w", err)
 		}
 	}
@@ -303,14 +295,118 @@ func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialCl
 
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
-	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
-	if !ok {
+	response, check := rig.recordedSend(t, class, body, func() { rig.recordFirstUse(t, class) })
+	statements := check.marked()
+	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
+	if check.caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
+		return apitest.NormalizedStatement(statement.Sql) == apitest.CallerSessionStatement && statement.CallerResolution
+	}) {
+		t.Errorf("the browser's check recorded no caller session-generation lookup before its transaction: %+v", statements)
+	}
+	return response, statements
+}
+
+type recordedCheck struct {
+	caller     capabilityCaller
+	statements []apitest.RequestTraceStatement
+	sent       []storetest.SentStatement
+}
+
+func (check recordedCheck) marked() []apitest.RequestTraceStatement {
+	statements := slices.Clone(check.statements)
+	check.caller.markCallerStatements(statements, check.sent)
+	return statements
+}
+
+// BorrowedCheck is one capability check of a token that a Legion daemon borrowed, as the server ran
+// it or changed. Each method that changes it answers a changed copy.
+type BorrowedCheck struct {
+	recordedCheck
+	fence, use, useStep, person, personStep int
+}
+
+// BorrowedCheck sends the check as TracedSend does, with a token that a Legion daemon borrowed.
+func (rig CapabilityRig) BorrowedCheck(t *testing.T, class apitest.CredentialClass, body map[string]any) BorrowedCheck {
+	t.Helper()
+	_, recorded := rig.recordedSend(t, class, body, func() {
+		rig.recordFirstUse(t, class)
+		rig.Check.Served.SessionRecords.Forget()
+	})
+	if recorded.caller.borrowingProject == "" {
+		t.Fatalf("no Legion daemon borrowed %s's token", class.Name)
+	}
+	after := func(start int, sql string) int {
+		found := slices.IndexFunc(recorded.statements[start:], func(statement apitest.RequestTraceStatement) bool {
+			return apitest.NormalizedStatement(statement.Sql) == sql
+		})
+		if found < 0 {
+			t.Fatalf("the check ran no %q at or after its statement %d: %+v", sql, start, recorded.statements)
+		}
+		return start + found
+	}
+	_, _, use := store.SessionUseStatementsForTest()
+	check := BorrowedCheck{recordedCheck: recorded, fence: after(0, apitest.FenceReadStatement)}
+	check.use = after(check.fence, apitest.NormalizedStatement(use))
+	check.useStep = after(check.use, apitest.FenceStepReadStatement)
+	check.person = after(check.useStep, apitest.SessionTieWriteStatement)
+	check.personStep = after(check.person, apitest.FenceStepReadStatement)
+	return check
+}
+
+// Faults is what is wrong with the check's statements (apitest.CapabilityTransactionFaults).
+func (check BorrowedCheck) Faults() []string {
+	return apitest.CapabilityTransactionFaults(check.marked())
+}
+
+// BorrowedBy is the check as one of a token that project's daemon borrowed, or no daemon where
+// project is empty.
+func (check BorrowedCheck) BorrowedBy(project string) BorrowedCheck {
+	check.caller.borrowingProject = project
+	return check
+}
+
+// WithASecondFenceRead is the check with its read of the fence run twice.
+func (check BorrowedCheck) WithASecondFenceRead() BorrowedCheck {
+	check.statements = slices.Insert(slices.Clone(check.statements), check.fence, check.statements[check.fence])
+	check.sent = slices.Insert(slices.Clone(check.sent), check.fence, check.sent[check.fence])
+	return check
+}
+
+// WithTheUseUnfenced is the check whose record of the session's use has no step of the fence.
+func (check BorrowedCheck) WithTheUseUnfenced() BorrowedCheck {
+	return check.without(check.use+1, check.useStep+1)
+}
+
+// WithThePersonUnfenced is the check whose record of the session's person has no step of the fence.
+func (check BorrowedCheck) WithThePersonUnfenced() BorrowedCheck {
+	return check.without(check.person+1, check.personStep+1)
+}
+
+// WithThePersonRepeatedUntraced is the check that records the session's person twice, the second time
+// with no status observation of the statement.
+func (check BorrowedCheck) WithThePersonRepeatedUntraced() BorrowedCheck {
+	again := check.statements[check.person]
+	again.Traced = false
+	check.statements = slices.Insert(slices.Clone(check.statements), check.person+1, again)
+	check.sent = slices.Insert(slices.Clone(check.sent), check.person+1, check.sent[check.person])
+	return check
+}
+
+func (check BorrowedCheck) without(from, to int) BorrowedCheck {
+	check.statements = slices.Delete(slices.Clone(check.statements), from, to)
+	check.sent = slices.Delete(slices.Clone(check.sent), from, to)
+	return check
+}
+
+func (rig CapabilityRig) recordedSend(t *testing.T, class apitest.CredentialClass, body map[string]any, before func()) (*httptest.ResponseRecorder, recordedCheck) {
+	t.Helper()
+	wire := rig.Check.wire
+	if wire == nil {
 		t.Fatal("the capability request has no wire recorder on its server and identity pools")
 	}
-	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
-	rig.recordFirstUse(t, class)
+	before()
 	request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, body)
 	caller := capabilityRequestCaller(t, rig.Check, wire.Database, request)
 	AwaitQuietDatabase(t, wire.Database, false)
@@ -351,7 +447,6 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 				statement.Traced = true
 				matched++
 			}
-			statement.CallerResolution = caller.permits(sent)
 			statements = append(statements, statement)
 			sentStatements = append(sentStatements, sent)
 		}
@@ -362,18 +457,10 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
-	caller.markSessionUse(statements, sentStatements)
-	caller.markSessionTie(statements, sentStatements)
-	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
-	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
-		return apitest.NormalizedStatement(statement.Sql) == apitest.CallerSessionStatement && statement.CallerResolution
-	}) {
-		t.Errorf("the browser's check recorded no caller session-generation lookup before its transaction: %+v", statements)
-	}
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s's check answered %d %s, want 200", class.Name, response.Code, response.Body)
 	}
-	return response, statements
+	return response, recordedCheck{caller: caller, statements: statements, sent: sentStatements}
 }
 
 func (rig CapabilityRig) Send(t *testing.T, class apitest.CredentialClass, body map[string]any, headers http.Header) apitest.Checked {

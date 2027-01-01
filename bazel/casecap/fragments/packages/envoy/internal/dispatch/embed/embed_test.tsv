@@ -1,17 +1,10 @@
 ["TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock"]	300
 ["TestAzureEmbedClassifiesStatuses"]	300
-["TestAzureEmbedFailsWithoutACallWhenSignInFails"]	300
 ["TestAzureEmbedMarksACallThatRanOutOfTimeAnOutage"]	300
-["TestAzureEmbedNamesTheStatusOfAnErrorWithoutACode"]	300
-["TestAzureEmbedNeverFollowsARedirectWithTheCredential"]	300
 ["TestAzureEmbedOfZeroTextsAnswersNilWithoutACall"]	300
 ["TestAzureEmbedPlacesVectorsByIndexNotByPosition"]	300
-["TestAzureEmbedPrintsNoTokenOfTheEndpointOnAFailedCall"]	300
-["TestAzureEmbedPrintsTheFailureOfACleanEndpoint"]	300
 ["TestAzureEmbedRefusesAMalformedAnswer"]	300
-["TestAzureEmbedRefusesAnAnswerOverTheBodyCap"]	300
 ["TestAzureEmbedRefusesMoreThanTheBatchLimit"]	300
-["TestAzureEmbedSendsABearerTokenInTheKeylessForm"]	300
 ["TestAzureEmbedSendsAMaxInputCharsTextWhole"]	300
 ["TestAzureEmbedSendsTheDocumentedRequestForBothInputTypes"]	300
 ["TestAzureEmbedTruncatesAnOverlongTextByRunes"]	300
@@ -24,7 +17,7 @@
 ["TestBedrockEmbedSendsAMaxInputCharsTextWhole"]	300
 ["TestBedrockEmbedSendsInvokeModelRequestShapeAndParsesTheResponse"]	300
 ["TestBedrockEmbedTruncatesAnOverlongTextByRunesNotBytes"]	300
-["TestBedrockIdentityFollowsWithModel"]	300
+["TestBedrockIdentityIsItsModel"]	300
 ["TestBedrockLimitsAreBedrocksOwn"]	300
 ["TestBedrockThrottledDoesNotMisclassifyAnOrdinaryError"]	300
 ["TestBedrockThrottledRecognizesBedrockThrottleCodesThroughAWrappedError"]	300

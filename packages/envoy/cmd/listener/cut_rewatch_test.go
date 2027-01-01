@@ -26,7 +26,7 @@ const cutRewatchTimerReplies = 3
 func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
 	t.Parallel()
 	const instance = "cut-rewatch-pod"
-	const mainClient = "envoy-listener " + instance
+	mainClient := listenerConnectionName(instance, noSettings)
 	server, uri := testnats.StartConfig(t, "", []string{"-DV", "-js"}, true)
 	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)

@@ -27,17 +27,17 @@ type roomRendering struct {
 	instance  *roomInstance
 	sizeHolds *heldSizes
 
-	rendering   *layoutRendering
-	fragment    *crdt.YXmlFragment
-	blocks      []roomBlock
-	asks        map[string]struct{}
-	loadedUnder pmdoc.Schema
-	seq         uint64
-	lastTaken   takenRendering
-	scratch     noteScratch
-	notes       commitNotes
-	resident    residentRendering
-	verdict     atomic.Uint64
+	rendering *layoutRendering
+	fragment  *crdt.YXmlFragment
+	blocks    []roomBlock
+	asks      map[string]struct{}
+	seq       uint64
+	lastTaken takenRendering
+	scratch   noteScratch
+	notes     commitNotes
+	followers []*commitFollower
+	resident  residentRendering
+	verdict   atomic.Uint64
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
@@ -260,7 +260,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
 		r.scratch.clear()
-		r.noted(note)
+		r.notes.keep(r, note)
 		value = note
 	}()
 	root := crdt.SharedType(fragment)
@@ -712,6 +712,9 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 			r.delivered = seq
 		}
 		r.hooks.classDelivered(r.room, r.cursor, seq, entry, note)
+		for _, follower := range r.followers {
+			follower.take(entry, seq, note != nil)
+		}
 		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
 			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
 			target := &through
@@ -736,7 +739,7 @@ type pointRead struct {
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, loadedUnder: schema, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {
 	case loaded != nil:

@@ -14,7 +14,7 @@ const (
 )
 
 type AskWrite struct {
-	Route, Path, Body                                         string
+	Route, Path, Body, Accept                                 string
 	Answered, Followed, Snoozed, Replied, OnFile, Short, Twin bool
 }
 
@@ -22,6 +22,9 @@ func (write AskWrite) Name() string {
 	name := write.Route + " at " + write.Path
 	if write.Body != "" {
 		name += " with " + write.Body
+	}
+	if write.Accept != "" {
+		name += " accepting " + write.Accept
 	}
 	for _, held := range []struct {
 		name  string

@@ -21,13 +21,15 @@ function runOf(from: World, event?: (typeof EVENTS)[number]): string {
 
 function inItsMailbox(step: unknown): unknown {
   const { request, ...rest } = step as { readonly request?: Record<string, unknown> };
-  if (request?.mailbox_id === undefined) return step;
+  if (request?.["mailbox_id"] === undefined) return step;
   const { after, reach, places, seq, ...others } = request;
   const numbers = Object.entries({ after, reach, places, seq });
   return {
     ...rest,
     request: others,
-    ...Object.fromEntries(numbers.map(([key, value]) => [`${key}@${request.mailbox_id}`, value])),
+    ...Object.fromEntries(
+      numbers.map(([key, value]) => [`${key}@${request["mailbox_id"]}`, value])
+    ),
   };
 }
 

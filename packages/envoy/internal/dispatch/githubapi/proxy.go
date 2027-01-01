@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -109,10 +111,9 @@ type kind struct {
 	// which GitHub reads case-insensitively. A head's check runs and workflow runs keep their
 	// spelling: a changed check-runs answer stales the workflow runs of its own spelling only.
 	sharesSpellings bool
-	// sight is reader's Sight of what a path of the kind names, and missing GitHub's answer where that
-	// does not exist.
-	sight   func(r *http.Request, reader Reader, repository string, match []string) (Sight, error)
-	missing func(match []string) proxyResponse
+	sight           func(r *http.Request, reader Reader, repository string, match []string) (Sight, error)
+	answeredSight   func(ctx context.Context, reader Reader, repository string, answer proxyResponse) (Sight, error)
+	missing         func(match []string) proxyResponse
 }
 
 var headPermissions = []string{"checks", "actions"}
@@ -125,6 +126,7 @@ var kinds = []kind{
 		permissions:     []string{"pull_requests"},
 		sharesSpellings: true,
 		sight:           sightOfNumber,
+		answeredSight:   answeredSightOfNumber,
 		missing:         missingNumber,
 	},
 	{
@@ -243,7 +245,7 @@ func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, reader Reader, cache *responseCache) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		apirefusal.Write(w, r, apirefusal.V1, apicode.MethodNotAllowed, "the GitHub proxy reads only: use GET")
+		apirefusal.Write(w, r, refusalform.V1, apicode.MethodNotAllowed, "the GitHub proxy reads only: use GET")
 		return
 	}
 	path := strings.TrimPrefix(r.URL.Path, Prefix)
@@ -279,7 +281,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
 		slog.Warn("dispatch: GitHub proxy has no App key", "path", target)
-		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubTokenUnavailable, "the GitHub App is not configured")
+		apirefusal.Write(w, r, refusalform.V1, apicode.GitHubTokenUnavailable, "the GitHub App is not configured")
 		return
 	case errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, githubapp.ErrInstallationSuspended):
 		suspended := errors.Is(err, githubapp.ErrInstallationSuspended)
@@ -291,7 +293,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 			slog.Warn("dispatch: GitHub proxy could not mint an installation token",
 				append([]any{"path", target, "repository", name}, apirefusal.LogFields(err)...)...)
 		}
-		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub installation token could not be minted")
+		apirefusal.Write(w, r, refusalform.V1, apicode.GitHubUpstream, "GitHub installation token could not be minted")
 		return
 	}
 	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
@@ -320,6 +322,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		stales = read.stales(owner, repo, group)
 	}
 	ask := func(target string) (proxyRead, error) {
+		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
 		key := responseKey{client: client, path: target}
 		if read.sharesSpellings {
 			key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
@@ -352,15 +355,15 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	if answeredFailure(w, r, target, answer, err) {
 		return
 	}
-	if reader != nil && answer.status == http.StatusOK && match[referenceGroup] != "" {
+	if reader != nil && read.answeredSight != nil && answer.status == http.StatusOK {
 		unseen := func(answer proxyResponse) bool {
-			sight, err := answeredSight(r.Context(), reader, name, answer)
+			sight, err := read.answeredSight(r.Context(), reader, name, answer)
 			return answeredUnseen(w, r, read, name, match, sight, err)
 		}
 		if unseen(answer.proxyResponse) {
 			return
 		}
-		if answersPullAsIssue(answer.proxyResponse) {
+		if match[referenceGroup] != "" && answersPullAsIssue(answer.proxyResponse) {
 			target := "/repos/" + name + "/pulls/" + numberNamed(match)
 			pull, err := ask(target)
 			if answeredFailure(w, r, target, pull, err) {
@@ -378,10 +381,18 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 	answer.write(w)
 }
 
+func (p proxyRead) kept() bool { return p.failedStatus != 0 || p.failedErr != nil }
+
+func (p proxyRead) write(w http.ResponseWriter) {
+	if p.kept() {
+		w.Header().Set("Age", strconv.FormatInt(int64(p.keptAge/time.Second), 10))
+	}
+	p.proxyResponse.write(w)
+}
+
 func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
-	if answer.failedStatus != 0 || answer.failedErr != nil {
+	if answer.kept() {
 		seconds := int64(answer.keptAge / time.Second)
-		w.Header().Set("Age", strconv.FormatInt(seconds, 10))
 		const kept = "dispatch: GitHub proxy served a kept answer"
 		if answer.failedErr != nil {
 			slog.Warn(kept, append([]any{"path", target, "age_seconds", seconds}, apirefusal.LogFields(answer.failedErr)...)...)
@@ -394,7 +405,7 @@ func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answ
 	}
 	if answer.status/100 == 5 {
 		slog.Warn("dispatch: GitHub proxy read failed", "path", target, "status", answer.status)
-		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, "GitHub answered "+strconv.Itoa(answer.status))
+		apirefusal.Write(w, r, refusalform.V1, apicode.GitHubUpstream, "GitHub answered "+strconv.Itoa(answer.status))
 		return true
 	}
 	if err != nil {
@@ -410,14 +421,14 @@ func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answ
 		case errors.As(err, &bad):
 			message = bad.answer()
 		}
-		apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubUpstream, message)
+		apirefusal.Write(w, r, refusalform.V1, apicode.GitHubUpstream, message)
 		return true
 	}
 	return false
 }
 
 func refusePath(w http.ResponseWriter, r *http.Request) {
-	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubPathRefused, "the GitHub proxy reads a pull request, an issue, a commit's check runs or a commit's workflow runs only")
+	apirefusal.Write(w, r, refusalform.V1, apicode.GitHubPathRefused, "the GitHub proxy reads a pull request, an issue, a commit's check runs or a commit's workflow runs only")
 }
 
 func appNotInstalled(w http.ResponseWriter, r *http.Request, repository string, suspended bool) {
@@ -427,12 +438,12 @@ func appNotInstalled(w http.ResponseWriter, r *http.Request, repository string, 
 	} else {
 		message = "the GitHub App is not installed on " + repository
 	}
-	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubAppNotInstalled, message)
+	apirefusal.Write(w, r, refusalform.V1, apicode.GitHubAppNotInstalled, message)
 }
 
 func rateLimited(w http.ResponseWriter, r *http.Request, path string, limited *githubapp.RateLimitError) {
 	slog.Warn("dispatch: GitHub proxy answered a rate limit", append([]any{"path", path}, apirefusal.LogFields(limited)...)...)
 	seconds := strconv.Itoa(ratelimit.RetryAfterSeconds(limited.Wait))
 	w.Header().Set("Retry-After", seconds)
-	apirefusal.Write(w, r, apirefusal.V1, apicode.GitHubRateLimited, "GitHub rate-limited the App; retry after "+seconds+"s")
+	apirefusal.Write(w, r, refusalform.V1, apicode.GitHubRateLimited, "GitHub rate-limited the App; retry after "+seconds+"s")
 }

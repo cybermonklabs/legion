@@ -61,11 +61,7 @@ test.skipIf(skip)(
     expect(
       pane.requests
         .map((request) => request.path)
-        .filter(
-          (path) =>
-            path.startsWith("/api/v1/issues/STALL-2/handoffs") ||
-            path.startsWith("/api/v1/handoffs/")
-        )
+        .filter((path) => /^\/api\/v[12]\/(issues\/STALL-2\/handoffs|handoffs\/)/.test(path))
     ).toEqual([]);
     expect(pane.completions()).toEqual([
       {

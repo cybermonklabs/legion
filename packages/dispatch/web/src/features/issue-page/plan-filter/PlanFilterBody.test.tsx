@@ -8,7 +8,8 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { displayTree } from "../../../__tests__/display-trees";
 import { jump, onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { nextFrame } from "../../../__tests__/frames";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
+import { accessSensitiveReads } from "../../../api/event-refresh";
 import {
   artifactBlocksQuery,
   issueAsksQuery,
@@ -37,6 +38,7 @@ import { FocusedNodeProvider, useFocusedNode } from "../focused-node";
 import type { IssueTreeReads, NodeChip, ParentLine, TreeNode } from "../issue-tree";
 import { FirstLine } from "../node-line";
 import {
+  ANSWER_LINES,
   BLOCK_ATTRIBUTE_LABELS,
   CONTROL_LABELS,
   EMPTY_STATE_LINES,
@@ -60,8 +62,9 @@ import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { treeEnterKey } from "../useTreeKeymap";
-import { axisTicksFor, GanttChart } from "./GanttChart";
+import { axisFor, axisTicksFor, GanttChart } from "./GanttChart";
 import { SHAPE_MIN_WIDTH, spanStyle } from "./GanttTimeMarks";
+import { type GanttTick, wallClock } from "./gantt-time";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
 import { type GanttRow, planChart, planOrder } from "./plan-order";
 
@@ -1936,11 +1939,71 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
 // slot, what it draws while each of its reads is out, refused or moved by a refresh (check
 // v-reads).
 
-// R4: the chart allows one tick for each 48 px of its axis column, and never more than 12: no tick
-// on a column too narrow for one label, one tick below 96 px and two from 96 px, four on the
-// column a 1024 px window draws beside the Contents pane, and 12 from 576 px up.
-test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px", () => {
-  expect([47, 95, 96, 228, 624, 700].map(axisTicksFor)).toEqual([0, 1, 2, 4, 12, 12]);
+// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
+// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
+// from 96 px, and 12 from 576 px up.
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
+  const widths = [47, 95, 96, 228, 624, 700];
+  expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
+  expect(widths.map((width) => axisTicksFor(width, 32))).toEqual([0, 0, 1, 2, 6, 7]);
+});
+
+const DATE_WIDTHS = { "en-US": 42, "pt-BR": 61 } as const;
+
+function axisWords(
+  locale: keyof typeof DATE_WIDTHS,
+  [from, to]: readonly [string, string],
+  width: number
+): readonly string[] {
+  const date = new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" });
+  const wordsOf = ({ at, day }: GanttTick) =>
+    day ? date.format(at) : new Date(at).toISOString().slice(11, 16);
+  const widthOf = (words: string) => (words.includes(":") ? 31 : DATE_WIDTHS[locale]);
+  const axis = axisFor(
+    { from: Date.parse(from), step: 0, ticks: [], to: Date.parse(to) },
+    { family: "", rem: 16, width, widthOf },
+    wordsOf,
+    wallClock("UTC")
+  );
+  return axis.ticks.map(wordsOf);
+}
+
+test("where only hours are drawn, the length of a date takes none of them away", () => {
+  const plan = ["2026-11-25T00:05:00Z", "2026-11-25T02:55:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 184), "65 px apart").toEqual(["01:00", "02:00"]);
+});
+
+test("a date that fits after an hour keeps the step of the hours", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  const kept = ["06:00", "12:00", "18:00", "Nov 26"];
+  expect(axisWords("en-US", plan, 194), "48.2 px apart").toEqual(kept);
+  expect(axisWords("pt-BR", plan, 270), "67 px apart").toEqual([
+    "06:00",
+    "12:00",
+    "18:00",
+    "26 de nov.",
+  ]);
+});
+
+test("a date that would stand on the hour before it takes the next step", () => {
+  const plan = ["2026-11-25T00:10:00Z", "2026-11-26T00:20:00Z"] as const;
+  expect(axisWords("pt-BR", plan, 194), "48.2 px apart").toEqual(["12:00", "26 de nov."]);
+});
+
+test("dates of months that would touch take the multiple of 28 days that gives them room", () => {
+  const years = ["2025-01-01T12:00:00Z", "2026-11-24T19:00:00Z"] as const;
+  expect(axisWords("en-US", years, 228), "196 days").toEqual([
+    "Jan 2",
+    "Jul 17",
+    "Jan 29",
+    "Aug 13",
+  ]);
+  expect(axisWords("pt-BR", years, 228), "224 days").toEqual([
+    "2 de jan.",
+    "14 de ago.",
+    "26 de mar.",
+    "5 de nov.",
+  ]);
 });
 
 /** Draws `GanttChart` alone over `rows`, laid out at `now` with `due` and 12 ticks in the reader's
@@ -1958,17 +2021,15 @@ function renderChart(
       holdsEscape={false}
       land={undefined}
       layout={layout}
-      onAxisTicks={() => {}}
       onEnterRow={() => {}}
       onFocusRow={() => {}}
       onLand={() => {}}
-      renderCycle={() => null}
-      renderFacts={() => null}
-      renderLabel={(row) => row.label}
       reveal={undefined}
       rowMarks={(key) => ({ "data-node-id": key, "data-node-row": "" })}
       timeZone={timeZone}
-    />
+    >
+      {(part) => (part.kind === "label" ? part.row.label : null)}
+    </GanttChart>
   );
 }
 
@@ -2579,6 +2640,98 @@ test("a refused steps read draws its own line over the chart with no actual bar,
       PLAN_WORDS.legion_run
     );
     expect(view.container.contains(document.activeElement), "the focus left the view").toBe(true);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    blocks.mockRestore();
+    names.mockRestore();
+  }
+});
+
+function planBody(view: RenderResult): Element | null {
+  return view.container.querySelector("[data-plan-body]");
+}
+
+function runsDrawn(view: RenderResult): number {
+  return view.container.querySelectorAll("[data-plan-actual], [data-plan-task]").length;
+}
+
+test.each(["chart", "tasks"] as const)(
+  "after the connection is lost, the Plan view's %s keeps its rows, its switch and the focused row while Legion's runs are read again, says that they load, and draws nothing of the runs read before",
+  async (shown) => {
+    setViewport(1440);
+    const again = Promise.withResolvers<IssueSteps>();
+    const listSteps = spyOn(api, "listSteps").mockReturnValue(again.promise);
+    const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+    const names = spyNames();
+    const client = slotClient({ steps: runningSteps() });
+    const view = renderSlot(client, issueRead());
+    try {
+      await settled();
+      if (shown === "tasks") await showSteps(view);
+      const rows = rowIds(view.container);
+      expect(runsDrawn(view)).toBeGreaterThan(0);
+      act(() => rowOf(view, "t2").focus());
+      expect(focusedRow()).toBe(D("t2"));
+
+      act(() => refreshQueries(client, accessSensitiveReads));
+      await waitFor(() => expect(listSteps).toHaveBeenCalledTimes(1));
+      await settled();
+      expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+      expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+      expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe(
+        String(shown === "tasks")
+      );
+      expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
+      expect(planBody(view)?.getAttribute("aria-busy")).toBe("true");
+      expect(view.getByText(ANSWER_LINES.steps_loading)).toHaveAttribute("role", "status");
+
+      await act(async () => again.resolve(runningSteps()));
+      await waitFor(() =>
+        expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading)
+      );
+      await settled();
+      expect(rowIds(view.container)).toEqual(rows);
+      expect(runsDrawn(view)).toBeGreaterThan(0);
+      expect(planBody(view)?.getAttribute("aria-busy")).not.toBe("true");
+      expect(focusedRow()).toBe(D("t2"));
+    } finally {
+      view.unmount();
+      listSteps.mockRestore();
+      blocks.mockRestore();
+      names.mockRestore();
+    }
+  }
+);
+
+test("after the connection is lost, a steps read that is refused says so with its Retry, keeps the rows and the focus, and draws nothing of the runs read before", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "forbidden" })
+  );
+  const blocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const names = spyNames();
+  const client = slotClient({ steps: runningSteps() });
+  const view = renderSlot(client, issueRead());
+  try {
+    await settled();
+    expect(runsDrawn(view)).toBeGreaterThan(0);
+    act(() => rowOf(view, "t2").focus());
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    const line = await waitFor(() => {
+      const found = view.container.querySelector('[data-plan-unreadable="steps"]');
+      if (found === null) throw new Error("the view says nothing of the refused steps read");
+      return found;
+    });
+    expect([line.querySelector("p")?.textContent, retryOf(view, "steps").textContent]).toEqual([
+      STATE_LINES.steps_unreadable,
+      CONTROL_LABELS.retry,
+    ]);
+    expect(rowIds(view.container)).toEqual([D("t1"), D("t2")]);
+    expect(runsDrawn(view), "a run read before the connection was lost is still drawn").toBe(0);
+    expect(focusedRow(), "the focused row lost the focus").toBe(D("t2"));
+    expect(view.container.textContent).not.toContain(ANSWER_LINES.steps_loading);
   } finally {
     view.unmount();
     listSteps.mockRestore();

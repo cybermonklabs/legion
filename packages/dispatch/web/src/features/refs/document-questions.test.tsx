@@ -170,6 +170,7 @@ test("two texts whose reads name one document read its map once", async () => {
     kind: "comment",
   };
   const message: TextSource = {
+    authorKind: undefined,
     document: "spec-1",
     id: "message-1",
     issue: "CORE-1",
@@ -249,6 +250,7 @@ test("a text no read named reads its source's binding, then the document it name
 test("a live-only text drawn twice and drawn again reads its source's binding once", async () => {
   const getReferenceQuestions = spyDocuments({ "message-1": "spec-1" });
   const source: TextSource = {
+    authorKind: undefined,
     document: undefined,
     id: "message-1",
     issue: "CORE-1",
@@ -350,6 +352,7 @@ test("a source whose text belongs to no document leaves its `#id` as plain text"
   );
   restore = () => getReferenceQuestions.mockRestore();
   const source: TextSource = {
+    authorKind: undefined,
     document: undefined,
     id: "message-1",
     issue: "CORE-1",

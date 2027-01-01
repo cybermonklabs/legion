@@ -10,6 +10,7 @@ import {
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
 import { Person } from "../forms/Person";
+import { PersonAvatar } from "../forms/PersonAvatar";
 import { PriorityBars, Urgency } from "../forms/Priority";
 import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
@@ -36,6 +37,7 @@ import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
 import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
+import { pressOnce } from "../ui/press-once";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 import {
@@ -86,7 +88,7 @@ export type CardHeaderWho =
     }
   | { readonly words: string };
 
-export type CardHeaderKind = KindValue & { readonly kind: KindGlyphName };
+export type CardHeaderKind = Omit<KindValue, "kind"> & { readonly kind: KindGlyphName };
 
 export type CardHeaderPriorityWrite =
   | { readonly kind: "pending" }
@@ -318,7 +320,7 @@ function WhoPlace({ who }: { readonly who: CardHeaderWho }) {
       <Person
         {...(who.beforeAuthor === undefined ? {} : { prefix: who.beforeAuthor })}
         {...(who.afterAuthor === undefined ? {} : { suffix: who.afterAuthor })}
-        avatar={false}
+        mark="none"
         value={who.author}
       />
       {who.to !== undefined && who.to.length > 0 ? (
@@ -503,6 +505,7 @@ function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
         className={`${BADGE_PRESS} ${BADGE_PILL} ${FAILED_BADGE} hover:border-danger`}
         data-design-focus=""
         onClick={value.onRetry}
+        onKeyDown={pressOnce()}
         title={tooltips ? reason : undefined}
         type="button"
       >
@@ -523,6 +526,7 @@ function WordingBadge({ value }: { readonly value: CardHeaderWording }) {
       }`}
       data-design-focus=""
       onClick={value.onToggle}
+      onKeyDown={pressOnce()}
       title={tooltips ? hint : undefined}
       type="button"
     >
@@ -575,12 +579,6 @@ function CardByline({
     snooze === undefined
   )
     return null;
-  const initials = author?.name
-    ?.trim()
-    .split(/\s+/u, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
   const badge =
     write !== undefined ? (
       "kind" in write ? (
@@ -617,17 +615,7 @@ function CardByline({
         >
           {author === undefined ? null : (
             <span className="flex h-(--byline-box) items-center">
-              <span
-                aria-hidden="true"
-                className={`grid size-5 shrink-0 place-items-center overflow-hidden bg-surface-hover text-xs font-semibold ${author.kind === "agent" ? "rounded-md" : "rounded-full"}`}
-                data-card-avatar=""
-              >
-                {author.avatarUrl === undefined || author.kind === "agent" ? (
-                  initials || (author.kind === "agent" ? <KindGlyph kind="agent" /> : "?")
-                ) : (
-                  <img alt="" className="size-full object-cover" src={author.avatarUrl} />
-                )}
-              </span>
+              <PersonAvatar value={author} />
             </span>
           )}
           <span className="flex min-w-0 flex-wrap items-start gap-x-2">
@@ -709,7 +697,7 @@ function useCompactKind(
 function MarkPlace({ mark }: { readonly mark: CardHeaderMark }) {
   return (
     <div
-      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:gap-0 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
+      className="flex shrink-0 items-center justify-center max-md:any-pointer-coarse:w-11 [&>label]:min-h-9 [&>label]:gap-0 md:[&>label]:min-h-7 [&>label]:text-[0px] md:any-pointer-coarse:[&>label]:relative md:any-pointer-coarse:[&>label]:before:absolute! md:any-pointer-coarse:[&>label]:before:top-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:right-0! md:any-pointer-coarse:[&>label]:before:bottom-[calc(50%-23px)]! md:any-pointer-coarse:[&>label]:before:left-[-29px]! md:any-pointer-coarse:[&>label]:before:size-auto! md:any-pointer-coarse:[&>label]:before:min-h-0! md:any-pointer-coarse:[&>label]:before:min-w-0! md:any-pointer-coarse:[&>label]:before:translate-none! md:any-pointer-coarse:[&>label]:before:content-['']"
       data-place="mark"
     >
       <Checkbox

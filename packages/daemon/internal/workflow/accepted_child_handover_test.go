@@ -28,7 +28,7 @@ func TestAnUnstartedChildIsHandedOverAfterItsRootClosesByHand(t *testing.T) {
 			pool := migratedPool(t)
 			ctx := context.Background()
 			now := time.Date(2026, 11, 4, 4, 0, 0, 0, time.UTC)
-			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour, ProductionCheckBound: 48 * time.Hour,
+			engine := New(record.NewStore(), Config{Project: "LEGION", Linger: time.Hour,
 				Clock: func() time.Time { return now }}, nil, testCore)
 			root, child := "LEGION-208", "LEGION-210"
 			rootKey := root

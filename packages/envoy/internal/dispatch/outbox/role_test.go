@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -54,7 +53,9 @@ func (r heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry,
 	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // withHeldRoles is deps whose role routes resolve to roleHolder (heldRoles).
 func withHeldRoles(deps Deps) Deps {
@@ -98,7 +99,7 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	var clientOptions []envoybustest.ConnectOption
+	clientOptions := []envoybustest.ConnectOption{envoybustest.WithEnvironment(testnats.SeedOnly("")), envoybustest.WithLogger(envoybustest.Logger(t))}
 	if acknowledgement != nil {
 		clientOptions = append(clientOptions, envoybustest.WithPublishAcknowledgementClock(acknowledgement))
 	}
@@ -108,6 +109,17 @@ func newRoleRigWithAckClock(t *testing.T, acknowledgement *clocktest.Fake) *role
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	return newRoleRigOn(t, url, client, testnats.Connect(t, url))
+}
+
+func newRoleRigAs(t *testing.T, adminURL, userURL, seed string) *roleRig {
+	t.Helper()
+	envoybustest.ProvisionStream(t, []string{adminURL}, testnatsstream.Settings{})
+	client, err := envoybustest.Connect([]string{userURL}, envoybustest.WithEnvironment(testnats.SeedOnly(seed)))
+	if err != nil {
+		t.Fatalf("connect the outbox's client as the granted user: %v", err)
+	}
+	t.Cleanup(func() { envoybustest.Close(t, client) })
+	return newRoleRigOn(t, adminURL, client, testnats.Connect(t, adminURL))
 }
 
 // expireForwardAck advances the bus's acknowledgement clock, leaving the flush on its own clock.
@@ -181,6 +193,11 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
+	r.registeredAt(t, holder, age)
+}
+
+func (r *roleRig) registeredAt(t *testing.T, holder string, age time.Duration) {
+	t.Helper()
 	record, err := json.Marshal(roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: roleRigNow().Add(-age).UnixMilli()})
 	if err != nil {
 		t.Fatalf("encode the record of %s: %v", holder, err)
@@ -192,6 +209,33 @@ func (r *roleRig) claimRegisteredAt(t *testing.T, role, holder string, age time.
 	if _, err := kv.Put(holder, record); err != nil {
 		t.Fatalf("register %s as last seen %s ago: %v", holder, age, err)
 	}
+}
+
+func (r *roleRig) registerThenClaim(holder, role string) error {
+	if err := r.sessions.Put(holder, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		return fmt.Errorf("register %s: %w", holder, err)
+	}
+	if _, _, err := r.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		return fmt.Errorf("claim %s for %s: %w", role, holder, err)
+	}
+	return nil
+}
+
+func (r *roleRig) lastStored(t *testing.T, subject string) contracts.Envelope {
+	t.Helper()
+	js, err := r.conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stored, err := js.GetLastMsg(testnatsstream.NotificationsStream, subject)
+	if err != nil {
+		t.Fatalf("read the last message on %s: %v", subject, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil {
+		t.Fatalf("decode the last message on %s: %v", subject, err)
+	}
+	return item
 }
 
 // sessionBucket is the session bucket on the test's own connection, which these tests read and
@@ -213,6 +257,13 @@ func (r *roleRig) roleClaim(t *testing.T, role string) roleresolution.RoleClaim 
 		t.Fatalf("read %s's claim: %v", role, err)
 	}
 	return claim
+}
+
+func (r *roleRig) release(t *testing.T, role, holder string) {
+	t.Helper()
+	if _, err := r.registry.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, roleresolutiontest.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("release %s's claim of %s: %v", holder, role, err)
+	}
 }
 
 // countingDeps is the rig's dependencies with the outbox's two counters on a registry of its own,
@@ -814,6 +865,7 @@ func TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending(t *t
 // echo: the route counts as reached and the event is published. The broker marks a session's own
 // event as one that notifies nobody (events.Broker.Notify), which leaves it no route at all, so the
 // row is marked to notify here: the echo is what keeps such a row from reaching its own actor.
+// Unmark it so the batch reads the injected notify value rather than committed recipients.
 func TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward(t *testing.T) {
 	t.Parallel()
 	t.Run("at listener", func(t *testing.T) {
@@ -842,6 +894,7 @@ func requireNoForwardToTheActor(t *testing.T, sender rolesend.Sender) {
 	if _, err := rig.database.Pool.Exec(context.Background(), `update events set notify = true where id = $1`, event.ID); err != nil {
 		t.Fatalf("mark the event to notify: %v", err)
 	}
+	unmark(t, rig.database, event.ID)
 
 	deps := rig.deps()
 	deps.RoleSender = sender
@@ -873,7 +926,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	urls := []string{url}
 	environment := testnats.SeedOnly(seed)
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -883,8 +936,7 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 		t.Fatalf("connect the test's connection: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	// The test's own server: seedRoleHolders' registries create the role and session buckets they
-	// find missing, as newRoleRigOn's do, since no listener creates a copied bucket.
+	// Mark the connection so seedRoleHolders can create missing role and session buckets.
 	envoybustest.Fixture(conn)
 	rig := &roleRig{url: url, conn: conn, client: client, database: storetest.Open(t), broker: events.NewBroker()}
 	rig.silent(t, contracts.RoleTopicPrefix+">")
@@ -1060,23 +1112,23 @@ func (w reportedTopicWindow) PublishAsync(item contracts.Envelope) <-chan error 
 	return relayed
 }
 
-func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w reportedTopicWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	sends := w.Sender.PublishBatchAsync(ctx, items)
-	relayed := make(chan bus.BatchOutcome, 1)
+	relayed := make(chan envoybustest.BatchOutcome, 1)
 	go func() {
 		answered := <-sends.Outcome
 		relayed <- answered
 		for i, item := range items {
-			if _, legacy, _ := contracts.IssueEventKey(item.Topic); legacy {
+			if _, legacy, _ := contracts.IssueEventKey(item.Subject); legacy {
 				continue
 			}
 			select {
-			case w.result <- topicAnswer{topic: item.Topic, err: bus.BatchItemAnswer(i, answered)}:
+			case w.result <- topicAnswer{topic: item.Subject, err: envoybustest.BatchItemAnswer(i, answered)}:
 			default:
 			}
 		}
 	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: relayed}
+	return envoybustest.BatchSends{Answers: sends.Answers, Outcome: relayed}
 }
 
 // Waiting on an earlier copy races the project acknowledgement against the forward's deadline.
@@ -1102,7 +1154,7 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	const limit = 16 << 10
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{MaxBytes: limit})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}

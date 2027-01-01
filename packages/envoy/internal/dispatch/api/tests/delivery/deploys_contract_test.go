@@ -118,8 +118,8 @@ func TestADeployWriteRefusesAProjectScopedTokenBeforeItsBody(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-project-scoped-token-that-may-not-record-a-deploy"
 	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
-	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/deploys", token, map[string]any{"program": false}))
-	if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.ProjectScopeDeployment.V1Name() {
+	refused := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/deploys", token, map[string]any{"program": false}))
+	if refused.Code != http.StatusForbidden || apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code != apicode.ProjectScopeDeployment.Name() {
 		t.Fatalf("project scope must precede invalid body parsing: %d %s", refused.Code, refused.Body)
 	}
 	var count int
@@ -133,7 +133,7 @@ func TestADeployRouteRefusesACommitGitHubSaysTheRepositoryDoesNotHold(t *testing
 	options := testserver.ResultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, map[string]bool{apitest.AfterMergeC1: true}, "main",
 		func(string, string) (int, string) { return http.StatusOK, "ahead" })
 	handler, database, _ := testserver.NewTestServer(t, options)
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/deploys", apitest.DeployBody("worker", apitest.AfterMergeC2), "alice")
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/deploys", apitest.DeployBody("worker", apitest.AfterMergeC2), "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "DEPLOY_COMMIT_UNKNOWN") {
 		t.Fatalf("an absent commit: %d %s", refused.Code, refused.Body)
 	}

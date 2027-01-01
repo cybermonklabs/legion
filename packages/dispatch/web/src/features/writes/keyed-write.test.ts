@@ -6,8 +6,9 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
-import { ApiError, NetworkError, type WriteMethod, type WriteRequest } from "../../api/client";
+import { ApiError, NetworkError, type SentRequest, type WriteRequest } from "../../api/client";
 import {
+  FIRST_BACKOFF_MS,
   keyExpired,
   keySpent,
   MAX_BACKOFF_MS,
@@ -18,7 +19,7 @@ import {
   SendInterruptedError,
   SendStoppedError,
   stoppedWriteNote,
-  unkeyedStoppedError,
+  type Unseen,
   writeUnderKey,
 } from "./keyed-write";
 
@@ -38,12 +39,22 @@ test("a key with no mint time is never spent", () => {
 test("a key is spent for what went out under it, never for a key that carried nothing", () => {
   const spent = keyMinted(MINTED_AT);
   const now = MINTED_AT + IDEMPOTENCY_KEY_TTL_MS;
-  expect(keySpent({ method: "POST" }, spent, now)).toBe(true);
-  expect(keySpent({ method: "PATCH" }, spent, now)).toBe(true);
-  expect(keySpent({ method: "PUT" }, spent, now)).toBe(false);
-  expect(keySpent({ method: "DELETE" }, spent, now)).toBe(false);
-  expect(keySpent({ method: "DELETE", underKey: true }, spent, now)).toBe(true);
-  expect(keySpent({ method: "POST" }, spent, now - 1)).toBe(false);
+  const sent: readonly SentRequest[] = [
+    { method: "POST", path: "/api/v1/issues" },
+    { method: "PATCH", path: "/api/v1/issues/CORE-1" },
+    { method: "PUT", path: "/api/v1/me/state/CORE-1" },
+    { method: "DELETE", path: "/api/v1/me/asks/ask-1/snooze" },
+    { method: "PUT", path: "/api/v2/members/bob%40example.com" },
+    { method: "DELETE", path: "/api/v2/me/github-account" },
+    { method: "PUT", path: "/api/v2/settings/delivery" },
+  ];
+  expect(sent.filter((request) => keySpent(request, spent, now))).toEqual([
+    { method: "POST", path: "/api/v1/issues" },
+    { method: "PATCH", path: "/api/v1/issues/CORE-1" },
+    { method: "PUT", path: "/api/v2/members/bob%40example.com" },
+    { method: "DELETE", path: "/api/v2/me/github-account" },
+  ]);
+  expect(sent.filter((request) => keySpent(request, spent, now - 1))).toEqual([]);
   expect(keySpent(null, spent, now)).toBe(false);
 });
 
@@ -55,7 +66,7 @@ test("a write whose key is older than the key's lifetime sends no attempt", asyn
       return Promise.resolve({ key: "CORE-1" });
     },
     keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS),
-    { carried: "POST" }
+    { carried: { method: "POST", path: "/api/v1/issues" } }
   ).catch((error: unknown) => error);
   expect(attempts).toBe(0);
   expect(refusal).toBeInstanceOf(SendExpiredError);
@@ -91,16 +102,19 @@ test("a key spent before the write began carries its first attempt and stops the
   expect(refusal).toBeInstanceOf(SendExpiredError);
 });
 
+const UNKEYED_PUT: SentRequest = { method: "PUT", path: "/api/v2/settings/delivery" };
+
 async function verdictAfter(
   failures: readonly Error[],
-  carried: WriteMethod | null = null
+  carried: SentRequest | null = null,
+  request: SentRequest = UNKEYED_PUT
 ): Promise<boolean> {
   jest.useFakeTimers();
   try {
     let attempts = 0;
     const ended = writeUnderKey(
       ({ sent }) => {
-        sent?.({ method: "PUT", path: "/api/v2/projects/CORE/access" });
+        sent?.(request);
         const failure = failures[Math.min(attempts, failures.length - 1)];
         attempts += 1;
         return Promise.reject(failure);
@@ -124,13 +138,18 @@ async function verdictAfter(
 test("a refusal after an attempt the page had no answer to is no verdict that nothing was made", async () => {
   const badInput = () =>
     new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" });
-  const lost = () =>
-    new NetworkError("/api/v2/projects/CORE/access", new TypeError("Failed to fetch"));
+  const lost = () => new NetworkError(UNKEYED_PUT.path, new TypeError("Failed to fetch"));
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
 
   expect(await verdictAfter([badInput()])).toBe(true);
   expect(await verdictAfter([lapsed(), lapsed()])).toBe(true);
   expect(await verdictAfter([lost(), badInput()])).toBe(false);
+  expect(
+    await verdictAfter([lost(), badInput()], null, {
+      method: "PUT",
+      path: "/api/v2/projects/CORE/access",
+    })
+  ).toBe(true);
   expect(
     await verdictAfter([
       new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
@@ -157,50 +176,117 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   expect(
     await verdictAfter(
       [new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" })],
-      "PUT"
+      UNKEYED_PUT
     )
   ).toBe(false);
-  expect(await verdictAfter([lapsed(), lapsed()], "PUT")).toBe(false);
+  expect(await verdictAfter([lapsed(), lapsed()], UNKEYED_PUT)).toBe(false);
 });
 
-test("writeUnderKey stops after one attempt on 503 CHECK_STATES_UNSETTLED and retries an ordinary 503", async () => {
-  const unsettled = new ApiError(503, {
-    code: CHECK_STATES_UNSETTLED,
-    error: "the check states are not all published yet",
-  });
-  let attempts = 0;
-  const refusal = await writeUnderKey(
-    () => {
-      attempts += 1;
-      return attempts === 1 ? Promise.reject(unsettled) : Promise.resolve({ key: "CORE-1" });
-    },
-    keyMinted(Date.now()),
-    { carried: null }
-  ).catch((error: unknown) => error);
-  expect(attempts).toBe(1);
-  expect(refusal).toBe(unsettled);
-
-  jest.useFakeTimers();
-  try {
-    let busy = 0;
-    const ended = writeUnderKey(
+for (const [code, error, passing] of [
+  [CHECK_STATES_UNSETTLED, "the check states are not all published yet", "DATABASE_BUSY"],
+  ["REWRITE_NO_MODEL", "this deployment sets no model group for Rewrite", "SHUTTING_DOWN"],
+] as const) {
+  test(`writeUnderKey stops after one attempt on 503 ${code} and retries a 503 ${passing}`, async () => {
+    const final = new ApiError(503, { code, error });
+    let attempts = 0;
+    const refusal = await writeUnderKey(
       () => {
-        busy += 1;
-        return busy === 1
-          ? Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }))
-          : Promise.resolve({ key: "CORE-1" });
+        attempts += 1;
+        return attempts === 1 ? Promise.reject(final) : Promise.resolve({ key: "CORE-1" });
       },
       keyMinted(Date.now()),
       { carried: null }
-    );
+    ).catch((ended: unknown) => ended);
+    expect(attempts).toBe(1);
+    expect(refusal).toBe(final);
+
+    jest.useFakeTimers();
+    try {
+      let busy = 0;
+      const ended = writeUnderKey(
+        () => {
+          busy += 1;
+          return busy === 1
+            ? Promise.reject(new ApiError(503, { code: passing, error: "for a moment" }))
+            : Promise.resolve({ key: "CORE-1" });
+        },
+        keyMinted(Date.now()),
+        { carried: null }
+      );
+      await settle();
+      jest.advanceTimersByTime(MAX_BACKOFF_MS);
+      expect(await ended).toEqual({ key: "CORE-1" });
+      expect(busy).toBe(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+}
+
+test("503 ISSUE_CHECKS_UNREADABLE ends the write with the server's refusal before backoff", async () => {
+  const unreadable = new ApiError(503, {
+    code: "ISSUE_CHECKS_UNREADABLE",
+    error: "Dispatch could not read the issue's checks.",
+  });
+  const stop = new AbortController();
+  let attempts = 0;
+  let refusal: unknown;
+  jest.useFakeTimers();
+  const ended = writeUnderKey(
+    () => {
+      attempts += 1;
+      return Promise.reject(unreadable);
+    },
+    keyMinted(Date.now()),
+    { carried: null, signal: stop.signal }
+  ).catch((error: unknown) => {
+    refusal = error;
+  });
+  try {
     await settle();
-    jest.advanceTimersByTime(MAX_BACKOFF_MS);
-    expect(await ended).toEqual({ key: "CORE-1" });
-    expect(busy).toBe(2);
+    const beforeBackoff = refusal;
+    jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+    await settle();
+    expect(attempts).toBe(1);
+    expect(beforeBackoff).toBe(unreadable);
+    expect(refusedByDispatch(beforeBackoff)).toBe(true);
   } finally {
+    stop.abort();
+    await ended;
     jest.useRealTimers();
   }
 });
+
+test.each(["ISSUE_CHECKS_CHANGED", "UNAVAILABLE"])(
+  "503 %s retries after the first backoff",
+  async (code) => {
+    const stop = new AbortController();
+    let attempts = 0;
+    jest.useFakeTimers();
+    const ended = writeUnderKey(
+      () => {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject(new ApiError(503, { code, error: "try again" }))
+          : Promise.resolve({ key: "CORE-1" });
+      },
+      keyMinted(Date.now()),
+      { carried: null, signal: stop.signal }
+    ).catch((error: unknown) => error);
+    try {
+      await settle();
+      expect(attempts).toBe(1);
+      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
+      await settle();
+      expect(attempts).toBe(2);
+      expect(await ended).toEqual({ key: "CORE-1" });
+    } finally {
+      stop.abort();
+      await ended;
+      jest.useRealTimers();
+    }
+  }
+);
 
 const bodySave = {
   body: { body: "Beta" },
@@ -247,7 +333,14 @@ test("a write whose route is gone after an attempt with no answer ends not confi
     afterLost: afterLost instanceof SendStoppedError ? afterLost.message : afterLost,
     first: first === alone,
     refused: refusedByDispatch(afterLost),
-  }).toEqual({ afterLost: unkeyedStoppedError().message, first: true, refused: false });
+  }).toEqual({
+    afterLost:
+      "Dispatch has not confirmed this change: it may have been made. Retry sends it again. If " +
+      "you retry within 24 hours of the first try, Dispatch makes this change only once. After 24 " +
+      "hours, a Retry is a new write, so check first that nobody has made a newer change.",
+    first: true,
+    refused: false,
+  });
 });
 
 test("an attempt that names another If-Match than the write's first is refused at once", async () => {
@@ -273,19 +366,135 @@ test("a spent key stops a write that sends it and lets one that does not through
       return Promise.resolve({ seq: 2 });
     },
     spent,
-    {
-      carried: "PUT",
-      planned: { body: { seq: 2 }, method: "PUT", path: "/api/v1/me/state/CORE-1" },
-    }
+    { carried: { method: "PUT", path: "/api/v1/me/state/CORE-1" } }
   );
   expect(attempts).toBe(1);
   expect(answer).toEqual({ seq: 2 });
 
-  const refusal = await writeUnderKey(() => Promise.resolve({}), spent, {
-    carried: "POST",
-    planned: { body: { body: "hello" }, method: "POST", path: "/api/v1/issues/CORE-1/comments" },
-  }).catch((error: unknown) => error);
-  expect(refusal).toBeInstanceOf(SendExpiredError);
+  const endings: Record<string, string> = {};
+  for (const [name, carried] of Object.entries({
+    comment: { method: "POST", path: "/api/v1/issues/CORE-1/comments" },
+    "member's kind": { method: "PUT", path: "/api/v2/members/bob%40example.com" },
+  } as const)) {
+    const refusal = await writeUnderKey(() => Promise.resolve({}), spent, { carried }).catch(
+      (error: unknown) => error
+    );
+    expect(refusal, name).toBeInstanceOf(SendExpiredError);
+    endings[name] = (refusal as Error).message;
+  }
+  expect(endings).toEqual({
+    comment:
+      "Dispatch has not confirmed your message: it may have been delivered. The first try is 24 " +
+      "hours old or more, so a Retry is a new write. It can be delivered a second time if the " +
+      "first try was.",
+    "member's kind":
+      "Dispatch has not confirmed this change: it may have been made. The first try is 24 hours " +
+      "old or more, so a Retry is a new write. Check first that nobody has made a newer change.",
+  });
+});
+
+test.each([
+  ["DELETE", "/api/v2/projects/CORE/architecture-sources/legion/arch", "SOURCE_NOT_FOUND", "done"],
+  ["DELETE", "/api/v2/projects/CORE/architecture-sources/legion/arch", "PROJECT_NOT_FOUND", 404],
+  ["DELETE", "/api/v2/projects/CORE/access/persons/bob%40example.com", "PROJECT_NOT_FOUND", 404],
+  ["DELETE", "/api/v1/artifacts/artifact-1/pins/pin-1", "ARTIFACT_NOT_FOUND", 404],
+  ["PUT", "/api/v1/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
+  ["DELETE", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", "done"],
+  ["PATCH", "/api/v2/artifacts/artifact-1", "ARTIFACT_NOT_FOUND", 404],
+] as const)(
+  "a %s %s sent again after a lost answer and answered 404 %s is decided by its route",
+  async (method, path, code, expected) => {
+    jest.useFakeTimers();
+    try {
+      const answers = [
+        new NetworkError(path, new TypeError("Failed to fetch")),
+        new ApiError(404, { code, error: "not found" }),
+      ];
+      const ended = writeUnderKey(
+        ({ sent }) => {
+          sent?.({ method, path });
+          return Promise.reject(answers.shift());
+        },
+        keyMinted(Date.now()),
+        { carried: null }
+      ).then(
+        (answer) => (answer === null ? "done" : answer),
+        (error: unknown) => (error instanceof ApiError ? error.status : error)
+      );
+      await settle();
+      jest.advanceTimersByTime(MAX_BACKOFF_MS);
+      expect(await ended).toBe(expected);
+    } finally {
+      jest.useRealTimers();
+    }
+  }
+);
+
+async function stoppedAfterALostAnswer(request: WriteRequest, unseen?: Unseen): Promise<Error> {
+  jest.useFakeTimers();
+  try {
+    const stop = new AbortController();
+    const ended = writeUnderKey(
+      ({ sent }) => {
+        sent?.(request);
+        return Promise.reject(new NetworkError(request.path, new TypeError("Failed to fetch")));
+      },
+      keyMinted(Date.now()),
+      { carried: null, signal: stop.signal, unseen }
+    ).catch((error: unknown) => error);
+    await settle();
+    stop.abort();
+    const stopped = await ended;
+    if (!(stopped instanceof SendStoppedError)) throw new Error("the write did not stop");
+    return stopped;
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
+test("a stopped PUT or DELETE promises one change only where it went under its key", async () => {
+  const noteOf = async (method: "DELETE" | "PUT", path: string, unseen?: Unseen) =>
+    stoppedWriteNote("the change", "made", {
+      method,
+      stopped: await stoppedAfterALostAnswer({ method, path }, unseen),
+    });
+  const oneChange =
+    "Dispatch has not confirmed the change: it may have been made. Retry sends it again. If you " +
+    "retry within 24 hours of the first try, Dispatch makes this change only once. After 24 " +
+    "hours, a Retry is a new write, so check first that nobody has made a newer change.";
+  const noPromise =
+    "Dispatch has not confirmed the change: it may have been made. A Retry sends the same change " +
+    "again, which is the same however often it is made.";
+  const twice =
+    "Dispatch has not confirmed the change: it may have been made. A Retry can make this change a " +
+    "second time, so check first that nobody has made a newer change.";
+  expect({
+    "a deletion": await noteOf("DELETE", "/api/v2/projects/CORE/architecture-sources/acme/infra"),
+    "a setting whose route reads no key": await noteOf("PUT", "/api/v2/settings/delivery"),
+    "a v1 setting": await noteOf("PUT", "/api/v1/me/state/CORE-1"),
+    "an access row": await noteOf("PUT", "/api/v2/projects/CORE/access"),
+    "an access row that also went under an earlier key": await noteOf(
+      "PUT",
+      "/api/v2/projects/CORE/access",
+      "elsewhere"
+    ),
+  }).toEqual({
+    "a deletion": oneChange,
+    "a setting whose route reads no key": noPromise,
+    "a v1 setting": noPromise,
+    "an access row": oneChange,
+    "an access row that also went under an earlier key": twice,
+  });
+
+  const ownWords = async (path: string) =>
+    (await stoppedAfterALostAnswer({ method: "PUT", path })).message;
+  expect({
+    "a setting whose route reads no key": await ownWords("/api/v2/settings/delivery"),
+    "an access row": await ownWords("/api/v2/projects/CORE/access"),
+  }).toEqual({
+    "a setting whose route reads no key": noPromise.replace("the change", "this change"),
+    "an access row": oneChange.replace("the change", "this change"),
+  });
 });
 
 test("each kind of stopped write's sentence, and each Retry's promise, reads as written here", () => {
@@ -307,6 +516,10 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
     }),
     "a Retry under a key that ran out": stoppedWriteNote("the priority of CORE-1", "saved", {
       method: "PATCH",
+      stopped: new SendExpiredError(),
+    }),
+    "a Retry of a PUT under a key that ran out": stoppedWriteNote("the access change", "saved", {
+      method: "PUT",
       stopped: new SendExpiredError(),
     }),
     "a POST interrupted before anything went out": stoppedWriteNote("your answer", "saved", {
@@ -344,6 +557,10 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
       "Dispatch has not confirmed the priority of CORE-1: it may have been saved. The first try " +
       "is 24 hours old or more, so a Retry is a new write. It can be saved a second time if the " +
       "first try was.",
+    "a Retry of a PUT under a key that ran out":
+      "Dispatch has not confirmed the access change: it may have been saved. The first try is 24 " +
+      "hours old or more, so a Retry is a new write. Check first that nobody has made a newer " +
+      "change.",
     "a POST interrupted before anything went out":
       "Not sent: this page was closed before your answer went out. Retry sends it again. If you " +
       "retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a " +

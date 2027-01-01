@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  A worker that a pause stopped while it launched starts again after the resume also when the stop ends after the resume.
-  Before, the resume's one task roster read could reach the worker while the stop still ran, and nothing asked the roster again when the stop ended, so the worker stayed queued until an unrelated roster read.
+  Resume releases a launch an earlier daemon recorded as owed for a worker the pause stopped.
+  A late owed launch keeps the recorded claim generation.
 time: 2026-12-30T21:37:12Z
 custom:
   Issue: INFRA-10405

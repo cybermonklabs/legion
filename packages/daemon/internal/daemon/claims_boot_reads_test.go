@@ -96,7 +96,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("stop = %d; body %s", status, body)
 	}
-	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateQueued, failed: supervise.StateFailed, retired: supervise.StateQueued} {
+	for token, want := range map[claim.Token]supervise.ClaimState{suspended: supervise.StateQueued, failed: supervise.StateExhausted, retired: supervise.StateQueued} {
 		if c := d.claim(token); !claimHeldIn(c, want, nil) {
 			t.Fatalf("%s is %s, want %s", token, c.State, want)
 		}
@@ -113,7 +113,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := st.PutClaim(ctx, supervise.Claim{Token: unadded, Project: project, Tree: "LEGION-1", Issue: "LEGION-6",
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: &locator,
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle, Locator: &locator,
 		Session: "ses-unadded", SessionFile: "/tmp/unadded.jsonl"}); err != nil {
 		t.Fatalf("write the claim no machine holds: %v", err)
 	}

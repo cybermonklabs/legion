@@ -21,7 +21,11 @@
     "status": 400,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback was refused by the sign-in issuer\"}\n"
+    "body": "{\"code\":\"AUTH_PARAMS_INVALID\",\"error\":\"sign-in callback was refused by the sign-in issuer\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
   },
   "auth-params-missing-code": {
     "status": 400,
@@ -45,7 +49,11 @@
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: the sign-in issuer's answer could not be used\"}\n"
+    "body": "{\"code\":\"SIGNIN_FAILED\",\"error\":\"sign-in failed: the sign-in issuer's answer could not be used\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
   },
   "auth-signin-record-failed": {
     "status": 500,
@@ -237,9 +245,9 @@
   },
   "forwarded-for-invalid/api/v2/issues": {
     "status": 400,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#forwarded_for_invalid\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\",\"code\":\"FORWARDED_FOR_INVALID\",\"error\":\"Dispatch reads the address of a caller behind a trusted proxy from the second-to-last entry of one X-Forwarded-For line, the entry the proxy appends, and this request carries no such line\"}\n"
   },
   "github-app-installation-suspended": {
     "status": 404,
@@ -463,11 +471,25 @@
     "headers": {},
     "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub answered 502\"}\n"
   },
+  "github-upstream-token-mint": {
+    "status": 502,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub installation token could not be minted\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16208
+    }
+  },
   "github-upstream-too-large": {
     "status": 502,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub response body exceeds the 1048576-byte limit\"}\n"
+    "body": "{\"code\":\"GITHUB_UPSTREAM\",\"error\":\"GitHub response body exceeds the 1048576-byte limit\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16208
+    }
   },
   "github-upstream-undecodable": {
     "status": 502,
@@ -492,13 +514,26 @@
         "\u003c/api/v2\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"Dispatch does not serve GET /api/v1/x. If you typed this path, use its /api/v2 route: GET /api/v2 lists every route. If a dispatch command sent this request, update that command. In a Legion pod it comes with the pod's image, so install nothing there. Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. For Codex: codex plugin add codex-envoy@legion-plugins.\",\"hint\":\"GET /api/v2\"}\n"
+    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"Dispatch does not serve GET /api/v1/x. If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. If a dispatch command chose it, or if dispatch api refuses /api/v2, your dispatch command is old. This request stored nothing. To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at its new route). Never update a plugin that comes with an image or a dotfiles checkout (~/.omp/plugins is then a link), as in a Legion pod. Only if a person installed it by hand, update it too; new sessions use it. In Oh My Pi: omp plugin install @sjawhar/pi-envoy @sjawhar/pi-dispatch. In Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins.\",\"hint\":\"GET /api/v2\"}\n"
+  },
+  "no-route/api/v1/x from a page": {
+    "status": 410,
+    "content_type": "application/json",
+    "headers": {
+      "Deprecation": [
+        "@1795824000"
+      ],
+      "Link": [
+        "\u003c/api/v2\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"API_V1_ENDED\",\"error\":\"Dispatch was updated and no longer takes this request, so Retry will not help. Copy any text you typed, then reload the page (in the Dispatch app: close it and open it again). If your change is not there, make it again. If this message is still there, discard it.\",\"hint\":\"Dispatch does not serve GET /api/v1/x. If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. If a dispatch command chose it, or if dispatch api refuses /api/v2, your dispatch command is old. This request stored nothing. To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at its new route). Never update a plugin that comes with an image or a dotfiles checkout (~/.omp/plugins is then a link), as in a Legion pod. Only if a person installed it by hand, update it too; new sessions use it. In Oh My Pi: omp plugin install @sjawhar/pi-envoy @sjawhar/pi-dispatch. In Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins.\"}\n"
   },
   "no-route/api/v2/x": {
     "status": 404,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NO_ROUTE\",\"error\":\"no route for GET /api/v2/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"no route for GET /api/v2/x\",\"code\":\"NO_ROUTE\",\"error\":\"no route for GET /api/v2/x\",\"hint\":\"GET /api/v2 lists every route\"}\n"
   },
   "no-route/api/x": {
     "status": 404,
@@ -538,9 +573,9 @@
   },
   "not-ready/api/v2/issues": {
     "status": 503,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#not_ready\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"Dispatch is not ready to serve requests\",\"code\":\"NOT_READY\",\"error\":\"Dispatch is not ready to serve requests\"}\n"
   },
   "not-ready/settings": {
     "status": 503,
@@ -581,21 +616,21 @@
   },
   "origin-refused/api/v2/_test/live/disconnect": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
   },
   "origin-refused/api/v2/delivery/measures": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
   },
   "origin-refused/api/v2/issues": {
     "status": 403,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#origin_refused\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"invalid request origin\",\"code\":\"ORIGIN_REFUSED\",\"error\":\"invalid request origin\"}\n"
   },
   "origin-refused/auth/logout": {
     "status": 403,
@@ -605,15 +640,21 @@
   },
   "rum-disabled/api/v2/rum/forward": {
     "status": 503,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"RUM_DISABLED\",\"error\":\"RUM is not configured\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_disabled\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"RUM is not configured\",\"code\":\"RUM_DISABLED\",\"error\":\"RUM is not configured\"}\n"
+  },
+  "rum-intake-refused/api/v2/rum/forward": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_intake_refused\",\"title\":\"RUM Intake Refused\",\"status\":403,\"detail\":\"the RUM intake refused the batch\",\"code\":\"RUM_INTAKE_REFUSED\",\"error\":\"the RUM intake refused the batch\"}\n"
   },
   "rum-no-identity/api/v2/rum/forward": {
     "status": 401,
-    "content_type": "application/json",
+    "content_type": "application/problem+json",
     "headers": {},
-    "body": "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_identity\",\"title\":\"Unauthorized\",\"status\":401,\"detail\":\"unauthorized\",\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"
   },
   "whoami-event-head-read-failed": {
     "status": 503,

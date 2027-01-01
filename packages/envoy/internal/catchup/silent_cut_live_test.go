@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -35,7 +36,8 @@ const (
 
 type deafDoor struct {
 	*door
-	shut atomic.Bool
+	shut   atomic.Bool
+	barred atomic.Pointer[string]
 
 	mu    sync.Mutex
 	lines []*line
@@ -50,13 +52,17 @@ type line struct {
 
 type lineEnd struct {
 	net.Conn
-	of *line
+	of   *line
+	door *deafDoor
 }
 
 func (e lineEnd) Write(p []byte) (int, error) {
 	if _, named, found := strings.Cut(string(p), `"user":"`); found {
 		user, _, _ := strings.Cut(named, `"`)
 		e.of.user.Store(&user)
+		if barred := e.door.barred.Load(); barred != nil && *barred == user {
+			return 0, errors.New("the door bars " + user)
+		}
 	}
 	if e.of.dead.Load() {
 		return len(p), nil
@@ -71,8 +77,17 @@ func openDeafDoor(t *testing.T, url string) *deafDoor {
 	return d
 }
 
+func (d *deafDoor) leadTo(url string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.server = strings.TrimPrefix(url, "nats://")
+}
+
 func (d *deafDoor) join(client net.Conn) {
-	server, err := net.Dial("tcp", d.server)
+	d.mu.Lock()
+	leadsTo := d.server
+	d.mu.Unlock()
+	server, err := net.Dial("tcp", leadsTo)
 	if err != nil || d.shut.Load() {
 		client.Close()
 		return
@@ -84,24 +99,62 @@ func (d *deafDoor) join(client net.Conn) {
 	d.mu.Unlock()
 	go func() {
 		defer client.Close()
-		_, _ = io.Copy(lineEnd{client, l}, server)
+		_, _ = io.Copy(lineEnd{client, l, d}, server)
 	}()
-	_, _ = io.Copy(lineEnd{server, l}, client)
-	if !l.dead.Load() {
-		server.Close()
+	_, _ = io.Copy(lineEnd{server, l, d}, client)
+	if l.dead.Load() {
+		return
 	}
+	server.Close()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.lines = slices.DeleteFunc(d.lines, func(ended *line) bool { return ended == l })
+}
+
+func (d *deafDoor) bars(user string) (letsIn func()) {
+	d.barred.Store(&user)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, l := range d.living(user) {
+		l.client.Close()
+	}
+	return func() { d.barred.Store(nil) }
 }
 
 func (d *deafDoor) die(user string, now time.Time) {
 	d.shut.Store(true)
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	for _, l := range d.living(user) {
+		l.die(now)
+	}
+}
+
+func (d *deafDoor) newestDies(user string, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	living := d.living(user)
+	living[len(living)-1].die(now)
+}
+
+func (d *deafDoor) oldestDies(user string, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.living(user)[0].die(now)
+}
+
+func (d *deafDoor) living(user string) (living []*line) {
 	for _, l := range d.lines {
 		if of := l.user.Load(); of != nil && *of == user && !l.dead.Load() {
-			l.heldUntil = now.Add(deadHeldByTheHub)
-			l.dead.Store(true)
+			living = append(living, l)
 		}
 	}
+	return living
+}
+
+func (l *line) die(now time.Time) {
+	l.heldUntil = now.Add(deadHeldByTheHub)
+	l.dead.Store(true)
 }
 
 func (d *deafDoor) notice() {
@@ -199,7 +252,31 @@ func (r *sickReplica) returns(t *testing.T, now time.Time) {
 	r.dead, r.changes = false, now.Add(r.life)
 }
 
-func (r *sickReplica) awaitSettled(t *testing.T) {
+func (s *timedStore) hasAnOldRecord(t *testing.T) (began time.Time) {
+	t.Helper()
+	began = s.clock.Now()
+	value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: began.Add(-time.Hour), Previous: began.Add(-recordEvery)})
+	require.NoError(t, err)
+	require.NoError(t, s.admin.Publish("$KV."+native.PresenceBucket+"."+native.ReadServiceKey, value))
+	s.requireWritten(t, began)
+	return began
+}
+
+func (r *replica) endsEachWave(t *testing.T) {
+	waves := r.waits.holdWaves()
+	go func() {
+		for {
+			select {
+			case end := <-waves:
+				end()
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+}
+
+func (r *replica) awaitSettled(t *testing.T) {
 	t.Helper()
 	require.NoError(t, r.service.AnsweringLogin().FlushWithContext(testnats.Context(t)))
 	testwait.Until(t, "the replica to answer what it took", func() (bool, bool) { return r.service.Settled(), r.service.Settled() })
@@ -270,11 +347,7 @@ func TestNoSessionLooksGoneWhereConnectionsDieUnheard(t *testing.T) {
 			neverRenewed := tokenThatEnds(time.Now().Add(natsgrant.MailLoginLife - time.Minute))
 			s := startTimedStoreFor(t, neverRenewed)
 			stored := s.takePresences(t)
-			began := s.clock.Now()
-			value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: began.Add(-time.Hour), Previous: began.Add(-recordEvery)})
-			require.NoError(t, err)
-			require.NoError(t, s.admin.Publish("$KV."+native.PresenceBucket+"."+native.ReadServiceKey, value))
-			s.requireWritten(t, began)
+			began := s.hasAnOldRecord(t)
 
 			var replicas []*sickReplica
 			for _, l := range row.lives {
@@ -285,17 +358,7 @@ func TestNoSessionLooksGoneWhereConnectionsDieUnheard(t *testing.T) {
 				}
 				r.replica = runReplicaWith(t, url, s.clock, neverRenewed)
 				r.waits.limitBy(clock.Real())
-				waves := r.waits.holdWaves()
-				go func() {
-					for {
-						select {
-						case end := <-waves:
-							end()
-						case <-t.Context().Done():
-							return
-						}
-					}
-				}()
+				r.endsEachWave(t)
 				r.awaitReady(t, http.StatusOK)
 				r.awaitNextNote(t)
 				replicas = append(replicas, r)

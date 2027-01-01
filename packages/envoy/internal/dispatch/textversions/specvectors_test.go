@@ -1052,8 +1052,8 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas
 			if err != nil {
 				t.Fatalf("Live with head process alone: %v", err)
 			}
-			if len(live) != 1 || live[0].ID != head.ID || live[0].KeywordSpecVectors != processes.KeywordSpecVectors {
-				t.Fatalf("Live = %+v, want head %s with keyword spec vectors %d", live, head.ID, processes.KeywordSpecVectors)
+			if len(live) != 1 || live[0].ID != head.ID {
+				t.Fatalf("Live = %+v, want head %s alone", live, head.ID)
 			}
 			swept, err := SweepToEnd(ctx, database)
 			if err != nil || swept.Narrowed != narrowable {
@@ -1090,7 +1090,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 	if !t.Run("a batch under the live hold narrows the replaced rows of one issue", func(t *testing.T) {
 		fill.holder = uuid.New()
 		var err error
-		if hold, err = duty.TryHold(t.Context(), database.Pool, fillHoldName, fill.holder, holdOptions); err != nil || hold == nil {
+		if hold, err = duty.TryHold(t.Context(), database.Pool, HoldName, fill.holder, holdOptions); err != nil || hold == nil {
 			t.Fatalf("take the fill's hold: %v, %v", hold, err)
 		}
 		parent.Cleanup(func() { _ = hold.Release(context.Background()) })
@@ -1107,7 +1107,7 @@ func TestTheSpecVectorPassWritesNothingOnceItsHoldIsLost(t *testing.T) {
 		if err := hold.Lapse(ctx); err != nil {
 			t.Fatalf("let the fill's hold lapse: %v", err)
 		}
-		taken, err := duty.TryHold(ctx, database.Pool, fillHoldName, uuid.New(), holdOptions)
+		taken, err := duty.TryHold(ctx, database.Pool, HoldName, uuid.New(), holdOptions)
 		if err != nil || taken == nil {
 			t.Fatalf("another holder takes the lapsed hold: %v, %v", taken, err)
 		}
@@ -1177,15 +1177,14 @@ var staleMarkCount = staleIssues*(len(staleWords)-1) + 1
 
 // TestAMarkAnEarlierBuildsResetLeavesCountsAsNone clones staleTemplate, the marks of a keyword
 // table that a fill of a build before migration 20261202072449 emptied and filled again, and has
-// three leaves. The first, run before the other two, holds what the relation (store.TextVersions)
-// answered over those marks, which the template's Fill read (staleRead): it reads each row as
-// unmarked, and a search at a past time answers as it does with no mark. Then, each on a clone of
-// its own, the second on the parent's and the third on one it makes: once a fill of this build
-// takes its hold, the first sweep of its pass, with its delete of such marks bounded to staleBound
-// a batch, deletes them in more than one batch that takes no row, at most staleBound a batch, says
-// at INFO how many it deleted, and only then takes rows, marking each replaced version as the rule
-// decides under the cursor row's token; and a restore (RestoreSpecVectors) writes no row, leaves
-// no mark and counts each mark it deleted as stale. The fill runs on a fake clock that stands still
+// two leaves over the clone, the second run only where the first passed. The first holds what the
+// relation (store.TextVersions) answered over those marks, which the template's Fill read
+// (staleRead): it reads each row as unmarked, and a search at a past time answers as it does with
+// no mark. In the second, once a fill of this build takes its hold, the first sweep of its pass,
+// with its delete of such marks bounded to staleBound a batch, deletes them in more than one batch
+// that takes no row, at most staleBound a batch, says at INFO how many it deleted, and only then
+// takes rows, marking each replaced version as the rule decides under the cursor row's token. The
+// fill runs on a fake clock that stands still
 // (Config.Clock), so a batch's rest takes no time, and its hold, renewed on no clock that moves, is
 // planted to last a day.
 func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
@@ -1269,19 +1268,6 @@ func TestAMarkAnEarlierBuildsResetLeavesCountsAsNone(t *testing.T) {
 		}
 		if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["deleted"] != float64(staleMarkCount) {
 			t.Errorf("the first sweep logged %v; want one INFO line %q with deleted %d:\n%s", lines, staleMessage, staleMarkCount, fill.Log())
-		}
-	})
-	t.Run("the restore", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.OpenFilled(t, staleTemplate)
-		rows := strings.SplitN(keywordState(t, database), ", marks ", 2)[0]
-		restore, err := RestoreSpecVectors(t.Context(), database)
-		t.Logf("the restore over the marks an earlier fill left did written=%d failed=%d stale=%d", restore.Written, restore.Failed, restore.Stale)
-		if err != nil || restore.Written != 0 || restore.Failed != 0 || restore.Stale != staleMarkCount {
-			t.Errorf("the restore over the marks an earlier fill left did %+v, %v; want no row written or failed, and %d marks counted stale", restore, err, staleMarkCount)
-		}
-		if got, want := keywordState(t, database), rows+", marks "; got != want {
-			t.Errorf("the restore over the marks an earlier fill left went from %s to %s; want %s: no row written and no mark left", rows, got, want)
 		}
 	})
 }

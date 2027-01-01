@@ -15,10 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
+	t.Parallel()
 	parent := testserver.NewTaskWorkflowRig(t)
 	project := core.LegionProjectOfForTest(parent.Issue.Key)
 	child := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create a child that may cite its ancestor",
@@ -106,6 +108,7 @@ func TestFrozenApprovedVersionSelectedTaskBasis(t *testing.T) {
 }
 
 func TestFrozenApprovedVersionEveryCitedRequirementNeedsApproval(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
@@ -209,6 +212,7 @@ func TestFrozenApprovedVersionHigherApprovalDoesNotReleaseCitedDraft(t *testing.
 }
 
 func TestFrozenApprovedVersionRequestedSpecV3UnversionedTask(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
@@ -229,6 +233,96 @@ func TestFrozenApprovedVersionRequestedSpecV3UnversionedTask(t *testing.T) {
 	testserver.FrozenRefuseEarlyTake(t, rig, team, keys["work"], "open-v3-request", "the requested Spec v3 still needs approval even without a versioned task citation")
 	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 3)
 	testserver.FrozenConfirmImplementer(t, rig, team, keys["work"])
+}
+
+// The person approves a version that changes one requirement while tasks that use approved work
+// run. No task is held because it cites the changed requirement: the running tasks keep their
+// attempts and launches, a task pinned to the earlier approved version and a task that cites the
+// requirement unpinned can still start, and the selected plan stays the same plan version.
+func TestAnApprovedRequirementChangeHoldsNoTaskAndAsksNoPlanVersion(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})
+	spec := func(limit, prose string) string {
+		return prose + ":::requirement{#limit}\n" + limit + "\n:::\n\n:::requirement{#order}\nReturn the entries newest first.\n:::\n"
+	}
+	upload := func(text string, version int) {
+		t.Helper()
+		written := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "spec.md", text)
+		if written.Artifact.ID != rig.Issue.Document || written.Version.Number != version {
+			t.Fatalf("spec upload = %s v%d, want %s v%d", written.Artifact.ID, written.Version.Number, rig.Issue.Document, version)
+		}
+		testserver.AwaitSettled(t, rig.Database, rig.Issue.Document)
+	}
+	upload(spec("Return two archive entries.", ""), 2)
+	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 2)
+	local := "dispatch://" + rig.Issue.Key + "/spec#b-"
+	keys := selectTaskApprovalPlan(t, rig, []taskApprovalFixture{
+		{id: "needs", serves: local + "limit"},
+		{id: "other", serves: local + "order"},
+		{id: "later", serves: local + "limit@v2"},
+		{id: "fresh", serves: local + "limit"},
+	})
+	team := uuid.NewString()
+	// running holds each started attempt and the worker session confirmTaskApprovalFixture binds to it.
+	running := map[string]string{}
+	start := func(id string) {
+		t.Helper()
+		running[confirmTaskApprovalFixture(t, rig, id, keys[id], team)] = "session-exact-spec-" + id
+	}
+	start("needs")
+	start("other")
+	read := func() legionkit.IssueWorkflowSnapshotForTest {
+		t.Helper()
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow",
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	before := read()
+	if before.Plan == nil || before.Plan.Version == nil {
+		t.Fatalf("the workflow selects no plan version: %+v", before.Plan)
+	}
+	requireRunning := func(when string) {
+		t.Helper()
+		now := read()
+		if now.Plan == nil || now.Plan.ID != before.Plan.ID || now.Plan.Version == nil || *now.Plan.Version != *before.Plan.Version {
+			t.Fatalf("%s the selected plan is %+v, want plan %s at version %d still", when, now.Plan, before.Plan.ID, *before.Plan.Version)
+		}
+		seen := 0
+		for _, attempt := range now.Attempts {
+			session, started := running[attempt.ID]
+			if !started {
+				continue
+			}
+			seen++
+			launch := attempt.LatestLaunch()
+			if !attempt.Current || len(attempt.Launches) != 1 || launch == nil || launch.Retired || launch.EndedAt != nil || launch.Session != session {
+				t.Fatalf("%s attempt %s of %s is current=%t with launches %+v, want it current with its one launch bound to %s",
+					when, attempt.ID, attempt.Task, attempt.Current, attempt.Launches, session)
+			}
+		}
+		if seen != len(running) {
+			t.Fatalf("%s the workflow shows %d of the %d running attempts: %+v", when, seen, len(running), now.Attempts)
+		}
+	}
+
+	upload(spec("Return two archive entries.", "Draft the order of the archive pages.\n\n"), 3)
+	requireRunning("after a draft of the spec")
+	upload(spec("Return three archive entries.", ""), 4)
+	if approval := apitest.ReadApproval(t, rig.Handler, rig.Issue.Document).Approval; approval == nil || approval.State != "stale" ||
+		approval.Version == nil || *approval.Version != 2 || approval.LatestVersion != 4 {
+		t.Fatalf("approval while v4 changes the requirement = %+v, want v2 approved beneath v4", approval)
+	}
+	requireRunning("while the changed requirement waits for approval")
+	apitest.ApproveVersion(t, rig.Handler, rig.Issue.Document, "alice", 4)
+	if approval := apitest.ReadApproval(t, rig.Handler, rig.Issue.Document).Approval; approval == nil || approval.State != "approved" ||
+		approval.Version == nil || *approval.Version != 4 {
+		t.Fatalf("approval after the person approves v4 = %+v, want approved v4", approval)
+	}
+	requireRunning("after the person approves the changed requirement")
+	start("later")
+	start("fresh")
+	requireRunning("after the pinned and the unpinned task start")
 }
 
 type taskApprovalFixture struct {

@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -241,7 +242,7 @@ func newRoleProfileRun(t *testing.T, copies ...roleProfileCopy) *roleProfileRun 
 	}
 	fmt.Printf("   runtime %s; services at %s; issues on %s at %s (%s); evidence %s\n", kind, r.host, r.repo, r.branch, r.head, r.evidence)
 	if r.control != "" {
-		fmt.Printf("   negative control %q: this run must fail where that control says (scripts/e2e/docs/role-profile-tmux.md)\n", r.control)
+		fmt.Printf("   negative control %q\n", r.control)
 	}
 
 	r.dsn = testDSN(t)
@@ -1755,7 +1756,7 @@ func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if err != nil {
 		l.run.t.Fatal(err)
 	}
-	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, ghrepo.Repository{}, "", "", nil)
+	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, false, ghrepo.Repository{}, "", "", nil)
 }
 
 func (l *roleProfileLeg) composed(paths []string) string {
@@ -2438,9 +2439,9 @@ func (d *roleProfileDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request
 	board, project := d.board, d.project
 	d.mu.Unlock()
 	daemon := strings.HasPrefix(req.UserAgent(), "legion-daemon/")
-	if daemon && req.Method == http.MethodGet && req.URL.Path == "/api/v1/projects" && project != "" {
+	if daemon && req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects" && project != "" {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode([]map[string]any{{"key": project, "name": project, "default_repo": d.repo, "proven_sessions": false}})
+		_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"key": project, "name": project, "default_repository": d.repo, "proven_sessions": false}}))
 		return
 	}
 	if daemon && board != nil {

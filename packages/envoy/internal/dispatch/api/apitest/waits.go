@@ -27,7 +27,7 @@ func AwaitParked(t *testing.T, what string, id uint64, state, in string, refuted
 		if reason := refuted(); reason != "" {
 			t.Fatal(reason)
 		}
-		trace := goroutineTrace(id)
+		trace, _ := goroutinetest.Trace(id)
 		return trace, strings.HasPrefix(trace, parked) && strings.Contains(trace, in+"(")
 	})
 }
@@ -54,14 +54,18 @@ func WaitParkedIn(t *testing.T, what string, wait func(), in, still string) <-ch
 	return waited
 }
 
-func goroutineTrace(id uint64) string {
-	header := fmt.Sprintf("goroutine %d [", id)
+func GoroutinesStartedBy(parent uint64) []string {
+	createdIn := fmt.Sprintf(" in goroutine %d\n", parent)
+	var started []string
 	for _, trace := range goroutinetest.Traces() {
-		if strings.HasPrefix(trace, header) {
-			return trace
+		for line := range strings.Lines(trace) {
+			if strings.HasPrefix(line, "created by ") && strings.HasSuffix(line, createdIn) {
+				started = append(started, trace)
+				break
+			}
 		}
 	}
-	return ""
+	return started
 }
 
 const PastTheRun = 24 * time.Hour

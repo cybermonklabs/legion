@@ -6,22 +6,28 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 )
 
 const (
-	recordEvery   = 15 * time.Second
-	recordAgain   = 5 * time.Second
-	failureWindow = 30 * time.Second
+	recordEvery    = 15 * time.Second
+	recordAgain    = 5 * time.Second
+	failureWindow  = 30 * time.Second
+	presenceWindow = 55 * time.Second
 )
 
 var (
-	errDropped = errors.New("the replica dropped heartbeats")
-	errAway    = fmt.Errorf("the replica has not been subscribed to the heartbeats for %s without a break", AttendsFor)
+	errDropped    = errors.New("the replica dropped heartbeats")
+	errAway       = fmt.Errorf("the replica has not been subscribed to the heartbeats for %s without a break", AttendsFor)
+	errNoPresence = fmt.Errorf("the replica has stored no presence in the last %s", presenceWindow)
 )
 
 type heldBack struct {
@@ -88,7 +94,7 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	s.countDropped(p)
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
-	last, err := presence.LastServiceRecord(ctx, p.store.Conn)
+	last, err := s.lastServiceRecord(ctx, p.store.Conn)
 	if err != nil {
 		return recordFailed, err
 	}
@@ -99,7 +105,8 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	if err := s.takesHeartbeats(ctx); err != nil {
 		return recordHeldBack, err
 	}
-	switch _, err := presence.WriteServiceRecord(ctx, p.store.Conn, last); {
+	_, err = s.storeServiceRecord(ctx, p.store.Conn, last)
+	switch {
 	case errors.Is(err, jetstream.ErrKeyRevisionMismatch):
 		return recordOtherFaster, nil
 	case err != nil:
@@ -111,6 +118,29 @@ func (s *Service) writeRecord(ctx context.Context) (outcome string, err error) {
 	return recordWritten, nil
 }
 
+func (s *Service) lastServiceRecord(ctx context.Context, conn *nats.Conn) (presence.ServiceRecord, error) {
+	return stores.Request(ctx, conn, s.requestPlaces, stores.Readiness, func() (presence.ServiceRecord, error) {
+		write, err := s.requestPlaces.TakeWrite(ctx, stores.Readiness)
+		if err != nil {
+			return presence.ServiceRecord{}, err
+		}
+		defer write.Release()
+		return presence.LastServiceRecord(ctx, conn, native.ReadServiceKey)
+	})
+}
+
+func (s *Service) storeServiceRecord(ctx context.Context, conn *nats.Conn, last presence.ServiceRecord) (uint64, error) {
+	revision, _, err := bus.Bounded(ctx, conn, func() (uint64, error) {
+		write, err := s.requestPlaces.TakeWrite(ctx, stores.Readiness)
+		if err != nil {
+			return 0, err
+		}
+		defer write.Release()
+		return presence.WriteServiceRecord(ctx, conn, native.ReadServiceKey, last)
+	})
+	return revision, err
+}
+
 func (s *Service) takesHeartbeats(ctx context.Context) error {
 	if err := s.attend(ctx); err != nil {
 		return err
@@ -120,10 +150,13 @@ func (s *Service) takesHeartbeats(ctx context.Context) error {
 		return heldBack{left, errAway}
 	}
 	s.mu.Lock()
-	failed := s.failure
+	failed, storedAt := s.failure, s.presenceStoredAt
 	s.mu.Unlock()
 	if left := failed.at.Add(failureWindow).Sub(now); failed.err != nil && left > 0 {
-		return heldBack{left, fmt.Errorf("a presence was not written in the last %s: %w", failureWindow, failed.err)}
+		return heldBack{left, fmt.Errorf("a presence was not confirmed as written in the last %s: %w", failureWindow, failed.err)}
+	}
+	if s.settings.RecordNeedsHeartbeats && elapsed(storedAt, now) > presenceWindow {
+		return errNoPresence
 	}
 	return nil
 }
@@ -167,6 +200,6 @@ func (s *Service) countDropped(p *logins) {
 		return
 	}
 	s.series.dropped.Add(int64(more))
-	s.logger.Error("catch-up could not take heartbeats as fast as they came", "dropped", more)
+	s.sayAtTimes("heartbeats_dropped", "catch-up could not take heartbeats as fast as they came", "dropped", more)
 	s.failed(errDropped)
 }

@@ -19,14 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// intentSubjectPrefix prefixes the destination subject of a delivery intent inside an event's
-// destinations list, keeping each intent distinct from the session's other copies in
-// destinations.seen and in events.published_destinations.
 const intentSubjectPrefix = "intent:"
 
 // intentClaimRenewEvery is both the holder's renewal period for the claims of pending delivery
@@ -76,8 +74,8 @@ func intentRole(intent model.DeliveryIntent) string {
 }
 
 // intentKey is the ordering destination key of intent: the addressee's agent subject for a
-// session target, or the resolved holder's agent subject for a role target (falling back to the
-// role topic when no holder is named).
+// session target, or the resolved holder's agent subject for a role target (falling back to the old
+// form of the role's topic, which names no project, when no holder is named).
 func intentKey(intent model.DeliveryIntent, roleHolder string) string {
 	if role := intentRole(intent); role != "" {
 		if roleHolder != "" {
@@ -213,19 +211,13 @@ func intentPassPlaceOf(row string) string {
 // loadDuePassIntents passes from $2 on.
 const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
 
-// intentPastBoundOf is whether the delivery_intents row named row is past its bound on the
-// database's clock, the bound model.DeliveryIntent.RetryDeadline gives: the end of its window,
-// model.IntentSendWindow after the earlier of its commit and its attempt's creation
-// (intentPastWindowOf), tried or not; or, for an intent a relay first tried within
-// model.IntentMaxRetryAge of its commit, the end of that span where it comes before the window's
-// end. The second arm needs no test of that order: where the span ends after the window, the
-// window has ended first and the first arm holds. An intent no relay tried inside that span stays
-// inside its bound until its window ends.
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
-	return `(` + intentPastWindowOf(row) + `
-		or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
-			and ` + row + `.created_at <= now() - ` + retried + `))`
+	return `(case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
+		then ` + row + `.first_tried_at <= now() - ` + intervalOf(model.RoleMaxTryAge) + `
+		else (` + intentPastWindowOf(row) + `
+			or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
+				and ` + row + `.created_at <= now() - ` + retried + `)) end)`
 }
 
 func intentPastWindowOf(row string) string {
@@ -247,10 +239,17 @@ func intervalOf(bound time.Duration) string {
 // An event's intents map is populated for every event_id that has at least one delivery_intents
 // row (pending or settled), so an event with none is one of a build that wrote no intents, or one
 // that names nobody.
-func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, found *lookups) error {
+//
+// It also reads which intents had a try whose answer nobody knows (eventIntent.answerLost). One that a
+// stopped process left looks in its row as one that is on its way. So the batch reads this before
+// its own tries, and an intent that relaying holds, which the intent pass sends now, counts as it was
+// before that send.
+func loadEventIntents(ctx context.Context, db store.Queryer, relaying *relayingIntents, eventIDs []int64, found *lookups) error {
 	if len(eventIDs) == 0 {
 		return nil
 	}
+	sending := map[string]model.DeliveryIntent{}
+	relaying.addTo(sending)
 	rows, err := db.Query(ctx, `
 		select `+intentSelectColumns+`,
 		       (`+newerPendingIntentSQL+` or `+overtakenIntentOf("d")+`) as left_to_later, `+intentPastBoundOf("d")+` as past_bound,
@@ -280,7 +279,21 @@ func loadEventIntents(ctx context.Context, db store.Queryer, eventIDs []int64, f
 			laterRelease: laterRelease,
 		})
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	relaying.addTo(sending)
+	for _, id := range eventIDs {
+		for index := range found.eventIntents[id] {
+			one := &found.eventIntents[id][index]
+			before, sent := sending[one.intent.ID]
+			if !sent {
+				before = one.intent
+			}
+			one.answerLost = before.State == model.IntentPending && rolesend.EarlierCause(before) == rolesend.UnconfirmedCause
+		}
+	}
+	return nil
 }
 
 // eventIntent is one delivery_intents row loaded for an event in a batch, with whether a later
@@ -289,6 +302,9 @@ type eventIntent struct {
 	intent       model.DeliveryIntent
 	leftToLater  bool
 	laterRelease bool
+	// answerLost is whether a try before this read may have arrived: its answer was lost, or the
+	// process stopped before it recorded one.
+	answerLost bool
 }
 
 // intentPassWorkers bounds how many lanes the intent pass relays side by side: concurrentBatches,
@@ -556,23 +572,11 @@ func (o *Outbox) relayLaneIntent(ctx context.Context, deps Deps, intent model.De
 	return answer
 }
 
-// intentPassEligibleOf keeps the pass off the intents an event's own batch sends, over the
-// delivery_intents row named row: it takes a Retry's intent (attempt > 1) whatever its event's
-// state, an adopted one (no event), and one whose event is published or gone. An attempt-1 intent
-// of an unpublished event is its batch's to send, on the chain that keeps its owner's order. The
-// pass asks it of each intent it reads (intentPassEligibleSQL), and of the earlier pending intents
-// of that intent's lane: an earlier one the rule keeps the pass off leaves the later one unread
-// too (earlierUnreadIntentSQL).
-//
-// The event's state is read as a scalar subquery, one probe of events_pkey per row asked: no
-// event row (gone) reads null, which counts as published. A not-exists test in its place, inside
-// the or, is one the planner may answer from a hashed set of every unpublished event, which it
-// builds by reading the whole events table (a parallel seq scan of 300k events in the pass's read).
 func intentPassEligibleOf(row string) string {
 	return `(
 		      ` + row + `.attempt > 1
 		      or ` + row + `.event_id is null
-		      or coalesce((select e.published_at is not null from events e where e.id = ` + row + `.event_id), true)
+		      or coalesce((select e.published_at is not null from event_delivery e where e.id = ` + row + `.event_id), true)
 		  )`
 }
 

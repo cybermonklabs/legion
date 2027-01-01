@@ -223,8 +223,8 @@ start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to listen" \
   report_address "$evidence/logs/nats.log" 'Listening for client connections on '
 nats_url=nats://$(report_address "$evidence/logs/nats.log" 'Listening for client connections on ')
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
-note "JetStream on $nats_url, with the buckets a listener copies"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -ci-evidence
+note "JetStream on $nats_url, with the operator-managed buckets and Dispatch's CI streams"
 pass
 
 begin listener
@@ -453,12 +453,17 @@ finish() {
   done
   stop_dispatch
   begin query-pace
-  local nearest
-  nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
-  [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
-  ((nearest >= least_query_gap_ms)) ||
-    fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
-  note "$(queries_after 0 | jq -s length) merge-state queries, the nearest two $nearest ms apart: no two came together"
+  local count nearest
+  count=$(queries_after 0 | jq -s length)
+  if [ "$count" = 1 ] && [ "${due[*]}" = first-read ]; then
+    note "1 merge-state query in a run that ends at first-read: there is no second one to hold apart"
+  else
+    nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
+    [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
+    ((nearest >= least_query_gap_ms)) ||
+      fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
+    note "$count merge-state queries, the nearest two $nearest ms apart: no two came together"
+  fi
   pass
   run_end
   exit 0

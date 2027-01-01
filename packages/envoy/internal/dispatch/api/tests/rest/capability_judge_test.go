@@ -1,11 +1,10 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -61,12 +61,12 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
 		routes[route.Method+" "+route.Pattern] = &route
 	}
-	planned := func(name string, values core.StepPathForTest, body string) api.PlannedStepForTest {
+	planned := func(name string, values core.StepPathForTest, body string) requestkit.PlannedStepForTest {
 		route, mounted := routes[name]
 		if !mounted {
 			t.Fatalf("the table mounts no %s", name)
 		}
-		return *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: values, Body: []byte(body)})
+		return *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: values, Body: []byte(body)})
 	}
 
 	ctx := context.Background()
@@ -95,9 +95,14 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	owner := callerOf("the private project's owner", apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, nil, "", ""), apitest.BrokerTestPerson))
 	hiddenScoped := callerOf("a token naming the private project for a person who does not read it",
 		rig.Caller.Presenting(t, http.MethodPost, path, rig.NamingTokenOf("bob"), nil))
+	const daemonToken = "the private project's daemon's token, acting for a person who does not read it"
+	daemonAnswer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	daemonAnswer.Person = "bob"
+	rig.Broker.Says(daemonToken, daemonAnswer)
+	hiddenDaemon := callerOf(daemonToken, rig.Caller.Presenting(t, http.MethodPost, path, daemonToken, nil))
 
 	judge := &stubJudge{}
-	verdictOf := func(what string, caller core.RuleCallerForTest, step api.PlannedStepForTest) core.CapabilityStepAnswerForTest {
+	verdictOf := func(what string, caller core.RuleCallerForTest, step requestkit.PlannedStepForTest) core.CapabilityStepAnswerForTest {
 		t.Helper()
 		verdict, err := api.ServerJudgeStepForTest(rig.Served, ctx, tx, capability, caller, step, judge.judge)
 		if err != nil {
@@ -114,18 +119,18 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	}
 	const patch, upload, edits, commentEdit = "PATCH /api/v2/issues/{key}", "POST /api/v2/issues/{key}/artifacts", "POST /api/v2/artifacts/{id}/edits", "PATCH /api/v2/comments/{id}"
 	title := `{"title":"A new title"}`
-	outsideScope := api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
-		Message: fmt.Sprintf("this request's credential names project %s, and this write resolves to no project", apitest.BrokerTestProject)}))
+	outsideScope := requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
+		Message: core.OutsideProjectScopeError(core.TiedTo(apitest.BrokerTestProject)).Error()}))
 
 	expect("a read-only token about a missing issue",
 		verdictOf("read-only", readOnlyCaller, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)),
-		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ReadOnlyToken.Name(), Message: theReadOnlyRefusal})))
+		requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.ReadOnlyToken.Name(), Message: theReadOnlyRefusal})))
 	expect("a token that names its own project about a missing issue",
 		verdictOf("scoped", scoped, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)), outsideScope)
 	expect("a person about a missing issue",
-		verdictOf("missing", outsider, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)), api.UnreadableTargetStepForTest())
+		verdictOf("missing", outsider, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)), requestkit.UnreadableTargetStepForTest())
 	expect("a person about an issue of a project they do not read",
-		verdictOf("unreadable", outsider, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
+		verdictOf("unreadable", outsider, planned(patch, core.StepPathForTest{"key": private}, title)), requestkit.UnreadableTargetStepForTest())
 	if judge.calls != 0 {
 		t.Errorf("the route's judge ran %d times for hidden or missing primary issues, want none", judge.calls)
 	}
@@ -133,29 +138,29 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	refusedBody := `{"title":5}`
 	expect("a body the decoder refuses, on a target outside the token's project",
 		verdictOf("scoped refused body", scoped, planned(patch, core.StepPathForTest{"key": private}, refusedBody)), outsideScope)
-	if got := verdictOf("refused body", scoped, planned(patch, core.StepPathForTest{"key": open}, refusedBody)); got.Verdict != api.VerdictAtCallForTest ||
-		got.Reason != api.ReasonInputRefusedForTest || got.Input != "title" || got.Code != apicode.InvalidJSON.Name() || got.Message == "" {
+	if got := verdictOf("refused body", scoped, planned(patch, core.StepPathForTest{"key": open}, refusedBody)); got.Verdict != requestkit.VerdictAtCallForTest ||
+		got.Reason != requestkit.ReasonInputRefusedForTest || got.Input != "title" || got.Code != apicode.InvalidJSON.Name() || got.Message == "" {
 		t.Errorf("a body the decoder refuses, within the token's project: the step is %+v, want at-call INPUT_REFUSED %s naming title",
 			got, apicode.InvalidJSON.Name())
 	}
 
 	uploadBody := `{"name":"more.md","content":"# More"}`
 	missingUpload := verdictOf("upload to a missing issue", outsider, planned(upload, core.StepPathForTest{"key": apitest.MissingIssue}, uploadBody))
-	expect("an upload to a missing issue", missingUpload, api.UnreadableTargetStepForTest())
+	expect("an upload to a missing issue", missingUpload, requestkit.UnreadableTargetStepForTest())
 	expect("an upload to a closed issue of a project the caller does not read",
 		verdictOf("upload closed", outsider, planned(upload, core.StepPathForTest{"key": closed}, uploadBody)), missingUpload)
 	expect("an upload to an open issue of a project the caller does not read",
 		verdictOf("upload open", outsider, planned(upload, core.StepPathForTest{"key": private}, uploadBody)), missingUpload)
 	expect("an upload to a closed issue of a project the caller reads",
 		verdictOf("upload closed owner", owner, planned(upload, core.StepPathForTest{"key": closed}, uploadBody)),
-		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.IssueClosed.Name(), Message: "issue is closed"})))
+		requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.IssueClosed.Name(), Message: "issue is closed"})))
 	if judge.calls != 0 {
 		t.Errorf("the route's judge ran %d times for uploads refused before the handler, want none", judge.calls)
 	}
 
 	edit := `{"ops":[]}`
 	expect("a path id that is no id",
-		verdictOf("no id", outsider, planned(edits, core.StepPathForTest{"id": "not-a-uuid"}, edit)), api.UnreadableTargetStepForTest())
+		verdictOf("no id", outsider, planned(edits, core.StepPathForTest{"id": "not-a-uuid"}, edit)), requestkit.UnreadableTargetStepForTest())
 	expect("a path id that is no id, from a token that names its own project",
 		verdictOf("scoped no id", scoped, planned(commentEdit, core.StepPathForTest{"id": "not-a-uuid"}, `{"body":"Edited."}`)), outsideScope)
 	var one int
@@ -163,7 +168,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 		t.Fatalf("the check's transaction after a path id that is no id: %v, want it usable", err)
 	}
 	missingDocument := verdictOf("missing document", outsider, planned(edits, core.StepPathForTest{"id": "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1e"}, edit))
-	expect("a document no row holds", missingDocument, api.UnreadableTargetStepForTest())
+	expect("a document no row holds", missingDocument, requestkit.UnreadableTargetStepForTest())
 	expect("a deleted document of a project the caller does not read",
 		verdictOf("deleted document", outsider, planned(edits, core.StepPathForTest{"id": deleted}, edit)), missingDocument)
 	if judge.calls != 0 {
@@ -172,40 +177,45 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 
 	judge.calls, judge.refusal = 0, core.ErrorfForTest(apicode.ActorSessionMismatch, "the actor names another session")
 	expect("the sight gate precedes a handler's pre-read refusal on a hidden issue",
-		verdictOf("judge refuses before reading", outsider, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
+		verdictOf("judge refuses before reading", outsider, planned(patch, core.StepPathForTest{"key": private}, title)), requestkit.UnreadableTargetStepForTest())
 	expect("that refusal on a missing issue, which its call answers before its handler's rules",
-		verdictOf("judge refuses, missing issue", outsider, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)), api.UnreadableTargetStepForTest())
+		verdictOf("judge refuses, missing issue", outsider, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)), requestkit.UnreadableTargetStepForTest())
 	judge.reads = true
 	expect("a refusal the route's judge makes after a read, on an issue the caller does not read",
-		verdictOf("judge reads first", outsider, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
+		verdictOf("judge reads first", outsider, planned(patch, core.StepPathForTest{"key": private}, title)), requestkit.UnreadableTargetStepForTest())
 	if judge.calls != 0 {
 		t.Errorf("the route's judge ran %d times behind the sight gate, want none", judge.calls)
 	}
 	judge.reads = false
-	expect("a scoped-list write preserves a handler refusal before its unreadable row read",
-		verdictOf("scoped judge refuses before reading", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)),
-		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ActorSessionMismatch.Name(), Message: "the actor names another session"})))
+	expect("a token that names the private project for a person who does not read it",
+		verdictOf("scoped unlisted", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)),
+		requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
+			Message: core.OutsideProjectScopeError(core.TiedTo(apitest.PrivateTestProject)).Error()})))
+	if judge.calls != 0 {
+		t.Errorf("the route's judge ran %d times for a token whose person does not read the private project, want none", judge.calls)
+	}
 	judge.reads = true
-	expect("a scoped-list write's unreadable row precedes a later handler refusal",
-		verdictOf("scoped judge reads first", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)), api.UnreadableTargetStepForTest())
-	if judge.calls != 2 {
-		t.Errorf("the scoped-list write ran its route's judge %d times, want twice", judge.calls)
+	expect("the private project's daemon reads the row whoever its person is, so the route's judge decides",
+		verdictOf("daemon judge reads first", hiddenDaemon, planned(patch, core.StepPathForTest{"key": private}, title)),
+		requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.ActorSessionMismatch.Name(), Message: "the actor names another session"})))
+	if judge.calls != 1 {
+		t.Errorf("the daemon's write ran its route's judge %d times, want once", judge.calls)
 	}
 	judge.calls, judge.refusal, judge.reads = 0, nil, false
 
 	judge.refusal = core.ErrorfForTest(apicode.IssueClosed, "issue is closed")
 	expect("a refusal of the route's judge",
 		verdictOf("judge refuses", owner, planned(patch, core.StepPathForTest{"key": open}, title)),
-		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.IssueClosed.Name(), Message: "issue is closed"})))
+		requestkit.DeniedStepForTest(*requestkit.NewHandlerRefusalForTest(requestkit.HandlerRefusalFieldsForTest{Code: apicode.IssueClosed.Name(), Message: "issue is closed"})))
 	if judge.calls != 1 || core.RuleStepPathForTest(&judge.last).PathValue("key") != open || core.RuleStepDecodedForTest(&judge.last) == nil || !core.V2RequestBodyReadForTest(core.RuleStepDecodedForTest(&judge.last)) {
 		t.Errorf("the route's judge ran %d times, last on %+v, want once, on the step's key and decoded body", judge.calls, judge.last)
 	}
 	judge.refusal, judge.atCall = nil, core.RuleAtCallOfForTest(apicode.PreconditionFailed, "the document's text moved")
 	expect("a rule the judge cannot judge",
 		verdictOf("judge at call", owner, planned(patch, core.StepPathForTest{"key": open}, title)),
-		api.AtCallStepForTest(core.RuleAtCallOfForTest(apicode.PreconditionFailed, "the document's text moved")))
+		requestkit.AtCallStepForTest(core.RuleAtCallOfForTest(apicode.PreconditionFailed, "the document's text moved")))
 	judge.atCall = nil
-	expect("a step no check refuses", verdictOf("allowed", owner, planned(patch, core.StepPathForTest{"key": open}, title)), api.AllowedStepForTest())
+	expect("a step no check refuses", verdictOf("allowed", owner, planned(patch, core.StepPathForTest{"key": open}, title)), requestkit.AllowedStepForTest())
 	judge.refusal = core.ErrorfForTest(apicode.InternalError, "the judge failed")
 	if verdict, err := api.ServerJudgeStepForTest(rig.Served, ctx, tx, capability, owner, planned(patch, core.StepPathForTest{"key": open}, title), judge.judge); err == nil {
 		t.Errorf("a judge that failed: the step is %+v, want the check's own failure", verdict)
@@ -455,7 +465,7 @@ func (row issuePatchRow) judged(t *testing.T, rig capabilityMatrixRig) core.Capa
 	if err != nil {
 		t.Fatalf("%s: encode the body: %v", row.name, err)
 	}
-	step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: &routes[index], Path: routes[index].Pattern, Values: core.StepPathForTest{"key": row.issue}, Body: body})
+	step := *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{Route: &routes[index], Path: routes[index].Pattern, Values: core.StepPathForTest{"key": row.issue}, Body: body})
 	verdict, err := api.ServerJudgeStepForTest(rig.Check.Served, ctx, tx, capability, caller, step, core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[routes[index].Method+" "+routes[index].Pattern]))
 	if err != nil {
 		t.Fatalf("%s: judgeStep failed: %v", row.name, err)

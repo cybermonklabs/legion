@@ -333,9 +333,9 @@ async function listIssues(project = "RCVR") {
     }));
 }
 async function unrelatedPublicProjectRead() {
-  const { response, data } = await browser("GET", "/api/v1/projects");
-  const projects = z.array(z.object({ key: z.string() })).safeParse(data);
-  const projectKeys = projects.success ? projects.data.map((project) => project.key) : [];
+  const { response, data } = await browser("GET", "/api/v2/projects?limit=200");
+  const projects = z.object({ items: z.array(z.object({ key: z.string() })) }).safeParse(data);
+  const projectKeys = projects.success ? projects.data.items.map((project) => project.key) : [];
   record("unrelated-public-project-read", response.status === 200 && projectKeys.includes("RCVR"), {
     status: response.status,
     project_keys: projectKeys,
@@ -371,7 +371,7 @@ async function seed() {
     ],
     personEnvironment(),
     async (code) => {
-      const lookup = await browser("POST", "/api/v1/credential-requests/machine-lookup", { code });
+      const lookup = await browser("POST", "/api/v2/machine-login-lookups", { code });
       const pending = objectSchema.parse(lookup.data);
       need(lookup.response.status === 200 && pending.record_id, "real-consent-lookup");
       need(
@@ -438,19 +438,19 @@ async function seed() {
       scopes: token.scopes,
     });
   }
-  const project = await browser("POST", "/api/v1/projects", {
+  const project = await browser("POST", "/api/v2/projects", {
     key: "RCVR",
     name: "Receiver proof",
     default_assignee: input.person,
   });
   need(project.response.status === 201, "real-api-create-public-project");
-  const other = await browser("POST", "/api/v1/projects", {
+  const other = await browser("POST", "/api/v2/projects", {
     key: OTHER_PROJECT,
     name: "Receiver proof, another project",
     default_assignee: input.person,
   });
   need(other.response.status === 201, "real-api-create-other-public-project");
-  const parent = await browser("POST", "/api/v1/issues", {
+  const parent = await browser("POST", "/api/v2/issues", {
     project: "RCVR",
     title: "Receiver proof parent",
     force: true,

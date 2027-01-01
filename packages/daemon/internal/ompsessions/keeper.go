@@ -280,7 +280,10 @@ func appendParts(ctx context.Context, p pinned, path string, row []byte) ([]byte
 
 // AcquireKeeper gives the session to fence. In the same transaction each row gets an empty line, so that a launcher that compares only its length
 // finds that it moved, and then what unsaved gives for it. The opening holds each row as the claim left it, and when its file was written.
-func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved, sources KeeperSources) (KeeperOpening, error) {
+// check gets the files that the opening keeps, also those that the held row names, before any row is changed; its error ends the opening, and
+// nothing is written.
+func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files KeeperFiles, unsaved KeeperUnsaved, sources KeeperSources,
+	check func(KeeperFiles) error) (KeeperOpening, error) {
 	if !fence.valid() {
 		return KeeperOpening{}, errors.New("own a session as its keeper: the fence names no claim, session, generation or owner")
 	}
@@ -310,6 +313,9 @@ func AcquireKeeper(ctx context.Context, conn *Conn, fence KeeperFence, files Kee
 		}
 		if bound.Sources == "" && bound.Transcript != "" && sources != nil {
 			bound.Sources = KeeperSourcesPath(bound.Transcript)
+		}
+		if err := check(bound); err != nil {
+			return err
 		}
 		if owned && (bound.Phase != held.Files.Phase || bound.Records != held.Files.Records ||
 			held.Files.Transcript != "" && bound.Transcript != held.Files.Transcript ||

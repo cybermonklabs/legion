@@ -3,8 +3,7 @@
 package checks_test
 
 import (
-	"context"
-	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,71 +16,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
+// TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker: OPEN-1 waits for VAULT-1, whose project
+// is hidden from bob, so his live board of OPEN names no blocker. He is given VAULT and OPEN-1 changes
+// its title: the frame that shows the new title names the blocker.
+func TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker(t *testing.T) {
 	t.Parallel()
-	const bob = "bob@example.com"
-	const sub = "timeline"
+	const bob, sub, blocker = "bob@example.com", "board", "VAULT-1"
 	database := storetest.Open(t)
 	apitest.SeedPeople(t, database, bob)
-	gate := storetest.NewStatementGate()
-	database = apitest.TracePublicSocketStore(t, database, gate)
 	notices := apitest.NewNoticeHub(database)
 	now := time.Now().UTC()
 	clock := clocktest.New(now)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database, Notices: notices.Hub, Clock: clock}, nil)
 	hub := rig.HubOnClock(clock)
-	issue := testserver.CreatePlainIssue(t, rig.Handler, "OPEN")
-	testserver.CreatePlainIssue(t, rig.Handler, "VAULT")
+	apitest.SeedLegionProjects(t, rig.Handler, "OPEN", "VAULT")
+	apitest.NameLegionDaemon(t, rig.Handler, "OPEN", "http://legion-open.invalid:13370")
+	issue := apitest.SeedLegionIssue(t, database, "OPEN", 1, "Held by work of another project", "a", nil, "")
+	apitest.SeedLegionIssue(t, database, "VAULT", 1, "The work that holds it", "a", nil, "")
+	apitest.SeedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, strconv.Quote(legion.PhaseAdmitted), now)
+	apitest.SeedLegionObservation(t, database, "OPEN", legion.AdmissionKey, legion.FieldAdmission,
+		`{"cap":1,"active":[],"waiting":[],"blocked":[{"issue":"`+issue+`","blockedBy":["`+blocker+`"]}]}`, now)
 	testserver.MakeMessageProjectPrivate(t, (*api.ServerDepsForTest(rig.Served)))
-	apitest.SeedHubSettings(t, database)
-	first := apitest.HubPR(1, now.Add(-3*time.Hour))
-	first.IssueKey = &issue
-	apitest.UpsertPR(t, database, first)
 	notices.Run(t)
 
-	watchTimeline := func() <-chan model.Actor {
-		seen := make(chan model.Actor, 1)
-		gate.Arm(func(query pgx.TraceQueryStartData) bool {
-			return strings.Contains(query.SQL, "pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)")
-		}, func(ctx context.Context, _ *pgx.Conn) {
-			reader, _ := model.SocketReader(ctx)
-			seen <- reader
-		})
-		return seen
-	}
-	assertViewer := func(phase string, viewer *model.Viewer, canSeeVault bool) {
-		t.Helper()
-		if viewer == nil || viewer.Person != bob || !viewer.AnyPrivate ||
-			!slices.Contains(viewer.Sees, "OPEN") || slices.Contains(viewer.Sees, "VAULT") != canSeeVault {
-			t.Fatalf("%s viewer = %+v; want Bob with OPEN, a private project in the deployment, and VAULT access = %t", phase, viewer, canSeeVault)
-		}
-	}
-	assertRead := func(phase string, seen <-chan model.Actor, canSeeVault bool) {
-		t.Helper()
-		select {
-		case reader := <-seen:
-			if reader.Kind != "user" || reader.ID != bob {
-				t.Fatalf("%s timeline SQL reader = %q %q; want user %q", phase, reader.Kind, reader.ID, bob)
-			}
-			assertViewer(phase, reader.Viewer, canSeeVault)
-		default:
-			t.Fatalf("%s timeline frame arrived without an observed waiting-list query", phase)
-		}
-	}
-
 	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
-	initial := watchTimeline()
-	client.Send(t, testserver.DeliverySubscribe(sub, testserver.TimelineRange(now.Add(-48*time.Hour), now, "")))
-	snapshot := client.Snapshot(t, sub)
-	if _, ok := snapshot.Revs.Items["prs"]["acme/widgets#1"]; !ok {
-		t.Fatalf("initial timeline snapshot revisions %v omit acme/widgets#1", snapshot.Revs.Items)
+	client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionView("OPEN")))
+	if body := string(client.Snapshot(t, sub).Body); !strings.Contains(body, issue) || strings.Contains(body, blocker) {
+		t.Fatalf("the board of a reader outside VAULT = %s, want one that holds %s and does not name %s", body, issue, blocker)
 	}
-	assertRead("initial", initial, false)
 	hub.Settle(t)
 
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
@@ -90,30 +58,21 @@ func TestScopedDeliveryRecomputeRenewsSocketViewerAfterAnAccessNotice(t *testing
 		return err
 	})
 	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
-	viewer, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor(bob))
-	if err != nil {
-		t.Fatalf("resolve Bob's grants after the access write: %v", err)
-	}
-	assertViewer("committed grant", &viewer, true)
 
-	updated := watchTimeline()
-	second := apitest.HubPR(2, now.Add(-2*time.Hour))
-	second.IssueKey = &issue
-	apitest.UpsertPR(t, database, second)
+	const retitled = "Held once bob sees why"
+	apitest.LogRetitle(t, database, retitled, issue)
 	hub.PassQuiet(t)
-	for {
-		frame := client.Next(t, "the timeline delta after the access notice")
-		if _, ok := frame.(core.DeliveryLiveFreshness); ok {
-			continue
+	for shown := ""; !strings.Contains(shown, retitled); {
+		switch frame := client.Next(t, "the board with "+issue+"'s new title").(type) {
+		case core.DeliveryLiveSnapshot:
+			shown = string(frame.Body)
+		case core.DeliveryLiveDelta:
+			shown = string(frame.Set["columns"])
+		default:
+			t.Fatalf("frame = %+v; want the board", frame)
 		}
-		delta, ok := frame.(core.DeliveryLiveDelta)
-		if !ok || delta.Sub != sub {
-			t.Fatalf("frame = %+v; want a delta of %s", frame, sub)
+		if strings.Contains(shown, retitled) && !strings.Contains(shown, blocker) {
+			t.Fatalf("the board after bob was given VAULT = %s, want it to name %s", shown, blocker)
 		}
-		if got := testserver.LiveUpsertIDs(t, delta, "prs"); !slices.Equal(got, []string{"acme/widgets#2"}) {
-			t.Fatalf("timeline delta upserts %v; want acme/widgets#2", got)
-		}
-		break
 	}
-	assertRead("post-notice recompute", updated, true)
 }

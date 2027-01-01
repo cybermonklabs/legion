@@ -116,7 +116,6 @@ Neither probe setup nor baseline execution grants `issue-create` to a personal t
 
 Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes one production decision in a private source copy.
 The script restores that copy before applying the next patch.
-The `backfill` patch also sets the pin of migration `20261211035406` in each baseline that covers it to the SHA-256 of the file it makes, since the store refuses a covered file whose text its pin does not name.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
 Only `backfill`, `pod-name` and `unknown-off` have a build-graph test: a pull request that changes one of their patches, this driver or the code a patch applies to applies and builds that patch, with no run ([control patches](control-patches.md)).
@@ -137,9 +136,8 @@ Only the drivers apply the other patches, when they run.
 The second part of those two rows is the control's cause: it keeps a create that fails for another reason from counting.
 
 The v1-only patch moves the ordinary create refusal into the v1 handler and leaves the outage check in the common handler.
-The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.
-The evidence retains the actual CLI refusals rather than manufacturing a second bypass.
-The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v1/issues`.
+The actual CLI posts external creates to v2, so under this mutation its creates succeed as the direct v2 creates do, and their assertions fail too.
+The actual command chain is `packages/envoy-client/bin/dispatch.ts` → `runDispatchCli` in `src/dispatch-cli.ts` → `executeDispatchTool` in `src/dispatch-execute.ts` → the issue command handler in `src/dispatch-commands/issues.ts` → `DispatchClient.issue` in `src/dispatch-http.ts` → `POST /api/v2/issues`.
 `--external` adds the body's `external` member; it selects no different HTTP route.
 
 ## Evidence and cleanup

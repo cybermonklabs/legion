@@ -54,10 +54,18 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
+	"check_ins.interval_hours": {literal: "1"},
+	"check_ins.state":          {literal: "'active'"},
 	"check_results": {
 		rows: []map[string]string{
 			{"id": "'00000000-0000-4000-8000-000000000001'", "created_at": "'2026-01-01 00:00:00+00'"},
 			{"id": "'00000000-0000-4000-8000-000000000002'", "created_at": "'2026-01-02 00:00:00+00'"},
+		},
+	},
+	"check_result_supersessions": {
+		rows: []map[string]string{
+			{"later_result_id": "'00000000-0000-4000-8000-000000000002'"},
+			{"later_result_id": "'00000000-0000-4000-8000-000000000001'"},
 		},
 	},
 	"check_results.commit_sha":       {literal: seedCommitSHA},
@@ -144,8 +152,9 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"route_roster": {
 		rows: []map[string]string{{"sessions": "'[]'"}},
 	},
-	"search_text_versions.body_from": {literal: "'row'"},
-	"spec_check_results.commit_sha":  {literal: seedCommitSHA},
+	"search_text_versions.body_from":   {literal: "'row'"},
+	"search_upkeep_enqueues.write_xid": {literal: "pg_current_xact_id()"},
+	"spec_check_results.commit_sha":    {literal: seedCommitSHA},
 	"spec_check_run_reads": {
 		rows: []map[string]string{
 			{"outcome": "'refused'", "reason_code": "'SEED_REFUSED'", "reason": "'seed'", "results": "0"},

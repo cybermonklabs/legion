@@ -217,8 +217,8 @@ func TestALostStreamShowsByNameAndItsEventWaitsInTheOutbox(t *testing.T) {
 	if err := conn.FlushWithContext(readCtx); err != nil {
 		t.Fatal(err)
 	}
-	p.call(t, http.MethodPost, "/api/v1/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
-	p.call(t, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
+	p.call(t, http.MethodPost, "/api/v2/priorities", `{"id":"stream-check","title":"Stream check"}`, http.StatusCreated)
+	p.call(t, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", "", http.StatusAccepted)
 	priority := waitForStreamCheckSettlement(t, database, "", "priority.updated")
 	if priority.attempts != 0 || priority.failure != nil {
 		t.Errorf("priority was not settled without a send: %+v", priority)
@@ -294,25 +294,30 @@ func streamCheckBus(t *testing.T, url string) (*natsgo.Conn, natsgo.JetStreamCon
 	return conn, js
 }
 
+func provisionStreamsBesideNotifications(t *testing.T, js natsgo.JetStreamContext) {
+	t.Helper()
+	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+		t.Fatalf("provision private-projects bucket: %v", err)
+	}
+	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+		t.Fatalf("provision CI evidence streams: %v", err)
+	}
+}
+
 func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []string, gauge int) {
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", testnatsstream.NotificationsStream, gauge)
-	var last string
-	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+	testwait.UntilPolling(t, 100*time.Millisecond, fmt.Sprintf("missing_streams = %q and the stream metric = %d", missing, gauge), func() (withOutput[string], bool) {
 		status, health := p.health(t)
 		if status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || !slices.Equal(*health.MissingStreams, missing) {
-			last = fmt.Sprintf("/healthz: %d %+v", status, health)
-			return false
+			return readWith(fmt.Sprintf("/healthz: %d %+v", status, health), p.Output), false
 		}
 		body := p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 		if !strings.Contains(string(body), line) {
-			last = fmt.Sprintf("/metrics lacks %q", line)
-			return false
+			return readWith(fmt.Sprintf("/metrics lacks %q", line), p.Output), false
 		}
-		return true
-	}) {
-		t.Fatalf("missing_streams = %q and stream metric = %d did not appear within 15 s; last %s:\n%s", missing, gauge, last, p.Output)
-	}
+		return readWith("both", p.Output), true
+	})
 }
 
 type streamCheckEvent struct {
@@ -328,7 +333,7 @@ func readStreamCheckEvent(t *testing.T, database *store.Store, issue, kind strin
 	var row streamCheckEvent
 	if err := database.Pool.QueryRow(t.Context(), `
 		select id, published_at, attempt_count, publish_error, coalesce((payload ->> 'pending')::boolean, false)
-		from events where coalesce(issue_key, '') = $1 and type = $2`, issue, kind).
+		from event_delivery where coalesce(issue_key, '') = $1 and type = $2`, issue, kind).
 		Scan(&row.id, &row.published, &row.attempts, &row.failure, &row.pending); err != nil {
 		t.Fatalf("read %s event for %q: %v", kind, issue, err)
 	}

@@ -64,7 +64,7 @@ func TestAFirstRequestCarriesNoEarlierApproval(t *testing.T) {
 	t.Parallel()
 	handler := testserver.ApprovalCarryHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approve me", "A spec")
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}
@@ -328,7 +328,7 @@ func TestAForgedServerAttributeOnADecidedBlockCarriesNothing(t *testing.T) {
 
 			apitest.AnswerDecisionBlock(t, handler, asks["wave"], "alice", []string{"Two"}, "", nil)
 			apitest.SetLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.forged})
-			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": apitest.SessionActor()})
+			named := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the forged " + tc.attribute, "actor": apitest.SessionActor()})
 			if named.Code != http.StatusCreated {
 				t.Fatalf("name the version holding the forged %s: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
 			}
@@ -373,6 +373,48 @@ func settledWithoutVersion(t *testing.T, database *store.Store, documents *docs.
 	}
 	documents.SettleNow(artifactID)
 	apitest.WaitUntil(t, "the document's settlement to commit (its pending-settlement row gone)", func() bool { return !owed() })
+}
+
+func TestAnUploadOfTheShapedPointersOfAnAnsweredAskAloneSupersedesTheApproval(t *testing.T) {
+	t.Parallel()
+	handler := testserver.ApprovalCarryHandler(t)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "TEST", "name": "TEST project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	const words = "Which store holds the corpus?"
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "TEST", "title": "The agent's upload of the pointers", "force": true, "actor": apitest.SessionActor(),
+		"spec": "# Plan\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
+			":::requirement{#r2}\nA reader names the database a reading came from.\n:::\n\n" +
+			":::ask{#a1 urgency=\"med\" multiple=\"false\"}\n" + words + "\n\n- Postgres: The one we run\n- Files: A directory\n:::\n",
+	})
+	apitest.RequireAgentWrite(t, "the agent's issue", created, http.StatusCreated)
+	issue := apitest.DecodeBody[model.Issue](t, created)
+	asks := apitest.ReadingAsksOpened(t, handler, issue.Key, map[string]string{"a1": words})
+	testserver.AgentEdit(t, handler, issue.PrimaryArtifactID, 2, map[string]string{
+		"op": "insert", "after": "end", "markdown": "## Notes\n\nThe corpus stays in one place.",
+	})
+	apitest.AnswerDecisionBlock(t, handler, asks["a1"], "alice", []string{"Postgres"}, "Postgres, the database we back up.", nil)
+	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
+	approval := apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
+
+	markdown := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
+	const opener = `:::ask{#a1 urgency="med" multiple="false"`
+	if !strings.Contains(markdown, opener) {
+		t.Fatalf("the approved spec reads\n%s\nwant its ask opening %q", markdown, opener)
+	}
+	pointers := ` shaped="dispatch://` + issue.Key + `/spec#b-r1 dispatch://` + issue.Key + `/spec#b-r2"`
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		"actor": apitest.SessionActor(), "name": "spec.md",
+		"content":      strings.Replace(markdown, opener, opener+pointers, 1),
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	})
+	advice := testserver.AdviceFromResponse(t, written.Code, written.Body.String())
+	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, approval.Version+1)
+	testserver.RequireSupersededByTheWrite(t, handler, apitest.ReadingFixture{IssueKey: issue.Key, ArtifactID: issue.PrimaryArtifactID, Approval: approval}, advice,
+		"an agent's upload of the shaped pointers alone")
 }
 
 func TestAParagraphEditBeforeTheAnswerDoesNotCarry(t *testing.T) {
@@ -442,22 +484,23 @@ func TestADeletedAndRestoredAnsweredBlockIsApprovedOnceItsTextIsTheApprovedText(
 	answered := testserver.RequireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, 1, 1)
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", answered)
 	deleteRegion := map[string]any{
-		"actor": apitest.SessionActor(),
-		"ops":   []map[string]string{{"op": "delete", "block": "region"}},
+		"actor":        apitest.SessionActor(),
+		"ops":          []map[string]string{{"op": "delete", "block": "region"}},
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}
-	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion); refused.Code != http.StatusConflict ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.V1Name() {
-		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.V1Name())
+	if refused := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion); refused.Code != http.StatusConflict ||
+		apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.AnsweredAskKept.Name() {
+		t.Fatalf("the agent deletes the answered block: status=%d body=%s, want 409 %s", refused.Code, refused.Body.String(), apicode.AnsweredAskKept.Name())
 	}
 	requireNoVersionPast(t, handler, database, issue.PrimaryArtifactID, answered)
-	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion, "alice")
+	deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", deleteRegion, "alice")
 	if deleted.Code != http.StatusOK {
 		t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, answered+1)
 	apitest.RequireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "stale")
 
-	restored := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	restored := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": regionAsk}},
 	})
@@ -489,7 +532,7 @@ func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarrie
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Copied block", "Context\n\n"+apitest.WaveAsk)
 	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
 	})
 	if uploaded.Code != http.StatusCreated {
