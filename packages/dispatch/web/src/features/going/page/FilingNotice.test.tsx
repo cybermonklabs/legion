@@ -6,6 +6,9 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { holdStreams } from "../../../__tests__/held-streams";
 import { api } from "../../../api/client";
+import { eventRefreshTargets } from "../../../api/event-refresh";
+import { owedRefreshes, refreshQueries } from "../../../api/query-refresh";
+import type { DispatchEvent } from "../../../api/types";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
 import { FilingNotice } from "./FilingNotice";
@@ -77,9 +80,13 @@ function undoAnswer(ok: boolean) {
 
 function show(run: ChangeRun, barOpen = false, undone = true) {
   const sent: { method: string; path: string; body: unknown }[] = [];
+  let served = run;
+  let gets = 0;
   const spies = [
-    spyOn(api, "get").mockImplementation((() =>
-      Promise.resolve(structuredClone(run))) as unknown as typeof api.get),
+    spyOn(api, "get").mockImplementation((() => {
+      gets += 1;
+      return Promise.resolve(structuredClone(served));
+    }) as unknown as typeof api.get),
     spyOn(api, "send").mockImplementation(((request: {
       readonly body: unknown;
       readonly method: string;
@@ -119,7 +126,16 @@ function show(run: ChangeRun, barOpen = false, undone = true) {
     view.unmount();
     queryClient.clear();
   };
-  return { reads: held.reads, rerender: () => view.rerender(tree()), sent };
+  return {
+    gets: () => gets,
+    queryClient,
+    reads: held.reads,
+    rerender: () => view.rerender(tree()),
+    sent,
+    serve: (next: ChangeRun) => {
+      served = next;
+    },
+  };
 }
 
 async function notice(): Promise<HTMLElement> {
@@ -129,6 +145,45 @@ async function notice(): Promise<HTMLElement> {
     return found;
   });
 }
+
+function burstOn(issue: string): DispatchEvent[] {
+  return (["issue.updated", "comment.created", "issue.updated"] as const).map(
+    (type, at) =>
+      ({
+        actor: { id: "bob", kind: "user" },
+        created_at: "2027-01-01T00:00:00Z",
+        id: 2 + at,
+        issue_key: issue,
+        notify: true,
+        payload: { changed: ["status", "closed_at"], key: issue, project: "DEMO" },
+        project: "DEMO",
+        seq: 2 + at,
+        type,
+      }) as DispatchEvent
+  );
+}
+
+test("an Undo of the filing made in another tab reaches the notice with one read for the filed issue's burst of events, and the next burst reads nothing", async () => {
+  const asServed = { ...filed, issues: [] };
+  const page = show(asServed);
+  await notice();
+  const before = page.gets();
+  page.serve({ ...asServed, reversals: undoAnswer(true).lines, undoable: false });
+  const burst = burstOn("DEMO-31").flatMap((event) => eventRefreshTargets(event, LOGIN));
+  act(() => refreshQueries(page.queryClient, burst));
+  await waitFor(
+    () => {
+      expect(screen.getByTestId("going-filing").textContent).toBe(
+        "Filed DEMO-31 and closed it again."
+      );
+    },
+    { timeout: 3_000 }
+  );
+  expect(page.gets() - before).toBe(1);
+  act(() => refreshQueries(page.queryClient, burst));
+  expect(owedRefreshes(page.queryClient)).toBe(0);
+  expect(page.gets() - before).toBe(1);
+});
 
 test("once the issue is filed, the page's notice names it and offers Open and Undo, and says it once to a screen reader", async () => {
   show(filed);
