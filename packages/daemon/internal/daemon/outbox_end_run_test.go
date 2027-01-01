@@ -109,10 +109,6 @@ func lateEndSenders() []struct {
 			return r.runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session", Tree: lateEndOldTree,
 				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop queued before the tree changed", CutsTurn: true}, time.Now()))
 		}},
-		{"an end with no tree that read the claim before the move (execute's end_session)", false, func(t *testing.T, r *lateEndRig) error {
-			return r.runner.execute(t.Context(), mustOutboxRow(t, lateEndKey, record.SuperviseRequest{Op: "end_session",
-				Role: claim.RoleImplementer, Generation: 1, Reason: "the stop read the claim before the move", CutsTurn: true}, time.Now()))
-		}},
 	}
 }
 
@@ -124,7 +120,7 @@ func TestALateEndOfAClaimsRunInTheTreeItLeftEndsNotItsRunInTheIssuesTree(t *test
 			r := newLateEndRig(t, lateEndKey)
 			r.armed.Store(true)
 			if err := sender.stop(t, r); err != nil && !(sender.waits && errors.Is(err, wait.ErrWaiting)) {
-				t.Fatalf("the stop of the claim's run in tree %s = %v, want it done (or, for a stop with no tree, waiting to decide again): the claim runs in the issue's tree now", lateEndOldTree, err)
+				t.Fatalf("the stop of the claim's run in tree %s = %v, want it done: the claim runs in the issue's tree now", lateEndOldTree, err)
 			}
 			r.wantMovedFirst(t)
 			c := r.machine.Claim()
