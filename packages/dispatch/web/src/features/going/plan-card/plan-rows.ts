@@ -15,7 +15,7 @@ import {
   valueProblem,
   valueTitle,
 } from "./call-values";
-import { type RowEdits, shownAfter } from "./plan-edits";
+import { type RowEdits, shownAfter, valuesOf } from "./plan-edits";
 import type { ChangePlan, PlanRow, PlanValue } from "./run-api";
 
 export type { RowEdits } from "./plan-edits";
@@ -149,12 +149,6 @@ const LIST_FIELDS: Readonly<Record<string, "issue" | "label" | "link">> = {
   external_links: "link",
   labels: "label",
 };
-
-function valuesOf(value: unknown): Values {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Values)
-    : {};
-}
 
 function words(value: unknown): readonly string[] {
   const items: unknown = Array.isArray(value) ? value : valuesOf(value).ids;

@@ -6,8 +6,9 @@ import { newSendKey } from "../../lib/send-key";
 import { keepFiling } from "../going/page/filing-store";
 import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { useRun } from "../going/plan-card/useRun";
+import { issueKeyParts } from "../refs/issue-key-parts";
 import { buildIssuePath } from "../refs/page-routes";
-import { filedIssue, fileNewIssue, reasonParts, unfiledReason } from "./new-issue";
+import { filedIssue, fileNewIssue, unfiledReason } from "./new-issue";
 import {
   barNoteClassName,
   type Offer,
@@ -126,7 +127,7 @@ function KeyedReason({
     event.preventDefault();
     onOpen(key);
   };
-  return reasonParts(reason).map((part) =>
+  return issueKeyParts(reason).map((part) =>
     part.issue ? (
       <a
         className="dispatch-inline-link font-mono underline"
