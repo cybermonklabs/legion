@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"errors"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
@@ -38,24 +39,20 @@ const (
 	namedAtTheLaunch = "named-at-the-launch"
 )
 
-// namesHeldElsewhere answers that another claim holds each session name while taken is true. While away is true, it
-// neither writes nor reads a claim.
+// namesHeldElsewhere answers that another claim holds each session name while taken is true, and it reads no claim
+// while unread is true.
 type namesHeldElsewhere struct {
 	*outboxClaimStore
-	taken, away atomic.Bool
+	taken, unread atomic.Bool
 }
 
-var errStoreAway = errors.New("the store is away")
-
-func (s *namesHeldElsewhere) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
-	if s.away.Load() {
-		return false, errStoreAway
-	}
-	return s.outboxClaimStore.PutClaim(ctx, c)
-}
+var (
+	errStoreAway  = &pgconn.PgError{Severity: "FATAL", Code: "57P01", Message: "the store shuts down"}
+	errRowRefused = &pgconn.PgError{Severity: "ERROR", Code: "23514", Message: "the row violates a check"}
+)
 
 func (s *namesHeldElsewhere) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
-	if s.away.Load() {
+	if s.unread.Load() {
 		return supervise.Claim{}, false, errStoreAway
 	}
 	return s.outboxClaimStore.ReadClaim(ctx, token)
@@ -387,17 +384,19 @@ func TestARestartedDaemonRegistersWhatTheLauncherTellsAgain(t *testing.T) {
 	}
 }
 
-// After a write that failed, the machine refuses each request until it has read the claim again. A repeat must not make
-// such a refusal the start failure of a session that is registered.
+// After a write that the store refused, the machine refuses each request until it has read the claim again. A repeat
+// must not make such a refusal the start failure of a session that is registered.
 func TestARegisteredSessionThatIsToldAgainIsLeftAsItIs(t *testing.T) {
 	t.Parallel()
 	r := newOpenedRig(t, claim.RoleImplementer)
 	r.tells(openedPod, 1, "", "")
 	secret := r.plugin(conversation)
-	r.names.away.Store(true)
+	r.names.refuse(errRowRefused)
+	r.names.unread.Store(true)
 	r.tells(openedPod, 1, conversation, "turn-1")
 	r.tells(openedPod, 1, conversation, "turn-1")
-	r.names.away.Store(false)
+	r.names.refuse(nil)
+	r.names.unread.Store(false)
 	if err := r.machine.Handle(t.Context(), supervise.RequestReady{Claim: r.token, Generation: 1, Session: conversation}); err == nil {
 		t.Fatal("the machine takes requests, so this test does not show what a repeat does while it takes none")
 	}
@@ -407,6 +406,81 @@ func TestARegisteredSessionThatIsToldAgainIsLeftAsItIs(t *testing.T) {
 			c.Session, c.LastStartFailure, bytes.Equal(c.CapabilityHash, secret))
 	}
 	r.followed(0)
+}
+
+// A session whose write the store did not answer is registered in the machine alone, and nothing that follows a
+// registration or a ready is done yet.
+func TestAnOpeningThatTheStoreDidNotAnswerIsFinishedWithTheNextState(t *testing.T) {
+	t.Parallel()
+	for name, asked := range map[string]bool{"nobody asks in between": false, "a plugin asks in between": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newOpenedRig(t, claim.RoleImplementer)
+			r.tells(openedPod, 1, "", "")
+			r.names.refuse(errStoreAway)
+			r.tells(openedPod, 1, conversation, "")
+			if r.opened != 0 || len(r.readied) != 0 {
+				t.Fatalf("the daemon heard %d registered and %d ready before the store had either", r.opened, len(r.readied))
+			}
+			r.names.refuse(nil)
+			own := 1
+			var secret []byte
+			if asked {
+				own, secret = 0, r.plugin(conversation)
+			}
+			for _, turn := range []string{"", "turn-1", ""} {
+				r.tells(openedPod, 1, conversation, turn)
+			}
+			c := r.taken()
+			r.want(c, supervise.StateIdle, conversation)
+			if r.opened != own || len(r.readied) != own {
+				t.Errorf("the daemon heard %d registered and %d ready, want %d of each", r.opened, len(r.readied), own)
+			}
+			if asked && !bytes.Equal(c.CapabilityHash, secret) {
+				t.Error("the plugin's secret opens the claim no longer")
+			}
+			if row, _, err := r.names.ReadClaim(t.Context(), r.token); err != nil || row.Session != conversation || row.LastStartFailure != "" {
+				t.Errorf("the store has the session %q and the start failure %q, %v; want the conversation and none", row.Session, row.LastStartFailure, err)
+			}
+			if err := r.machine.Handle(t.Context(), supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *c.Locator, Kind: runtime.Alive, At: r.clock.Now()}}); err != nil {
+				t.Fatalf("observe the process: %v", err)
+			}
+			r.brokerTakes(conversation)
+			if got := r.registrations(conversation); got != 1 {
+				t.Errorf("the broker got the conversation %d times, want once", got)
+			}
+		})
+	}
+}
+
+func TestNothingIsWrittenOverAClaimThatTheMachineHasToReadAgain(t *testing.T) {
+	t.Parallel()
+	r := newOpenedRig(t, claim.RoleImplementer)
+	before := r.tells(openedPod, 1, "", "")
+	r.names.refuse(errRowRefused)
+	r.names.unread.Store(true)
+	r.tells(openedPod, 1, conversation, "")
+	r.names.refuse(nil)
+	r.tells(openedPod, 1, conversation, "")
+	r.names.unread.Store(false)
+	row, _, err := r.names.ReadClaim(t.Context(), r.token)
+	if err != nil || row.State != before.State || row.Session != "" || row.LastStartFailure != "" {
+		t.Errorf("the store has the claim %s with the session %q and the start failure %q, %v; want the row that the machine did not read again yet",
+			row.State, row.Session, row.LastStartFailure, err)
+	}
+}
+
+func TestARefusalThatTheStoreDoesNotTakeLeavesTheNextStateAlone(t *testing.T) {
+	t.Parallel()
+	r := newOpenedRig(t, claim.RoleImplementer)
+	r.tells(openedPod, 1, "", "")
+	r.names.taken.Store(true)
+	r.names.refuse(errRowRefused)
+	r.tells(openedPod, 1, conversation, "")
+	r.names.taken.Store(false)
+	r.names.refuse(nil)
+	r.want(r.tells(openedPod, 1, conversation, ""), supervise.StateReady, conversation)
 }
 
 func TestAnEarlierLaunchLeavesTheFailureOfALaterStart(t *testing.T) {
