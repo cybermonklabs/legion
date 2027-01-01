@@ -20,45 +20,65 @@ type TaskDependencyResult = model.TaskDependencyResult
 
 // DependentTaskPlans reads the selected plans that name the source issue, its tasks, or its delegation.
 func DependentTaskPlans(ctx context.Context, q store.Queryer, source string) ([]Plan, error) {
-	rows, err := q.Query(ctx, `
-		with naming as materialized (
-			`+planNodesWhere(`n.attributes @> any(array[
-				`+taskNeedingSQL("$1::text")+`,
-				jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', $1::text)))])`)+`
-		)
-		select distinct membership.to_id from naming
-		`+issueOfNamingPlan+`
-		order by membership.to_id`, source)
-	if err != nil {
-		return nil, err
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	var plans []Plan
-	for _, key := range issues {
-		current, err := NewestPlan(ctx, q, key)
-		if err != nil {
-			return nil, err
-		}
-		if current.TaskForm() && slices.ContainsFunc(current.Tasks, func(task PlanTask) bool {
-			return task.ChildIssue == source || slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == source })
-		}) {
-			plans = append(plans, *current)
-		}
-	}
-	return plans, nil
+	plans, err := DependentTaskPlansOfSources(ctx, q, []string{source})
+	return plans[source], err
 }
 
-func DependentTaskPlanIssueKeys(ctx context.Context, q store.Queryer, source string) ([]string, error) {
-	plans, err := DependentTaskPlans(ctx, q, source)
+// DependentTaskPlansOfSources reads selected plans for all sources with one candidate and one plan query.
+func DependentTaskPlansOfSources(ctx context.Context, q store.Queryer, sources []string) (map[string][]Plan, error) {
+	found := map[string][]Plan{}
+	if len(sources) == 0 {
+		return found, nil
+	}
+	rows, err := q.Query(ctx, `
+		select distinct source.key collate "C", membership.to_id collate "C"
+		from unnest($1::text[]) source(key)
+		cross join lateral (`+planNodesWhere(`n.attributes @> any(array[
+			`+taskNeedingSQL("source.key")+`,
+			jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', source.key)))])`)+` offset 0) naming
+		`+issueOfNamingPlan+`
+		order by 1, 2`, sources)
 	if err != nil {
 		return nil, err
 	}
-	issues := make([]string, len(plans))
-	for i, plan := range plans {
-		issues[i] = plan.Issue
+	candidates := map[string][]string{}
+	issues := map[string]struct{}{}
+	var source, issue string
+	if _, err := pgx.ForEachRow(rows, []any{&source, &issue}, func() error {
+		candidates[source] = append(candidates[source], issue)
+		issues[issue] = struct{}{}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	current, err := NewestPlans(ctx, q, slices.Sorted(maps.Keys(issues)))
+	if err != nil {
+		return nil, err
+	}
+	for source, keys := range candidates {
+		for _, key := range keys {
+			plan := current[key]
+			if plan.TaskForm() && slices.ContainsFunc(plan.Tasks, func(task PlanTask) bool {
+				return task.ChildIssue == source || slices.ContainsFunc(task.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == source })
+			}) {
+				found[source] = append(found[source], *plan)
+			}
+		}
+	}
+	return found, nil
+}
+
+// DependentTaskPlanIssueKeysOfSources names the selected dependent issues of each source.
+func DependentTaskPlanIssueKeysOfSources(ctx context.Context, q store.Queryer, sources []string) (map[string][]string, error) {
+	plans, err := DependentTaskPlansOfSources(ctx, q, sources)
+	if err != nil {
+		return nil, err
+	}
+	issues := make(map[string][]string, len(plans))
+	for source, dependents := range plans {
+		for _, plan := range dependents {
+			issues[source] = append(issues[source], plan.Issue)
+		}
 	}
 	return issues, nil
 }

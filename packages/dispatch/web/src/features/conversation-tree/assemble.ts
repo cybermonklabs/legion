@@ -29,6 +29,7 @@ export interface TreeRow {
   readonly at: string | null;
   readonly person: boolean;
   readonly chosen: readonly string[];
+  readonly chosenTrees: readonly DisplayTree[] | undefined;
   readonly state: NodeState;
   readonly address: string | undefined;
 }
@@ -113,6 +114,7 @@ function finish(draft: Draft, depth: number): TreeRow {
       by: answer?.by,
       children: draft.children,
       chosen: answer?.selected ?? [],
+      chosenTrees: answer?.selected_trees,
       depth,
       id: draft.id,
       kind: "answer",
@@ -131,6 +133,7 @@ function finish(draft: Draft, depth: number): TreeRow {
     by,
     children: draft.children,
     chosen: [],
+    chosenTrees: undefined,
     depth,
     id: draft.id,
     kind: draft.kind,
@@ -250,13 +253,24 @@ export function checksServingOnly(tree: AssembledTree, requirement: string): rea
   return only;
 }
 
-type WordedRow = Pick<TreeRow, "chosen" | "text" | "tree">;
+type WordedRow = Pick<TreeRow, "chosen" | "chosenTrees" | "text" | "tree">;
+
+function firstWordsOf(tree: DisplayTree): string {
+  const block = firstWordedBlock(tree);
+  return block === undefined ? "" : linkedWordsOf(block);
+}
+
+export function chosenWords({ chosen, chosenTrees }: WordedRow): string {
+  return chosen
+    .map(
+      (label, index) => firstWordsOf(chosenTrees?.[index] ?? storedReading(label)).trim() || label
+    )
+    .join(", ");
+}
 
 function firstLineOfRow(row: WordedRow): string {
-  const block = firstWordedBlock(row.tree ?? storedReading(row.text, row));
-  const words = block === undefined ? "" : linkedWordsOf(block);
-  const said = words.trim() === "" ? row.chosen.join(", ") : words;
-  return firstSentenceOf(said);
+  const words = firstWordsOf(row.tree ?? storedReading(row.text, row));
+  return firstSentenceOf(words.trim() === "" ? chosenWords(row) : words);
 }
 
 export function firstLineIn(tree: AssembledTree, row: WordedRow, limit = 80): string {
