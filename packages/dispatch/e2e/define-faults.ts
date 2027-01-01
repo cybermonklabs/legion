@@ -822,8 +822,7 @@ export async function checkDefineEnds(
       }
       const holding = lastFault?.inserts.some((insert) => insert.held) ?? false;
       const waitingForTransaction =
-        (letter === "e" || letter === "h") &&
-        lastFault?.inserts[0]?.endedNoLaterThan === undefined;
+        (letter === "e" || letter === "h") && lastFault?.inserts[0]?.endedNoLaterThan === undefined;
       if (now >= watchUntil && !holding && !waitingForTransaction) {
         attached.observedUntil = now - pressedAt;
         timeline.page("observation-ended", { watchUntil: watchUntil - pressedAt }, now);
@@ -947,9 +946,7 @@ export async function checkDefineEnds(
           endAfterPress,
           `(${letter}) Dispatch ended the held insert within 3 seconds of its 10-second test bound`
         ).toBeLessThanOrEqual(HELD_DEFINE_TEST_BOUND_MS + HELD_DEFINE_END_TOLERANCE_MS);
-        expect(rows, `(${letter}) the ended insert left no definition to recover`).toHaveLength(
-          0
-        );
+        expect(rows, `(${letter}) the ended insert left no definition to recover`).toHaveLength(0);
       }
       expect(
         beforeCount?.inserts.some((insert) => insert.held),
