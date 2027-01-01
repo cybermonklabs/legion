@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -117,7 +117,7 @@ func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 		}
 	}
 	says, tied := apitest.PersonScopedTokenAnswer(caller.Jkt), "token-"+uuid.NewString()
-	says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{repeatsOpen}
+	says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{repeatsOpen}
 	rig.Broker.Says(tied, says)
 	requireRefused(t, "a token for one project at the case of the deployment", rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/made-up-posts", tied, map[string]any{"kind": "vote", "issue": rig.issue})),
 		http.StatusForbidden, "PROJECT_SCOPE_DEPLOYMENT", "POST /api/v2/made-up-posts belongs to the deployment")

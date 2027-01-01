@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -10,8 +11,9 @@ import (
 // BuildDeploy labels every Job the build manager creates, so a create can be attributed after
 // Cloud Audit Logs truncate its response. The label names are the deployment's, one constant each.
 const (
-	auditJobNameLabel = "build-jobs/job-name"
-	auditJobUIDLabel  = "build-jobs/job-uid"
+	auditJobNameLabel   = "build-jobs/job-name"
+	auditJobUIDLabel    = "build-jobs/job-uid"
+	auditTruncatedLabel = "audit.k8s.io/truncated"
 )
 
 const (
@@ -52,13 +54,131 @@ type auditStatus struct {
 
 type auditResponse struct {
 	openObject
+	Code     int            `json:"code,omitempty"`
 	Metadata *auditMetadata `json:"metadata,omitempty"`
+	Details  *auditMetadata `json:"details,omitempty"`
 }
 
 type auditMetadata struct {
 	openObject
 	Name string `json:"name,omitempty"`
 	UID  string `json:"uid,omitempty"`
+}
+
+type auditEntry struct {
+	Timestamp     time.Time         `json:"timestamp" strict:"optional"`
+	InsertID      string            `json:"insert_id,omitempty"`
+	Method        string            `json:"method"`
+	Resource      string            `json:"resource"`
+	Principal     string            `json:"principal" strict:"optional"`
+	StatusCode    int               `json:"status_code"`
+	StatusMessage string            `json:"status_message,omitempty"`
+	ResponseCode  int               `json:"response_code,omitempty"`
+	UID           string            `json:"uid,omitempty"`
+	Labels        map[string]string `json:"labels,omitempty"`
+}
+
+type jobIdentity struct {
+	name, uid string
+}
+
+func (e auditEntry) identity(namespace string) jobIdentity {
+	name, named := strings.CutPrefix(e.Resource, jobResource(namespace, ""))
+	if !named || strings.Contains(name, "/") {
+		name = ""
+	}
+	if e.Method != auditJobCreate {
+		return jobIdentity{name, e.UID}
+	}
+	labelName, labelUID := e.Labels[auditJobNameLabel], e.Labels[auditJobUIDLabel]
+	if name == "" && e.Resource == strings.TrimSuffix(jobResource(namespace, ""), "/") && labelName != "" && labelUID != "" {
+		name = labelName
+	}
+	if labelName != "" && labelName != name || labelUID != "" && e.UID != "" && labelUID != e.UID {
+		return jobIdentity{name: name}
+	}
+	return jobIdentity{name, cmp.Or(e.UID, labelUID)}
+}
+
+func (e auditEntry) succeeded() bool {
+	return e.StatusCode == 0 && (e.ResponseCode == 0 || e.ResponseCode/100 == 2)
+}
+
+func (e auditEntry) create(namespace string) auditCreate {
+	id := e.identity(namespace)
+	return auditCreate{Name: id.name, UID: id.uid, Principal: e.Principal, Namespace: namespace,
+		At: e.Timestamp, InsertID: e.InsertID, Succeeded: e.succeeded()}
+}
+
+func (e auditEntry) String() string {
+	status := "ok"
+	if !e.succeeded() {
+		status = strings.TrimSpace(fmt.Sprintf("status %d %s", e.StatusCode, e.StatusMessage))
+		if e.ResponseCode != 0 {
+			status += fmt.Sprintf(" (HTTP %d)", e.ResponseCode)
+		}
+	}
+	s := fmt.Sprintf("%s at %s, %s", strings.TrimPrefix(e.Method, "io.k8s.batch.v1.jobs."), e.Timestamp.UTC().Format(time.RFC3339Nano), status)
+	if e.UID != "" {
+		s += ", Job uid " + e.UID
+	}
+	return s
+}
+
+func (e auditEntry) unattributedCreate() string {
+	return fmt.Sprintf("the audit log's create at %s by %s is truncated (%s) and carries no %s and %s labels, so it names no Job",
+		e.Timestamp.UTC().Format(time.RFC3339Nano), e.Principal, auditTruncatedLabel, auditJobNameLabel, auditJobUIDLabel)
+}
+
+func readAuditEntries(source string, rows []json.RawMessage) ([]auditEntry, gaps) {
+	return listRows[auditEntry](listPages{Source: source, Rows: rows}, false)
+}
+
+func readCloudAuditEntries(source string, raw []byte) ([]auditEntry, gaps) {
+	rows, _, err := listPageRows(source, "", raw)
+	if err != nil {
+		return nil, gaps{{source: source, reason: "did not return a JSON list of log entries"}}
+	}
+	var g gaps
+	out := make([]auditEntry, 0, len(rows))
+	for i, raw := range rows {
+		row, rowGaps := decodeStrict[auditRow](source, raw, false)
+		g = append(g, rowGaps.under(fmt.Sprintf("entries[%d]", i))...)
+		out = append(out, row.entry())
+	}
+	return out, g
+}
+
+func (row auditRow) entry() auditEntry {
+	p := row.Payload
+	e := auditEntry{Timestamp: row.Timestamp, InsertID: row.InsertID, Method: p.MethodName, Resource: p.ResourceName}
+	for _, key := range []string{auditTruncatedLabel, auditJobNameLabel, auditJobUIDLabel} {
+		if value, ok := row.Labels[key]; ok {
+			if e.Labels == nil {
+				e.Labels = map[string]string{}
+			}
+			e.Labels[key] = value
+		}
+	}
+	if p.Authentication != nil {
+		e.Principal = p.Authentication.PrincipalEmail
+	}
+	if p.Status != nil {
+		e.StatusCode, e.StatusMessage = p.Status.Code, p.Status.Message
+	}
+	if p.Response != nil {
+		e.ResponseCode = p.Response.Code
+		if m := p.Response.Metadata; m != nil {
+			e.UID = m.UID
+			if m.Name != "" && e.Resource == strings.TrimSuffix(jobResource(auditNamespace(e.Resource), ""), "/") {
+				e.Resource = jobResource(auditNamespace(e.Resource), m.Name)
+			}
+		}
+		if d := p.Response.Details; d != nil {
+			e.UID = cmp.Or(e.UID, d.UID)
+		}
+	}
+	return e
 }
 
 // An auditCreate is a create the log attributes to one Job: the server's name for it and its UID.
@@ -112,40 +232,20 @@ func readAuditCreates(source string, rows []json.RawMessage, namespace string) (
 		if row.Payload.MethodName != auditJobCreate {
 			continue
 		}
-		create := auditCreate{At: row.Timestamp, InsertID: row.InsertID, Namespace: auditNamespace(row.Payload.ResourceName)}
-		if row.Payload.Authentication != nil {
-			create.Principal = row.Payload.Authentication.PrincipalEmail
-		}
-		create.Succeeded = row.Payload.Status == nil || row.Payload.Status.Code == 0
-		if metadata := row.Payload.Response.metadata(); metadata != nil {
-			create.Name, create.UID = metadata.Name, metadata.UID
-		}
-		if create.Name == "" {
-			create.Name = row.Labels[auditJobNameLabel]
-		}
-		if create.UID == "" {
-			create.UID = row.Labels[auditJobUIDLabel]
-		}
-		if namespace != "" && create.Namespace != namespace {
+		entry := row.entry()
+		rowNamespace := auditNamespace(entry.Resource)
+		if namespace != "" && rowNamespace != namespace {
 			continue
 		}
+		create := entry.create(rowNamespace)
 		if create.Name == "" || create.UID == "" {
 			out.Unattributed++
 			continue
 		}
 		out.Creates = append(out.Creates, create)
 	}
-	repeated, duplicates := uniqueBy("creates", out.Creates, func(c auditCreate) string { return c.Name + "/" + c.UID })
-	g = append(g, duplicates.from(source)...)
-	_ = repeated
-	return out, g.from(source)
-}
-
-func (r *auditResponse) metadata() *auditMetadata {
-	if r == nil {
-		return nil
-	}
-	return r.Metadata
+	_, duplicates := uniqueBy("creates", out.Creates, func(c auditCreate) jobIdentity { return jobIdentity{c.Name, c.UID} })
+	return out, append(g, duplicates.from(source)...)
 }
 
 // auditNamespace reads the namespace of a resource name such as
