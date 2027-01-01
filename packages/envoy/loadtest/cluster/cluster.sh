@@ -655,7 +655,7 @@
 #       db-cpu.json, from the Postgres container's cgroup samples (loadgen pod-cpu; a database
 #       outside the pod has its CPU read from Cloud Monitoring by the judge), then runs loadgen
 #       judge-input and loadgen job-files in the runner so the judge's input, the run's mix (as
-#       mix-*.json, where loadgen judge finds it with no -mix), fleet.json, copy.json,
+#       judged-mix.json, its routes' keys left out, where loadgen judge finds it with no -mix), fleet.json, copy.json,
 #       db-cpu.json, layout.json, rollout.json, hub-store.json, the background counts, the final
 #       metrics lines and envoy-processes-window.jsonl.gz (each Dispatch process's series at the window's edges)
 #       reach the Job's log; on a copy of a seed the files that can quote the copy's text or an
@@ -1042,8 +1042,8 @@
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
 #       calls it stale. Refused when no run is up.
 #   cluster.sh all --namespace NS <up's flags except --dispatch-image, the layout flags, --github-fake,
-#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --merge-window-sample,
-#                  --merge-window-no-record, --mix and --db-empty> --profile quick|full [--manifest FILE]
+#                  --github-fake-image, --github-fake-graphql-costs, --bus-allow-batched, --outbox-lane-window,
+#                  --merge-window-sample, --merge-window-no-record, --mix and --db-empty> --profile quick|full [--manifest FILE]
 #                  [--upload-issue KEY] [--keep [--keep-for DURATION]]
 #       up, seed, the series, the refinement (full only), soak, replay-prepare, replay r16,
 #       db-size 4 15Gi, step 1x-db4, replay r4, collect, down; any exit runs down unless --keep.
@@ -6169,7 +6169,7 @@ restore_cloudsql_load() {
   restore_delete
   if ((rc != 0)); then
     step=$(sed -n 's/^restore step: //p' -- "$log" | tail -n1)
-    die "restore: the restore into instance $(state .cloudsql.instance) stopped at its step '${step:-before any step}' (exit $rc, $(failure_facts "$log")), so nothing after it ran; its private log is $log"
+    die "restore: the restore into instance $(state .cloudsql.instance) stopped at its step '${step:-before any step}' (exit $rc), so nothing after it ran: $(log_said 3 "$log")"
   fi
 }
 
@@ -6230,6 +6230,7 @@ sql_pod_psql() {
 }
 
 COPY_DIR=/work/copy
+STAGE_LOG_DIR=/work/stage-logs
 
 COPY_RANK_DB=dispatch_rank
 
@@ -6433,7 +6434,7 @@ DISPATCH_RANK_JQ='def host: sub(".*@"; "") | sub(":[0-9]+$"; "");
   | ([$pod.containers[] | select(.name == "envoy-dispatch")][0]) as $server
   | $server.env as $env
   | "\($run.namespace).svc" as $svc
-  | [$pod.hostAliases[]? | select(.ip == $run.sign_in_ip or .ip == $run.embed_ip)] as $aliases
+  | [$pod.hostAliases[]? | select(.ip | IN($run.sign_in_ip, $run.embed_ip, $run.file_store_ip))] as $aliases
   | [(if $server.image != $run.image then "its image is \($server.image), not the run\u0027s \($run.image)" else empty end),
     (if $server.command[:4] == ["/opt/loadgen/loadgen", "server-log", "-dir", "/var/run/server-log"] then empty
      else "its output goes to its container\u0027s log" end),
@@ -6448,7 +6449,7 @@ DISPATCH_RANK_JQ='def host: sub(".*@"; "") | sub(":[0-9]+$"; "");
        | .captures[1].string | host | . as $host
        | select(endswith("." + $svc) or endswith(".\($svc).cluster.local") or any($aliases[].hostnames[]; . == $host) | not)
        | "\($name) names the host \($host), which is outside the run"),
-    ($pod.hostAliases[]? | select(.ip != $run.sign_in_ip and .ip != $run.embed_ip)
+    ($pod.hostAliases[]? | select(.ip | IN($run.sign_in_ip, $run.embed_ip, $run.file_store_ip) | not)
        | "its host alias of \(.hostnames | join(" and ")) leads to \(.ip), which is no stand-in of the run"),
     (if any($aliases[]; .ip == $run.sign_in_ip and any(.hostnames[]; . == "accounts.google.com")) then empty
      else "accounts.google.com has no host alias to the run\u0027s stub-identity" end),
@@ -6464,7 +6465,7 @@ DISPATCH_RANK_JQ='def host: sub(".*@"; "") | sub(":[0-9]+$"; "");
 
 dispatch_rank_check() {
   local run deployment said
-  run=$(state '{namespace, image: .images.dispatch, sign_in_ip: .sign_in_issuer_ip, embed_ip: .stub_embed_ip,
+  run=$(state '{namespace, image: .images.dispatch, sign_in_ip: .sign_in_issuer_ip, embed_ip: .stub_embed_ip, file_store_ip,
     database: (if .database == "cloudsql" then {host: .cloudsql.host, port: "\(.cloudsql.port)"} else null end),
     secrets: (["dispatch-credentials", "listener-credentials", "stub-file-store-account", "stub-legion-tokens"]
       + (if .database == "cloudsql" then [.cloudsql.login_secret] else [] end))}') ||
@@ -8950,9 +8951,9 @@ resolve_runner_pod() {
   note "the runner Job's pod is $RUNNER_POD; every exec and cp of this run names it"
 }
 
-UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
+UP_LAYOUT_FLAGS="layout dispatch-replicas api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-cpu runner-memory runner-compute-class ${LISTENER_SIZE_FLAGS[*]} listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds outbox-lane-window migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="public-projects mix mix-top-up search-profile hot-set-relations graph-kinds rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record embed-query-delays production-answers stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record production-peak ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note db-reading tree-fill-wait goroutine-interval"
 REPLAY_MIX_VALUE_FLAGS+=" pod-clocks phase-mix share plan warmup"

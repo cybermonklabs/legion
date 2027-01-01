@@ -128,7 +128,7 @@ FAKE_SERVED_NO_ABANDONED=stub-broker \
   run_cluster replay-mix --namespace "$ns" sn --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" --embed-query-delays "$delays"
 ((RC == 0)) || fail "replay-mix with a stand-in that counts no abandoned call exited $RC: $(cat "$tmp/out")"
 start=$(grep '^stub-embed-sn ' "$fake/runner-starts") || fail "replay-mix --embed-query-delays started no stub embedder"
-{ [[ $start == *" -documents-latency 100ms -query-delays /work/stub-embed/sn/query-delays.txt -key-file "* ]] &&
+{ [[ $start == *" -query-delays /work/stub-embed/sn/query-delays.txt -documents-latency 100ms -key-file "* ]] &&
   grep -qE -- "^-n $ns cp $delays [^ ]+:/work/stub-embed/sn/query-delays.txt " "$fake/kubectl.log"; } ||
   fail "the stub embedder does not draw from --embed-query-delays, or the file did not reach the runner: $start"
 jq -e --arg sha "$(sha256sum "$delays" | cut -d' ' -f1)" '.embed.query_delays == {sha256: $sha, lines: 3}' "$run_dir/steps/sn/stand-ins.json" >/dev/null ||

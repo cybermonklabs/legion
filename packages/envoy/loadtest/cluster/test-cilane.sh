@@ -170,7 +170,7 @@ polled=$(awk -v b="$base" 'NR > b && index($0, ".rc\" 2>/dev/null") { n = NR } E
   fail "replay-mix did not print the backfill's owners and the end of its log: $(tail -n 3 "$tmp/out")"
 ci_lane_restored lane4 "$back_at"
 
-identity_state '.from_snapshot = "copy-1"'
+identity_state '.from_snapshot = "copy-1" | .checked_copy = "copy-20261201T040000Z-m10"'
 for case_ in "lane4-dump|FAKE_CI_BACKFILL_RC=1|envoy-dispatch ci-backfill exited 1: class unclassified, stage replay-mix, image " \
   "lane7-dump|FAKE_CI_LANE_MODE_BY_WINDOW=f|window every hour; an owner: reading 0, limit 15000, allowance 6000"; do
   IFS='|' read -r name fault want <<<"$case_"
@@ -183,7 +183,7 @@ for case_ in "lane4-dump|FAKE_CI_BACKFILL_RC=1|envoy-dispatch ci-backfill exited
     ! grep -qE 'acme(=0|/widgets|: reading)' "$tmp/out" || fail "on a dump's database replay-mix prints an owner or a repository of the backfill: $(grep -F acme "$tmp/out")"
   )
 done
-identity_state 'del(.from_snapshot)'
+identity_state 'del(.from_snapshot, .checked_copy)'
 
 ci_lane_clear
 FAKE_CI_LANE='f|2|suspend|f' FAKE_GITHUB_FAKE_LIMITS_FAIL=1 run_cluster replay-mix --namespace "$ns" lane5 "${lane_args[@]}" --ci-lane serve

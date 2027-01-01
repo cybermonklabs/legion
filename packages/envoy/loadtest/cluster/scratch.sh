@@ -852,13 +852,13 @@ prepare_mark() {
     -v "copy_instance=$name" -f /work/mark.sql >>"$log" 2>&1 || rc=$?
   ((rc == 0)) || {
     restore_delete
-    die "$what: psql -f --mark-sql on database dispatch ended with $rc, so the copy is not marked and nothing ran on it: $(grep -E 'ERROR|FATAL|error:' "$log" | tail -n 1)"
+    die "$what: psql -f --mark-sql on database dispatch ended with $rc, so the copy is not marked and nothing ran on it: $(grep -E 'ERROR|FATAL|error:|it said is private:' "$log" | tail -n 1)"
   }
   at=$(utc_ms)
   prepare_guard_run "$log" || {
     rc=$?
     restore_delete
-    die "$what: the guard (--guard-sql) ended with $rc on the marked copy, so every check of it would refuse it: $(grep -E 'ERROR|FATAL|error:' "$log" | tail -n 1)"
+    die "$what: the guard (--guard-sql) ended with $rc on the marked copy, so every check of it would refuse it: $(grep -E 'ERROR|FATAL|error:|it said is private:' "$log" | tail -n 1)"
   }
   PREPARE_GUARD_AFTER=passed
   restore_delete

@@ -121,7 +121,7 @@ jq -e --arg i "$sql_proxy_image" --arg c "$connection" '.sql_proxy == {image: $i
 jq -e --slurpfile s "$fake/runner/work/steps/shape/shape.json" '.sql_proxy == $s[0].sql_proxy' "$fake/runner/work/steps/shape/run-measured.json" >/dev/null ||
   fail "run-measured.json, which the campaign judges the run by before its shape.json is written, does not record the proxy: $(cat "$fake/runner/work/steps/shape/run-measured.json")"
 for role in dispatch runner; do
-  grep -qE "exec ${role}[^ ]* -c cloud-sql-proxy -- sh -c while" "$fake/kubectl.log" || fail "the sampler does not read the $role pod's proxy: $(grep -c -- '-- sh -c while' "$fake/kubectl.log") samplers"
+  grep -qE "exec ${role}[^ ]* -c cloud-sql-proxy -- sh -c u=; " "$fake/kubectl.log" || fail "the sampler does not read the $role pod's proxy: $(grep -c -- '-- sh -c u=; ' "$fake/kubectl.log") samplers"
   jq -e -s --arg r "$role-sql-proxy" 'any(.[]; .role == $r and .container == "cloud-sql-proxy")' "$run_dir/cgroup.jsonl" >/dev/null ||
     fail "cgroup.jsonl holds no role $role-sql-proxy: $(jq -r .role "$run_dir/cgroup.jsonl" | sort | uniq -c)"
 done

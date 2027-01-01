@@ -316,7 +316,7 @@ reset_fake
 go build -o "$tmp/incluster-loadgen" ./loadtest
 chmod +x "$tmp/incluster-loadgen"
 go build -o "$tmp/incluster-fixturebuckets" ./internal/testnats/cmd/fixturebuckets
-export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-a FAKE_FAST_SLEEP=$replay_fast_sleep
+export LOADTEST_CLUSTER_ROOT=$tmp/root-take-over-a FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
 export "${pod_dsn_env[@]}"
 held_args
 FAKE_COPY_FULL_FAIL_ONCE=1 held_start
@@ -566,7 +566,7 @@ part_tenfold_snapshot() {
 local HELD_FLAGS HELD_PID first name line stop pg_down taken pg_up up role
 reset_fake
 rm -rf -- "$fake/pgdisk"
-export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-snapshot FAKE_FAST_SLEEP=$replay_fast_sleep
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-snapshot FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
 export "${pod_dsn_env[@]}"
 held_args
 echo list >"$fake/sweep-verbs"

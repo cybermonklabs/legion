@@ -65,7 +65,7 @@ part_fleet_roles() {
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-fleet-roles
 FAKE_NO_ROLES=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --layout split --api-replicas 3 --worker-replicas 2
-{ ((RC != 0)) && grep -qF 'lists no DISPATCH_ROLES in its envoy-dispatch settings' "$tmp/out"; } || fail "up split a build that has no roles (exit $RC): $(cat "$tmp/out")"
+{ ((RC != 0)) && grep -qF 'lists no DISPATCH_ROLES in its settings table' "$tmp/out"; } || fail "up split a build that has no roles (exit $RC): $(cat "$tmp/out")"
 { [ -z "$(doc_of Deployment dispatch)$(doc_of Deployment dispatch-worker)" ] && ! grep -qE 'scale deployment dispatch(-worker)? --replicas [1-9]' "$fake/kubectl.log"; } ||
   fail "up rendered or started a server of a build that has no roles"
 run_cluster down --namespace "$ns"
@@ -87,6 +87,7 @@ part_fleet_samples() {
   mkdir -p "$RUN_DIR/tmp"
   write_pods 0
   fleet_pods
+  sampled_cgroup
   out=$RUN_DIR/cgroup.jsonl loops=()
   for role in dispatch dispatch-sql-proxy; do
     FAKE_SAMPLE=1 sample_dispatch_loop "$role" "$out" &
