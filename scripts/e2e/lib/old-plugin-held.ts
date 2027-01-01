@@ -1268,7 +1268,7 @@ async function runVersion(stack: Stack, v: string) {
 
 function legionEnv(root: string): Record<string, string> {
   return {
-    PATH: `${dirname(rig.tmux)}:${rig.hostBin}:/usr/local/bin:/usr/bin:/bin`,
+    PATH: `${join(root, "state", "bin")}:${dirname(rig.tmux)}:${rig.hostBin}:/usr/local/bin:/usr/bin:/bin`,
     HOME: join(root, "home"),
     TMPDIR: join(root, "tmp"),
     XDG_STATE_HOME: join(root, "xdg"),
@@ -1352,6 +1352,8 @@ async function daemonPass(stack: Stack, v: string, withDispatch: boolean): Promi
     "nats_urls:",
     `  - ${rig.natsUrl}`,
     ...(withDispatch ? [`dispatch_url: ${rig.dispatchUrl}`, `dispatch_token_file: ${rig.dispatchTokenFile}`] : []),
+    "projects:",
+    `  ${project}: {}`,
     "probe_interval_seconds: 5",
     `instructions: ${join(root, "instructions.md")}`,
     "worker_backends:",
