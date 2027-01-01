@@ -52,7 +52,8 @@ type Records interface {
 // could not be read: PlaceErr is ErrChanging while an operation on the session's consumer has not
 // ended, and ErrOldEnd while nobody can tell whether the log lost the message at the place. Lanes
 // holds each of Topics that is a controller's notice lane. Stay is the number of the stay that Place belongs to,
-// 0 where it names none, and Told what the listener has told the agent of a way back.
+// 0 where it names none. TopicsStay is the number of the stay for which the listener took Topics over from the
+// session's record, 0 where it took none, and Told what it has told the agent of a way back.
 type OldState struct {
 	Log               string
 	First             uint64
@@ -61,7 +62,7 @@ type OldState struct {
 	PlaceErr, ListErr error
 	Topics            []string
 	Lanes             map[string]Lane
-	Stay              uint64
+	Stay, TopicsStay  uint64
 	Told              Told
 }
 

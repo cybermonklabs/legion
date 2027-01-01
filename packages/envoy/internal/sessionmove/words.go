@@ -268,7 +268,7 @@ func placeWords(start native.TransferStart) string {
 		return fmt.Sprintf("%d, from the listener's note", start.Seq)
 	}
 	if !start.At.IsZero() && start.Reason == "" {
-		return fmt.Sprintf("%d, where legacy began, since no program of it has been connected to legacy from then on", start.Seq)
+		return fmt.Sprintf("%d, where legacy began, since legacy holds no later place", start.Seq)
 	}
 	return fmt.Sprintf("unknown (%s), so native starts at the oldest kept message, after %d", start.Reason, start.Seq)
 }

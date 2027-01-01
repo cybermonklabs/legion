@@ -307,11 +307,13 @@ The four share one module, which pins their dependency versions, and one image; 
   In every other case an end that the read service does not write within a minute stays owed in the closed record, and the same command asks for it again.
   Once the old consumer stands, the command compares what fan-out read last with the log: from then on that consumer brings each message, so no later look can find another gap.
   Of the losses of the log's end only the last one is known, so a number that stands without the log's full name counts only if the log has lost nothing since: else the place is unknown.
+  If fan-out's store does not answer at the close, the message at the place must still have the time of before the last step.
   When all else is done, and at each later run, the command looks whether the list has still ended: a log that has lost the end would give the session's mail to another session again, beside the old side.
 
 - A session that has gone back can move to the native path again, as often as the operator wants.
   A move that turns round begins no new stay on the old side: its change names the stay that goes on, and the listener's consumer, its note and its letter to the agent count by that number (`native.TransferChange.Stay`).
-  Where neither the consumer nor the note bears that number, no program of the session has been connected since it went back, and what the listener holds is from an earlier stay: the place and the topics are then those of the record.
+  Where neither the consumer nor the note bears that number, the place is that of the record: no program of the session has been connected since it went back, or the note has expired since.
+  The session's row of topics says by its own number whether the listener has taken the record's topics over, and only until then the record's topics count: a topic that the agent took up on the old side since stands in the row alone.
   What the listener has not told the agent of the way back goes along as one loss, since nobody on the native path would tell it.
 
 - The native client (`nativeclient`) is a library: a Go program that contains it takes part in Envoy as an agent's session does, holds roles and gets their mail.

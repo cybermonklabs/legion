@@ -86,6 +86,41 @@ func TestWhatTheAgentHasNotHeardGoesAlong(t *testing.T) {
 	}
 }
 
+// TestASessionWhoseNoteHasExpiredKeepsTheTopicsOfLegacy moves a session to native again after legacy has lost its
+// place, before and after the listener has taken the record's topics over.
+func TestASessionWhoseNoteHasExpiredKeepsTheTopicsOfLegacy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		stay  uint64
+		err   error
+		code  int
+		wants string
+	}{
+		{name: "it has never been on legacy since", wants: taken},
+		{name: "it has been on legacy since", stay: 2, wants: taken + " " + followed},
+		{name: "its row is damaged, and no consumer stands", err: sessionmove.ErrBadRow, wants: taken},
+		{name: "its row cannot be read", stay: 2, err: errDown, code: sessionmove.ExitRefused},
+	} {
+		w := newWorld(t)
+		w.returned()
+		record := w.record()
+		record.Change.Start.Source = native.StartSourceEnd
+		w.store(record)
+		w.consumer, w.topics, w.topicsStay, w.listErr = false, []string{taken, followed}, tc.stay, tc.err
+		out := w.run(context.Background(), toNative)
+		if out.Code != tc.code {
+			t.Errorf("%s: the move ended with\n%s", tc.name, out.Text)
+		}
+		if tc.code != sessionmove.ExitDone {
+			continue
+		}
+		if start := w.record().Change.Start; start.Seq != 300 || start.Source != native.StartSourceNewSide || strings.Join(start.Topics, " ") != tc.wants {
+			t.Errorf("%s: native starts after %d from %s with the topics %q", tc.name, start.Seq, start.Source, start.Topics)
+		}
+	}
+}
+
 // TestAMoveThatTurnsRoundKeepsWhatTheWayBackOwes turns back a second move to native of a session whose list on native
 // has still to be ended, and lets the command to legacy end it.
 func TestAMoveThatTurnsRoundKeepsWhatTheWayBackOwes(t *testing.T) {

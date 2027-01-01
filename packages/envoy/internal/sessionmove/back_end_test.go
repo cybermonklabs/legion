@@ -67,6 +67,18 @@ func TestStoresThatCannotBeReadHoldAMoveForAQuarterOfAnHour(t *testing.T) {
 			n.on(n.step(native.TransferStepEnd), func() { n.sliceLog = "" })
 		},
 			want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownStreamReplaced, log: "log-two"}, at: "10:14:11"},
+		{name: "once the place is read, and the log has lost its end below it", set: func(n *nativeSide) {
+			n.during(native.TransferStepEnd, 20*time.Minute, func() {
+				n.countIsDown()
+				n.storesErr = errStores
+				for seq := uint64(601); seq <= n.world.last; seq++ {
+					n.stored[seq] = n.clock.Now().Add(time.Second)
+				}
+			}, func() { n.answers, n.storesErr = nil, nil })
+		}, want: begins{seq: 99, source: native.StartSourceNone, reason: native.FloorUnknownUnreadable, unread: "02 09:12:22", lost: "25 10:01:11"}, at: "10:15:11"},
+		{name: "once the place is read", set: func(n *nativeSide) {
+			n.during(native.TransferStepEnd, 20*time.Minute, func() { n.countIsDown(); n.storesErr = errStores }, func() { n.answers, n.storesErr = nil, nil })
+		}, want: begins{seq: 610, unread: "02 09:12:22", lost: "25 10:01:11"}, at: "10:15:11"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

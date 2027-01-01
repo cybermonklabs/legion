@@ -214,6 +214,9 @@ func permitDelete(record native.Transfer, old OldState, topics []string, now tim
 	switch {
 	case old.PlaceErr == nil && old.Place == nil && from != nil && from.Start.Log == old.Log:
 		start.Seq, start.At, start.Source, start.Reason = from.Start.Seq, from.Start.At, from.Start.Source, from.Start.Reason
+		if start.Source == native.StartSourceEnd {
+			start.Source = native.StartSourceNewSide
+		}
 	case old.PlaceErr != nil:
 		start.Reason = native.FloorUnknownUnreadable
 	case old.Place == nil:

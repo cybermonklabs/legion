@@ -199,11 +199,17 @@ func (r *run) disagree(ctx context.Context, path Path, change *native.TransferCh
 func (r *run) lookFor(ctx context.Context, record native.Transfer) (OldState, error) {
 	old, err := r.OldSide.Look(ctx, r.Session)
 	from := stayOnOldSide(record)
-	if err != nil || old.PlaceErr != nil || from == nil || old.Place != nil && old.Stay == from.Stay() {
+	if err != nil || from == nil {
 		return old, err
 	}
-	old.Place, old.Lost = nil, native.FloorUnknownStreamReplaced
-	old.Topics, old.ListErr = from.Start.Topics, nil
+	stands := old.Place != nil && old.Stay == from.Stay()
+	rowCounts := old.ListErr == nil && old.TopicsStay == from.Stay() || old.ListErr != nil && !errors.Is(old.ListErr, ErrBadRow)
+	if !stands && !rowCounts {
+		old.Topics, old.ListErr = from.Start.Topics, nil
+	}
+	if !stands && old.PlaceErr == nil {
+		old.Place, old.Lost = nil, native.FloorUnknownStreamReplaced
+	}
 	return old, nil
 }
 

@@ -457,14 +457,26 @@ func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result 
 	subagents, more := named(names)
 	session, err := b.NewSide.Session(ctx, b.Session)
 	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone && b.record.Change.Start.Back.EndOwed.Stay > 0}
+	readable := log.Unread == nil || held || b.startStands(ctx, log)
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
 		back.Left = leftOf(counted, subagents, more)
-		if !held {
-			*start = atPresent(b.record, *start, log)
-		} else {
+		if held {
 			start.Source, start.Seq, start.Log = native.StartSourceNewSide, standing.Seq, log.stream()
+			return
+		}
+		if *start = atPresent(b.record, *start, log); !readable {
+			start.Source, start.Reason, start.Seq = native.StartSourceNone, cmp.Or(start.Reason, native.FloorUnknownUnreadable), log.beforeOldest()
 		}
 	}))
+}
+
+func (b *back) startStands(ctx context.Context, log LogState) bool {
+	seq := b.record.Change.Start.Seq
+	if seq < log.First {
+		return true
+	}
+	stored, err := b.NewSide.NextMessage(ctx, seq-1)
+	return err == nil && stored != nil && stored.Seq == seq && !stored.StoredAt.After(b.record.StepSince)
 }
 
 func (b *back) close(ctx context.Context, record native.Transfer) *Result {
