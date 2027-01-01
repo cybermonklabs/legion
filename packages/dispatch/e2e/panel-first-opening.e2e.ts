@@ -1435,7 +1435,7 @@ test("Name this version opened before the panels' script has come leaves with it
     await expect(box).toHaveValue("Half typed");
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Current version" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Name version" })).toBeFocused();
   } finally {
     await context.close();
   }

@@ -826,8 +826,13 @@ test.describe("with touch on, as on a phone", () => {
     await activityTab.click();
     await expect(activityTab).toHaveAttribute("aria-selected", "true");
     await page.getByRole("button", { name: "Show margin" }).click();
+    await expect
+      .poll(
+        () => tablist.evaluate((node) => node.scrollWidth > node.clientWidth + 0.5),
+        "the tabs wrap at 1280 px and leave nothing to scroll"
+      )
+      .toBe(false);
     for (const tab of await tabs.all()) {
-      await tab.scrollIntoViewIfNeeded();
       await wholeInTablist(tab);
     }
 
