@@ -555,6 +555,28 @@ func DispatchLegionStateConsumer() nats.ConsumerConfig {
 	}
 }
 
+// DispatchPullRequestConsumer is the shape of Dispatch's pull request intake's durable, as
+// DispatchDeliveryConsumer is the delivery intake's: one push consumer over every repository's pull
+// request events, starting at new messages, acknowledged one message at a time.
+func DispatchPullRequestConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchPullRequestDurable,
+		FilterSubject: contracts.GithubFilter("*.*.pr.*"),
+		DeliverPolicy: nats.DeliverNewPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+	}
+}
+
+// DispatchConsumers are the shapes of the push durables that Dispatch's builds hold on the stream.
+// Dispatch's grant takes their names from this list (natsgrant.DispatchDurables), and the operator's
+// census takes their shapes (packages/envoy/infra/streams): the census deletes a durable that it
+// does not know, so a new durable of Dispatch belongs here.
+func DispatchConsumers() []nats.ConsumerConfig {
+	return []nats.ConsumerConfig{
+		DispatchDeliveryConsumer(), DispatchJobConsumer(), DispatchLegionStateConsumer(), DispatchPullRequestConsumer(),
+	}
+}
+
 // DispatchMergeBotRunnerDurable is the stream's durable consumer of a merge bot runner's run events.
 // This build binds it nowhere; Dispatch's grant and its reserved durables name it (package natsgrant).
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"

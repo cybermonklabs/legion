@@ -560,7 +560,11 @@ func privateProjectsCalls(write bool) []string {
 }
 
 func DispatchDurables() []string {
-	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
+	var names []string
+	for _, consumer := range bus.DispatchConsumers() {
+		names = append(names, consumer.Durable)
+	}
+	return names
 }
 
 // NotificationDurable is a durable consumer of the notification stream (bus.Stream) that a grant

@@ -319,19 +319,18 @@ func (t *intakeTuning) ackWait() time.Duration {
 const intakeAckLanding = time.Minute
 
 func deliveryConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
-	config := bus.DispatchDeliveryConsumer()
+	return intakeConsumerConfig(tuning, bus.DispatchDeliveryConsumer())
+}
+
+func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
+	return intakeConsumerConfig(tuning, bus.DispatchPullRequestConsumer())
+}
+
+func intakeConsumerConfig(tuning *intakeTuning, config natsgo.ConsumerConfig) natsgo.ConsumerConfig {
 	config.DeliverSubject = natsgo.NewInbox()
 	config.AckWait = tuning.ackWait()
 	config.MaxAckPending = tuning.maxAckPending
 	config.Metadata = consumerGenerationMetadata()
-	return config
-}
-
-func pullConsumerConfig(tuning *intakeTuning) natsgo.ConsumerConfig {
-	config := deliveryConsumerConfig(tuning)
-	config.Durable = bus.DispatchPullRequestDurable
-	config.FilterSubjects = nil
-	config.FilterSubject = contracts.GithubFilter("*.*.pr.*")
 	return config
 }
 
