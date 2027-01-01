@@ -135,9 +135,17 @@ var ScanKeywordListForTest = scanKeywordList
 
 const SearchEngineReadingForTest = searchEngineReadingSQL
 
-var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead, parameters SearchParameters) core.SearchKeywordLists {
+var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead, parameters SearchParameters) SearchKeywordLists {
 	return Of(s).searchKeywordLists(ctx, read, parameters)
 }
+
+type SearchKeywordListsForTest = SearchKeywordLists
+
+const (
+	SearchKindListsForTest          = SearchKindLists
+	SearchKindListsByOwnRowsForTest = SearchKindListsByOwnRows
+	SearchOneKeywordListForTest     = SearchOneKeywordList
+)
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepthsForTest) (string, bool) {
 	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.Depths(), core.SearchQueryParts{Words: true, Conditions: true}, true)
@@ -157,7 +165,7 @@ const (
 	SearchKeywordListScanForTest = searchKeywordListScan
 )
 
-func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists core.SearchKeywordLists) (reads, keywordPages, meaningPages []string) {
+func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists SearchKeywordLists) (reads, keywordPages, meaningPages []string) {
 	set := SearchParameters{Kinds: kinds, missingIndexes: missing, builtin: builtin, lists: lists}.statements()
 	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
 		reads = append(reads, texts[:]...)
@@ -470,7 +478,7 @@ func SearchStatementsBm25CountForTest(v *searchStatements) string { return v.bm2
 
 func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
 
-var SearchStatementsByKindsForTest = &searchStatementsByKinds[core.SearchKindLists]
+var SearchStatementsByKindsForTest = &searchStatementsByKinds[SearchKindLists]
 
 type SearchStatementsForTest = searchStatements
 

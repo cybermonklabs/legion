@@ -52,7 +52,7 @@ type searchIndexWorld struct {
 	*searchAtCutWorld
 	project, comment string
 	cut              asof.Cut
-	lists            core.SearchKeywordListsForTest
+	lists            searchkit.SearchKeywordListsForTest
 }
 
 func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
@@ -64,7 +64,7 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
 }
 
-func (w searchIndexWorld) onLists(lists core.SearchKeywordListsForTest) searchIndexWorld {
+func (w searchIndexWorld) onLists(lists searchkit.SearchKeywordListsForTest) searchIndexWorld {
 	w.lists, w.served.Deps.SearchOneKeywordList, w.served.Deps.SearchOneListRestricted = lists, lists == oneList, lists == oneList
 	return w
 }
@@ -169,7 +169,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordL
 	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, oneList)
 }
 
-func aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXB").onLists(lists)
 	indexes := store.SearchIndexes()
@@ -205,7 +205,7 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordLi
 	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, oneList)
 }
 
-func aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXO").onLists(lists)
 	for _, missing := range store.SearchIndexes() {
@@ -235,7 +235,7 @@ func TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList(t *testing.T) {
 	missingGINCountsOnlyReachableHits(t, oneList)
 }
 
-func missingGINCountsOnlyReachableHits(t *testing.T, lists core.SearchKeywordListsForTest) {
+func missingGINCountsOnlyReachableHits(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXL").onLists(lists)
 	for range contracts.SearchKindDepth {
@@ -263,7 +263,7 @@ func TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList(t *testing.T) {
 	missingGINCountsFusedHitsOnce(t, oneList)
 }
 
-func missingGINCountsFusedHitsOnce(t *testing.T, lists core.SearchKeywordListsForTest) {
+func missingGINCountsFusedHitsOnce(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXC").onLists(lists)
 	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
