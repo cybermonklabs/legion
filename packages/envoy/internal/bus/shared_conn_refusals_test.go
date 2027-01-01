@@ -400,6 +400,80 @@ func TestARefusedReplySubscriptionStaysTheAnswerWhereTheConnectionIsLostAfterIt(
 	}
 }
 
+type refusalCutDialer struct {
+	mu   sync.Mutex
+	conn *refusalCutConn
+}
+
+func (d *refusalCutDialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
+}
+
+func (d *refusalCutDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	cut := &refusalCutConn{Conn: conn}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.conn = cut
+	return cut, nil
+}
+
+func (d *refusalCutDialer) cut() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.conn != nil && d.conn.cut.Load()
+}
+
+type refusalCutConn struct {
+	net.Conn
+	refusing bool
+	cut      atomic.Bool
+}
+
+func (c *refusalCutConn) Read(p []byte) (int, error) {
+	if c.cut.Load() {
+		return 0, io.EOF
+	}
+	n, err := c.Conn.Read(p)
+	from := 0
+	if !c.refusing {
+		at := bytes.Index(p[:n], []byte("Permissions Violation for Subscription to "))
+		if at < 0 {
+			return n, err
+		}
+		c.refusing, from = true, at
+	}
+	end := bytes.Index(p[from:n], []byte("\r\n"))
+	if end < 0 {
+		return n, err
+	}
+	c.cut.Store(true)
+	return from + end + 2, nil
+}
+
+// TestARefusedReplySubscriptionIsTheAnswerWhereTheConnectionIsLostBeforeTheFlushsAnswer asks on a
+// connection whose user may not subscribe to its inbox, and cuts the connection right after the server's
+// refusal of the reply subscription, so that the answer to the PING behind the publish never comes.
+// DefiniteOn must give that refusal. It catches an ask that returns the error of its flush or its publish
+// on the lost connection and drops the refusal that came before it.
+func TestARefusedReplySubscriptionIsTheAnswerWhereTheConnectionIsLostBeforeTheFlushsAnswer(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { deny: ["_INBOX.>"] } }`})
+	dialer := &refusalCutDialer{}
+	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed), nats.SetCustomDialer(dialer)), askFor("definite.refusedreply"))
+	if !dialer.cut() {
+		t.Fatalf("the connection was not cut at the refusal of the reply subscription; the ask answered %v", got.err)
+	}
+	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
+		t.Fatalf("the ask whose connection was lost after the refusal of its reply subscription answered %v, %v, want that refusal", got.reply, got.err)
+	}
+}
+
 // TestDefiniteCallsOfOneDialWithAClientDialerKeepEachOthersConnections runs a definite call within
 // another, both through one DialWith whose options hold a natsconn.ClientDialer, and asks on the outer
 // call's connection once the inner call ended. The outer call must get its answer. It catches a DialWith

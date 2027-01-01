@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -190,7 +191,7 @@ func RunReplica(ctx context.Context, cfg ReplicaConfig) (ReplicaRun, error) {
 		return []nats.Option{nats.Name("fanout-pace " + cfg.Process + " " + role), nats.MaxReconnects(-1)}
 	}
 	connect := func(role string) (*nats.Conn, error) {
-		return nats.Connect(urls, settings(role)...)
+		return natsconn.Connect(urls, settings(role)...)
 	}
 	logDial := bus.DialWith(urls, settings("log")...)
 	logConn, err := connect("log")

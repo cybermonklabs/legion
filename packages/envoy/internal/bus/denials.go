@@ -675,41 +675,24 @@ type DefiniteDial func(ctx context.Context, settings nats.Option) (*nats.Conn, e
 func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	refused := make(chan error, 1)
-	nc, err := dialWithin(ctx, dial, definiteSettings(refused))
+	refusals := &replyRefusals{refused: map[string]error{}, ended: make(chan struct{})}
+	nc, err := dialWithin(ctx, dial, definiteSettings(refused, refusals))
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
-	type answer struct {
-		value T
-		err   error
-	}
-	settled := make(chan answer, 1)
+	definiteReplies.Store(nc, refusals)
+	defer definiteReplies.Delete(nc)
+	value, err := definiteVerdict(ctx, nc, refused, call)
+	closed := make(chan struct{})
 	go func() {
-		value, err := definiteVerdict(ctx, nc, refused, call)
-		settled <- answer{value: value, err: err}
+		nc.Close()
+		close(closed)
 	}()
 	select {
-	case got := <-settled:
-		closed := make(chan struct{})
-		go func() {
-			nc.Close()
-			close(closed)
-		}()
-		select {
-		case <-closed:
-		case <-ctx.Done():
-		}
-		return got.value, got.err
+	case <-closed:
 	case <-ctx.Done():
-		select {
-		case got := <-settled:
-			go nc.Close()
-			return got.value, got.err
-		default:
-		}
-		go nc.Close()
-		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
 	}
+	return value, err
 }
 
 func dialWithin(ctx context.Context, dial DefiniteDial, settings nats.Option) (*nats.Conn, error) {
@@ -741,55 +724,69 @@ func definiteVerdict[T any](ctx context.Context, nc *nats.Conn, refused <-chan e
 		value T
 		err   error
 	}
+	type flush struct {
+		denial    error
+		connected bool
+	}
 	answered := make(chan answer, 1)
 	go func() {
 		value, err := call(ctx, nc)
 		answered <- answer{value: value, err: err}
 	}()
-	select {
-	case got := <-answered:
-		if givesVerdict(got.err) {
+	flushed := make(chan flush, 1)
+	startFlush := sync.OnceFunc(func() {
+		go func() {
+			denial := refusalOn(ctx, nc)
+			flushed <- flush{denial: denial, connected: nc.IsConnected()}
+		}()
+	})
+	var got *answer
+	var after *flush
+	publishRefused := false
+	for {
+		select {
+		case a := <-answered:
+			if givesVerdict(a.err) {
+				return a.value, a.err
+			}
+			got = &a
+			startFlush()
+		case <-refused:
+			// The call's own verdict, where it gives one (askDefinitely reads the refusal after its own
+			// flush), and the verdict of a flush of nc's own each stand; a reply that came first wins.
+			publishRefused = true
+			startFlush()
+		case f := <-flushed:
+			if f.denial != nil {
+				return none, f.denial
+			}
+			after = &f
+		case <-ctx.Done():
+			select {
+			case a := <-answered:
+				if givesVerdict(a.err) {
+					return a.value, a.err
+				}
+			default:
+			}
+			select {
+			case f := <-flushed:
+				if f.denial != nil {
+					return none, f.denial
+				}
+			default:
+			}
+			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
+		}
+		switch {
+		case got == nil || after == nil:
+		case publishRefused:
+			return none, fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer)
+		case ctx.Err() != nil || endedUnanswered(got.err) || !after.connected:
+			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
+		default:
 			return got.value, got.err
 		}
-		if denial := refusalOn(ctx, nc); denial != nil {
-			return none, denial
-		}
-		if ctx.Err() != nil || endedUnanswered(got.err) || !nc.IsConnected() {
-			return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, got.err)
-		}
-		return got.value, got.err
-	case <-ctx.Done():
-		select {
-		case got := <-answered:
-			if givesVerdict(got.err) {
-				return got.value, got.err
-			}
-		default:
-		}
-		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
-	case <-refused:
-		// The call's own verdict, where it gives one (askDefinitely reads the refusal after its own
-		// flush), and the verdict of a flush of nc's own each stand; a reply that came first wins.
-		calls := (<-chan answer)(answered)
-		flushed := make(chan error, 1)
-		go func(verdict chan<- error) { verdict <- refusalOn(ctx, nc) }(flushed)
-		for calls != nil || flushed != nil {
-			select {
-			case got := <-calls:
-				calls = nil
-				if givesVerdict(got.err) {
-					return got.value, got.err
-				}
-			case denial := <-flushed:
-				flushed = nil
-				if denial != nil {
-					return none, denial
-				}
-			case <-ctx.Done():
-				return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, context.Cause(ctx))
-			}
-		}
-		return none, fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer)
 	}
 }
 
@@ -821,23 +818,76 @@ func refusalOn(ctx context.Context, nc *nats.Conn) error {
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
 
-func definiteSettings(refused chan<- error) nats.Option {
+func definiteSettings(refused chan<- error, refusals *replyRefusals) nats.Option {
+	ended := sync.OnceFunc(func() { close(refusals.ended) })
 	return func(o *nats.Options) error {
 		o.AllowReconnect = false
 		o.RetryOnFailedConnect = false
-		o.ClosedCB, o.DisconnectedCB, o.ConnectedCB, o.ReconnectedCB, o.DiscoveredServersCB, o.LameDuckModeHandler = nil, nil, nil, nil, nil, nil
+		o.DisconnectedCB, o.ConnectedCB, o.ReconnectedCB, o.DiscoveredServersCB, o.LameDuckModeHandler = nil, nil, nil, nil, nil
 		o.DisconnectedErrCB, o.ReconnectErrCB = nil, nil
+		o.ClosedCB = func(*nats.Conn) { ended() }
+		o.NoCallbacksAfterClientClose = false
 		o.AsyncErrorCB = func(_ *nats.Conn, sub *nats.Subscription, err error) {
-			if _, ok := publishRefusalOf(err); ok && sub == nil {
+			if sub != nil {
+				return
+			}
+			if _, ok := publishRefusalOf(err); ok {
 				select {
 				case refused <- err:
 				default:
 				}
+				return
 			}
+			refusals.refuse(err)
 		}
 		o.PermissionErrOnSubscribe = true
 		return nil
 	}
+}
+
+var definiteReplies sync.Map
+
+type replyRefusals struct {
+	mu      sync.Mutex
+	refused map[string]error
+	ended   chan struct{}
+}
+
+func replyRefusalsOf(nc *nats.Conn) *replyRefusals {
+	if refusals, ok := definiteReplies.Load(nc); ok {
+		return refusals.(*replyRefusals)
+	}
+	return nil
+}
+
+func (r *replyRefusals) refuse(err error) {
+	refusal, ok := readSubscriptionRefusal(err)
+	if !ok || refusal.queue != "" || refusal.taken {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, seen := r.refused[refusal.subject]; !seen {
+		r.refused[refusal.subject] = err
+	}
+}
+
+func (r *replyRefusals) orRefusal(ctx context.Context, nc *nats.Conn, reply string, err error) error {
+	if r == nil || !endedUnanswered(err) {
+		return err
+	}
+	if nc.IsClosed() {
+		select {
+		case <-r.ended:
+		case <-ctx.Done():
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if refusal, ok := r.refused[reply]; ok {
+		return refusal
+	}
+	return err
 }
 
 func (c *Client) definiteConn(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
@@ -873,6 +923,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	if prefix != nil {
 		reply = prefix(nc) + rand.Text()
 	}
+	refusals := replyRefusalsOf(nc)
 	replies, err := nc.SubscribeSync(reply)
 	if err != nil {
 		return nil, err
@@ -890,10 +941,10 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	err = nc.PublishMsg(&nats.Msg{Subject: msg.Subject, Reply: reply, Header: msg.Header, Data: msg.Data})
 	written()
 	if err != nil {
-		return nil, err
+		return nil, refusals.orRefusal(ctx, nc, reply, err)
 	}
 	if err := nc.FlushWithContext(ctx); err != nil {
-		return nil, err
+		return nil, refusals.orRefusal(ctx, nc, reply, err)
 	}
 	if last := nc.LastError(); last != nil {
 		if subject, ok := publishRefusalOf(last); ok {
@@ -903,7 +954,7 @@ func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix reply
 	for {
 		answer, err := replies.NextMsgWithContext(ctx)
 		if err != nil {
-			return nil, err
+			return nil, refusals.orRefusal(ctx, nc, reply, err)
 		}
 		if answer.Subject == reply {
 			return answer, nil
