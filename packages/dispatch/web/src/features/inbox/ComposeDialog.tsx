@@ -69,7 +69,8 @@ import { commentQuery } from "../refs/reference-target";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
-import { signedInLogin, useWriteSelection, useWrites } from "../writes/write-store";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
+import { signedInLogin } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
   SAME_ADDRESS_SEND_WORDS,
