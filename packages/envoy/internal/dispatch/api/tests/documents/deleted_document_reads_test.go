@@ -444,12 +444,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v1/issues/{key}/references":        sentAt(issueDocument, issueTarget("v1", "/references"), nil),
 	"GET /api/v2/issues/{key}/references":        sentAt(issueDocument, issueTarget("v2", "/references"), nil),
 	"GET /api/v2/issues/{key}/reference-summary": sentAt(issueDocument, issueTarget("v2", "/reference-summary"), nil),
-	"GET /api/v1/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v1/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
-	}, nil),
-	"GET /api/v2/block-links": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v2/block-links?from=" + url.QueryEscape(s.linkRef) + "&to=" + url.QueryEscape(s.ref)
-	}, nil),
 	"GET /api/v1/reference-targets": sentAt(bothDocuments, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v1/reference-targets?ref=" + url.QueryEscape(s.ref)
 	}, nil),
@@ -747,6 +741,10 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 				path := "/api/" + version + "/references?to=" + url.QueryEscape(target)
 				apitest.RequireDeletedAnswer(t, "GET "+path+" for the deleted "+subject.name,
 					apitest.DispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"))
+			}
+			path := "/api/" + version + "/references?from=" + url.QueryEscape(subject.linkRef)
+			if read := apitest.DispatchRequest(t, f.handler, http.MethodGet, path, nil, "alice"); read.Code != http.StatusOK || !strings.Contains(read.Body.String(), subject.artifact.ID) {
+				t.Errorf("GET %s, the links of the document that links the deleted %s: status=%d body=%s, want 200 naming it", path, subject.name, read.Code, read.Body.String())
 			}
 		}
 	}
