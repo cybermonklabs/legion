@@ -90,7 +90,7 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	}
 }
 
-// failsAnOpenRetro reads whether a claim in task custody failed as the agent of a retro that was open at its failure.
+// failsAnOpenRetro reads whether a claim in task custody failed as the agent of an open retro of its issue.
 // The daemon leaves the terminal facts of such claims to their task observation, but only the claim's ClaimFailed ends
 // the retro (workflow's endRetroOfFailedClaim), so that fact still reaches the workflow, marked RetroOnly. The
 // claim can be both: the retro after the close runs on the implementer's own claim (retroAgent), which an implementer
@@ -106,7 +106,7 @@ func (w *workflowRuntime) failsAnOpenRetro(c supervise.Claim, state supervise.Cl
 		w.terminalUnapplied(ctx, c, state, fmt.Errorf("read whether the failed claim in task custody works an open retro: %w", err))
 		return false
 	}
-	return retroOpenAtFailure(open, c)
+	return worksOpenRetro(open, c)
 }
 
 // mayEndRetro says whether c names an issue whose open retros it could work.
@@ -114,12 +114,11 @@ func mayEndRetro(c supervise.Claim) bool {
 	return c.Issue != ""
 }
 
-// retroOpenAtFailure says whether a retro of c's issue that is open names c as its agent, and opened no later than c
-// failed. A claim with no failure time failed before the claims kept one (20261111212544_claim_failure_cause) and ran
-// no launch since, since each launch clears the time and each failure sets it; its retro ends.
-func retroOpenAtFailure(open map[store.RetroAgent]time.Time, c supervise.Claim) bool {
-	opened, found := open[store.RetroAgent{Issue: c.Issue, Agent: c.Token}]
-	return found && mayEndRetro(c) && (c.FailedAt.IsZero() || !opened.After(c.FailedAt))
+// worksOpenRetro says whether an open retro of c's issue names c as its agent. The workflow weighs when the retro
+// opened against c's failure, and the start queued for c (endRetrosOfGoneAgent).
+func worksOpenRetro(open map[store.RetroAgent]time.Time, c supervise.Claim) bool {
+	_, found := open[store.RetroAgent{Issue: c.Issue, Agent: c.Token}]
+	return found && mayEndRetro(c)
 }
 
 const architectStopped supervise.ClaimState = "stopped"

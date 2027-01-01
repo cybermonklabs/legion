@@ -578,7 +578,7 @@ func TestAFailedClaimInTaskCustodyReachesOnlyTheRetroOfItsOwnIssue(t *testing.T)
 			if tc.edit != nil {
 				tc.edit(&c, retros)
 			}
-			if got := retroOpenAtFailure(retros, c); got != tc.want {
+			if got := worksOpenRetro(retros, c); got != tc.want {
 				t.Fatalf("the failure of %+v with open retros %v reaches the workflow: %t, want %t", c, retros, got, tc.want)
 			}
 		})

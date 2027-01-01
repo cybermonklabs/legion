@@ -230,7 +230,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		"task", task, "running", plan.kind == retroCloseRunning)
 	if plan.agentGone {
 		// The retro ends as its agent's failure would have ended it, had the failure come after the retro opened.
-		return e.endRetrosOfGoneAgent(ctx, tx, issue, plan.agent, time.Time{})
+		return e.endRetrosOfGoneAgent(ctx, tx, issue, plan.agent, plan.role, time.Time{})
 	}
 	if !plan.handsTask() {
 		return nil
@@ -510,7 +510,7 @@ func (e *Engine) endRetroOfFailedClaim(ctx context.Context, tx pgx.Tx, issue rec
 			return err
 		}
 	}
-	return e.endRetrosOfGoneAgent(ctx, tx, issue, worker, fact.FailedAt)
+	return e.endRetrosOfGoneAgent(ctx, tx, issue, worker, fact.Role, fact.FailedAt)
 }
 
 // endRetrosOfFailedAgents ends, at each boot, the open retros whose agent's claim failed with no start queued to launch
@@ -538,39 +538,64 @@ func (e *Engine) endRetrosOfFailedAgents(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
-		if run.Claim == nil || !supervise.IsGone(run.Claim.State) || run.StartQueued() {
+		if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 			continue
 		}
-		// A retro start names its agent in full under the retro's role (handRetroTask), and an owner's claim is an
-		// architect's: its retro start launches it again as well.
-		if retroRole := record.PlaceRole(record.PlaceRetro, record.PlanStep{}); retroRole != agent.Role {
-			retro, err := e.store.RoleRun(ctx, tx, agent.Agent, *issue, retroRole)
-			if err != nil {
-				return err
-			}
-			if retro.StartQueued() {
-				continue
-			}
+		queued, err := e.agentStartQueued(ctx, tx, *issue, agent.Agent, agent.Role)
+		if err != nil {
+			return err
 		}
-		if err := e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent, time.Time{}); err != nil {
+		if queued {
+			continue
+		}
+		if err := e.endRetrosOfGoneAgent(ctx, tx, *issue, agent.Agent, agent.Role, time.Time{}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// endRetrosOfGoneAgent ends each open retro of issue whose agent is worker, stopped by its agent's going. With failedAt
-// set, it leaves a retro that opened after that failure: a close opened it on the already failed agent, and the close
-// ended it or queued the retro start that launches the agent again. The boot ends such a retro once no start is
-// queued (endRetrosOfFailedAgents).
-func (e *Engine) endRetrosOfGoneAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, worker claim.Token, failedAt time.Time) error {
+// agentStartQueued reads whether a start is queued that launches worker, a claim of role, again: under its claim's role,
+// or under the retro's role, since a retro start names its agent in full under the retro's role (handRetroTask) and an
+// owner's claim is an architect's.
+func (e *Engine) agentStartQueued(ctx context.Context, tx pgx.Tx, issue record.Issue, worker claim.Token, role claim.Role) (bool, error) {
+	roles := []claim.Role{role}
+	if retroRole := record.PlaceRole(record.PlaceRetro, record.PlanStep{}); retroRole != role {
+		roles = append(roles, retroRole)
+	}
+	for _, r := range roles {
+		run, err := e.store.RoleRun(ctx, tx, worker, issue, r)
+		if err != nil {
+			return false, err
+		}
+		if run.StartQueued() {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// endRetrosOfGoneAgent ends each open retro of issue whose agent is worker, a claim of role, stopped by its agent's
+// going. With failedAt set, it leaves a retro that opened after that failure while a start that launches the agent
+// again is queued: a close opened the retro on the already failed agent and queued its retro start. With no start
+// queued it ends such a retro too, as one a close opened while the claim was failing, before its failure was written.
+func (e *Engine) endRetrosOfGoneAgent(ctx context.Context, tx pgx.Tx, issue record.Issue, worker claim.Token, role claim.Role, failedAt time.Time) error {
 	open, err := e.store.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil || len(open) == 0 {
 		return err
 	}
 	for _, retro := range open {
-		if retro.Agent != worker || !failedAt.IsZero() && retro.OpenedAt != nil && retro.OpenedAt.After(failedAt) {
+		if retro.Agent != worker {
 			continue
+		}
+		if !failedAt.IsZero() && retro.OpenedAt != nil && retro.OpenedAt.After(failedAt) {
+			queued, err := e.agentStartQueued(ctx, tx, issue, worker, role)
+			if err != nil {
+				return err
+			}
+			if queued {
+				continue
+			}
 		}
 		ended, ok, err := e.stopRetro(ctx, tx, issue, retro, record.RetroEndAgentGone)
 		if err != nil {

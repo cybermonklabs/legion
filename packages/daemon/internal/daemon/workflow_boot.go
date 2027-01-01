@@ -185,7 +185,7 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 			if w.life != nil && w.taskIssues != nil {
 				go w.wakeTaskClaimSlot(w.life, c)
 			}
-			if !supervise.IsGone(c.State) || !retroOpenAtFailure(retros, c) {
+			if !supervise.IsGone(c.State) || !worksOpenRetro(retros, c) {
 				observed++
 				continue
 			}
