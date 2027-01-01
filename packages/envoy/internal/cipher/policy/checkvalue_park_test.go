@@ -367,6 +367,38 @@ func TestAPolicyVersionChangeWakesOneParkedKMSAppCheck(t *testing.T) {
 	}
 }
 
+// TestANewPolicyVersionInsideTheDayWakesAParkedKMSAppCheck: inside the 24 hours after a serving
+// broker parked the check of a github-app-kms value, the first reload of another policy version, 20
+// minutes after the last try, tries it at once, a second reload of that version does not, and the
+// next try is an hour after the one the version woke. Named revert: hold a new version to the
+// hourly gap, and the reload of the retag asks GitHub nothing.
+func TestANewPolicyVersionInsideTheDayWakesAParkedKMSAppCheck(t *testing.T) {
+	t.Parallel()
+	p := newServingPark(t, parkStore(), policytest.AppProfile("APP_KEY"))
+	p.reloadUntil(parkStart.Add(25 * time.Minute))
+	if got := p.github.total(); got != 3 {
+		t.Fatalf("with GitHub failing the reloads of the first 25 minutes sent %d GET /app in all; want the 3 before the park at 10 minutes, 3", got)
+	}
+	version := p.cur.Get().Version
+	p.retag("OTHER", policy.TierHuman)
+	p.reload()
+	if tried := p.cur.Get().Version; tried == version || p.github.total() != 4 {
+		t.Fatalf("the reload of a retag, 20 minutes after the last try, at policy version %q from %q, sent %d GET /app in all; want another version, and it tried at once, 4", tried, version, p.github.total())
+	}
+	p.reload()
+	if got := p.github.total(); got != 4 {
+		t.Fatalf("a second reload of the version the retag woke a try for sent %d GET /app in all; want none more, 4", got)
+	}
+	p.reloadUntil(parkStart.Add(85 * time.Minute))
+	if got := p.github.total(); got != 4 {
+		t.Fatalf("the reloads inside the hour after the try the new version woke sent %d GET /app in all; want none more, 4", got)
+	}
+	p.reload()
+	if got := p.github.total(); got != 5 {
+		t.Fatalf("the reload an hour after the try the new version woke sent %d GET /app in all; want the hourly try, 5", got)
+	}
+}
+
 // TestAnotherKMSKeyVersionOfAParkedAppHasItsOwnCount: once a serving broker has parked the check of
 // App 123456 at one Cloud KMS key version, a secret of the same App at another key version is another
 // check with a count of its own: its loads check it 3 times before it parks too, while the first key
@@ -395,6 +427,31 @@ func TestAParkedKMSAppStillRefusesAnUnboundCopy(t *testing.T) {
 	p.reload()
 	if refusal := p.cur.Get().Refused[policytest.ID("COPY_KEY")]; refusal.Reason != policy.ReasonValueMalformed || !strings.Contains(refusal.Detail, "binds no Cloud KMS key version") {
 		t.Fatalf("COPY_KEY, which copies the value of APP_KEY, whose check is parked, and which the deployment does not bind, is refused as %+v; want %s for its binding", refusal, policy.ReasonValueMalformed)
+	}
+}
+
+// TestAnUnboundCopyDoesNotDelayAParkedKMSAppCheck: a secret that copies a github-app-kms value whose
+// check is parked, which the deployment binds no key version to, is refused at its first load 30
+// minutes after the park and asks GitHub nothing, and the parked value's hourly try still comes an
+// hour after the park, not an hour after the copy.
+// Named revert: count the copy's check as a try of the parked check, and the reload an hour after
+// the park asks GitHub nothing.
+func TestAnUnboundCopyDoesNotDelayAParkedKMSAppCheck(t *testing.T) {
+	t.Parallel()
+	p := newServingPark(t, parkStore(), policytest.AppProfile("APP_KEY"), policytest.AppProfile("COPY_KEY"))
+	p.reloadUntil(parkStart.Add(35 * time.Minute))
+	p.store.Put(kmsSecret("COPY_KEY", policytest.FixtureKMSKeyVersion))
+	p.reload()
+	if refusal := p.cur.Get().Refused[policytest.ID("COPY_KEY")]; refusal.Reason != policy.ReasonValueMalformed || !strings.Contains(refusal.Detail, "binds no Cloud KMS key version") {
+		t.Fatalf("COPY_KEY, stored 30 minutes after APP_KEY's check parked, is refused as %+v; want %s for its binding", refusal, policy.ReasonValueMalformed)
+	}
+	p.reloadUntil(parkStart.Add(65 * time.Minute))
+	if got := p.github.total(); got != 3 {
+		t.Fatalf("with GitHub failing, the reloads until 55 minutes after APP_KEY's check parked, COPY_KEY's first load among them, sent %d GET /app in all; want the 3 before the park, 3", got)
+	}
+	p.reload()
+	if got := p.github.total(); got != 4 {
+		t.Fatalf("the reload an hour after APP_KEY's check parked, 30 minutes after COPY_KEY was refused, sent %d GET /app in all; want the hourly try, 4", got)
 	}
 }
 
