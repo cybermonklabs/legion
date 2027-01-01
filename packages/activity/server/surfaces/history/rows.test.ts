@@ -358,6 +358,10 @@ describe("issueRows: agent sessions", () => {
       role: "review",
       spans: [record(3, 7, "task-a")],
     });
+    const unread = "The roles Legion daemons gave sessions";
+    expect(build({ issues }).missing.map((item) => item.what)).not.toContain(unread);
+    // A read that kept no daemon role record on any issue says so.
+    expect(build().missing.map((item) => item.what)).toContain(unread);
     // Its title names the tester role.
     expect(agentRow(rows, s(7)).role).toBe("test");
   });

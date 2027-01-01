@@ -421,6 +421,14 @@ export function issueRows(input: RowsInput): IssueRows {
           },
         ]
       : []),
+    ...(treeIssues.length > 0 && treeIssues.every((record) => record.roleHolders === undefined)
+      ? [
+          {
+            what: "The roles Legion daemons gave sessions",
+            reason: "The records read kept none, so roles come from session titles alone.",
+          },
+        ]
+      : []),
     ...(unspanned > 0
       ? [
           {
