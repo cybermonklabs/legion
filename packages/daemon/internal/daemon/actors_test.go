@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ func testActorsBlock() *config.Actors {
 	return &config.Actors{
 		APIAddress: "https://substrate.legion.example", APIAudience: "https://substrate.legion.example",
 		IssueTemplate: "legion-issue", ControllerTemplate: "legion-controller", WorkerStreamHost: "stream.legion.example",
+		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem", SessionDSNFile: "/var/run/legion/session-store/dsn",
+		Env:               map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},
 		ActorTokenIssuers: []config.ActorTokenIssuer{{URL: "https://issuer.legion.example"}},
 		TokenRoutes: config.ActorTokenRoutes{
 			Launcher: "https://launcher-token.legion.example", ModelGateway: "https://model-token.legion.example",
@@ -43,7 +46,8 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 		Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13371, DaemonURL: "https://legion.legion.example",
 		EnvoyURL: "https://envoy.legion.example", NatsURLs: []string{"wss://nats.legion.example:443"}, DispatchURL: "https://dispatch.legion.example",
 		WorkerBootTimeout: 2 * time.Minute, WorkerBootRegistrationDeadlineIntervals: 3, WorkerStopTimeout: 45 * time.Second,
-		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+		Runtime:         config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+		RoleConfigFiles: map[claim.Role][]string{claim.RoleReviewer: {"/etc/legion/reviewer.json"}},
 	}
 	if _, err := readActors(config.Config{Runtime: config.Runtime{Name: config.RuntimeActors}}); err == nil {
 		t.Fatal("control: readActors of a config with no actors block took it, want a refusal")
@@ -67,6 +71,12 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 		t.Errorf("BootTimeout, RegistrationIntervals = %s, %d, want the config's", start.BootTimeout, start.RegistrationIntervals)
 	case start.ModelToken.Route != "https://model-token.legion.example":
 		t.Errorf("ModelToken = %+v, want the model gateway's token route", start.ModelToken)
+	case start.StreamCAFile != "/etc/legion/worker-stream-ca.pem" || start.SessionDSNFile != "/var/run/legion/session-store/dsn":
+		t.Errorf("StreamCAFile, SessionDSNFile = %q, %q, want the block's files", start.StreamCAFile, start.SessionDSNFile)
+	case !slices.Equal(start.Operator, []string{"LEGION_MODEL_ROUTE=gateway", "PI_CONFIG_FILES=/etc/legion/operator.json"}):
+		t.Errorf("Operator = %q, want the block's env as NAME=value, by name", start.Operator)
+	case !slices.Equal(start.RoleConfigFiles[claim.RoleReviewer], []string{"/etc/legion/reviewer.json"}):
+		t.Errorf("RoleConfigFiles = %v, want the config's role_config_files", start.RoleConfigFiles)
 	}
 	p := &plan{project: "legion"}
 	prepareActors(cfg, overrides{}, reads, quietLogger(), p)

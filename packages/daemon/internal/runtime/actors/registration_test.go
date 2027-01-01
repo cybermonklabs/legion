@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // v-launcher-registration: the daemon launches issue A's actor and records its UID. A hello with
@@ -168,5 +169,37 @@ func TestProbeAndObserveReadNoActorState(t *testing.T) {
 	}
 	if reads := g.reads.Load() - before; reads != 1 {
 		t.Fatalf("control: the boot's ReconcileOrphans read actor state %d times, want its one ListActors", reads)
+	}
+}
+
+// The operator's variables, the actors block's env, reach each role's start in its actor:
+// PI_CONFIG_FILES names the operator's overlays and then the role's own (role_config_files), and
+// every start tells the role its issue, its role and its tree.
+//
+// Control: a spawn that drops Options.Start.Operator from the start tells the role neither the
+// operator's variable nor its overlays.
+func TestTheOperatorsVariablesReachEachRolesStartInItsActor(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, func(o *Options) {
+		o.Start.Operator = []string{"LEGION_MODEL_ROUTE=gateway", "PI_CONFIG_FILES=/etc/legion/operator.json"}
+		o.Start.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {"/etc/legion/tester.json"}}
+	})
+	spec := g.spec(testIssue, claim.RoleTester, 1)
+	if _, err := g.r.Spawn(g.ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	start := testwait.Until(t, "the launcher start of "+string(spec.Claim), func() (shimwire.LauncherStart, bool) {
+		return g.launcherStart(spec.Claim, spec.Generation)
+	})
+	if got := shimwire.EnvValue(start.Env, "LEGION_MODEL_ROUTE"); got != "gateway" {
+		t.Errorf("LEGION_MODEL_ROUTE=%q, want the operator's gateway", got)
+	}
+	if got := shimwire.EnvValue(start.Env, "PI_CONFIG_FILES"); !strings.HasSuffix(got, ":/etc/legion/operator.json:/etc/legion/tester.json") {
+		t.Errorf("PI_CONFIG_FILES=%q, want the operator's overlay and then the tester's own last", got)
+	}
+	for name, want := range map[string]string{"LEGION_ISSUE": testIssue, "LEGION_ROLE": string(claim.RoleTester), "LEGION_TREE": testTree} {
+		if got := shimwire.EnvValue(start.Env, name); got != want {
+			t.Errorf("%s=%q, want %q", name, got, want)
+		}
 	}
 }

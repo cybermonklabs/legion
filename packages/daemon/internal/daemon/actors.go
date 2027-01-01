@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
@@ -47,8 +49,13 @@ func readActors(cfg config.Config) (actorReads, error) {
 }
 
 // actorStartInput is what every role's start in an actor is told, from the daemon's config; the
-// runtime fills each start's spec, actor, workspace and session.
+// runtime fills each start's spec, actor, workspace and session. The operator's variables are the
+// block's env, by name, as a pod's are its pod.env.
 func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
+	operator := make([]string, 0, len(block.Env))
+	for _, name := range slices.Sorted(maps.Keys(block.Env)) {
+		operator = append(operator, name+"="+block.Env[name])
+	}
 	return actorstart.Input{
 		Connect:               actorWorkerStream(block),
 		Legion:                workerImageTools.Legion,
@@ -62,6 +69,10 @@ func actorStartInput(cfg config.Config, block *config.Actors) actorstart.Input {
 		LeakCheck:             cfg.LeakCheck,
 		OMPRules:              true,
 		ModelToken:            actorstart.ModelToken{Route: block.TokenRoutes.ModelGateway},
+		StreamCAFile:          block.WorkerStreamCAFile,
+		SessionDSNFile:        block.SessionDSNFile,
+		Operator:              operator,
+		RoleConfigFiles:       cfg.RoleConfigFiles,
 	}
 }
 
