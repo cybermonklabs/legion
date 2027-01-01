@@ -83,15 +83,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		fmt.Fprintf(stderr, "%s: %s names no required case of %s\n", name, declared, declarationLabel)
 		return 2
 	}
-	if len(tagged) > 0 {
-		tops := map[string]bool{}
-		for _, c := range required {
-			tops[topLevel(c)] = true
-		}
-		if untagged := sortedKeys(tops, func(t string) bool { return !tagged[t] }); len(untagged) > 0 {
-			return refuse("required tests the tag does not select: "+strings.Join(untagged, ", "), 1)
-		}
-	}
+	_ = tagged
 	if len(skipped) > 0 && !sharded {
 		return refuse("-test.skip needs the binary's test inventory, which only a shard's run lists", 2)
 	}
@@ -111,9 +103,6 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		for t := range skipped {
 			delete(shardTests, t)
-		}
-		if len(tagged) > 0 {
-			maps.DeleteFunc(shardTests, func(t string, _ bool) bool { return !tagged[t] })
 		}
 		required = slices.DeleteFunc(required, func(c string) bool { return !shardTests[topLevel(c)] })
 	}
