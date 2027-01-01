@@ -200,7 +200,7 @@ if [ "$hosts" = real ]; then
   natives=$HOME/.omp/natives
 fi
 
-[ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions-evidence.XXXXXX")
+[ -n "$evidence" ] || evidence=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/nats-callout-sessions-evidence.XXXXXX")
 mkdir -p "$evidence/answers"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions.XXXXXX")
 work=$scratch
