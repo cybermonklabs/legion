@@ -45,6 +45,7 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 		asked = time.Now()
 		reply, err := refusalCall(reads, ctx, func(reads refusalReads) (*nats.Msg, error) {
 			reply, err := refusedByContext(reads.owner, ctx, conn, func() []string { return []string{subject} }, func(ctx context.Context) (*nats.Msg, error) {
+				armOpenPublish(ctx)
 				return conn.RequestWithContext(ctx, subject, nil)
 			})
 			return requestedDefinitely(ctx, reads.owner, &nats.Msg{Subject: subject}, reply, err)

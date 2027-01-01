@@ -2518,6 +2518,16 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 
 var ErrUnacknowledged = errors.New("the stream did not acknowledge the publish, so it may hold the message")
 
+// storedBeside reports whether err, the outcome of a stored publish that a refusal made uncertain, says
+// that the stream may hold the message for another reason than the refusal: the send also ended
+// without its answer at a timeout or the loss of its connection (endedBesideUncertain). A definite
+// refusal of the publish's second send then answers the first one maybe stored (ErrUnacknowledged), not
+// denied.
+func storedBeside(err error) bool {
+	ended := endedBesideUncertain(err)
+	return ended != nil && sendUnanswered(ended)
+}
+
 func sendUnanswered(err error) bool {
 	return errors.Is(err, ErrPublishUncertain) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		errors.Is(err, nats.ErrTimeout) || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
@@ -2561,7 +2571,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 		c.mu.Unlock()
 		c.beforeStoredSendForTest(resent)
 		out := &nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: maps.Clone(msg.Header)}
-		return refusedByMatch(c, handleConn, subjectIs(msg.Subject), func() (*nats.PubAck, error) {
+		return refusedWhenArmed(c, handleConn, subjectIs(msg.Subject), func(arm func()) (*nats.PubAck, error) {
 			return RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
@@ -2575,6 +2585,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 						return nil, err
 					}
 				}
+				arm()
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
 		}, nil)
@@ -2617,9 +2628,11 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 			return send()
 		}, willNotTake)
 	}
-	ack, err := definitely(sentAgain())
+	ack, err := sentAgain()
+	first := err
+	ack, err = definitely(ack, err)
 	if errors.Is(err, ErrPublishDenied) {
-		return StoredAck{}, err
+		return StoredAck{}, unacknowledged(err, live && storedBeside(first))
 	}
 	mayHold := live && sendUnanswered(err)
 	var lost *connectionLost
@@ -2639,9 +2652,11 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 	if resend {
 		if !nearEnd(ctx) {
 			resent, firstMayHold = true, mayHold
-			ack, err = definitely(sentAgain())
+			ack, err = sentAgain()
+			again := err
+			ack, err = definitely(ack, err)
 			if errors.Is(err, ErrPublishDenied) {
-				return StoredAck{}, unacknowledged(err, firstMayHold)
+				return StoredAck{}, unacknowledged(err, firstMayHold || live && storedBeside(again))
 			}
 			mayHold = mayHold || live && sendUnanswered(err)
 		}

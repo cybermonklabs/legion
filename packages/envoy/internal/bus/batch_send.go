@@ -15,6 +15,7 @@ import (
 )
 
 type batchSend struct {
+	sent      *openPublish
 	w         *window
 	ctx       context.Context
 	cancel    context.CancelCauseFunc
@@ -62,7 +63,8 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg, answ
 }
 
 // watch stops the batch when its connection is lost, and when the server refuses a publish to one of
-// its subjects on that connection while it is open. The refusal names the subject alone and can be
+// its subjects on that connection while it is open, from the hand-off of its first message on
+// (handOff). The refusal names the subject alone and can be
 // another send's, so the stop's cause is uncertain (ErrPublishUncertain): the items past Stored go
 // again one at a time, and each gets its own answer.
 func (b *batchSend) watch() {
@@ -71,6 +73,7 @@ func (b *batchSend) watch() {
 		subjects = append(subjects, msg.Subject)
 	}
 	sent := openPublishOn(b.w.conn, subjectIn(subjects))
+	b.sent = sent
 	go func() {
 		defer sent.close()
 		select {
@@ -150,6 +153,7 @@ func (r *batchReport) read() (error, uint64) {
 }
 
 func (b *batchSend) handOff() error {
+	b.sent.arm()
 	last := len(b.messages) - 1
 	for i, msg := range b.messages {
 		if err := b.check(); err != nil {

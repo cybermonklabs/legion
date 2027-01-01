@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -40,41 +41,86 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 }
 
 // readDefinitely gives a read of kv that a refusal left uncertain its definite answer: read runs again
-// on a connection of its own, against a handle of kv's bucket that it opens there as the bus opens its
-// handles (legacyOn, watchOn), so each publish on that connection is the read's (answeredDefinitely).
-// A handle with no client keeps the uncertain outcome.
+// as the one request of a connection of its own (answeredDefinitely). A handle with no client keeps the
+// uncertain outcome.
 func readDefinitely[T any](ctx context.Context, kv KeyValue, value T, err error, read func(ctx context.Context, nc *nats.Conn) (T, error)) (T, error) {
 	return answeredDefinitely(ctx, kv.owner, value, err, read)
 }
 
-// legacyOn opens kv's bucket on nc as a nats.go legacy handle, reading its messages as kv's handle
-// reads them (newStreamMessageReads).
-func (kv KeyValue) legacyOn(nc *nats.Conn) (nats.KeyValue, error) {
+// readOn reads key of kv's bucket on nc as nats.go's handle reads it, with one request: the newest
+// message of the key's subject, or the message at revision, as a direct get where the handle reads
+// directly (readsDirect) and as a stream message get otherwise. A delete or purge marker and a message
+// of another key are nats.ErrKeyNotFound.
+func (kv KeyValue) readOn(ctx context.Context, nc *nats.Conn, key string, revision uint64) (nats.KeyValueEntry, error) {
 	js, err := JetStreamOn(nc)
 	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+	}
+	opts := []nats.JSOpt{nats.Context(ctx)}
+	if readsDirect(kv.legacy) {
+		opts = append(opts, nats.DirectGet())
+	}
+	bucket := kv.Bucket()
+	stream, subject := "KV_"+bucket, "$KV."+bucket+"."+key
+	var message *nats.RawStreamMsg
+	if revision == 0 {
+		message, err = js.GetLastMsg(stream, subject, opts...)
+	} else {
+		message, err = js.GetMsg(stream, revision, opts...)
+	}
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		return nil, nats.ErrKeyNotFound
+	case err != nil:
 		return nil, err
+	case revision != 0 && message.Subject != subject:
+		return nil, nats.ErrKeyNotFound
 	}
-	legacy, err := js.KeyValue(kv.Bucket())
-	if err != nil {
-		return nil, err
+	switch message.Header.Get(kvOperationHeader) {
+	case kvDeleteMarker, kvPurgeMarker:
+		return nil, nats.ErrKeyNotFound
 	}
-	if _, reads := kv.legacy.(streamMessageReads); reads || kv.owner != nil && kv.owner.streamMessageReads {
-		return newStreamMessageReads(kv.owner, nc, legacy)
-	}
-	return legacy, nil
+	return leaderEntry{bucket: bucket, key: key, value: message.Data, revision: message.Sequence, created: message.Time}, nil
 }
 
-// watchOn opens kv's bucket on nc as a jetstream handle with kv's client's options.
-func (kv KeyValue) watchOn(ctx context.Context, nc *nats.Conn) (jetstream.KeyValue, error) {
-	opts := kv.owner.jetStreamOptions()
-	if kv.defaultWait > 0 {
-		opts = append(opts, jetstream.WithDefaultTimeout(kv.defaultWait))
+// readsItsOwnDefinitely reports whether kv's reads give their own definite answer: a handle that reads
+// from its stream's leader does (streamMessageReads, leaderGet).
+func (kv KeyValue) readsItsOwnDefinitely() bool {
+	_, reads := kv.legacy.(streamMessageReads)
+	return reads
+}
+
+// bucketStatus is the status of a bucket that one stream info read on a connection of its own gave,
+// as nats.go's KeyValueBucketStatus reads it.
+type bucketStatus struct {
+	bucket string
+	info   *nats.StreamInfo
+}
+
+func (s bucketStatus) Bucket() string                { return s.bucket }
+func (s bucketStatus) Values() uint64                { return s.info.State.Msgs }
+func (s bucketStatus) History() int64                { return s.info.Config.MaxMsgsPerSubject }
+func (s bucketStatus) TTL() time.Duration            { return s.info.Config.MaxAge }
+func (s bucketStatus) BackingStore() string          { return "JetStream" }
+func (s bucketStatus) Bytes() uint64                 { return s.info.State.Bytes }
+func (s bucketStatus) IsCompressed() bool            { return s.info.Config.Compression != nats.NoCompression }
+func (s bucketStatus) StreamInfo() *nats.StreamInfo  { return s.info }
+func (s bucketStatus) Config() nats.KeyValueConfig {
+	return nats.KeyValueConfig{
+		Bucket:       s.bucket,
+		Description:  s.info.Config.Description,
+		MaxValueSize: s.info.Config.MaxMsgSize,
+		History:      uint8(s.info.Config.MaxMsgsPerSubject),
+		TTL:          s.info.Config.MaxAge,
+		MaxBytes:     s.info.Config.MaxBytes,
+		Storage:      s.info.Config.Storage,
+		Replicas:     s.info.Config.Replicas,
+		Placement:    s.info.Config.Placement,
+		RePublish:    s.info.Config.RePublish,
+		Mirror:       s.info.Config.Mirror,
+		Sources:      s.info.Config.Sources,
+		Compression:  s.info.Config.Compression != nats.NoCompression,
 	}
-	js, err := jetstream.New(nc, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return js.KeyValue(ctx, kv.Bucket())
 }
 
 func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error) {

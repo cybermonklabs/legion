@@ -17,8 +17,9 @@ import (
 // through a legacy JetStream context of the client's connection built as the client's own is
 // (stampedRead): its request waits the client's JetStream wait, a nats.Context among opts bounds
 // and cancels it, one made while nats.go reconnects the connection fails as ErrReconnecting
-// (namedRequests), and one the connection's grant refuses ends at once with ErrPublishDenied
-// (refusalReads).
+// (namedRequests), and one during which the server refused a publish to its subject ends at once as
+// uncertain and goes out again as the one publish of a connection of its own, whose answer is the
+// read's: ErrPublishDenied where the server refuses it there (refusalReads).
 //
 // Its errors are that read's, nats.ErrConsumerNotFound among them. A not-found answer carries no
 // time of a consumer's info: a caller that needs the server's time then reads the stream's

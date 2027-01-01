@@ -53,6 +53,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
+	armOpenPublish(ctx)
 	if err := publish(msg); err != nil {
 		if c == nil {
 			return (&Client{}).refused(err, msg)

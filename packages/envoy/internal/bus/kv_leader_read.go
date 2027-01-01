@@ -348,7 +348,10 @@ func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, co
 		ctx, cancel = clock.WithShownTimeout(owner.ownClock(), ctx, wait)
 		defer cancel()
 	}
-	value, err := refusedByContext(owner, ctx, conn, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, get)
+	value, err := refusedByContext(owner, ctx, conn, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (T, error) {
+		armOpenPublish(ctx)
+		return get(ctx)
+	})
 	return answeredDefinitely(ctx, owner, value, err, repeat)
 }
 

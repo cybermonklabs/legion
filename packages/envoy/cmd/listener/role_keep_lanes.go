@@ -253,7 +253,7 @@ func handoverShutDown(ctx context.Context) bool { return errors.Is(ctx.Err(), co
 
 func shutdownOwnFailure(err error) bool {
 	return (errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrPublishUnconfirmed)) &&
-		!unanswered(err) && !errors.Is(err, bus.ErrPublishDenied)
+		!unanswered(err) && !errors.Is(err, bus.ErrPublishDenied) && !errors.Is(err, bus.ErrPublishUncertain)
 }
 
 func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Duration, cause error) bool {

@@ -395,13 +395,11 @@ func (kv KeyValue) Get(key string) (nats.KeyValueEntry, error) {
 		return nil, err
 	}
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.Get(key) }))
-	entry, err = readDefinitely(context.Background(), kv, entry, err, func(_ context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
-		legacy, err := kv.legacyOn(nc)
-		if err != nil {
-			return nil, err
-		}
-		return legacy.Get(key)
-	})
+	if !kv.readsItsOwnDefinitely() {
+		entry, err = readDefinitely(context.Background(), kv, entry, err, func(ctx context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
+			return kv.readOn(ctx, nc, key, 0)
+		})
+	}
 	return entry, kvAnswer(key, err)
 }
 
@@ -875,13 +873,11 @@ func natsKeyValid(key string) bool {
 
 func (kv KeyValue) GetRevision(key string, revision uint64) (nats.KeyValueEntry, error) {
 	entry, err := refusedAfterOn(kv, kv.revisionSubjects, watched(kv, func() (nats.KeyValueEntry, error) { return kv.legacy.GetRevision(key, revision) }))
-	entry, err = readDefinitely(context.Background(), kv, entry, err, func(_ context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
-		legacy, err := kv.legacyOn(nc)
-		if err != nil {
-			return nil, err
-		}
-		return legacy.GetRevision(key, revision)
-	})
+	if !kv.readsItsOwnDefinitely() {
+		entry, err = readDefinitely(context.Background(), kv, entry, err, func(ctx context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
+			return kv.readOn(ctx, nc, key, revision)
+		})
+	}
 	return entry, kvAnswer(key, err)
 }
 
@@ -950,17 +946,16 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 	entry, err := refusedAfterOn(kv, kv.getSubjects(key), func() (jetstream.KeyValueEntry, error) {
 		return watchedOn(ctx, kv.owner, kv.Conn(), func() (jetstream.KeyValueEntry, error) { return kv.watch.Get(ctx, key) })
 	})
-	entry, err = readDefinitely(ctx, kv, entry, err, func(ctx context.Context, nc *nats.Conn) (jetstream.KeyValueEntry, error) {
-		watch, err := kv.watchOn(ctx, nc)
-		if err != nil {
-			return nil, err
-		}
-		return watch.Get(ctx, key)
+	if err == nil {
+		return jetstreamEntry{entry}, nil
+	}
+	read, err := readDefinitely(ctx, kv, nil, legacyAnswer(err), func(ctx context.Context, nc *nats.Conn) (nats.KeyValueEntry, error) {
+		return kv.readOn(ctx, nc, key, 0)
 	})
 	if err != nil {
-		return nil, kvAnswer(key, legacyAnswer(err))
+		return nil, kvAnswer(key, err)
 	}
-	return jetstreamEntry{entry}, nil
+	return read, nil
 }
 
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
@@ -1241,12 +1236,16 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 
 func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 	status, err := refusedOn(kv, []string{jsAPI("STREAM.INFO", "KV_"+kv.Bucket())}, watched(kv, kv.legacy.Status))
-	return readDefinitely(context.Background(), kv, status, err, func(_ context.Context, nc *nats.Conn) (nats.KeyValueStatus, error) {
-		legacy, err := kv.legacyOn(nc)
+	return readDefinitely(context.Background(), kv, status, err, func(ctx context.Context, nc *nats.Conn) (nats.KeyValueStatus, error) {
+		js, err := JetStreamOn(nc)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+		}
+		info, err := js.StreamInfo("KV_"+kv.Bucket(), nats.Context(ctx))
 		if err != nil {
 			return nil, err
 		}
-		return legacy.Status()
+		return bucketStatus{bucket: kv.Bucket(), info: info}, nil
 	})
 }
 

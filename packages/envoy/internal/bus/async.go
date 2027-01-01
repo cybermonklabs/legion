@@ -500,7 +500,7 @@ func windowHeader() nats.Header {
 }
 
 func (w *window) sendJetStream(msg *nats.Msg) (sendOutcome, error) {
-	sent := openPublishOn(w.conn, subjectIs(msg.Subject))
+	sent := openArmedOn(w.conn, subjectIs(msg.Subject))
 	sentAt := time.Now()
 	future, err := w.js.PublishMsgAsync(msg)
 	if err != nil {
@@ -641,7 +641,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		endReplies(inboxSub, false)
 		return nil, unsentBy(err)
 	}
-	sent := openPublishOn(w.conn, subjectIs(subject))
+	sent := openArmedOn(w.conn, subjectIs(subject))
 	err = w.conn.PublishMsg(msg)
 	written()
 	if err != nil {

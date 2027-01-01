@@ -60,6 +60,7 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	armOpenPublish(ctx)
 	if err := conn.PublishMsg(request); err != nil {
 		return nil, Reconnecting(err)
 	}
