@@ -124,7 +124,7 @@ for (const { open, place, sizes } of [
   },
   {
     open: changesReason,
-    place: "Request changes, which no scroll moves",
+    place: "Request changes, which scrolls by itself",
     sizes: [
       { font: 16, height: 390, whole: true, width: 844 },
       { font: 24, height: 700, whole: true, width: 1280 },

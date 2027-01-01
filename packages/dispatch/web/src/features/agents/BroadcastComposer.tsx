@@ -19,7 +19,7 @@ import {
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
-import { capabilityLabel, deliveryMode } from "../conversation/delivery";
+import { capabilityLabel, deliveryCapabilities, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
@@ -87,7 +87,7 @@ export function BroadcastComposer({
   const asideOnly =
     isBroadcast && mode.defaulted && delivery === "aside"
       ? agents.filter((agent) => {
-          const capabilities = agent.capabilities ?? [];
+          const capabilities = deliveryCapabilities(agent);
           return (
             selected.has(agent.session_id) &&
             capabilities.includes("aside") &&
