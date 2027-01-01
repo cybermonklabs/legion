@@ -4,9 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { expectSameElements } from "../../__tests__/same-elements";
+import { stubWindowScroll } from "../../__tests__/window-scroll";
 import { focusOnMount } from "../../components/focus-place";
 import { controlOrRow, useFirstNewRow } from "./first-new-row";
-import { ShowNext } from "./threads/ShowNext";
+import { DASHBOARD_WORDS } from "./page-words";
+import { ShowNext } from "./ShowNext";
 
 function Pages({
   links = true,
@@ -23,15 +27,21 @@ function Pages({
   const [reading, setReading] = useState(false);
   const rows = pages.slice(0, shown).flat();
   const stays = useRef<HTMLButtonElement>(null);
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
-    rows,
-    controlOrRow,
-    () => stays.current
-  );
   const next = () => {
     setReading(false);
     setShown((before) => before + 1);
   };
+  const { control, list } = useFirstNewRow<HTMLOListElement>({
+    busy: reading,
+    onShow: () => {
+      if (read === undefined) return next();
+      setReading(true);
+      void read.then(next);
+    },
+    rows,
+    stays: () => stays.current,
+    stopOf: controlOrRow,
+  });
   return (
     <>
       <ol ref={list}>
@@ -48,14 +58,10 @@ function Pages({
         ))}
       </ol>
       <ShowNext
-        busy={reading}
+        {...control}
+        label={DASHBOARD_WORDS.next_twenty}
         left={pages.slice(shown).flat().length}
-        onShow={() => {
-          if (read === undefined) return next();
-          setReading(true);
-          void read.then(next);
-        }}
-        ref={moreLeft}
+        variant="secondary"
       />
       <button ref={stays} type="button">
         Stays
@@ -65,6 +71,7 @@ function Pages({
 }
 
 const PAGES = [["One", "Two"], ["Three", "Four"], ["Five"]] as const;
+const BELOW_WINDOW = new DOMRect(0, 5000, 100, 28);
 
 const moreButton = () => screen.getByRole("button", { name: /left$/ });
 
@@ -170,33 +177,104 @@ test("a control that takes the focus as the last rows come keeps it", async () =
 });
 
 test.each([
-  ["turned the wheel and moved the page", true, [300], "body"],
-  ["turned the wheel, moved the page and came back", true, [300, 0], "body"],
-  ["turned the wheel and moved nothing", true, [], "Three"],
-  ["did nothing while the page moved by itself", false, [300], "Three"],
-] as const)("a reader who %s while the last rows were read", async (_, wheel, tops, lands) => {
-  const answer = Promise.withResolvers<void>();
-  const scrolled = Object.getOwnPropertyDescriptor(window, "scrollY");
-  const scrollBy = spyOn(window, "scrollBy");
-  try {
-    render(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
-    const more = await pressMore();
-    if (wheel) window.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 300 }));
-    for (const top of tops) {
-      Object.defineProperty(window, "scrollY", { configurable: true, value: top });
-      window.dispatchEvent(new Event("scroll"));
+  ["turned the wheel and moved the page", true, [300], "stays"],
+  ["turned the wheel, moved the page and came back", true, [300, 0], "stays"],
+  ["turned the wheel and moved nothing", true, [], "moves"],
+  ["did nothing while the page moved by itself", false, [300], "moves"],
+] as const)(
+  "the first of the last rows has the focus when a reader %s while they were read",
+  async (_, wheel, tops, page) => {
+    const answer = Promise.withResolvers<void>();
+    const scroll = stubWindowScroll();
+    const scrollBy = spyOn(window, "scrollBy");
+    const rows = spyOn(HTMLLIElement.prototype, "getBoundingClientRect");
+    rows.mockReturnValue(BELOW_WINDOW);
+    try {
+      render(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
+      const more = await pressMore();
+      if (wheel) scroll.turnWheel();
+      for (const top of tops) scroll.moveTo(top);
+      await act(async () => answer.resolve());
+      await afterFrameAndTasks();
+      expect(more.isConnected).toBe(false);
+      expect(screen.getByRole("link", { name: "Three" })).toHaveFocus();
+      expect(scrollBy).toHaveBeenCalledTimes(page === "moves" ? 1 : 0);
+    } finally {
+      rows.mockRestore();
+      scrollBy.mockRestore();
+      scroll.restore();
     }
-    await act(async () => answer.resolve());
-    await afterFrameAndTasks();
-    expect(more.isConnected).toBe(false);
-    if (lands === "body") {
-      expect(document.activeElement).toBe(document.body);
-      expect(scrollBy).not.toHaveBeenCalled();
-    } else expect(screen.getByRole("link", { name: lands })).toHaveFocus();
+  }
+);
+
+test.each([
+  ["moves to that control when the reader came back to the button", "back", 1],
+  ["stays where it is when the reader stays away from the button", "away", 0],
+] as const)(
+  "a scroll while a page was read ends with that page: when the rows left go away later, the control that stays has the focus, and the page %s",
+  async (_, reader, moves) => {
+    const answer = Promise.withResolvers<void>();
+    const sight = installIntersectionObserver();
+    const scroll = stubWindowScroll();
+    const scrollBy = spyOn(window, "scrollBy");
+    try {
+      const { rerender } = render(<Pages pages={PAGES} read={answer.promise} />);
+      const stays = screen.getByRole("button", { name: "Stays" });
+      spyOn(stays, "getBoundingClientRect").mockReturnValue(BELOW_WINDOW);
+      const more = await pressMore();
+      scroll.turnWheel();
+      scroll.moveTo(300);
+      sight.hide(more);
+      await act(async () => answer.resolve());
+      await afterFrameAndTasks();
+      expect(screen.getByRole("link", { name: "Four" })).toBeTruthy();
+      expect(more).toHaveFocus();
+      if (reader === "back") sight.show(more);
+      rerender(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
+      await afterFrameAndTasks();
+      expect(more.isConnected).toBe(false);
+      expect(stays).toHaveFocus();
+      expect(scrollBy).toHaveBeenCalledTimes(moves);
+    } finally {
+      scrollBy.mockRestore();
+      scroll.restore();
+      sight.restore();
+    }
+  }
+);
+
+test("a press of the button that new rows pushed out of the window moves the page to the first of the last rows", async () => {
+  const sight = installIntersectionObserver();
+  const scrollBy = spyOn(window, "scrollBy");
+  const rows = spyOn(HTMLLIElement.prototype, "getBoundingClientRect");
+  rows.mockReturnValue(BELOW_WINDOW);
+  try {
+    render(<Pages pages={PAGES} />);
+    sight.hide(await pressMore());
+    expect(scrollBy).not.toHaveBeenCalled();
+    await pressMore();
+    expect(screen.getByRole("link", { name: "Five" })).toHaveFocus();
+    expect(scrollBy).toHaveBeenCalledTimes(1);
   } finally {
+    rows.mockRestore();
     scrollBy.mockRestore();
-    if (scrolled === undefined) Reflect.deleteProperty(window, "scrollY");
-    else Object.defineProperty(window, "scrollY", scrolled);
+    sight.restore();
+  }
+});
+
+test("the button for more rows is watched from the time it has the focus until it goes away", async () => {
+  const sight = installIntersectionObserver();
+  try {
+    const { rerender } = render(<Pages pages={PAGES} />);
+    const more = moreButton();
+    expect(sight.observed().length).toBe(0);
+    act(() => more.focus());
+    expectSameElements(sight.observed(), [more]);
+    rerender(<Pages pages={PAGES.slice(0, 1)} />);
+    expect(more.isConnected).toBe(false);
+    expect(sight.observed().length).toBe(0);
+  } finally {
+    sight.restore();
   }
 });
 

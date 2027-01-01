@@ -238,13 +238,12 @@ test("a later read that fails keeps the view and says so in one line with Retry 
     expect(drawn.view()).toBe(view);
     expect(view?.querySelector("[data-view-requirement]")).toBe(first);
     expect(
-      view?.querySelector("[data-view-group]")?.previousElementSibling,
-      "the first group no longer stands first, so its top line shows under the line"
+      first?.parentElement?.previousElementSibling,
+      "the first requirement no longer stands first, so a group's top line shows under the line"
     ).toBeNull();
-    const group = view?.querySelector("[data-view-group]");
     expect(
-      group != null &&
-        (line.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      first != null &&
+        (line.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       "the line does not stand above the view"
     ).toBe(true);
     const reads = drawn.reads();
