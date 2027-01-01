@@ -242,25 +242,51 @@ func TestARecordAnOlderServerLeftDoesNotBringBackWhatItsEditRemoved(t *testing.T
 	}
 }
 
+// An older server can edit an ask's question twice and end at the question the record was written
+// for. The record went at the first of those edits and does not hold again at the second: a reference
+// that the older edits removed does not come back. The wording cites the reference, so no question of
+// the ask carries its footer, and only the record says that the reference is attached.
+func TestARecordAnOlderServerLeftStaysGoneWhenItsEditsPutTheQuestionBack(t *testing.T) {
+	t.Parallel()
+	rig := newPictureRig(t, "A record an older server left, the question put back")
+	target := "dispatch://" + rig.otherIssue(t, "The cited issue")
+	cited := "See " + target + "."
+	askID := rig.askOn(t, rig.key, map[string]any{"question": cited, "ref": target})
+	requireQuestion(t, "the new ask", rig, askID, cited)
+	if record := attachedRecordOf(t, rig.database, askID); !record.found || record.ref != target {
+		t.Fatalf("the new ask recorded %+v, want %s attached", record, target)
+	}
+	olderServerRewords(t, rig, askID, "Which way, without it?")
+	olderServerRewords(t, rig, askID, cited)
+	apitest.RequireTaken(t, "reword on this server", rig.edit(t, askID, map[string]any{"question": "Which way now?"}), http.StatusOK)
+	requireQuestion(t, "the reword after the older server's edits", rig, askID, "Which way now?")
+	if held := questionSHA256Of(t, rig.database, askID); held == nil || *held != questionSHA256("Which way now?") {
+		t.Errorf("the reword recorded its attachments for the question hash %v, want %s, the stored question's", held, questionSHA256("Which way now?"))
+	}
+}
+
 // An older server's edit that leaves the question as it was, here a change of urgency, leaves the
-// record holding for it: the next edit on this server keeps the reference and the pictures.
+// record holding for it: the next edit on this server keeps the reference and the pictures. The
+// wording cites the reference, so the question has no footer, and only the record says that the
+// reference is attached: an edit that inferred the attachments from the question would drop it.
 func TestARecordHoldsWhileTheQuestionIsTheOneItWasWrittenFor(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A record that still holds")
 	target := "dispatch://" + rig.otherIssue(t, "The attached issue")
 	ridge := rig.upload(t, "ridge.png")
 	paragraph := rig.paragraphOf(t, ridge)
-	askID := rig.askOn(t, rig.key, map[string]any{"question": "Which way?", "ref": target, "pictures": []picture{ridge}})
-	stored := "Which way?\n\nRef: " + target + "\n\n" + paragraph
+	askID := rig.askOn(t, rig.key, map[string]any{"question": "See " + target + ".", "ref": target, "pictures": []picture{ridge}})
+	stored := "See " + target + ".\n\n" + paragraph
 	requireQuestion(t, "the new ask", rig, askID, stored)
-	if held := questionSHA256Of(t, rig.database, askID); held == nil || *held != questionSHA256(stored) {
-		t.Fatalf("the new ask recorded its attachments for the question hash %v, want %s, the stored question's", held, questionSHA256(stored))
-	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `update asks set question = $2, urgency = 'high' where id = $1`, askID, stored); err != nil {
 		t.Fatalf("change the urgency of ask %s as an older server: %v", askID, err)
 	}
 	apitest.RequireTaken(t, "reword on this server", rig.edit(t, askID, map[string]any{"question": "Which way now?"}), http.StatusOK)
 	requireQuestion(t, "the reword", rig, askID, "Which way now?\n\nRef: "+target+"\n\n"+paragraph)
+	reworded := "Which way now?\n\nRef: " + target + "\n\n" + paragraph
+	if held := questionSHA256Of(t, rig.database, askID); held == nil || *held != questionSHA256(reworded) {
+		t.Errorf("the reword recorded its attachments for the question hash %v, want %s, the stored question's", held, questionSHA256(reworded))
+	}
 }
 
 // A read at a cut gives the question of the cut, and the record of the ask's attachments only where it
