@@ -54,6 +54,9 @@
     "reason": {
       "type": "string"
     },
+    "retry": {
+      "type": "boolean"
+    },
     "review": {
       "$ref": "#/components/schemas/GoingPlanRowReview"
     },
@@ -91,7 +94,8 @@
         "$ref": "#/components/schemas/GoingPlanValue"
       },
       "type": "array"
-    }
+    },
+    "was": {}
   },
   "required": [
     "row",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -175,4 +177,54 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 		shown.Also = "Also " + also + "."
 	}
 	return nil
+}
+
+type goingBlockRange struct {
+	ID   string `json:"id"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
+}
+
+type goingBlockText struct {
+	Block    string `json:"block"`
+	Markdown string `json:"markdown"`
+}
+
+func (b *PlanBackend) callWas(ctx context.Context, call goingapi.Call) json.RawMessage {
+	rest, document := strings.CutPrefix(call.Path, "/api/v2/artifacts/")
+	artifact, edited := strings.CutSuffix(rest, "/block-edits")
+	edits, _ := call.Body["edits"].([]any)
+	if call.Method != http.MethodPost || !document || !edited || artifact == "" || strings.Contains(artifact, "/") || len(edits) == 0 {
+		return nil
+	}
+	status, body, _, err := b.Get(ctx, "/api/v2/artifacts/"+url.PathEscape(artifact)+"?include=text,blocks")
+	if err != nil || status != http.StatusOK {
+		return nil
+	}
+	var read struct {
+		Markdown string            `json:"markdown"`
+		Blocks   []goingBlockRange `json:"blocks"`
+	}
+	if json.Unmarshal(body, &read) != nil {
+		return nil
+	}
+	texts := make([]goingBlockText, 0, len(edits))
+	for _, edit := range edits {
+		named, _ := edit.(map[string]any)
+		id, _ := named["block"].(string)
+		at := slices.IndexFunc(read.Blocks, func(block goingBlockRange) bool { return block.ID == id })
+		if id == "" || at < 0 {
+			return nil
+		}
+		block := read.Blocks[at]
+		if block.From < 0 || block.From > block.To || block.To > len(read.Markdown) {
+			return nil
+		}
+		texts = append(texts, goingBlockText{Block: id, Markdown: read.Markdown[block.From:block.To]})
+	}
+	before, err := json.Marshal(map[string][]goingBlockText{"edits": texts})
+	if err != nil {
+		return nil
+	}
+	return before
 }

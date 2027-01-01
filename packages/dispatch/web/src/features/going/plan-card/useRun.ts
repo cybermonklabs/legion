@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ApiError, isRefusal } from "../../../api/client";
 import type { GoingBlockData } from "../../../api/types";
 import { useWrites } from "../../writes/write-store";
-import { type EndWords, endWords, failureWords, reasonCode } from "../run-states";
+import { type EndWords, endWords, failureWords, reasonCode, signInEnded } from "../run-states";
 import type { ValueEdits } from "./call-values";
 import type { RunBusy, RunPhase } from "./PlanCard";
 import {
@@ -20,6 +20,7 @@ import {
   type Ticks,
 } from "./plan-review";
 import type { RowEdits } from "./plan-rows";
+import { resultWords } from "./result-words";
 import {
   type ChangePlan,
   type ChangeRun,
@@ -109,6 +110,7 @@ export const BOUND_CODES: Readonly<Record<string, true>> = {
   MODEL_CALL_TIME: true,
   MODEL_CONTENT_FILTER: true,
   OUTPUT_TOKEN_BUDGET: true,
+  TIME_BUDGET: true,
 };
 
 const NOTHING_CHANGED: ReadonlySet<number> = new Set();
@@ -171,10 +173,10 @@ const REJECTION: Refusal = {
   signIn: {
     way: "leave",
     words:
-      "This plan can no longer be rejected with your present sign-in. Leave this run and nothing changes.",
+      "This plan can no longer be discarded with your present sign-in. Leave this run and nothing changes.",
   },
-  silent: "The rejection did not reach Dispatch.",
-  unanswered: "Dispatch did not answer the rejection. Reject again.",
+  silent: "The discard did not reach Dispatch.",
+  unanswered: "Dispatch did not answer the discard. Discard again.",
 };
 
 const UNDO: Refusal = {
@@ -239,7 +241,7 @@ export function phaseOf(run: ChangeRun | undefined): Phase {
             BOUND_CODES[code] === true ? "stopped_bound" : "stopped_person",
             reason,
             run.level,
-            ""
+            plan !== undefined && signInEnded(reason) ? resultWords(plan) : ""
           );
   const failure =
     own && !made && ending !== undefined

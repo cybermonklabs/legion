@@ -1076,7 +1076,16 @@ func TestSignedCookieCommandApprovalRechecksAfterThePlanFrame(t *testing.T) {
 				apitest.E4IssueTitle(t, w.Alice, issue, "", "Published chart")
 				return
 			}
-			apitest.RequireCommandStatus(t, "review after its sign-in ended", res, http.StatusConflict)
+			plain := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+issue, nil, "")
+			wantStatus, wantCode := http.StatusUnauthorized, apicode.NoIdentity.Name()
+			if tc.name == "membership_ended" {
+				wantStatus = plain.Code
+				wantCode, _ = testserver.RefusalOf(t, plain)
+			}
+			if code, _ := testserver.RefusalOf(t, res); res.Code != wantStatus || code != wantCode {
+				t.Fatalf("review after its sign-in ended answered %d %s, want %d %s, as the same person's next plain request answers (%d %s)",
+					res.Code, code, wantStatus, wantCode, plain.Code, plain.Body)
+			}
 			var state, version string
 			var keptApproval bool
 			if err := w.Db.Pool.QueryRow(ctx, `select state, version, approver_kind is not null

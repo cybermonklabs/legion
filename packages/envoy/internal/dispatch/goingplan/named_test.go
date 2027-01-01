@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,7 +96,9 @@ func TestAnAnswerRowShowsTheAsksQuestionAndTheChosenAnswerWordForWord(t *testing
 	answer := goingapi.Operation{
 		Name: "PUT /api/v2/asks/{id}/state", Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state", Group: "asks",
 		Row: "Answer", Own: goingapi.OwnAnswer, Words: map[string]string{"text": "answer"},
-		Body: json.RawMessage(`{"type":"object","properties":{"state":{"type":"string"},"selected":{"type":"array","items":{"type":"string"}},"text":{"type":["null","string"]}}}`),
+		Copied: goingapi.Copied{Read: "GET /api/v2/asks/{id}", Members: map[string]string{"expected_edited_at": "edited_at"}},
+		Body: json.RawMessage(`{"type":"object","properties":{"state":{"type":"string"},"selected":{"type":"array","items":{"type":"string"}},` +
+			`"text":{"type":["null","string"]},"expected_edited_at":{"type":["null","string"]}}}`),
 	}
 	reads := []goingapi.Operation{
 		{Name: "GET /api/v2/asks/{id}", Method: http.MethodGet, Pattern: "/api/v2/asks/{id}", Group: "asks"},
@@ -111,7 +114,7 @@ func TestAnAnswerRowShowsTheAsksQuestionAndTheChosenAnswerWordForWord(t *testing
 		world := &callWorld{catalogue: catalogue, records: map[string]string{
 			"/api/v2/asks/a05": `{"id":"a05","issue_key":"OPS-9","question":"` + question + `","options":[{"label":"` + option + `"},{"label":"No"}]}`,
 		}}
-		row := callRow(t, 0, `{"method":"PUT","path":"/api/v2/asks/a05/state","body":{"state":"answered","selected":["`+option+`"],"text":"`+text+`"}}`)
+		row := callRow(t, 0, `{"method":"PUT","path":"/api/v2/asks/a05/state","body":{"state":"answered","selected":["`+option+`"],"text":"`+text+`","expected_edited_at":"2026-12-30T10:00:00Z"}}`)
 		shown, err := Observe(context.Background(), world.lookups(), row)
 		if err != nil {
 			t.Fatalf("observe the row: %v", err)
@@ -122,6 +125,10 @@ func TestAnAnswerRowShowsTheAsksQuestionAndTheChosenAnswerWordForWord(t *testing
 		}
 		if own == "" && strings.Contains(shown.Says, question) {
 			t.Errorf("a row that is no answer says %q; want the ask named as every row names a record, cut", shown.Says)
+		}
+		if strings.Contains(shown.Says, "2026-12-30") || slices.Contains(shown.Editable, "expected_edited_at") ||
+			slices.ContainsFunc(shown.Values, func(value goingapi.Value) bool { return value.Name == "expected_edited_at" }) {
+			t.Errorf("the row shows the revision it copies from the ask: says %q, editable %v; want it for the server only", shown.Says, shown.Editable)
 		}
 	}
 }

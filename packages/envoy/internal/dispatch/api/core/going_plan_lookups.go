@@ -50,7 +50,7 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 	b := &PlanBackend{server: s, person: person, Q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		Writer: IssueWriter{Actor: person, Credential: credential}, issues: make(map[string]model.Issue)}
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
-		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get}
+		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get, Was: b.callWas}
 	return b, nil
 }
 

@@ -250,6 +250,7 @@ type planner struct {
 	ticked    map[string]*Issue
 	selected  []string
 	unseen    []string
+	known     map[int]string
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -290,7 +291,12 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if err := p.values(asked); err != nil {
 		return nil, err
 	}
+	if err := p.dropKnown(); err != nil {
+		return nil, err
+	}
 	switch count := len(p.changes); {
+	case count == 0 && len(p.known) != 0:
+		return nil, ask("These issues are already there: %s. What else should change?", joined(slices.Sorted(maps.Values(p.known))))
 	case count == 0 && len(p.empty) != 0 && !p.beside:
 		return nil, ask("%s", strings.Join(p.empty, " "))
 	case count == 0 && len(p.empty) != 0:

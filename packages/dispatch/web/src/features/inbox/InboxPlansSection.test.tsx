@@ -352,7 +352,7 @@ test("a plan rejected in the Inbox sends a rejection, and a closed answered plan
     await planSeen();
     await user.click(
       within(within(item("run-1")).getByTestId("plan-run")).getByRole("button", {
-        name: /^Reject/u,
+        name: /^Discard/u,
       })
     );
     await flush();

@@ -98,7 +98,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
       "File a new issue in DEMO",
       "Move “Export the board as CSV” DEMO-15",
     ]);
-    expect(planRowElement(2).textContent).toContain("after 2");
+    expect(planRowElement(2).textContent).not.toMatch(/after 2|Needs the change above/u);
     expect(within(runView()).getByRole("status").textContent).toBe("Plan: 3 changes on 2 issues");
     expect(runView().querySelector("[data-plan-working]")).toBeNull();
   } finally {
@@ -371,12 +371,16 @@ test("a plan that moved under the approval says so on the screen, not only to a 
   }
 });
 
-test("the promise that nothing changes until an approval stands where there is no wide screen", async () => {
+test("a waiting plan's foot holds Approve and Discard and no other words", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
-    const promise = within(planFoot()).getByText("Nothing changes until you approve.");
-    expect(promise.className).not.toContain("hidden");
+    expect(
+      within(planFoot())
+        .getAllByRole("button")
+        .map((button) => button.textContent)
+    ).toEqual(["Approve 3 changes", "Discard"]);
+    expect(planFoot().textContent).not.toContain("Nothing changes until you approve.");
   } finally {
     bar.restore();
   }
@@ -807,7 +811,7 @@ test("words typed while a plan waits stop the run without rejecting its request,
   }
 });
 
-test("Reject ends the plan with nothing changed", async () => {
+test("Discard ends the plan with nothing changed", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () => {
     const rejected = changePlan(threeRows, { state: "rejected" });
@@ -821,10 +825,10 @@ test("Reject ends the plan with nothing changed", async () => {
   });
   try {
     await planSeen(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
-    expect(runView().textContent).toContain("Plan · rejected");
-    expect(runView().textContent).toContain("Nothing changed.");
+    expect(runView().textContent).toContain("Plan · discarded");
+    expect(runView().textContent).toContain("Discarded. Nothing changed.");
     expect(runView().textContent).not.toContain("PLAN_REJECTED");
   } finally {
     bar.restore();
@@ -1149,7 +1153,9 @@ test("while the plan lands the row being made carries the moving mark, and once 
     expect(marks()).toEqual(["done", "running", "waiting"]);
     expect(planRowElement(1).querySelector("[data-plan-spinner]")).not.toBeNull();
     expect(planFoot().textContent).toContain("Making the changes…");
-    expect(screen.getByRole("region", { name: "Plan" }).textContent).toContain("1 of 3 made");
+    expect(
+      screen.getByRole("region", { name: "Plan" }).querySelector("[data-plan-header]")?.textContent
+    ).toBe("Applying 2 of 3…");
 
     const landed = landing.map((row) => ({
       ...row,

@@ -32,7 +32,11 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 		}
 	}
 	if !filled {
-		return Plan(ctx, source, request)
+		outcome, err := Plan(ctx, source, request)
+		if err != nil || len(chosen) != 0 || !outcome.NoChange {
+			return outcome, err
+		}
+		return cannotDo(ctx, source, request, catalogue, outcome)
 	}
 	var changes []agentwire.PlanChange
 	var parts []string

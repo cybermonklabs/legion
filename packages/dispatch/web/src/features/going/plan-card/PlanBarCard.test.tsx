@@ -1,10 +1,19 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildReferencePath } from "../../refs/routes";
-import { flush, openBar, planRowElement, planSeen, ticks } from "./plan-bar-fixture";
+import {
+  flush,
+  openBar,
+  planFoot,
+  planRowElement,
+  planSeen,
+  runOf,
+  runView,
+  ticks,
+} from "./plan-bar-fixture";
 import { changePlan, newIssueCall, planRow } from "./plan-fixture";
 import { resetKeptRun } from "./run-store";
 
@@ -138,6 +147,83 @@ test("a new issue row is a New chip and its title, its fields on one line, and i
     expect(whole?.querySelector("summary")?.textContent).toBe("The whole spec");
     expect(whole?.querySelector("textarea")?.value).toBe(spec);
   } finally {
+    bar.restore();
+  }
+});
+
+test("a row that closes an issue or removes a label is red; a row that only sets or adds is not", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        planRow(0, {
+          after: { status: "done" },
+          before: { status: "in_progress" },
+          fields: ["status"],
+        }),
+        planRow(1, {
+          after: { labels: ["board"] },
+          before: { labels: ["board", "ux"] },
+          fields: ["labels"],
+        }),
+        planRow(2),
+        planRow(3, {
+          after: { labels: ["board", "ux"] },
+          before: { labels: ["board"] },
+          fields: ["labels"],
+        }),
+      ])
+    );
+    expect([0, 1, 2, 3].map((row) => planRowElement(row).hasAttribute("data-plan-danger"))).toEqual(
+      [true, true, false, false]
+    );
+    expect(planRowElement(0).querySelector("p")?.className).toContain("text-danger");
+    expect(planRowElement(2).querySelector("p")?.className).not.toContain("text-danger");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Discard on a waiting plan sends the discard and tells that nothing changed", async () => {
+  const bar = openBar();
+  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () => {
+    const discarded = changePlan([planRow(0)], { state: "rejected" });
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: discarded,
+      state: "stopped",
+      stop_reason: "PLAN_REJECTED: the person rejected the plan",
+    });
+    return discarded;
+  });
+  try {
+    await planSeen(bar, changePlan([planRow(0)]));
+    expect(within(plan()).queryByRole("button", { name: "Reject" })).toBeNull();
+    await bar.user.click(within(plan()).getByRole("button", { name: "Discard" }));
+    await flush();
+    expect(plan().textContent).toContain("Discarded. Nothing changed.");
+    expect(plan().textContent).not.toMatch(/reject/iu);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a control scrolled or tabbed to stops above the waiting plan's foot, which sticks to the bottom of the view", async () => {
+  const footHeight = 61;
+  const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    const height = this.hasAttribute("data-plan-foot") ? footHeight : 0;
+    return { bottom: height, height, left: 0, right: 0, top: 0, width: 0, x: 0, y: 0 } as DOMRect;
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([planRow(0), planRow(1)]));
+    expect(planFoot()).not.toBeNull();
+    expect(runView().style.scrollPaddingBottom).toBe("85px");
+  } finally {
+    spy.mockRestore();
     bar.restore();
   }
 });

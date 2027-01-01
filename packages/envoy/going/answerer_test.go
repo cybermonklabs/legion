@@ -1813,3 +1813,46 @@ func firstTools(requests []goingtest.ReceivedRequest) []goingtest.Tool {
 	}
 	return requests[0].Tools
 }
+
+func TestTheCardOfAQuestionThatGeneralKnowledgeAloneAnswersHandsItOnWithoutAModelCall(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		look    going.Look
+		handsOn bool
+	}{
+		{name: "general knowledge alone", look: going.Look{General: true}, handsOn: true},
+		{name: "control: general knowledge and records", look: going.Look{General: true, Records: true}},
+		{name: "control: records alone", look: going.Look{Records: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			model := goingtest.NewModel(t, answer("Dispatch holds no answer to this: nothing found mentions CRDTs."))
+			answerer := testAnswerer(t, model, going.AnswererConfig{})
+			stream := &answerStream{}
+			request := testReads().request("what does the acronym CRDT stand for", stream)
+			looking := make(chan struct{})
+			request.Look = func(context.Context) (going.Look, error) {
+				close(looking)
+				return c.look, nil
+			}
+			search := request.Search
+			request.Search = func(ctx context.Context, q string) (going.Found, error) {
+				select {
+				case <-looking:
+				case <-time.After(2 * time.Second):
+					t.Error("the search ran and the look had not started: the look does not run beside the search")
+				}
+				return search(ctx, q)
+			}
+			if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			stream.ended(t)
+			if handedOn := stream.text() == going.GeneralHandOn; handedOn != c.handsOn {
+				t.Errorf("the card is %q: the hand-on %t, want %t", stream.text(), handedOn, c.handsOn)
+			}
+			if calls := model.Calls(); (calls == 0) != c.handsOn {
+				t.Errorf("the card called the model %d times, want none only for the hand-on", calls)
+			}
+		})
+	}
+}

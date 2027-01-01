@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar answer reads an open ask as addressed to its person, and knows that Dispatch takes an answer from other people too, so it no longer says that only that person may answer it.
+time: 2027-01-01T00:00:28.000000000Z
+custom:
+  Issue: INFRA-1588

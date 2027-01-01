@@ -258,3 +258,52 @@ func stepsRecord(t *testing.T, logged string) map[string]any {
 	}
 	return line
 }
+
+var lookedLine = regexp.MustCompile(`^search 0-(\d+); look (\d+)-(\d+); model `)
+
+//nolint:paralleltest // it swaps the default logger.
+func TestTheShortAnswerLogsHowLongItWaitedForItsLookAfterItsSearch(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		look, search   time.Duration
+		searched, wait int
+	}{
+		{name: "a look slower than the search", look: 300 * time.Millisecond, wait: 300},
+		{name: "control: a search slower than the look", search: 300 * time.Millisecond, searched: 300},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logged logtest.Buffer
+				logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+				model := inProcessModel(t, answer("Dispatch holds no answer to that question."))
+				answerer := testAnswerer(t, model, going.AnswererConfig{})
+				stream := &answerStream{}
+				request := (&reads{}).request("port", stream)
+				request.Look = func(context.Context) (going.Look, error) {
+					time.Sleep(c.look)
+					return going.Look{Records: true}, nil
+				}
+				search := request.Search
+				request.Search = func(ctx context.Context, q string) (going.Found, error) {
+					time.Sleep(c.search)
+					return search(ctx, q)
+				}
+				if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				steps, _ := stepsRecord(t, logged.String())["steps"].(string)
+				match := lookedLine.FindStringSubmatch(steps)
+				if match == nil {
+					t.Fatalf("steps = %q, want the search, the wait for the look and the model call (%s)", steps, lookedLine)
+				}
+				number := func(at int) int {
+					n, _ := strconv.Atoi(match[at])
+					return n
+				}
+				if searched, waited := number(1), number(3)-number(2); searched != c.searched || waited != c.wait || number(2) != searched {
+					t.Errorf("steps = %q: the search took %d ms and the card waited %d ms for the look after it, want %d and %d", steps, searched, waited, c.searched, c.wait)
+				}
+			})
+		})
+	}
+}

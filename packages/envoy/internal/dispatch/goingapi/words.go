@@ -152,13 +152,30 @@ func called(list Operation, item map[string]any, of string, most int) string {
 		return called
 	}
 	label, _ := item[list.Label].(string)
-	if label = strings.Join(strings.Fields(label), " "); label == "" {
+	if label = Cut(label, most); label == "" {
 		return ""
 	}
-	if runes := []rune(label); most > 0 && len(runes) > most {
-		label = strings.TrimSpace(string(runes[:most])) + "…"
-	}
 	return "“" + label + "”"
+}
+
+// Cut is words with each run of white space made one space and, where they are longer than most
+// runes, cut after the last whole word that fits, without the punctuation that ends it, and
+// followed by "…"; a first word longer than most runes is cut where it reaches most. Words are
+// never cut where most is 0.
+func Cut(words string, most int) string {
+	words = strings.Join(strings.Fields(words), " ")
+	held := []rune(words)
+	if most <= 0 || len(held) <= most {
+		return words
+	}
+	kept := held[:most]
+	for at := most - 1; held[most] != ' ' && at > 0; at-- {
+		if kept[at] == ' ' {
+			kept = kept[:at]
+			break
+		}
+	}
+	return strings.TrimRight(string(kept), " ,;:") + "…"
 }
 
 // CalledAt is what a person calls the record item, which the path pattern record names, as the

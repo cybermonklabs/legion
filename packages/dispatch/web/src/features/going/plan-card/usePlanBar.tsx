@@ -700,7 +700,10 @@ export function restingModel(
       live.readable &&
       local.busy === undefined &&
       approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
-    failure: undefined,
+    failure:
+      live.failure === undefined
+        ? undefined
+        : { action: undefined, own: live.own, text: live.failure.text },
     foot: footOf(run, live.phase),
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
