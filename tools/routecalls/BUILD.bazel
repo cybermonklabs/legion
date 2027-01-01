@@ -1,0 +1,41 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "routecalls_lib",
+    srcs = [
+        "address.go",
+        "follow.go",
+        "judge.go",
+        "load.go",
+        "main.go",
+        "move.go",
+        "report.go",
+        "step.go",
+        "write.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/routecalls",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@org_golang_x_mod//modfile",
+        "@org_golang_x_tools//go/ast/astutil",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/types/typeutil",
+    ],
+)
+
+go_binary(
+    name = "routecalls",
+    embed = [":routecalls_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "routecalls_test",
+    srcs = [
+        "cases_test.go",
+        "fixture_test.go",
+        "main_test.go",
+    ],
+    embed = [":routecalls_lib"],
+    tools = ["go"],  # keep
+)

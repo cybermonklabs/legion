@@ -1,0 +1,74 @@
+//go:build testhooks
+
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+)
+
+var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRoute) (http.ResponseWriter, func())
+
+var recording sync.Mutex
+
+func record(r *http.Request) {
+	folder := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if folder == "" {
+		return
+	}
+	var body []byte
+	if r.ContentLength > 0 {
+		body, _ = io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	test, callers := "", make([]uintptr, 200)
+	frames := runtime.CallersFrames(callers[:runtime.Callers(2, callers)])
+	for more := true; more; {
+		var frame runtime.Frame
+		frame, more = frames.Next()
+		if _, name, ok := strings.Cut(frame.Function, "_test.Test"); ok {
+			test, _, _ = strings.Cut("Test"+name, ".")
+		}
+	}
+	line, _ := json.Marshal(map[string]any{"test": test, "method": r.Method, "url": r.URL.String(), "head": r.Header, "body": string(body)})
+	recording.Lock()
+	defer recording.Unlock()
+	out, err := os.OpenFile(filepath.Join(folder, "requests.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		panic(err)
+	}
+	if _, err := out.Write(append(line, '\n')); err != nil {
+		panic(err)
+	}
+	if err := out.Close(); err != nil {
+		panic(err)
+	}
+}
+
+func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
+	hold := heldV2Answers
+	return func(w http.ResponseWriter, r *http.Request) {
+		record(r)
+		if hold == nil || route.Version != core.ApiV2 {
+			mounted(w, r)
+			return
+		}
+		held, end := hold(w, r, route)
+		defer end()
+		mounted(held, r)
+	}
+}
+
+func withAPIVersion(version core.ApiVersion, handler http.HandlerFunc) http.HandlerFunc {
+	return requestkit.WithMount(&core.Mount{Version: version}, handler)
+}
