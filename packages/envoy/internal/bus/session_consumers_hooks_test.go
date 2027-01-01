@@ -148,6 +148,40 @@ func TestARestartLeavesNoShortAckWaitUnderAnotherRelaysPull(t *testing.T) {
 	requireAckWait(t, consumers, session, consumers.ackWait)
 }
 
+func TestARestartCutBetweenItsUpdatesKeepsTheFilterAnotherListenerWroteMeanwhile(t *testing.T) {
+	t.Parallel()
+	owner, ending := sessionConsumersOnStream(t)
+	following, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the second listener: %v", err)
+	}
+	t.Cleanup(following.Close)
+	ctx := testwait.Context(t)
+	const session, left, followed = "ses_cut_requeue_filter", "notifications.github.o.r.push", "notifications.github.o.r.issue"
+	agent := contracts.LegacyAgentSubject(session)
+	if _, err := ending.Ensure(ctx, session, []string{agent, left}, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	holdOneUnderAWaitingPull(t, owner, ending, session, left)
+	term, end := context.WithCancel(ctx)
+	defer end()
+	ending.SetRequeueHold(func(call context.Context) error {
+		end()
+		if err := following.UpdateFilter(ctx, session, []string{agent, followed}); err != nil {
+			return fmt.Errorf("control: the second listener's filter update: %w", err)
+		}
+		return call.Err()
+	})
+	if start, err := ending.RestartAtFloor(term, session, []string{agent, left}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("control: the restart whose term ended between its two updates = %+v, %v; want the term's cancellation", start, err)
+	}
+	config := consumerInfo(t, following, session).Config
+	if !slices.Contains(config.FilterSubjects, followed) || slices.Contains(config.FilterSubjects, left) || config.AckWait != following.ackWait {
+		t.Fatalf("after the cut restart the consumer filters %v with ack wait %s; want the second listener's filter, with %s and without %s, and its ack wait %s",
+			config.FilterSubjects, config.AckWait, followed, left, following.ackWait)
+	}
+}
+
 func TestARestartWaitsForASecondUpdateThatTakesTheServerThreeSeconds(t *testing.T) {
 	t.Parallel()
 	const session, took = "ses_slow_second_update", 3100 * time.Millisecond

@@ -652,7 +652,7 @@ func updateNotMade(err error) bool {
 }
 
 func keepFailed(err error) (SessionConsumerStart, recreateCause, *judgedEnd, error) {
-	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
+	if errors.Is(err, jetstream.ErrConsumerDoesNotExist) || errors.Is(err, ErrSessionConsumerNotFound) {
 		return SessionConsumerStart{}, recreateConsumerGone, nil, nil
 	}
 	return SessionConsumerStart{}, "", nil, err
@@ -664,7 +664,11 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 		short.AckWait = requeueAckWait
 	}
 	info, err := s.sendUpdate(ctx, name, short)
-	if err == nil && info.NumWaiting == 0 {
+	if err != nil && updateNotMade(err) {
+		return nil, namedOn(ctx, s.client.Connection(), err)
+	}
+	landed := err == nil
+	if landed && info.NumWaiting == 0 {
 		var held bool
 		if held, err = hooks.held(ctx); !held {
 			err = clock.Real().Sleep(ctx, requeueWait)
@@ -672,7 +676,12 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 	}
 	restore, cancel := clock.WithShownTimeout(s.client.ownClock(), context.WithoutCancel(ctx), SessionConsumerCallTimeout)
 	defer cancel()
-	restored, restoreErr := s.sendUpdate(restore, name, config)
+	restored, restoreErr := s.info(restore, name)
+	if restoreErr == nil && (!landed || restored.Config.AckWait == short.AckWait) {
+		back := restored.Config
+		back.AckWait = config.AckWait
+		restored, restoreErr = s.sendUpdate(restore, name, back)
+	}
 	if err := errors.Join(namedOn(ctx, s.client.Connection(), err), restoreErr); err != nil {
 		return nil, err
 	}
