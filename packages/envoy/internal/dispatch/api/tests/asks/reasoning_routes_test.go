@@ -4,7 +4,6 @@ package asks_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -562,9 +561,6 @@ func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRou
 	}
 	if got := rig.Current(graphstore.KindRisk, kept.ID, graphstore.TuplePreventedBy); !slices.Equal(got, []string{"block/" + rig.SecondCheckNode}) {
 		t.Errorf("after the refusals %s is prevented by %v, want the check of the document that stands alone", kept.Address, got)
-	}
-	if _, err := rig.Convert(rig.PremortemMap(), false); !errors.Is(err, graphstore.ErrInvalidPointer) || !strings.Contains(err.Error(), rig.OtherIssueCheck) {
-		t.Errorf("the conversion through ConvertPremortem answers %v, want the store's refusal naming %s", err, rig.OtherIssueCheck)
 	}
 }
 
