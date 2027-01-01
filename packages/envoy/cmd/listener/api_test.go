@@ -1981,6 +1981,67 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	}
 }
 
+func openLastSeenBucket(t *testing.T) (bus.KeyValue, nats.KeyValue) {
+	t.Helper()
+	conn := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	seen, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bus.LastSeenBucket, History: 1, Replicas: 1, Storage: nats.FileStorage, TTL: session.DefaultLastSeenWindow})
+	if err != nil {
+		t.Fatalf("open the last-seen bucket: %v", err)
+	}
+	sessionRows, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("session bucket: %v", err)
+	}
+	return seen, sessionRows
+}
+
+type hangingSeenKV struct {
+	nats.KeyValue
+	release <-chan struct{}
+}
+
+func (h hangingSeenKV) Get(string) (nats.KeyValueEntry, error) {
+	<-h.release
+	return nil, nats.ErrTimeout
+}
+
+// A last-seen bucket that does not answer costs a registration the record's own bound, not the
+// request's budget: the route keeps budget for its read of the interest row after the entry's
+// write (rowKeeps), answers 200 and leaves the entry written.
+func TestARegistrationBesideAHangingLastSeenBucketAnswersWithinItsBudget(t *testing.T) {
+	t.Parallel()
+	const sessionID, budget = "ses_seen_hanging", 20 * time.Second
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	seen, _ := openLastSeenBucket(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	sessions.SetLastSeenBucket(bus.NewKeyValue(hangingSeenKV{KeyValue: seen.Legacy(), release: release}, seen.WatchHandle(), seen.Streams()))
+	state := &listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil), registrationBudget: budget}
+	recorder := httptest.NewRecorder()
+	started := time.Now()
+	subscribeHandler(state, "test-machine", logging.NewWithWriter("test", io.Discard)).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{
+		"session_id":"ses_seen_hanging",
+		"dir":"/work/seen",
+		"self_subscribed":true,
+		"delivery":{"consumer":true,"epoch":"e"},
+		"topics":["notifications.team.seen"]
+	}`)))
+	elapsed := time.Since(started)
+	t.Logf("the registration beside a hanging last-seen bucket answered %d after %s of its %s budget", recorder.Code, elapsed, budget)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the registration beside a hanging last-seen bucket answered %d %s after %s, want 200: the last-seen record spent the request's %s budget",
+			recorder.Code, recorder.Body.String(), elapsed, budget)
+	}
+	if _, err := sessions.Get(sessionID); err != nil {
+		t.Fatalf("the registration of %s answered 200 and left no entry: %v", sessionID, err)
+	}
+}
+
 func TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment(t *testing.T) {
 	t.Parallel()
 	inspector := &fakeStreamInfo{info: &nats.StreamInfo{}}

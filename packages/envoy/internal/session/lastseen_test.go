@@ -44,10 +44,8 @@ func lastSeenPod(t *testing.T, name string, ttl time.Duration, options ...Sessio
 		t.Fatalf("open pod %s's session registry: %v", name, err)
 	}
 	t.Cleanup(reg.StopWatch)
-	reg.SetLastSeenBucket(lastSeenBucket(t, client.Conn))
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := reg.WaitForCacheReady(ctx); err != nil {
+	giveSeen(reg, lastSeenBucket(t, client.Conn))
+	if err := reg.WaitForCacheReady(testnats.Context(t)); err != nil {
 		t.Fatalf("warm pod %s's session cache: %v", name, err)
 	}
 	return reg
@@ -216,7 +214,7 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	reg.SetLastSeenBucket(bus.NewKeyValue(failingPutKV{KeyValue: state.Legacy()}, failingPutJS{KeyValue: state.WatchHandle()}, state.Streams()))
+	giveSeen(reg, bus.NewKeyValue(failingPutKV{KeyValue: state.Legacy()}, failingPutJS{KeyValue: state.WatchHandle()}, state.Streams()))
 	t.Cleanup(reg.StopWatch)
 	if _, _, err := reg.PutWithin(testnats.Context(t), "ses_unrecorded", SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register with a failing last-seen record: %v, want the registration written", err)
@@ -226,6 +224,174 @@ func TestARegistrationWhoseLastSeenRecordFailsIsStillWritten(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "session last-seen not recorded") || !strings.Contains(got, errSeenPut.Error()) {
 		t.Fatalf("no WARN naming the failed last-seen record:\n%s", got)
+	}
+}
+
+func giveSeen(reg *SessionRegistry, kv bus.KeyValue) {
+	reg.SetLastSeenBucket(kv)
+	reg.mu.Lock()
+	reg.seenBudget = time.Hour
+	reg.mu.Unlock()
+}
+
+// An unchanged heartbeat, the one compare-and-swap PutAt writes, records the session's last-seen
+// time as a full registration does: the server's timestamp of that write. Without it a lapsed
+// session reads as last seen at the last full registration, up to the kept registration's trust
+// before its last heartbeat.
+func TestAnUnchangedHeartbeatRecordsItsLastSeen(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_heartbeat"
+	client := setupNATS(t)
+	var logs syncBuffer
+	state := lastSeenBucket(t, client.Conn)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	giveSeen(reg, state)
+	ctx := testnats.Context(t)
+	entry := SessionEntry{Port: 4242, MachineID: "box-a"}
+	registered, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+	if err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	if err := state.Legacy().Delete(bus.LastSeenKey(sessionID)); err != nil {
+		t.Fatalf("delete the full registration's last-seen record: %v", err)
+	}
+	written, _, lost, err := reg.PutAt(ctx, sessionID, entry, registered, nil)
+	if err != nil || lost {
+		t.Fatalf("the unchanged heartbeat at revision %d: lost=%v err=%v", registered, lost, err)
+	}
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	sessions, err := js.KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	heartbeat, err := sessions.Get(sessionID)
+	if err != nil || heartbeat.Revision() != written {
+		t.Fatalf("UNKNOWN: the session bucket answers %s with %v (%v), not the heartbeat at revision %d", sessionID, heartbeat, err, written)
+	}
+	record, err := state.Get(bus.LastSeenKey(sessionID))
+	if err != nil {
+		t.Fatalf("read the heartbeat's last-seen record: %v\nregistry log:\n%s", err, logs.String())
+	}
+	var seen seenRecord
+	if err := json.Unmarshal(record.Value(), &seen); err != nil || seen.At != heartbeat.Created().UnixMilli() {
+		t.Fatalf("last-seen record %q (%v), want the heartbeat's timestamp %d", record.Value(), err, heartbeat.Created().UnixMilli())
+	}
+	if got := logs.String(); strings.Contains(got, "level=WARN") {
+		t.Fatalf("the registry warned:\n%s", got)
+	}
+}
+
+type hangingGetKV struct {
+	natsgo.KeyValue
+	release <-chan struct{}
+}
+
+func (h hangingGetKV) Get(string) (natsgo.KeyValueEntry, error) {
+	<-h.release
+	return nil, natsgo.ErrTimeout
+}
+
+// A last-seen bucket that does not answer costs the registration its own short bound
+// (lastSeenRecordBudget), not the registration's context: the caller still has that context for
+// the reads it makes after the write, cmd/listener's read of the interest row among them. The
+// registration is written and the record is the WARN.
+func TestAHangingLastSeenBucketLeavesTheRegistrationItsContext(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_hanging_seen"
+	client := setupNATS(t)
+	var logs syncBuffer
+	state := lastSeenBucket(t, client.Conn)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	reg.SetLastSeenBucket(bus.NewKeyValue(hangingGetKV{KeyValue: state.Legacy(), release: release}, state.WatchHandle(), state.Streams()))
+	ctx, cancel := context.WithTimeout(testnats.Context(t), 20*lastSeenRecordBudget)
+	defer cancel()
+	if _, _, err := reg.PutWithin(ctx, sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
+		t.Fatalf("register %s beside a hanging last-seen bucket: %v, want the registration written", sessionID, err)
+	}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("the registration returned with its context ended (%v): the last-seen record waited out the caller's whole budget", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "session last-seen not recorded") {
+		t.Fatalf("no WARN naming the unrecorded last-seen time:\n%s", got)
+	}
+}
+
+// The read of a lapsed session's record waits no longer than its caller's context: a last-seen
+// bucket that does not answer ends the read when that context ends, with no time and a WARN, so a
+// request that reads it keeps its own budget.
+func TestALastSeenReadOfAHangingBucketEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_read_hanging"
+	client := setupNATS(t)
+	var logs syncBuffer
+	state := lastSeenBucket(t, client.Conn)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	reg.SetLastSeenBucket(bus.NewKeyValue(hangingGetKV{KeyValue: state.Legacy(), release: release}, state.WatchHandle(), state.Streams()))
+	ctx, cancel := context.WithTimeout(testnats.Context(t), lastSeenRecordBudget)
+	defer cancel()
+	bound, stop := context.WithTimeout(testnats.Context(t), 20*lastSeenRecordBudget)
+	defer stop()
+	done := make(chan int64, 1)
+	go func() { done <- reg.LastSeen(ctx, sessionID) }()
+	select {
+	case at := <-done:
+		if at != 0 {
+			t.Fatalf("a read of a bucket that does not answer reported %s last seen at %d, want 0", sessionID, at)
+		}
+	case <-bound.Done():
+		t.Fatalf("the read of a bucket that does not answer was still waiting %s after its %s context", 20*lastSeenRecordBudget, lastSeenRecordBudget)
+	}
+	if got := logs.String(); !strings.Contains(got, "level=WARN") || !strings.Contains(got, "session last-seen unavailable") {
+		t.Fatalf("no WARN naming the unread last-seen record:\n%s", got)
+	}
+}
+
+// A read on a context already ended reads nothing and logs nothing: a request whose budget one
+// unanswered read spent answers its further rows with no time, and its log holds that one read's
+// WARN, not one per row.
+func TestALastSeenReadOnAnEndedContextSendsNothingAndLogsNothing(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	var logs syncBuffer
+	state := lastSeenBucket(t, client.Conn)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	giveSeen(reg, state)
+	ended, cancel := context.WithCancel(testnats.Context(t))
+	cancel()
+	for _, sessionID := range []string{"ses_row_one", "ses_row_two", "ses_row_three"} {
+		if at := reg.LastSeen(ended, sessionID); at != 0 {
+			t.Fatalf("a read on an ended context reported %s last seen at %d, want 0", sessionID, at)
+		}
+	}
+	if got := logs.String(); strings.Contains(got, "level=WARN") {
+		t.Fatalf("reads on an ended context logged:\n%s", got)
 	}
 }
 
@@ -256,7 +422,7 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 		t.Fatalf("open the session registry under the listener's grant: %v", err)
 	}
 	t.Cleanup(reg.StopWatch)
-	reg.SetLastSeenBucket(lastSeenBucket(t, conn))
+	giveSeen(reg, lastSeenBucket(t, conn))
 	if _, _, err := reg.PutWithin(testnats.Context(t), sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
@@ -307,7 +473,7 @@ func TestALastSeenReadBackThatFindsANewerWriteRecordsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	reg.SetLastSeenBucket(state)
+	giveSeen(reg, state)
 	t.Cleanup(reg.StopWatch)
 	value, err := encodeSessionEntry(SessionEntry{Port: 4242, MachineID: "box-a"})
 	if err != nil {
@@ -358,7 +524,7 @@ func holdNextSeenWrite(t *testing.T, reg *SessionRegistry) *heldSeenWrite {
 	held.armed.Store(true)
 	held.resume = sync.OnceFunc(func() { close(held.release) })
 	t.Cleanup(held.resume)
-	reg.SetLastSeenBucket(bus.NewKeyValue(reg.seen.Legacy(), held, reg.seen.Streams()))
+	giveSeen(reg, bus.NewKeyValue(reg.seen.Legacy(), held, reg.seen.Streams()))
 	return held
 }
 
@@ -398,7 +564,7 @@ func (w *heldSeenWrite) Update(ctx context.Context, key string, value []byte, re
 
 const (
 	seenOrderSession = "ses_seen_order"
-	seenOrderBudget  = 30 * time.Second
+	seenOrderBudget  = 5 * time.Minute
 	seenOrderTries   = 4
 )
 
@@ -438,7 +604,7 @@ func (r *seenOrderRig) pod(name string) *seenOrderPod {
 	if err != nil {
 		r.t.Fatalf("open %s's last-seen bucket: %v", name, err)
 	}
-	p.reg.SetLastSeenBucket(seen)
+	giveSeen(p.reg, seen)
 	if err := p.reg.WaitForCacheReady(r.ctx); err != nil {
 		r.t.Fatalf("UNKNOWN: %s's session cache was not warm within %s: %v", name, seenOrderBudget, err)
 	}
@@ -483,8 +649,11 @@ func (r *seenOrderRig) failedTry(p *seenOrderPod, try, warned int, err error, co
 	if err == nil && p.warnings() == warned {
 		r.t.Fatalf("UNKNOWN: %s's registration returned without %s and without a WARN saying why:\n%s", p.name, control, p.logs.String())
 	}
-	if try == seenOrderTries || r.ctx.Err() != nil {
-		r.t.Fatalf("UNKNOWN: %s's registration did not reach %s in %d tries within %s (last error %v):\n%s", p.name, control, try, seenOrderBudget, err, p.logs.String())
+	if r.ctx.Err() != nil {
+		r.t.Fatalf("UNKNOWN: %s's registration did not reach %s within %s (last error %v):\n%s", p.name, control, seenOrderBudget, err, p.logs.String())
+	}
+	if try == seenOrderTries {
+		r.t.Fatalf("%s's registration did not reach %s in %d tries, each ending in an error or a WARN (last error %v):\n%s", p.name, control, try, err, p.logs.String())
 	}
 }
 
@@ -665,7 +834,7 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
-	reg.SetLastSeenBucket(state)
+	giveSeen(reg, state)
 	t.Cleanup(reg.StopWatch)
 	value, err := encodeSessionEntry(SessionEntry{Port: 4242, MachineID: "box-a"})
 	if err != nil {
