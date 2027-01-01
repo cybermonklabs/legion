@@ -39,13 +39,13 @@ var actorStartDifferences = map[string]string{
 
 // TestAnActorsStartIsAPodsStartButForTheNamedDifferences builds, from one spawn spec and one set of
 // settings, the start frame that a pod's launcher runs and the one that an actor's launcher runs,
-// for each backend, the controller, an agent program, a role with its own overlays and an
-// experiment's arms, and a task with a worktree of its own. actorStartDifferences holds each way in
-// which the two frames may differ, with its reason; the test fails on any other difference, and on a
-// difference named there that no start shows. The goldens of each runtime hold what its own code
-// writes, so they cannot show a rule that one runtime lost. A pod's GitHub credential is not in the
-// frame that its spec builds: the runtime adds it to the start when it writes the credential for the
-// running pod.
+// for each backend, the controller, an implementer's and a tester's agent program, a role with its
+// own overlays and an experiment's arms, and a task with a worktree of its own.
+// actorStartDifferences holds each way in which the two frames may differ, with its reason; the
+// test fails on any other difference, and on a difference named there that no start shows. The
+// goldens of each runtime hold what its own code writes, so they cannot show a rule that one
+// runtime lost. A pod's GitHub credential is not in the frame that its spec builds: the runtime
+// adds it to the start when it writes the credential for the running pod.
 func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 	t.Parallel()
 	settings := func(opts *Options) {
@@ -57,6 +57,7 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 		mountOverlay(opts, "experiment-overlay", armOverlay, "alpha.yml")
 		opts.RoleConfigFiles = map[claim.Role][]string{claim.RoleTester: {testerOverlay}, claim.RoleImplementer: {actorParityOverlay}}
 		opts.ExperimentVariants = alphaArms()
+		opts.NativeNATSURLs = []string{"wss://native-nats.legion.example:443"}
 	}
 	podOpts := goldenOptions()
 	settings(&podOpts)
@@ -95,6 +96,11 @@ func TestAnActorsStartIsAPodsStartButForTheNamedDifferences(t *testing.T) {
 		{"a Claude Code tester", pods, claudeWorkerSpec},
 		{"a Claude Code tester that resumes", pods, claudeResumeSpec},
 		{"an agent program", pods, agentOrderSpec},
+		{"a tester's agent program", pods, func(t *testing.T) runtime.SpawnSpec {
+			spec := claudeWorkerSpec(t)
+			spec.AgentProgram = shimwire.AgentProgramClaudeCode
+			return spec
+		}},
 		{"an Oh My Pi tester with its overlays and an experiment's arms", pods, func(t *testing.T) runtime.SpawnSpec { return withArms(workerSpec(t)) }},
 		{"a Claude Code tester with its overlays and an experiment's arms", pods, func(t *testing.T) runtime.SpawnSpec { return withArms(claudeWorkerSpec(t)) }},
 		{"an Oh My Pi implementer with a task worktree", pods, func(t *testing.T) runtime.SpawnSpec {
@@ -138,7 +144,7 @@ func actorInputOf(r *Runtime, l launch, spec runtime.SpawnSpec) actorstart.Input
 		Connect: actorParityStream, StreamCAFile: actorParityStreamCA, Workspace: l.workspace,
 		Legion: r.tools.Legion, GH: r.tools.GH, Agent: r.agent, Setup: r.setup,
 		BootTimeout: r.bootTimeout, RegistrationIntervals: r.registrationIntervals,
-		DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, DispatchURL: r.dispatchURL,
+		DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs, NativeNATSURLs: r.nativeNATSURLs, DispatchURL: r.dispatchURL,
 		GitHubOwner: l.gitHubDefault, LeakCheck: r.leakCheck, SessionDSNFile: r.sessionDSNFile(l),
 		RoleConfigFiles: r.roleConfigFiles, OMPRules: l.ompRules,
 		ModelToken: actorstart.ModelToken{Route: actorParityRoute},

@@ -76,8 +76,8 @@ type Codex struct {
 //   - Setup is the operator's setup command that runs before the agent, or empty.
 //   - BootTimeout and RegistrationIntervals bound how long an install in the start script waits for
 //     the shared cache's lock (rolestart.InstallLockWait).
-//   - DaemonURL, EnvoyURL, NATSURLs and DispatchURL are the addresses a role is told: the daemon's
-//     API, Envoy's API and its NATS servers, and Dispatch.
+//   - DaemonURL, EnvoyURL, NATSURLs, NativeNATSURLs and DispatchURL are the addresses a role is told:
+//     the daemon's API, Envoy's API, its NATS servers and the native path's own servers, and Dispatch.
 //   - ProviderEnvDir is the directory of the providers' variables, one file each, that the shim and
 //     the agent program read, or empty. ProviderSecrets are the providers' secrets in it: the role
 //     reads each by NAME_FILE there, and the generation's files leave out a spec's secret of the same
@@ -115,6 +115,7 @@ type Input struct {
 	DaemonURL             string
 	EnvoyURL              string
 	NATSURLs              []string
+	NativeNATSURLs        []string
 	DispatchURL           string
 	ProviderEnvDir        string
 	ProviderSecrets       []string
@@ -356,8 +357,9 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 			in.SessionDSNFile)
 	case spec.AgentProgram != "" && runtime.Of(spec.Backend) != runtime.BackendClaude:
 		return spec, fmt.Errorf("its agent program %q runs Claude Code behind its adapter, and its backend is %q", spec.AgentProgram, spec.Backend)
-	case spec.AgentProgram != "" && spec.Role != claim.RoleImplementer:
-		return spec, fmt.Errorf("only the %s runs its program through the launcher, and this is the %s", claim.RoleImplementer, spec.Role)
+	case spec.AgentProgram != "" && !claim.ByCommand(spec.Role):
+		return spec, fmt.Errorf("the %s reads no task of its own from Dispatch, and the launcher runs only the program of these roles: %s",
+			spec.Role, runtime.JoinRoles(claim.RolesByCommand))
 	}
 	if err := transport.ValidateAddress(in.Connect); err != nil {
 		return spec, fmt.Errorf("its worker stream %q is not one the worker shim dials: %w", in.Connect, err)
@@ -417,6 +419,7 @@ func (s *start) environment() []string {
 	add("LEGION_DAEMON_URL", s.in.DaemonURL)
 	add("LEGION_STATE_DIR", launcher.FixedRoot+"/"+launcher.RoleStateDir)
 	add("ENVOY_NATS_URL", strings.Join(s.in.NATSURLs, ","))
+	add("ENVOY_NATIVE_NATS_URL", strings.Join(s.in.NativeNATSURLs, ","))
 	add("ENVOY_URL", s.in.EnvoyURL)
 	add("DISPATCH_URL", s.in.DispatchURL)
 	legionDir := filepath.Dir(s.in.Legion)
