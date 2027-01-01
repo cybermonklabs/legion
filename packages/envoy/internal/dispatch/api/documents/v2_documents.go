@@ -857,13 +857,13 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 }
 
 func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {
-	return func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
+	return uploadAnswer{body: func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
 		artifact, err := core.LoadArtifactRowByID(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
 		return s.uploadRowV2(ctx, tx, r, artifact, version)
-	}
+	}}
 }
 
 func (s *Server) ReplayedUploadV2(ctx context.Context, r *http.Request, point core.UploadRecovery) (any, error) {
