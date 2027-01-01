@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -33,43 +34,47 @@ func (w *workflowRuntime) offerClosedChildCheckNotice(ctx context.Context, tx pg
 	return nil
 }
 
-func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) error {
+func (r *outbox) validateClosedChildCheckNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) (noticeValidation, outboxkit.Verdict, error) {
 	if r.notices == nil || r.supervisor == nil {
-		return errors.New("closed-child notice delivery requires an Envoy publisher and claim supervisor")
+		return noticeValidation{}, outboxkit.Verdict{}, errors.New("closed-child notice delivery requires an Envoy publisher and claim supervisor")
 	}
-	if lapsed, err := r.closedChildCopyLapsed(ctx, queued); err != nil || lapsed {
-		if lapsed {
-			r.dropClosedChildNotice(row, "re-held copy lapsed")
-		}
-		return err
+	drop := func(reason string) (noticeValidation, outboxkit.Verdict, error) {
+		r.dropClosedChildNotice(row, reason)
+		return noticeValidation{}, outboxkit.Verdict{Drop: reason}, nil
+	}
+	if lapsed, err := r.closedChildCopyLapsed(ctx, queued); err != nil {
+		return noticeValidation{}, outboxkit.Verdict{}, err
+	} else if lapsed {
+		return drop("re-held copy lapsed")
 	}
 	close, result, reason, err := r.readClosedChildNoticeProof(ctx, row.Issue, queued.Proof)
 	if err != nil {
-		return err
+		return noticeValidation{}, outboxkit.Verdict{}, err
 	}
 	if reason != "" {
-		r.dropClosedChildNotice(row, reason)
-		return nil
+		return drop(reason)
 	}
 	issue, tree, _, err := r.readNoticeTree(ctx, row, queued.Notice)
 	switch {
 	case errors.Is(err, errNoticeRowGone):
-		return nil
+		return noticeValidation{}, outboxkit.Verdict{Drop: "its row was deleted under its lease"}, nil
 	case errors.Is(err, errNoticeUnroutable):
-		r.dropClosedChildNotice(row, "invalid local ancestry")
-		return nil
+		return drop("invalid local ancestry")
 	case err != nil:
-		return err
+		return noticeValidation{}, outboxkit.Verdict{}, err
 	}
 	if !close.Matches(issue, result) {
-		r.dropClosedChildNotice(row, "changed local child")
-		return nil
+		return drop("changed local child")
 	}
 	ancestors := closedChildNoticeAncestors(issue, tree)
 	if len(ancestors) == 0 {
-		r.dropClosedChildNotice(row, "invalid local ancestry")
-		return nil
+		return drop("invalid local ancestry")
 	}
+	return noticeValidation{issue: issue, tree: tree, ancestors: ancestors}, outboxkit.Verdict{}, nil
+}
+
+func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice, read noticeValidation) error {
+	issue, tree, ancestors := read.issue, read.tree, read.ancestors
 
 	runs := r.ownerRuns(tree.coming)
 	notice, _ := queued.Notice.Published(row.ID)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -243,50 +244,68 @@ func (r *outbox) overClaimsOf(ctx context.Context, issue string) (map[claim.Toke
 	return over, nil
 }
 
-func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
+type keptRoleMessageRead struct {
+	token   claim.Token
+	message keptRoleMessage
+	launch  claimLaunch
+}
+
+func (r *outbox) readKeptRoleMessage(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (keptRoleMessageRead, outboxkit.Verdict, error) {
 	if before, sent := r.sentBefore(ctx, row); sent {
 		if before.published.Kept {
 			r.log.Info(m.kept, m.fields...)
 		}
-		return nil, nil
+		return keptRoleMessageRead{}, outboxkit.Verdict{Drop: "the earlier send settled the message"}, nil
 	}
 	if row.FirstPublish != nil {
 		delivered, err := store.ReadOnly(ctx, r.pool, "read whether a kept message is recorded as delivered", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return r.records.DeliveryRecorded(ctx, tx, row.ID)
 		})
-		if err != nil || delivered {
-			return nil, err
+		if err != nil {
+			return keptRoleMessageRead{}, outboxkit.Verdict{}, err
+		}
+		if delivered {
+			return keptRoleMessageRead{}, outboxkit.Verdict{Drop: "the message is recorded as delivered"}, nil
 		}
 	}
-	ended, err := r.sendKeptToRole(ctx, row, token, m)
+	launch, err := r.deliveryLaunchOf(ctx, token)
+	if err != nil {
+		return keptRoleMessageRead{}, outboxkit.Verdict{}, err
+	}
+	read := keptRoleMessageRead{token: token, message: m, launch: launch}
+	if ended, err := r.keptRoleMessageEnded(ctx, token, launch, m); err != nil || ended != nil {
+		return read, outboxkit.Verdict{}, r.keptRoleMessageOutcome(ctx, row, m, ended, err)
+	}
+	if ended, err := r.keptRoleMessageWorkOver(ctx, row, m); err != nil || ended != nil {
+		return read, outboxkit.Verdict{}, r.keptRoleMessageOutcome(ctx, row, m, ended, err)
+	}
+	return read, outboxkit.Verdict{}, nil
+}
+
+func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, read keptRoleMessageRead) error {
+	ended, err := r.sendKeptToRole(ctx, row, read.token, read.message, read.launch)
+	return r.keptRoleMessageOutcome(ctx, row, read.message, ended, err)
+}
+
+func (r *outbox) keptRoleMessageOutcome(ctx context.Context, row record.OutboxRow, m keptRoleMessage, ended *keptRoleMessageUndelivered, err error) error {
 	if err != nil || ended == nil {
-		return nil, err
+		return err
 	}
 	ended.unknown = row.FirstPublish != nil
 	if !ended.unknown {
 		if ended.unknown, err = store.ReadOnly(ctx, r.pool, "read whether an attempt of a kept message got no decision", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 			return r.records.UndecidedBefore(ctx, tx, row.ID)
 		}); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	if !ended.unknown && errors.Is(ended, errKeptRoleMessagePastItsHour) {
 		ended.why += fmt.Sprintf(" and no session of %s took %s", m.who, m.took)
 	}
-	return ended, nil
+	return ended
 }
 
-func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
-	launch, err := r.deliveryLaunchOf(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-	if ended, err := r.keptRoleMessageEnded(ctx, token, launch, m); err != nil || ended != nil {
-		return ended, err
-	}
-	if ended, err := r.keptRoleMessageWorkOver(ctx, row, m); err != nil || ended != nil {
-		return ended, err
-	}
+func (r *outbox) sendKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage, launch claimLaunch) (*keptRoleMessageUndelivered, error) {
 	if launch.parked {
 		return nil, r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",
 			m.subject, m.role, launch.turn.UTC().Format(time.RFC3339)))

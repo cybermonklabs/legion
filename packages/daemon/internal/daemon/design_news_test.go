@@ -216,7 +216,9 @@ func (r *newsReconcileRig) record(pair record.VersionPair, reason string) {
 func (r *newsReconcileRig) reconcile(attempts int) error {
 	r.t.Helper()
 	r.holdTaskLaunches()
-	return r.runner.designChanges(r.ctx, record.OutboxRow{ID: 1, Kind: record.OutboxKindDesignChanges, Issue: reconcileRoot, Attempts: attempts})
+	row := mustOutboxRow(r.t, reconcileRoot, record.DesignNewsReconcile{}, time.Now())
+	row.ID, row.Attempts = 1, attempts
+	return r.runner.execute(r.ctx, row)
 }
 
 // holdTaskLaunches gives each worker claim a launch the task path holds, as the daemon's task workflow

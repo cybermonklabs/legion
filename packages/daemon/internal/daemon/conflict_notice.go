@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -18,14 +19,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) error {
+type conflictNoticeRead struct {
+	token      claim.Token
+	role       claim.Role
+	pr         *record.PullRequest
+	attributes []any
+}
+
+func (r *outbox) validateConflictNotice(ctx context.Context, row record.OutboxRow, payload record.RoleMessage) (conflictNoticeRead, outboxkit.Verdict, error) {
 	if r.supervisor == nil {
-		return errors.New("conflict notice executor has no claim supervisor")
+		return conflictNoticeRead{}, outboxkit.Verdict{}, errors.New("conflict notice executor has no claim supervisor")
 	}
 	token := claim.Token(payload.Role)
 	role, err := r.recipientRole(ctx, token)
 	if err != nil {
-		return err
+		return conflictNoticeRead{}, outboxkit.Verdict{}, err
 	}
 	notice := *payload.Conflict
 	var issue *record.Issue
@@ -35,14 +43,20 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 		issue, pr, err = workflow.ConflictNoticeAt(ctx, r.records, tx, row.Issue, notice, token)
 		return err
 	}); err != nil {
-		return err
+		return conflictNoticeRead{}, outboxkit.Verdict{}, err
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "role", role, "head", notice.Head}
 	if issue == nil {
 		r.log.Info("outbox conflict notice finished undelivered: the workflow no longer owes it", attributes...)
 		r.releaseReviewHold(row.Issue, token, row.ID)
-		return nil
+		return conflictNoticeRead{}, outboxkit.Verdict{Drop: "the workflow no longer owes the conflict notice"}, nil
 	}
+	return conflictNoticeRead{token: token, role: role, pr: pr, attributes: attributes}, outboxkit.Verdict{}, nil
+}
+
+func (r *outbox) deliverConflictNotice(ctx context.Context, row record.OutboxRow, payload record.RoleMessage, read conflictNoticeRead) error {
+	token, role, pr, attributes := read.token, read.role, read.pr, read.attributes
+	notice := *payload.Conflict
 	reviews, err := r.supervisor.deps.RoleCommits.ReviewsRecordedHead(ctx, row.Issue, role)
 	if err != nil {
 		return fmt.Errorf("the conflict notice for %s: read whether its %s reviews a recorded head: %w", row.Issue, role, err)
