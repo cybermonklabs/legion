@@ -134,7 +134,8 @@ func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 // A recorded branch is due a read a day after its last read. It is owed one sooner where a run on the
 // repository's default branch has named another branch (oweRepositoryRead), or where a pull request
 // merged into the recorded branch more than an hour after its last read (oweMergedRead): an owed read
-// is due once the last read and the last failed read are both an hour old.
+// is due once the last read is an hour old and an hour has passed since the retry time of the last
+// failed read, which is about 70 minutes after a failed read and 2 hours after a refused one.
 // It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
 // last wait that it stores. A repository with no recorded id goes first until it fails, and then the
 // one that has waited longest. One whose read fails, or the write of what that read answered, waits

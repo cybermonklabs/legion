@@ -1226,7 +1226,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
   The refresh rereads a repository once its last successful answer is a day old.
   A repository owes a read sooner where a workflow run on its default branch has named another branch than the recorded one, or where a pull request merged into the recorded branch more than an hour after its last read.
-  The refresh reads an owed repository once its last read and its last failed read are both an hour old.
+  The refresh reads an owed repository once its last read is an hour old and an hour has passed since the retry time of its last failed read: about 70 minutes after a failed read, and 2 hours after one that GitHub refused.
   The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, the write of a merged pull request's head records such a merge there, and a read that starts after it clears it.
   A verified close waits while a merge that it needs came more than an hour after the last read of its repository's default branch (`delivery.MergesAwaitingBranchRead`), so a merge is judged against a branch read no more than an hour before it.
   A merge is not needed where a delivered merge that does not wait meets its requirement: the same task's or planned step's merge, or any delivered merge where the plan requires none.

@@ -501,6 +501,29 @@ func TestACloseWhoseCallerLeavesDuringASlowAnswerReadsOnceAnHour(t *testing.T) {
 	}
 }
 
+// A good read of a repository that GitHub refused before ends the refusal, whichever read records
+// it, also where the write of an earlier answer failed and its retry time stands.
+func TestAGoodReadEndsTheRefusalOfARepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	for _, writeFailed := range []bool{false, true} {
+		if _, err := pool.Exec(ctx, `
+			insert into repository_default_branch_read_retries (repo, retry_at, write_failed, github_refused) values ($1, now() + interval '1 hour', $2, true)
+			on conflict (repo) do update set retry_at = excluded.retry_at, write_failed = excluded.write_failed, github_refused = true`,
+			repo, writeFailed); err != nil {
+			t.Fatal(err)
+		}
+		if err := recordRepositoryBranch(ctx, pool, events.NewBroker(), repo, "main", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		var refused bool
+		if err := pool.QueryRow(ctx, `select github_refused from repository_default_branch_read_retries where repo = $1`, repo).Scan(&refused); err != nil || refused {
+			t.Fatalf("after a good read, where the write of an earlier answer failed: %t, github_refused is %t (%v); want false", writeFailed, refused, err)
+		}
+	}
+}
+
 type branchRequests struct {
 	reads, notModified, all int
 }

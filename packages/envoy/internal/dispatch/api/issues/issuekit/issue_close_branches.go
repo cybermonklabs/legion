@@ -144,7 +144,6 @@ func requiredDeliveryMerges(workflow *workflowstore.TaskWorkflow) map[string]boo
 
 func (read closeBranchWaitRead) judge(key string, branches *core.CloseBranchReads) error {
 	if len(read.holding) == 0 {
-		branches.Note = strings.Join(read.notes, " ")
 		return nil
 	}
 	if !branches.Read {
@@ -189,7 +188,7 @@ func (s *Server) readCloseBranches(ctx context.Context, c *core.IssueCloseReques
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(merged)) {
-		if _, err := delivery.ReadBranchForClose(ctx, s.Deps.Store.Pool, s.Deps.Events, s.Deps.GitHub, repo, merged[repo]); err != nil {
+		if _, err := delivery.ReadBranchForClose(ctx, s.Deps.Store.Pool, s.Deps.Events, s.Deps.ResultsGitHubForAPI(), repo, merged[repo]); err != nil {
 			if c.Branches.Failures == nil {
 				c.Branches.Failures = map[string]error{}
 			}

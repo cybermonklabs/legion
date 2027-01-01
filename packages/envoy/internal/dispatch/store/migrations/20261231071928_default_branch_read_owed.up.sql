@@ -5,8 +5,10 @@
 -- to the repository's default_branch subject. Where that branch is not the recorded default branch,
 -- the repository owes a read from the time of the run. A pull request that merges into the recorded
 -- branch more than an hour after its last read owes one from an hour before the merge. The refresh
--- reads an owed repository once its last read and its last failed read are both an hour old, and so
--- does a verified close that counts such a merge. A read that starts after read_owed_at clears it.
+-- reads an owed repository once its last read is an hour old and an hour has passed since the retry
+-- time of its last failed read (about 70 minutes after a failed read, 2 hours after a refused one),
+-- and so does a verified close that counts such a merge. A read that starts after read_owed_at
+-- clears it.
 --
 -- github_refused is true where GitHub answered the last failed read 404 or 403. A verified close then
 -- counts the merge on the stored record of the branch, and says that it could not confirm the branch.

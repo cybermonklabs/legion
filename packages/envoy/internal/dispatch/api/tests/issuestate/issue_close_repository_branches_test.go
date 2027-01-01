@@ -422,6 +422,39 @@ func TestTheWaitForABranchReadEndsTwoHoursAfterTheMerge(t *testing.T) {
 	}
 }
 
+// A close with a reason that nothing blocks closes as verified, and where the wait for a branch read
+// ended it keeps the note that Dispatch could not confirm the branch, as a close without a reason does.
+func TestAClosesReasonKeepsTheNoteOfAnEndedWait(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.readAgo(t, 4*time.Hour)
+	r.answering(http.StatusInternalServerError, "")
+	r.merge(t, 71, 2*time.Hour+time.Minute, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	before := r.reads.Load()
+	response := r.CloseWith(t, testserver.TourPerson("alice"), map[string]any{
+		"request_id": uuid.NewString(), "expected_revision": r.Revision(t), "reason": "The work is delivered.",
+	})
+	record := testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	if got := r.reads.Load() - before; got != 0 {
+		t.Fatalf("the close with a reason read %s %d times, want none", r.repo, got)
+	}
+	if !strings.Contains(record.Reason, "could not confirm the default branch that "+r.repo+"#71 merged into") {
+		t.Errorf("the close with a reason says %q, want the note that the wait ended", record.Reason)
+	}
+}
+
+// A close that waits both for a read of the default branch and for a check is refused for the check,
+// not for its delivery: a repeat judges a check refusal again, and the daemon's request ends on a
+// delivery refusal.
+func TestACloseThatWaitsForABranchReadAndForACheckIsRefusedForTheCheck(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.answering(http.StatusInternalServerError, "")
+	r.Verification(t, ":::check{#d1}\nThe work holds.\n:::\n")
+	r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	testserver.WantCloseRefused(t, r.close(t, uuid.NewString()), apicode.CloseCheckPending, "d1")
+}
+
 // A write of the repository's default branch that commits after the close read its delivery and
 // before it read the merges' wait makes the close judge again: here the branch becomes trunk with a
 // fresh read, so the merge into main does not deliver.

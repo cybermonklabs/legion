@@ -334,19 +334,22 @@ func releaseRepositoryRead(ctx context.Context, pool *store.Pool, repo string, c
 // ReadBranchForClose reads repo's default branch from GitHub for a verified close that counts a merge
 // into it, made at mergedAt, that waits for a read (MergesAwaitingBranchRead). It owes the repository
 // that read, as the merge's head write does, and makes it only where the branch pass's owed read is
-// due: once the repository's last read and last failed read are both an hour old. It claims the read
-// first (claimRepositoryRead), so a pass or another close that runs meanwhile does not read too. A
-// caller that has already ended reads nothing. Once it begins, the read runs to its own end, bounded
-// as a pass is, whether or not the caller stays, and a failed read delays the next one as the pass's
-// does: a caller that gives up during a slow answer and asks again gets no second read within the
-// hour. read says whether it read GitHub, and err is the failure of that read or of its write.
+// due: once the repository's last read is an hour old and an hour has passed since the retry time of
+// its last failed read, which is about 70 minutes after a failed read and 2 hours after one that
+// GitHub refused. It claims the read first (claimRepositoryRead), so a pass or another close that
+// runs meanwhile does not read too. A caller that has already ended reads nothing. Once it begins,
+// the read runs to its own end, bounded as a pass is, whether or not the caller stays, and a failed
+// read delays the next one as the pass's does: a caller that gives up during a slow answer and asks
+// again gets no second read within the hour. Its writes are made aside from the caller's request
+// (store.AsideFromRequest), so they take none of the request's steps and mark none of its writes
+// stored. read says whether it read GitHub, and err is the failure of that read or of its write.
 func ReadBranchForClose(ctx context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repo string,
 	mergedAt time.Time,
 ) (read bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	detached := context.WithoutCancel(ctx)
+	detached := context.WithoutCancel(store.AsideFromRequest(ctx))
 	pass, cancel := context.WithTimeout(githubrate.WithCaller(detached, "repository_branches"), repositoryBranchPassLimit)
 	defer cancel()
 	if _, err := duty.ExecFenced(pass, pool, `
@@ -457,8 +460,9 @@ const recordRepositoryBranchQuery = `
 		where repository_default_branches.read_at < excluded.read_at
 		returning repo, default_branch, read_at
 	), ended_wait as (
-		update repository_default_branch_read_retries set retry_at = least(retry_at, statement_timestamp())
-		where repo = lower($1) and not write_failed and exists (select from written)
+		update repository_default_branch_read_retries
+		set retry_at = case when write_failed then retry_at else least(retry_at, statement_timestamp()) end, github_refused = false
+		where repo = lower($1) and exists (select from written)
 	)
 	select coalesce((
 		select prior.first_answer or prior.effective is distinct from ` + store.RepositoryDefaultBranch + `
