@@ -4480,4 +4480,4 @@ drop function public.ci_check_map_heads_row_security_stamp();
 drop function public.branch_commits_row_security_stamp();
 drop function public.block_refs_row_security_stamp();
 drop function public.ask_block_refs_row_security_stamp();
-delete from public.schema_migrations where version = 20270101140006;
+delete from public.schema_migrations where version = 20270102000006;

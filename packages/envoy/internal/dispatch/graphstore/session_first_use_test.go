@@ -139,7 +139,7 @@ type namedWrite struct {
 
 func deliveryTo(comment Node, session string, event int64) Tuple {
 	return Tuple{
-		FromKind: comment.Kind, FromID: comment.ID, Kind: LinkDeliveredTo, ToKind: KindSession, ToID: session,
+		FromKind: comment.Type.Kind(), FromID: comment.ID, Kind: LinkDeliveredTo, ToKind: KindSession, ToID: session,
 		At: peopleLockAt, Who: deliveryWriter, SourceEvent: event, Asserted: true,
 	}
 }

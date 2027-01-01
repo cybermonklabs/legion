@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	joinedFunctions   = "20270101140006_joined_row_security_functions"
-	joinedRowSecurity = "20270101140007_joined_row_security"
+	joinedFunctions   = "20270102000006_joined_row_security_functions"
+	joinedRowSecurity = "20270102000007_joined_row_security"
 )
 
 // joinedOnePlanTables are the tables whose stamps the joined stage makes, each with onePlanSettings from its first file on.

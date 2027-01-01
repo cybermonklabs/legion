@@ -93,7 +93,7 @@ func (l RowSecurityList) valueLockOf(table string) string {
 	return table
 }
 
-const itemValueLocks = "20270101140005_item_value_locks"
+const itemValueLocks = "20270102000005_item_value_locks"
 
 // ItemValueLockMigration renders the triggers by which a new item, a new commit of one, and a new document, component or
 // project wait for each row that looked for it (stampValueSteps). The trigger of a new issue comes with the item claims.

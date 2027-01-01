@@ -4,7 +4,7 @@ package store
 
 import "fmt"
 
-const graphSourceLocks = "20270101140004_graph_source_locks"
+const graphSourceLocks = "20270102000004_graph_source_locks"
 
 const graphSourceLockSignature = `public.dispatch_lock_graph_inputs(
   node_kinds text[], node_ids text[], node_projects text[],

@@ -167,8 +167,8 @@ var writtenAgainBy = map[string]string{
 	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
-	"20270101140006_joined_row_security_functions.up.sql":   "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
-	"20270101140007_joined_row_security.up.sql":             "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
+	"20270102000006_joined_row_security_functions.up.sql":   "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
+	"20270102000007_joined_row_security.up.sql":             "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
 	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
 }
 

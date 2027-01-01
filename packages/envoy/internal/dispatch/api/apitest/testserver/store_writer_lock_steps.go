@@ -936,7 +936,7 @@ func (r *StoreWriterRig) heldBlockTuplesStep() apitest.StoreStep {
 	step := r.blockTuplesStep()
 	step.Hold = func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 		t.Helper()
-		apitest.HoldStateUnderTheNextEvents(t, ctx, holder, run.Made.Kind, run.Made.ID, run.Made.State)
+		apitest.HoldStateUnderTheNextEvents(t, ctx, holder, run.Made.Type.Kind(), run.Made.ID, run.Made.State)
 	}
 	return step
 }

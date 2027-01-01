@@ -136,4 +136,4 @@ create or replace trigger zz_row_security_stamp_unfilled before update on public
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_check_suites for each row execute function public.ci_check_suites_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.ci_check_runs for each row when ((old.target_project_keys is null) and (new.target_project_keys is null)) execute function public.ci_check_runs_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "head_sha", "repo", "target_owner_required", "target_parties", "target_project_keys" on public.ci_check_runs for each row execute function public.ci_check_runs_row_security_stamp();
-delete from public.schema_migrations where version = 20270101140007;
+delete from public.schema_migrations where version = 20270102000007;

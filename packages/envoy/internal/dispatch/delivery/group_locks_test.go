@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const queueRepo = "octo-org/octo-repo"
@@ -193,35 +191,4 @@ func commitChecks(ctx context.Context, pool *store.Pool, seq uint64, status, con
 		}
 	}
 	return nil
-}
-
-func crossBehindALock(t *testing.T, pool *store.Pool, held string, first, second crossingWriter) bool {
-	t.Helper()
-	ctx := testwait.Context(t)
-	holder, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the holder: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if tag, err := holder.Exec(ctx, held); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("hold %s between two locks: %d rows, %v", first.name, tag.RowsAffected(), err)
-	}
-	firstPool, firstPID := crossingPool(t, pool, nil, endsTheCycle)
-	secondPool, secondPID := crossingPool(t, pool, nil, leavesTheCycle)
-	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
-	go func() { firstDone <- first.run(ctx, firstPool) }()
-	if err, ended := storetest.WaitForQueuedBehind(t, holder, firstPID, firstDone); ended {
-		t.Fatalf("%s ended (%v) while a lock that it needs was held", first.name, err)
-	}
-	go func() { secondDone <- second.run(ctx, secondPool) }()
-	secondErr, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: pool}, firstPID, secondPID, secondDone)
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("release the held lock: %v", err)
-	}
-	requireNotDeadlocked(t, first.name, testwait.Receive(t, first.name+" to end", firstDone))
-	if !ended {
-		secondErr = testwait.Receive(t, second.name+" to end", secondDone)
-	}
-	requireNotDeadlocked(t, second.name, secondErr)
-	return !ended
 }

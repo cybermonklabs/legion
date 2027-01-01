@@ -9,7 +9,7 @@ func TestSessionTuplesUpgradeAndDownOnAlreadyMigratedDatabase(t *testing.T) {
 	database := openTestStore(t)
 	down := func() {
 		t.Helper()
-		for _, name := range []string{"20270101140007_joined_row_security", "20270101140006_joined_row_security_functions", "20261229080234_session_tuple_marks"} {
+		for _, name := range []string{"20270102000007_joined_row_security", "20270102000006_joined_row_security_functions", "20261229080234_session_tuple_marks"} {
 			file, err := migrationFiles.ReadFile("migrations/" + name + ".down.sql")
 			if err != nil {
 				t.Fatal(err)

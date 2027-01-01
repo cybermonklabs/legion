@@ -27,13 +27,13 @@ func TestGraphWritesLockRetractedSourcesBeforeNodeWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			nodeHolder, releaseNode := beginHolder(t, ctx, fixture.database)
-			if _, err := nodeHolder.Exec(ctx, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, nodeUpper.Kind, nodeUpper.ID); err != nil {
+			if _, err := nodeHolder.Exec(ctx, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, nodeUpper.Type.Kind(), nodeUpper.ID); err != nil {
 				t.Fatal(err)
 			}
 			node := nodeUpper
 			node.Restates = true
 			tuple := Tuple{
-				FromKind: node.Kind, FromID: node.ID, Kind: "mentions", ToKind: KindComment, ToID: fixture.comment,
+				FromKind: node.Type.Kind(), FromID: node.ID, Kind: LinkMentions, ToKind: KindComment, ToID: fixture.comment,
 				At: node.MadeAt, Who: node.MadeBy, SourceEvent: NoEvent, Asserted: false,
 			}
 			conn, done := startSourceLockWrite(t, ctx, fixture.database, func(ctx context.Context, tx pgx.Tx) error {
@@ -67,7 +67,7 @@ func TestGraphArmsLockHeldClaimTargetsBeforeWritingNodes(t *testing.T) {
 	ctx := testwait.Context(t)
 	fixture := newLockOrderFixture(t)
 	pointer := Tuple{
-		FromKind: nodeLower.Kind, FromID: nodeLower.ID, Kind: "mentions", ToKind: KindComment, ToID: fixture.comment,
+		FromKind: nodeLower.Type.Kind(), FromID: nodeLower.ID, Kind: LinkMentions, ToKind: KindComment, ToID: fixture.comment,
 		At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
 	}
 	if err := pgx.BeginFunc(ctx, fixture.database.Pool, func(tx pgx.Tx) error {
@@ -117,7 +117,7 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 			ctx := testwait.Context(t)
 			fixture := newLockOrderFixture(t)
 			tuple := Tuple{
-				FromKind: nodeLower.Kind, FromID: nodeLower.ID, Kind: "mentions", ToKind: KindComment, ToID: fixture.comment,
+				FromKind: nodeLower.Type.Kind(), FromID: nodeLower.ID, Kind: LinkMentions, ToKind: KindComment, ToID: fixture.comment,
 				At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
 			}
 			if mode == "claim clear" {
@@ -133,7 +133,7 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 			case "relation":
 				tuples = []Tuple{tuple}
 			case "value":
-				tuple.Kind, tuple.ToKind, tuple.ToID = AttributeText, KindValue, "locked value"
+				tuple.Kind, tuple.Attribute, tuple.ToKind, tuple.ToID = LinkKind{}, AttributeText, KindValue, "locked value"
 				tuples = []Tuple{tuple}
 			case "claim", "claim clear":
 				claim := Claim{
@@ -152,7 +152,7 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 			holder, release := beginHolder(t, ctx, fixture.database)
 			hold, source := `select 1 from comments where id = $1::uuid for update`, []any{fixture.comment}
 			if mode == "value" {
-				hold, source = `select 1 from graph_nodes where kind = $1 and id = $2 for update`, []any{nodeLower.Kind, nodeLower.ID}
+				hold, source = `select 1 from graph_nodes where kind = $1 and id = $2 for update`, []any{nodeLower.Type.Kind(), nodeLower.ID}
 			}
 			if _, err := holder.Exec(ctx, hold, source...); err != nil {
 				t.Fatal(err)
@@ -165,13 +165,13 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 			release()
 			requireCommitted(t, done, "node-free "+mode+" arms")
 			if mode == "value" {
-				value, held, err := graphstoretest.CurrentValue(ctx, fixture.database.Pool, tuple.FromKind, tuple.FromID, tuple.Kind)
+				value, held, err := graphstoretest.CurrentValue(ctx, fixture.database.Pool, tuple.FromKind, tuple.FromID, tuple.Attribute)
 				if err != nil || !held || value != "locked value" {
 					t.Fatalf("value arms left %q, held=%t, error=%v", value, held, err)
 				}
 				return
 			}
-			current, err := CurrentOut(ctx, fixture.database.Pool, tuple.FromKind, tuple.FromID, []string{tuple.Kind})
+			current, err := CurrentOut(ctx, fixture.database.Pool, tuple.FromKind, tuple.FromID, []string{tuple.Name()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestScopeFillLocksSourcesBeforeItsNodes(t *testing.T) {
 	var filled int64
 	conn, done := startSourceLockWrite(t, ctx, fixture.database, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		filled, err = FillScopes(ctx, tx, []Scope{{Kind: node.Kind, ID: node.ID, Project: lockOrderProj}})
+		filled, err = FillScopes(ctx, tx, []Scope{{Kind: node.Type.Kind(), ID: node.ID, Project: lockOrderProj}})
 		return err
 	})
 	behindSource, behindNode := waitForTheHolderItWaitsOn(t, ctx, sourceHolder, nodeHolder, conn, done, "scope fill")
@@ -220,7 +220,7 @@ func TestScopeFillLocksSourcesBeforeItsNodes(t *testing.T) {
 		t.Fatalf("scope fill changed %d nodes, want 1", filled)
 	}
 	var project string
-	if err := fixture.database.Pool.QueryRow(ctx, `select project_key from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&project); err != nil || project != lockOrderProj {
+	if err := fixture.database.Pool.QueryRow(ctx, `select project_key from graph_nodes where kind = $1 and id = $2`, node.Type.Kind(), node.ID).Scan(&project); err != nil || project != lockOrderProj {
 		t.Fatalf("filled semantic project = %q, error=%v", project, err)
 	}
 }
@@ -230,7 +230,7 @@ func TestRetargetLocksSourcesBeforeItsNode(t *testing.T) {
 	ctx := testwait.Context(t)
 	fixture := newLockOrderFixture(t)
 	pointer := Tuple{
-		FromKind: nodeLower.Kind, FromID: nodeLower.ID, Kind: "mentions", ToKind: KindComment, ToID: fixture.comment,
+		FromKind: nodeLower.Type.Kind(), FromID: nodeLower.ID, Kind: LinkMentions, ToKind: KindComment, ToID: fixture.comment,
 		At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
 	}
 	if err := pgx.BeginFunc(ctx, fixture.database.Pool, func(tx pgx.Tx) error {
@@ -254,7 +254,7 @@ func TestRetargetLocksSourcesBeforeItsNode(t *testing.T) {
 	releaseSource()
 	releaseNode()
 	requireCommitted(t, done, "retarget")
-	current, err := CurrentOut(ctx, fixture.database.Pool, pointer.FromKind, pointer.FromID, []string{pointer.Kind})
+	current, err := CurrentOut(ctx, fixture.database.Pool, pointer.FromKind, pointer.FromID, []string{pointer.Name()})
 	if err != nil || len(current) != 1 || current[0].ToKind != KindIssue || current[0].ToID != lockOrderIssue {
 		t.Fatalf("retarget left %+v, error=%v", current, err)
 	}
@@ -324,7 +324,7 @@ func TestAGraphWriteWaitsForAHeldTableOnlyWhereItNamesARowOfIt(t *testing.T) {
 			node := lockOrderNode("block", "GRAPH/plan#held-handoffs-"+writer.name)
 			cites := func(kind, id string) []Tuple {
 				return []Tuple{{
-					FromKind: node.Kind, FromID: node.ID, Kind: "mentions", ToKind: kind, ToID: id,
+					FromKind: node.Type.Kind(), FromID: node.ID, Kind: LinkMentions, ToKind: kind, ToID: id,
 					At: node.MadeAt, Who: node.MadeBy, SourceEvent: NoEvent, Asserted: true,
 				}}
 			}
@@ -362,7 +362,7 @@ func TestARunThatOmitsMissingSourceLocksWritesWithoutTheirFunction(t *testing.T)
 	comment := lockOrderNode(KindComment, fixture.comment)
 	comment.Project = ""
 	moved := Tuple{
-		FromKind: nodeLower.Kind, FromID: nodeLower.ID, Kind: "mentions", ToKind: KindIssue, ToID: lockOrderIssue,
+		FromKind: nodeLower.Type.Kind(), FromID: nodeLower.ID, Kind: LinkMentions, ToKind: KindIssue, ToID: lockOrderIssue,
 		At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
 	}
 	writeInOneTransaction(t, ctx, fixture.database.Pool, []Node{comment}, []Tuple{moved}, "the comment and the citation the run changes")
@@ -379,7 +379,7 @@ func TestARunThatOmitsMissingSourceLocksWritesWithoutTheirFunction(t *testing.T)
 	for _, writer := range sourceLockWriters {
 		conn, done := startSourceLockWrite(t, run, fixture.database, func(ctx context.Context, tx pgx.Tx) error {
 			return writer.write(ctx, tx, nil, []Tuple{{
-				FromKind: nodeUpper.Kind, FromID: nodeUpper.ID, Kind: "mentions", ToKind: KindComment, ToID: fixture.comment,
+				FromKind: nodeUpper.Type.Kind(), FromID: nodeUpper.ID, Kind: LinkMentions, ToKind: KindComment, ToID: fixture.comment,
 				At: nodeLower.MadeAt, Who: nodeLower.MadeBy, SourceEvent: NoEvent, Asserted: true,
 			}})
 		})
