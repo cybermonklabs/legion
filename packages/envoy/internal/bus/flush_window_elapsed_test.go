@@ -148,7 +148,7 @@ func TestAWordOfTheHubThatCameUnderTheFlushIsGivenThoughTheTimeIsOver(t *testing
 			now.Advance(time.Hour)
 			got := testwait.Receive(t, "the end of the request", answered)
 			if row.refused != nil {
-				if got.msg != nil || !errors.Is(got.err, row.refused) {
+				if got.msg != nil || !errors.Is(got.err, row.refused) || errors.Is(got.err, ErrUnanswered) {
 					t.Errorf("the request says %v, %v, want the hub's word alone: %v", got.msg, got.err, row.refused)
 				}
 				return
