@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import runpy
 import subprocess
 import sys
@@ -16,8 +17,18 @@ import yaml
 
 SCRIPT = Path(__file__).with_name("main-cache-parts.py")
 WORKFLOW = Path(__file__).parents[1] / "workflows/main-cache.yaml"
+ROOT = Path(__file__).absolute().parents[2]
 MODULE = runpy.run_path(str(SCRIPT))
 JOBS = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+STEP_SCRIPT = re.compile(r"exec bash -e (\.github/scripts/ci-steps/[\w.-]+\.sh)")
+
+
+def step_script(run):
+    """The text that a step runs: its run: block, or the script of .github/scripts/ci-steps that the block runs."""
+    found = STEP_SCRIPT.fullmatch(run or "")
+    return (ROOT / found[1]).read_text() if found else run
+
+
 DIVISION = {"a": ("a", "c/d"), "deep": ("a/b/deep",)}
 PACKAGES = {
     "": "rest",
@@ -416,7 +427,7 @@ class LocalReportsTest(unittest.TestCase):
         self.source.parent.mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, BEP_DIR=str(self.records), TESTLOGS=str(testlogs)))
         step, = (step for step in JOBS["main-cache"]["steps"] if step.get("name") == "Collect test reports")
-        script = step["run"].split("python3 -I - <<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
+        script = step_script(step["run"]).split("python3 -I - <<'PY'\n", 1)[1].rsplit("\nPY\n", 1)[0]
         self.collector = compile(script, str(WORKFLOW), "exec")
         self.report = self.records / "test-reports/example/target/test.xml"
         self.index = self.records / "test-xml-index.json"
@@ -472,6 +483,10 @@ class MainCacheWorkflowTest(unittest.TestCase):
                      "ci-failed-targets.py", "ci-oom-kills.sh"):
             (origin / ".github/scripts" / name).write_bytes(SCRIPT.with_name(name).read_bytes())
             (origin / ".github/scripts" / name).chmod(0o755)
+        for step in JOBS["main-cache"]["steps"]:
+            if found := STEP_SCRIPT.fullmatch(step.get("run", "")):
+                (origin / found[1]).parent.mkdir(parents=True, exist_ok=True)
+                (origin / found[1]).write_bytes((ROOT / found[1]).read_bytes())
         identity = {f"GIT_{who}_{what}": "test" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
         cls.environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", **identity)
         cls.commits = []

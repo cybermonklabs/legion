@@ -153,6 +153,7 @@ _MAIN_CACHE_PHASES = [
             ".github/scripts/ci-failed-targets.py",
             ".github/scripts/ci-larger-parts.py",
             ".github/scripts/ci-oom-kills.sh",
+            ".github/scripts/ci-steps/collect-test-reports.sh",
             ".github/scripts/main-cache-base.sh",
             ".github/scripts/main-cache-inventory-base.sh",
             ".github/scripts/main-cache-parts.py",
