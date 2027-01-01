@@ -1,0 +1,32 @@
+kind: Removed
+body: |-
+    A production check no longer holds an issue or its tree for days. The daemon
+    opens no production check, and it starts, resumes and reopens no look of one: a
+    merge opens no check, a wake, a resume or a result recorded while the issue is
+    parked starts or reopens nothing, and no look holds, so the delivery of a look
+    start or look task that an earlier release queued is refused. A report on a look
+    an earlier release started closes its check, a pending one as not run, and names
+    no wake (wakeAt is refused); a reschedule of a check's wake is refused with
+    CHECK_NOT_WAITING; a look that ends unreported, or whose worker's claim fails,
+    closes its check as not run; and a check's close ends none of the team's claims
+    or Dispatch tasks. At each boot the daemon closes as not run each open check,
+    which only an earlier release opened; a check whose look task cannot be retired
+    still closes, and so does the issue or tree that closes it; the close of a tree
+    past its linger that an earlier release put off to a check's bound is due at
+    once, whether its member verifies or runs again and whether the check was still
+    open at the boot or had closed before it, while a close that waits for another
+    reason, as a retry or a retro's hour, keeps its time, and no second close of the
+    tree is queued beside a saved one to run ahead of it. A check whose worker
+    cannot be named holds no linger, and the close of a check suspends no pod of a
+    member the root's park left running. A checker's wake that an earlier release
+    queued resumes nothing, and a close's notice to a kept worker names only the
+    task of its retro.
+    production_check_hours is read for nothing and warned about at boot. The tester
+    and implementer prompts no longer describe a look, the architect's text on ending
+    a child no longer says that a move out of done ends an open production check or
+    that a merged child's production-check worker is kept, and the config reference
+    gives production_check as the role the daemon passes to Dispatch for the
+    post-merge work an issue's Verification configures.
+time: 2026-12-31T03:32:17Z
+custom:
+    Issue: SAMI-1

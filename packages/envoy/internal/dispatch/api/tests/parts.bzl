@@ -156,6 +156,13 @@ _PARTS = {
     )
     for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)]
 } | {
+    "failed_discovery_%d_test" % part: _part(
+        ["failed_discovery_%d" % part],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:5000"],
+    )
+    for part in range(1, 6)
+} | {
     "access_cases_test": _part(
         ["access_cases"],
         limit = _limit("medium", "long", 900),

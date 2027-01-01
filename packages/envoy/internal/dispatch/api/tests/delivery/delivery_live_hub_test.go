@@ -16,9 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -1768,38 +1765,16 @@ func TestALongReconcileErrorReachesThePageWhole(t *testing.T) {
 	})
 }
 
-func listenWithNoRights(t *testing.T, database *store.Store, channel string) *pgx.Conn {
-	t.Helper()
-	ctx := testwait.Context(t)
-	role, password := "listener_"+strings.ReplaceAll(uuid.NewString(), "-", ""), uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
-		t.Fatalf("create the listening login (this test needs a role that may create roles): %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
-			t.Errorf("drop the listening login: %v", err)
-		}
-	})
-	config := database.Pool.Config().ConnConfig.Copy()
-	config.User, config.Password = role, password
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect the listening login: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
-		t.Fatalf("listen on %s: %v", channel, err)
-	}
-	return conn
-}
-
 func TestALoginThatListensHearsNoReconcileErrorAndThePageShowsItWhole(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := testserver.NewHubRig(t, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	pool := rig.Database.Pool
-	login := listenWithNoRights(t, rig.Database, "delivery_freshness")
+	login := storetest.LoginWithNoRights(t, rig.Database)
+	if _, err := login.Exec(ctx, "listen delivery_freshness"); err != nil {
+		t.Fatalf("listen on delivery_freshness: %v", err)
+	}
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
 	conn.Snapshot(t, "m")

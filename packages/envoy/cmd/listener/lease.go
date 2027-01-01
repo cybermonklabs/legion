@@ -168,6 +168,7 @@ type lease struct {
 	bucketCreated  time.Time
 	lastRead       time.Time
 	claim          *leaseClaim
+	releasing      bool
 	forsaken       string
 	released       leaseRecord
 	releasedRev    uint64
@@ -393,8 +394,9 @@ func (l *lease) wake() {
 // Release stops the lease and marks this process's record released, so a standby takes it at its next
 // poll with no TTL wait. It returns nil only once the record is released or shown to be another
 // pod's: a record whose release failed, or a take whose answer never came, stays owed, and the next
-// Release tries it again. The released record keeps the flags as they stand, and a term whose validity
-// had run out leaves it unsettled. No write outlives ctx: once it has ended Release returns its error,
+// Release tries it again. A Release during another one leaves the record to that one and returns nil
+// at once. The released record keeps the flags as they stand, and a term whose validity had run out
+// leaves it unsettled. No write outlives ctx: once it has ended Release returns its error,
 // and a standby takes the record as an expired one. The write has listenerStateRequestWait from the
 // end of the wait for the relays, inside ctx: the graceful stop's share (handBackReleaseWait) leaves
 // it handBackReleaseWait-leaseRelaysStopWait at least, since handBackMax has no room for more. Relays
@@ -485,8 +487,9 @@ func (l *lease) awaitRelaysBeforeRelease(stopped func(context.Context) bool, fen
 func (l *lease) letGo(waitCtx context.Context, receiveLost bool, call func() (context.Context, context.CancelFunc)) (uint64, error) {
 	l.mu.Lock()
 	wasHeld, holding := l.held, l.holdingLocked()
-	owed := l.claim != nil
-	if claim := l.claim; claim != nil {
+	owed := l.claim != nil && !l.releasing
+	if claim := l.claim; owed {
+		l.releasing = true
 		if claim.term != 0 && (receiveLost || !holding) {
 			claim.record.Unsettled = true
 		}
@@ -514,7 +517,11 @@ func (l *lease) letGo(waitCtx context.Context, receiveLost bool, call func() (co
 	}
 	ctx, cancel := call()
 	defer cancel()
-	return l.finishRelease(ctx, holding)
+	rev, err := l.finishRelease(ctx, holding)
+	l.mu.Lock()
+	l.releasing = false
+	l.mu.Unlock()
+	return rev, err
 }
 
 func (l *lease) letGoFromLoop(receiveLost bool) (uint64, error) {

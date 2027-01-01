@@ -3,6 +3,7 @@ package checks
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -81,6 +82,21 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, annotation)
+}
+
+func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	var kept displaymodel.CheckResultSupersession
+	err := json.Unmarshal(stored, &kept)
+	if err == nil {
+		var seen bool
+		if seen, err = core.SeesResult(r.Context(), s.Deps.Store.Pool, kept.Supersedes); err == nil && !seen {
+			err = invalidSupersessionPair()
+		}
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
 }
 
 func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
