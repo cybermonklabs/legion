@@ -242,6 +242,7 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t
 	threaded := `POST OPS-9/comments {"ask_id":"a05","body":"` + said + `"}`
 	const named = "reply on the cert ask that production waits until the freeze ends on Nov 23"
 	const bare = "reply on the ask that production waits until the freeze ends on Nov 23"
+	const colon = "reply on the ask: production waits until the freeze ends on Nov 23"
 	for _, tc := range []struct {
 		name, words string
 		asks        string
@@ -252,10 +253,13 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t
 		{"the issue's only ask, which the words describe", named, `{"items":[` + cert + `]}`, none, 0.85, threaded},
 		{"the issue's only open ask, which the words describe", named, `{"items":[` + answered + `,` + cert + `]}`, none, 0.85, threaded},
 		{"the issue's only ask, which the words name nothing of, with no fits question", bare, `{"items":[` + cert + `]}`, none, 0.05, threaded},
+		{"the issue's only ask, the reply to it behind a colon, with no fits question", colon, `{"items":[` + cert + `]}`, none, 0.05, threaded},
 		{"two open asks the words do not tell apart", named, `{"items":[` + other + `,` + cert + `]}`, none, 0.85, ""},
 		{"the issue's only ask, which does not fit what the words say", named, `{"items":[` + cert + `]}`, none, 0.05, ""},
 		{"the issue's only open ask, which does not fit what the words say", named, `{"items":[` + answered + `,` + cert + `]}`, none, 0.05, ""},
-		{"the issue's only ask, which the ask question chooses but which does not fit what the words say", named, `{"items":[` + cert + `]}`, "a05", 0.05, ""},
+		{"the issue's only ask, which the ask question chooses but which the words clearly do not fit", named, `{"items":[` + cert + `]}`, "a05", 0.05, ""},
+		{"the issue's only ask, which the ask question chooses and the words do not clearly deny", named, `{"items":[` + cert + `]}`, "a05", 0.45, threaded},
+		{"the issue's only ask, which the words do not clearly fit and the ask question does not choose", named, `{"items":[` + cert + `]}`, none, 0.45, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -289,7 +293,7 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t
 				t.Fatalf("plan = %s %q, want %s", got, outcome.Question, tc.want)
 			}
 			for _, batch := range *source.asked {
-				if _, asked := batch["fits:value:ask_id"]; asked && tc.words == bare {
+				if _, asked := batch["fits:value:ask_id"]; asked && (tc.words == bare || tc.words == colon) {
 					t.Errorf("asked %q, want no fits question where the words name nothing of the ask", batch["fits:value:ask_id"].Instructions)
 				}
 			}

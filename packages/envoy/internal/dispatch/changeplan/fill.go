@@ -768,16 +768,29 @@ func (f *filler) recordQuestions(s slot, open []string, questions map[string]age
 }
 
 // takesOnly is whether the only record is taken: where the person's words name nothing of it
-// beyond its noun, with no fits question asked, or where the words that call it fit it. A record
-// question that chooses it does not take it alone.
-func (f *filler) takesOnly(s slot, found answers) bool {
-	return f.namesNothingOf(s.noun) || found[fitsOf+s.id].Noul > clearly
+// beyond its noun, with no fits question asked, or where the words that call it fit it. A call that
+// removes nothing also takes it where the record question chooses it and the fits question does
+// not clearly say no, as the plan shows the record before anybody approves it, and a needless
+// question costs more there. A read changes nothing, so it takes the record the record question
+// chooses whatever the fits question says. A delete or a withdrawal takes it only by the first
+// two, as a wrong record costs more there.
+func (f *filler) takesOnly(s slot, only string, found answers) bool {
+	fits := found[fitsOf+s.id].Noul
+	switch {
+	case f.namesNothingOf(s.noun) || fits > clearly:
+		return true
+	case f.operation.Method == http.MethodDelete || f.operation.Picks["state"] == "retracted":
+		return false
+	}
+	answer := found[s.id]
+	chosen := answer.Choice == only && chosenLikelihood(answer) > likely
+	return chosen && (fits >= perhaps || !f.operation.Writes())
 }
 
 // namesNothingOf is whether the person's words name nothing of the record beyond its noun: "delete
-// it", or "the ask", "this comment" or "that message" with nothing after it, with the text to write
-// after it behind a colon, a comma or a dash, or behind "that" after a word of saying, as in
-// "reply on the ask that we wait". Words over several turns never name nothing, as a later turn
+// it", or "the ask", "this comment" or "that message" with nothing after it, or with the text to
+// write after it behind a colon, a comma, a dash or "that" where a word of saying comes before, as
+// in "reply on the ask: we wait". Words over several turns never name nothing, as a later turn
 // may name the record.
 func (f *filler) namesNothingOf(noun string) bool {
 	if strings.Contains(f.said, "\n") {
@@ -796,10 +809,9 @@ func (f *filler) namesNothingOf(noun string) bool {
 		return false
 	case at == len(plain)-1:
 		return true
-	case strings.ContainsAny(words[at][len(noun):], ":,;-—") || slices.Contains([]string{"-", "—", ":"}, words[at+1]):
-		return true
 	}
-	return plain[at+1] == "that" && slices.ContainsFunc(plain[:at-1], func(word string) bool { return slices.Contains(saying, word) })
+	opens := plain[at+1] == "that" || strings.ContainsAny(words[at][len(noun):], ":,;-—") || slices.Contains([]string{"-", "—", ":"}, words[at+1])
+	return opens && slices.ContainsFunc(plain[:at-1], func(word string) bool { return slices.Contains(saying, word) })
 }
 
 func (f *filler) askSlot(s slot, fallback bool) agentloop.Question {
@@ -1024,7 +1036,7 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 		if !fallback || found[s.id].Choice != only {
 			f.settle(s, found)
 		}
-		if fallback && !f.settled(s) && f.takesOnly(s, found) {
+		if fallback && !f.settled(s) && f.takesOnly(s, only, found) {
 			f.take(s, only)
 		}
 		if chosen, held := f.found[s.id].entryOf(f.path[s.name]); held && !s.member {
