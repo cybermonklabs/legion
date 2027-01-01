@@ -622,8 +622,10 @@ jobs:
                 kill -0 $$ 2> /dev/null || exit 0
                 sleep 1
               done
+              echo "probe: before the restore, $(ps -u "$UID" -o ni= | awk '$1 == 19' | wc -l) processes of this user have nice 19; step shell nice $(ps -o ni= -p $$), io $(ionice -p $$)"
               sudo -n renice --priority 0 -u "$UID" > /dev/null && sudo -n ionice -c 0 -u "$UID" ||
                 echo '::warning::The test inventory could not get normal priority back, so a busy Build and test can hold it past its time limit.'
+              echo "probe: after the restore, $(ps -u "$UID" -o ni= | awk '$1 == 19' | wc -l) processes of this user have nice 19; step shell nice $(ps -o ni= -p $$), io $(ionice -p $$)"
             ) < /dev/null &
           else
             echo 'The test inventory keeps normal priority: without sudo it could not get normal priority back.'
