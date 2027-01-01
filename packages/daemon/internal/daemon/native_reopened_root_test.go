@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -61,9 +62,10 @@ func reopenIssuePayload(key, status, parent string, labelled bool, seq int64) ma
 // parent-status-rule. R41: the reopened root needs admission and reruns no completed work; R48: an active issue
 // reserves a slot without moving its status again, and an active status write alone grants no slot. So admission
 // takes the root again at its next generation, keeps in_progress, takes the priority Dispatch lists, and queues no
-// status write. The child re-enters its tree with the design gate shut. A labelled child then takes its slot after
-// the architect registers the existing approved spec. The daemon takes the write from the bus or from Dispatch at
-// boot (R53).
+// status write. The child re-enters the root's tree, and the shut design gate holds it; the bus can deliver the
+// child's todo before the root's move, and a labelled child's todo then waits for the root instead of leaving the
+// tree as a root of its own. A labelled child takes its slot after the architect registers the existing approved
+// spec. The daemon takes the write from the bus or from Dispatch at boot (R53).
 func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -137,10 +139,24 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 					Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: childTaskKey},
 					Admission: dispatch.WorkflowAdmission{Eligible: open && tc.labelledChild, Rank: new("B1"), BlockedBy: []string{}}}
 			}
+			// The child's first phase writes its own plan once it holds its slot. The fake accepts that write and
+			// counts it, so a count before the design gate opens shows the child started early.
+			var childPlans atomic.Int32
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 				if req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+root+"/tasks/"+completedKey+"/take" {
 					t.Errorf("the daemon tried to take completed task %s on reopened root %s", completedKey, root)
 					w.WriteHeader(http.StatusConflict)
+					return true
+				}
+				if id, planned := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"+child+"/plans/"); planned && req.Method == http.MethodPut {
+					var written dispatch.TaskPlanWrite
+					if err := json.NewDecoder(req.Body).Decode(&written); err != nil {
+						t.Errorf("decode the plan write of %s: %v", child, err)
+					}
+					childPlans.Add(1)
+					if err := json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: id, Source: written.Source, Generation: int64(written.Generation)}); err != nil && !clientGone(req, err) {
+						t.Errorf("encode the plan of %s: %v", child, err)
+					}
 					return true
 				}
 				r.board.mu.Lock()
@@ -235,11 +251,15 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				t.Fatalf("the daemon queued %d status writes of %s; an active issue reserves its slot without moving its status again (R48)", queued, root)
 			}
 			architect := r.registerArchitect(root)
-			startedEarly := slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-				return call.Method == "Spawn" && call.Spec.Issue == child
-			})
-			if taskAdmissionSlot(t.Context(), t, r, child) || r.board.wrote(child, "in_progress") || startedEarly {
-				t.Fatalf("child %s took a slot or started before the design gate of %s opened", child, root)
+			// With the gate open, a labelled child takes its slot, writes its plan and starts within the first passes
+			// after the root's re-admission; the shut gate must hold it through this window.
+			startedEarly := func() bool {
+				return taskAdmissionSlot(t.Context(), t, r, child) || r.board.wrote(child, "in_progress") || childPlans.Load() != 0 ||
+					slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool { return call.Method == "Spawn" && call.Spec.Issue == child })
+			}
+			if testwait.Holds(5*time.Second, 100*time.Millisecond, startedEarly) {
+				t.Fatalf("child %s took a slot, wrote its plan or started before the design gate of %s opened; slots %v\nlog:\n%s",
+					child, root, slotHolders(t, r.st.Pool()), r.logs.String())
 			}
 			if tc.labelledChild {
 				if status, failure := r.registerGate(t, architect, registerBody("reopened-ancestor-spec", 1, "", 0)); status != http.StatusOK {
