@@ -517,7 +517,7 @@ This release does not move text from `embeddings` to `embedding_queue`.
 So on a database that has not switched, it refuses while `embeddings` holds a window's waiting text or an item's failure that `embedding_queue` lacks: it does not activate search upkeep and removes nothing.
 The refusal is an error in the log that names the release to run first.
 Until then no new text gets a vector, but search by keywords answers as before.
-The coverage routes answer from the counts that the database holds.
+The coverage route answers from the counts that the database holds.
 On an old copy whose counts were never recounted these can be too low until the named release has run.
 Run the named release until `select activated_at from search_upkeep_state` answers a time, then start this one again.
 An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
