@@ -176,7 +176,7 @@ def git(*args, env=None, data=None):
 
 
 def changed_paths(base, merge):
-    out = git("diff", "--name-only", "--no-renames", "-z", base, merge)
+    out = git("diff", "--name-only", "-z", base, merge)
     return [path for path in os.fsdecode(out).split("\0") if path]
 
 
