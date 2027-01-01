@@ -138,6 +138,17 @@ func (r *randomEditions) saves(count int) {
 	}
 }
 
+func (r *randomEditions) indexOwed() {
+	r.t.Helper()
+	owed := r.read(`select comment_id::text from comment_block_state where owed_at is not null`)
+	for _, post := range r.posts {
+		if slices.Contains(owed, post.id) {
+			r.owner = post.owner
+			r.save(func(s *editionsSave) { s.index(post.id) })
+		}
+	}
+}
+
 // TestTextEditionsFollowRandomSaves compares the rows after many saves of every kind, with the texts
 // that the follow left to the job done by it.
 func TestTextEditionsFollowRandomSaves(t *testing.T) {
@@ -145,6 +156,8 @@ func TestTextEditionsFollowRandomSaves(t *testing.T) {
 	r := newRandomEditions(t, 1)
 	for range 5 {
 		r.saves(100)
+		r.again()
+		r.indexOwed()
 		r.again()
 		r.requireEqual("after random saves")
 	}
@@ -201,6 +214,7 @@ func TestTextEditionsFillBesideSaves(t *testing.T) {
 	if err := testwait.Receive(t, "the changes of keys", moved); err != nil {
 		t.Errorf("change the keys beside saves: %v", err)
 	}
+	r.indexOwed()
 	r.again()
 	r.requireEqual("after three fills beside saves")
 }

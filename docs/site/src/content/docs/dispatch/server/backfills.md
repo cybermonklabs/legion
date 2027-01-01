@@ -257,6 +257,7 @@ To read where it stands:
   `failed` is a text whose trigger met an error, with its code in `detail`, and `to_build` one that the triggers left to the job.
   The fill also leaves a comment with more than 1 MiB of replaced wordings as `to_build`, because it would hold up the saves of its issue.
   The job does both again each 30 seconds.
+  A comment keeps its mark while no index has read its last edit, and the job builds it after that index.
   It holds the saves of an issue for less than 3 seconds to write one text.
   One that takes longer stays `to_build`, and the job logs `dispatch: a table copy could not do texts again` with a count per cause and the id of the last one.
   The cause then reads `57014`, or that the rows took longer than a save may wait.
@@ -281,6 +282,8 @@ The counts of the comparison name what is no difference and still worth a look:
 - `moved_comments`: comments made from a message, whose first edition has no single time.
 
 - `behind` and `open`: texts left out because their index is not up to date, or because they stand in `table_copy_open`.
+  `behind_and_lacking` counts those with an index that is not up to date whose earlier editions the table does not have either.
+  While there is one of them, `compared_at` stays empty.
 
 ### The version pass
 

@@ -303,7 +303,9 @@ func writeOpenComment(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyIt
 		if _, err := tx.Exec(ctx, `delete from text_editions where comment_id = $1::uuid`, item.ID); err != nil {
 			return fmt.Errorf("delete the editions of the gone comment %s: %w", item.ID, err)
 		}
-	case !built.behind:
+	case built.behind:
+		return nil
+	default:
 		if err := built.write(ctx, tx, deadline); err != nil {
 			return fmt.Errorf("write the editions of the comment %s: %w", item.ID, err)
 		}
@@ -352,7 +354,8 @@ func textsOwed(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 // Again copies the editions of one text that stands in table_copy_open. It builds a comment anew, and a
 // question too where its mark says to build it. A question that the table refuses stays there as failed,
 // and has no editions until a later call builds them all. Again leaves the text as it stands where it
-// cannot hold it now, or where the text changed or got another owner while it waited. A step that finds
+// cannot hold it now, where the text changed or got another owner while it waited, and where no index has
+// read the present words of a comment: the next index of it lets a later call build them. A step that finds
 // the owner busy calls Again once more with the owner held, so c keeps the comment that it built until
 // then. Again fails before it has held the owner for three seconds, since no save may wait longer.
 func (c *TextEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {

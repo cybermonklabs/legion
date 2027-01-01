@@ -102,7 +102,7 @@ func TestThePreviousReleaseEditsWhileThisBuildCopiesEditions(t *testing.T) {
 		}
 		var done bool
 		if err := pool.QueryRow(t.Context(), `
-			select coalesce(compare_started_at >= $2, false) and place ? 'compare_ended_at' and not place ? 'comparing', compared_at is not null, coalesce(counts, '{}'),
+			select coalesce(compare_started_at >= $2 and (place ->> 'compare_ended_at')::timestamptz >= compare_started_at, false), compared_at is not null, coalesce(counts, '{}'),
 				(select coalesce(string_agg(concat_ws(' ', o.kind, o.id, o.detail), ', '), '') from table_copy_open o where o.copy = $1 and o.why = 'differs')
 			from table_copies where copy = $1`, refs.TextEditionsCopy, written).Scan(&done, &equal, &counts, &differs); err != nil {
 			t.Fatal(err)

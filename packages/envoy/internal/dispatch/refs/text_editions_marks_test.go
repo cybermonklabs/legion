@@ -3,8 +3,10 @@ package refs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -150,6 +152,15 @@ func TestWhoMayChangeAMarkOfTextEditions(t *testing.T) {
 			what: "the comparison finds the text equal", texts: []func() text{comment, question},
 			run:    func(text) { w.compare() },
 			failed: "failed old", left: "to_build old",
+		},
+		{
+			what: "the job meets a comment that no index has read since its last edit", texts: []func() text{func() text {
+				of := comment()
+				w.save(func(s *editionsSave) { s.reword(of.id, "Not indexed") })
+				return of
+			}},
+			run:    func(text) { w.again() },
+			failed: "failed old", left: "to_build old", differs: "differs old",
 		},
 		{
 			what: "the text has no row in any place any more", texts: []func() text{gone("comment"), gone("ask")},
@@ -351,9 +362,58 @@ func TestTextEditionsFillReadsTheIndexInSlices(t *testing.T) {
 	w.requireEqual("after the fill")
 }
 
+// TestACommentWhoseIndexIsBehindKeepsTheGateClosed: the job cannot build the editions of a comment whose
+// present words no index has read. While the new table lacks an edition that the old ones have, nothing
+// may say that both places are equal, and the next index lets the job build them all.
+func TestACommentWhoseIndexIsBehindKeepsTheGateClosed(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	run := func(what, want string) {
+		t.Helper()
+		more, err := true, error(nil)
+		for job := w.job(&TextEditions{}); more && err == nil; {
+			more, err = job.Step(t.Context())
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if gate := w.read(`select case when copied_at is not null and compared_at is not null and not exists (select from table_copy_open) then 'open' else 'closed' end from table_copies where copy = $1`, TextEditionsCopy)[0]; gate != want {
+			t.Errorf("%s: the gate is %s, want %s", what, gate, want)
+		}
+	}
+	var id string
+	w.save(func(s *editionsSave) { id = s.post("A"); s.index(id) })
+	run("a comment with its only edition", "open")
+
+	w.save(func(s *editionsSave) {
+		s.reword(id, "B")
+		s.index(id)
+		s.reword(id, "C")
+		s.index(id)
+	})
+	w.save(func(s *editionsSave) { s.reword(id, "D") })
+	run("two editions of one save, and then one that no index has read", "closed")
+
+	w.exec(`delete from table_copy_open`)
+	w.exec(`update table_copies set place = '{}', copied_at = null, compared_at = null where copy = $1`, TextEditionsCopy)
+	run("a fill that meets such a comment", "closed")
+
+	w.save(func(s *editionsSave) { s.index(id) })
+	w.exec(`update table_copies set place = place - 'compare_ended_at' where copy = $1`, TextEditionsCopy)
+	run("the index has read the comment", "open")
+	if editions := len(w.editions("comment", id)); editions != 4 {
+		t.Errorf("the comment has %d editions, want 4", editions)
+	}
+}
+
 type triedEditions struct {
 	*TextEditions
-	tried chan struct{}
+	tried  chan struct{}
+	goneOn *atomic.Pointer[json.RawMessage]
+}
+
+func newTriedEditions() triedEditions {
+	return triedEditions{TextEditions: &TextEditions{}, tried: make(chan struct{}, 1), goneOn: &atomic.Pointer[json.RawMessage]{}}
 }
 
 func (c triedEditions) try() {
@@ -364,13 +424,138 @@ func (c triedEditions) try() {
 }
 
 func (c triedEditions) Fill(ctx context.Context, tx pgx.Tx, place json.RawMessage) (json.RawMessage, int, bool, error) {
-	c.try()
-	return c.TextEditions.Fill(ctx, tx, place)
+	defer c.try()
+	goneOn := c.goneOn.Load()
+	if goneOn != nil {
+		place = *goneOn
+	}
+	next, texts, done, err := c.TextEditions.Fill(ctx, tx, place)
+	if err == nil {
+		c.goneOn.CompareAndSwap(goneOn, nil)
+	}
+	return next, texts, done, err
 }
 
 func (c triedEditions) Again(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) error {
-	c.try()
+	defer c.try()
 	return c.TextEditions.Again(ctx, tx, item)
+}
+
+func (c triedEditions) Equal(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (bool, error) {
+	defer c.try()
+	return c.TextEditions.Equal(ctx, tx, item)
+}
+
+// TestAStepOfTextEditionsWaitsForOneOwnerAtATime has each way in which a step that waits for the owner of
+// one text needs another owner when it is tried again. If it kept the lock of the first one while it
+// waits for the second, each save of the first would wait too. A turn takes the lock of a document before
+// that of an issue, so only with the document first does a step that remembers both keep one of them.
+func TestAStepOfTextEditionsWaitsForOneOwnerAtATime(t *testing.T) {
+	t.Parallel()
+	type text struct {
+		id    string
+		owner store.Owner
+	}
+	place := func(w *editionsWorld, at text) json.RawMessage {
+		walk := walkIssues
+		if at.owner.Kind == store.OwnerArtifact {
+			walk = walkDocuments
+		}
+		place, err := json.Marshal(textEditionsFillPlace{Walk: walk, Owner: at.owner.Key, Counts: map[string]int{}})
+		if err != nil {
+			w.t.Fatal(err)
+		}
+		return place
+	}
+	mark := func(why string) func(w *editionsWorld, copied triedEditions, at text) {
+		return func(w *editionsWorld, _ triedEditions, at text) {
+			w.exec(`with done as (delete from table_copy_open) insert into table_copy_open (copy, kind, id, why, detail) values ($1, 'comment', $2, $3, '')`, TextEditionsCopy, at.id, why)
+		}
+	}
+	for _, test := range []struct {
+		name        string
+		begin, then func(w *editionsWorld, copied triedEditions, at text)
+	}{
+		{"the fill, when its place has gone on", func(w *editionsWorld, _ triedEditions, at text) {
+			w.exec(`update table_copies set copied_at = null, place = jsonb_build_object('fill', $1::jsonb)`, string(place(w, at)))
+		}, func(w *editionsWorld, copied triedEditions, at text) {
+			goneOn := place(w, at)
+			copied.goneOn.Store(&goneOn)
+		}},
+		{"a text that is copied again, when another worker has done it", mark(store.TableCopyToBuild), mark(store.TableCopyToBuild)},
+		{"a mark that is compared again, when another worker has closed it", mark(store.TableCopyDiffers), mark(store.TableCopyDiffers)},
+		{"a mark that is compared again, when its text has moved", mark(store.TableCopyDiffers), nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			w := newEditionsWorld(t)
+			made := func(owner store.Owner) (at text) {
+				w.owner, at.owner = owner, owner
+				w.save(func(s *editionsSave) { at.id = s.post("A"); s.index(at.id) })
+				return at
+			}
+			first, second := made(store.ArtifactOwner(w.document)), made(store.IssueOwner("EDN-1"))
+			if _, err := w.fill(); err != nil {
+				t.Fatal(err)
+			}
+			copied := newTriedEditions()
+			test.begin(w, copied, first)
+			ended := make(chan error, 1)
+			var kept int
+			w.owner = second.owner
+			w.beside(func(s *editionsSave) { s.hold(second.owner) }, func() {
+				w.beside(func(s *editionsSave) { s.hold(first.owner) }, func() {
+					go func() {
+						more, err := true, error(nil)
+						for job := w.job(copied); more && err == nil; {
+							more, err = job.Step(t.Context())
+						}
+						ended <- err
+					}()
+					testwait.Receive(t, "the first try of the step", copied.tried)
+					if test.then != nil {
+						test.then(w, copied, second)
+						return
+					}
+					w.exec(`update comments set issue_key = $2, artifact_id = null where id = $1`, first.id, second.owner.Key)
+				})
+				kept = w.keptByTheWaiter(second.owner, ended)
+			})
+			if kept > 0 {
+				t.Errorf("a step that waits for %s keeps the lock of %s", second.owner.LockKey(), first.owner.LockKey())
+			}
+			if err := testwait.Receive(t, "the end of the steps", ended); err != nil {
+				t.Errorf("the steps after both saves: %v", err)
+			}
+			w.requireEqual("after the steps")
+		})
+	}
+}
+
+func (s *editionsSave) hold(owner store.Owner) {
+	s.w.t.Helper()
+	if _, err := store.HoldOwner(s.w.t.Context(), s.tx, owner); err != nil {
+		s.w.t.Fatal(err)
+	}
+}
+
+func (w *editionsWorld) keptByTheWaiter(owner store.Owner, ended <-chan error) (kept int) {
+	w.t.Helper()
+	testwait.Eventually(w.t, "a step that waits for "+owner.LockKey(), func() bool {
+		if len(ended) > 0 {
+			w.t.Fatalf("the steps end and none waits for %s: %v", owner.LockKey(), <-ended)
+		}
+		err := w.database.Pool.QueryRow(w.t.Context(), `
+			select (select count(*) from pg_locks held where held.pid = waits.pid and held.locktype = 'advisory' and held.granted)
+			from pg_locks waits
+			where waits.locktype = 'advisory' and not waits.granted and waits.database = (select oid from pg_database where datname = current_database())
+			limit 1`).Scan(&kept)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			w.t.Fatal(err)
+		}
+		return err == nil
+	})
+	return kept
 }
 
 // TestTheJobOfTextEditionsWaitsForARowWithoutTheLockOfItsIssue: a step that meets a comment which another
@@ -387,7 +572,7 @@ func TestTheJobOfTextEditionsWaitsForARowWithoutTheLockOfItsIssue(t *testing.T) 
 		if mark != "" {
 			w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, $2, '')`, id, mark)
 		}
-		copied := triedEditions{TextEditions: &TextEditions{}, tried: make(chan struct{}, 1)}
+		copied := newTriedEditions()
 		ended := make(chan error, 1)
 		w.beside(func(s *editionsSave) { s.exec(`select from comments where id = $1 for update`, id) }, func() {
 			go func() {
@@ -395,7 +580,6 @@ func TestTheJobOfTextEditionsWaitsForARowWithoutTheLockOfItsIssue(t *testing.T) 
 				ended <- err
 			}()
 			testwait.Receive(t, "the first try of the step", copied.tried)
-			testwait.Eventually(t, "the row of the copy to be free", func() bool { return w.step(func(pgx.Tx) error { return nil }) == nil })
 			w.save(func(*editionsSave) {})
 			if len(ended) > 0 {
 				t.Fatalf("with the mark %q the step ends beside the delete: %v", mark, <-ended)

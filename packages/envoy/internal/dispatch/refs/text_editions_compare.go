@@ -23,8 +23,9 @@ const (
 	compareEveryText    = "every"
 	compareSkippedTexts = "skipped"
 
-	skippedAsOpen   = "open"
-	skippedAsBehind = "behind"
+	skippedAsOpen    = "open"
+	skippedAsBehind  = "behind"
+	skippedAsLacking = "behind_and_lacking"
 
 	comparedWordsLost = "lost"
 )
@@ -104,7 +105,7 @@ func (c textEditionsComparison) skippedTexts(ctx context.Context, tx pgx.Tx, at 
 		return err
 	}
 	for _, text := range skipped {
-		compared.Waits = compared.Waits || text.as == skippedAsOpen
+		compared.Waits = compared.Waits || text.as != skippedAsBehind
 		compared.Counts[text.as]++
 	}
 	at.Skipped[at.Kind] = ids[len(batch):]
@@ -157,6 +158,9 @@ func compareTexts(ctx context.Context, tx pgx.Tx, kind ItemKind, ids []string, c
 			skipped = append(skipped, skippedText{text.ID, skippedAsOpen})
 			return
 		case text.gone():
+		case text.behind() && text.lacking():
+			skipped = append(skipped, skippedText{text.ID, skippedAsLacking})
+			return
 		case text.behind():
 			skipped = append(skipped, skippedText{text.ID, skippedAsBehind})
 			return
@@ -263,13 +267,14 @@ type comparedText struct {
 	History  []comparedCorrection
 	Editions int
 
-	kind    ItemKind
-	present *comparedWords
-	blocks  map[string]comparedBlock
-	texts   map[string][]comparedBlockText
-	rows    []comparedRow
-	differs []string
-	counts  map[string]int64
+	kind     ItemKind
+	present  *comparedWords
+	blocks   map[string]comparedBlock
+	texts    map[string][]comparedBlockText
+	rows     []comparedRow
+	numbered int
+	differs  []string
+	counts   map[string]int64
 }
 
 type comparedItem struct {
@@ -369,6 +374,10 @@ func (t *comparedText) behind() bool {
 	return t.State.Revision == 0 || t.State.BodySHA256 != t.present.sum
 }
 
+func (t *comparedText) lacking() bool {
+	return t.State != nil && t.numbered < t.State.Revision
+}
+
 func (t *comparedText) check(holds bool, column string) {
 	if !holds && !slices.Contains(t.differs, column) {
 		t.differs = append(t.differs, column)
@@ -376,6 +385,9 @@ func (t *comparedText) check(holds bool, column string) {
 }
 
 func (t *comparedText) add(row comparedRow) {
+	if row.Number != nil {
+		t.numbered++
+	}
 	if t.State == nil || t.open() || t.behind() {
 		return
 	}
