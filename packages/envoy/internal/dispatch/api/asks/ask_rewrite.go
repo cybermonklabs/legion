@@ -433,6 +433,9 @@ func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite
 	switch {
 	case errors.As(err, &notTaken):
 		return AskRewriteWrite{}, string(notTaken), nil
+	case errors.Is(err, asks.ErrRunEnded):
+		// The run's heartbeat lapsed between its judge and its write (asks.Rewriting.QueueRewritten).
+		return AskRewriteWrite{}, "", nil
 	case errors.As(err, &refused):
 		if reason := s.AskRewriteRefusal(refused.Err); reason != "" {
 			return AskRewriteWrite{}, reason, nil

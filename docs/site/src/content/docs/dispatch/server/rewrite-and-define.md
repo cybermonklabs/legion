@@ -13,6 +13,8 @@ order by started_at;
 ```
 
 A row that still reads `rewriting` is a run that stopped, or whose heartbeat writes fail, if its `heartbeat_at` is not before `started_at` and is more than 15 s old.
+Such a run writes nothing after that: no heartbeat renews it, and its rewrite, its failure and its side question are refused, so the ask keeps its words and a read keeps giving the run as failed, with the reason "the rewrite did not finish".
+A press then starts a new run, which joins the stopped run's side question where that question is still waiting.
 
 A run writes its outcome, its rewrite or its failure, only once its side question is stored with the run's row naming it, or is known not to go.
 A run that must wait logs `dispatch: a rewrite waits for its side question before it writes its outcome` at INFO, with `ask` and `run`, right before it waits.

@@ -19,7 +19,12 @@ body: |-
   the message would commit rolls back, so no session is asked for it, and the run logs
   `dispatch: a rewrite's side question was not stored: its run had ended` at INFO. This closes
   that race only: a question whose store is held past the side question's 60-second wait is
-  outside the window in which a later press joins it, and that press still asks again.
+  outside the window in which a later press joins it, and that press still asks again. A run
+  whose heartbeat lapsed, which a read gives as failed because the rewrite did not finish, now
+  writes nothing after that: no heartbeat renews it, and its rewrite, its failure and its side
+  question are refused, so a rewrite no longer reaches the ask after a read gave its run as
+  failed. A press that takes over such a run now looks for a waiting side question only after it
+  holds the run's row, so it joins a question whose store held that row and asks no second one.
 time: 2026-12-22T03:32:27Z
 custom:
     Issue: INFRA-8087

@@ -57,10 +57,24 @@ func (r Rewriting) Start(ctx context.Context, tx pgx.Tx, start NewRewriting) (ti
 	return startedAt, err
 }
 
-// State returns the state of the run, or "" where a newer run took its place.
+// LockRewrite takes the lock of the row of the ask's newest run, where the ask has one, until tx
+// ends. A run names its side question on that row in the transaction that stores the question
+// (QueueQuestion), so a look for a waiting question after the lock (Reads.WaitingQuestionUnchecked)
+// reads the question once that transaction has committed, and not the row as it was before: a run
+// that then takes the row over from a run whose heartbeat lapsed joins that question and asks none
+// of its own.
+func LockRewrite(ctx context.Context, tx pgx.Tx, askID string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from ask_rewrites where ask_id = $1 for update`, askID)
+}
+
+// State returns the state of the run, or "" where a newer run took its place. A run whose heartbeat
+// lapsed (rows.LiveRewrite) is failed, as a read of the ask gives it ("the rewrite did not
+// finish"), though its row still says rewriting: no write of its outcome follows that read.
 func (r Rewriting) State(ctx context.Context, q store.Queryer) (string, error) {
 	var run, state string
-	if err := q.QueryRow(ctx, `select run::text, state from ask_rewrites where ask_id = $1`, r.AskID).Scan(&run, &state); err != nil {
+	if err := q.QueryRow(ctx, `
+		select run::text, case when state = 'rewriting' and not `+rows.LiveRewrite("ask_rewrites")+` then 'failed' else state end
+		from ask_rewrites where ask_id = $1`, r.AskID).Scan(&run, &state); err != nil {
 		return "", err
 	}
 	if run != r.Run {
@@ -76,10 +90,12 @@ func (r Rewriting) StartedAt(ctx context.Context, q store.Queryer) (time.Time, e
 	return at, err
 }
 
-// Beat says that the run still goes on.
+// Beat says that the run still goes on. It renews no heartbeat that lapsed (rows.LiveRewrite): a
+// read may have given the run as stopped, and the run stays stopped.
 func (r Rewriting) Beat(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `
-		update ask_rewrites set heartbeat_at = now() where ask_id = $1 and run = $2 and finished_at is null`, r.AskID, r.Run)
+		update ask_rewrites set heartbeat_at = now()
+		where ask_id = $1 and run = $2 and finished_at is null and `+rows.LiveRewrite("ask_rewrites"), r.AskID, r.Run)
 	return err
 }
 
@@ -105,27 +121,33 @@ func (r Rewriting) RecordCalls(ctx context.Context, pool *store.Pool, calls []by
 }
 
 // ErrRunEnded is the failure of a write that a run makes only while it holds its ask's row
-// rewriting, where it no longer does: it wrote its own outcome, or a newer run took its place.
+// rewriting, where it no longer does: it wrote its own outcome, a newer run took its place, or its
+// heartbeat lapsed (rows.LiveRewrite), so a read gives it as stopped.
 var ErrRunEnded = errors.New("the rewrite run no longer holds its ask's row rewriting")
 
 // QueueQuestion stores the message in which the run asks the ask's author something. It fails the
 // batch with ErrRunEnded where the run no longer holds the ask's row rewriting, so the message's
-// transaction rolls back: the session gets no question for a run that has written its outcome or
-// that a newer run replaced, whose own press may have asked one.
+// transaction rolls back: the session gets no question for a run that has written its outcome,
+// that a newer run replaced, whose own press may have asked one, or that a read gave as stopped.
 func (r Rewriting) QueueQuestion(b *store.WriteBatch, messageID string) {
-	b.Queue("", `update ask_rewrites set question_message = $3 where ask_id = $1 and run = $2 and state = 'rewriting'`,
-		r.AskID, r.Run, messageID).Exec(func(tag pgconn.CommandTag) error {
-		if tag.RowsAffected() == 0 {
-			return ErrRunEnded
-		}
-		return nil
-	})
+	b.Queue("", `update ask_rewrites set question_message = $3
+		where ask_id = $1 and run = $2 and state = 'rewriting' and `+rows.LiveRewrite("ask_rewrites"),
+		r.AskID, r.Run, messageID).Exec(ranWhileRewriting)
 }
 
-// QueueRewritten ends the run whose words the ask took over at a time.
+// QueueRewritten ends the run whose words the ask took over at a time. It fails the batch with
+// ErrRunEnded where the run no longer holds the ask's row rewriting, so the ask keeps its words.
 func (r Rewriting) QueueRewritten(b *store.WriteBatch, at time.Time) {
 	b.Queue("", `update ask_rewrites set state = 'rewritten', finished_at = $3, first_text_at = coalesce(first_text_at, $3),
-			draft = null where ask_id = $1 and run = $2`, r.AskID, r.Run, at)
+			draft = null where ask_id = $1 and run = $2 and state = 'rewriting' and `+rows.LiveRewrite("ask_rewrites"),
+		r.AskID, r.Run, at).Exec(ranWhileRewriting)
+}
+
+func ranWhileRewriting(tag pgconn.CommandTag) error {
+	if tag.RowsAffected() == 0 {
+		return ErrRunEnded
+	}
+	return nil
 }
 
 // QueueRefined says when the ask took over the words that followed its author's answer.
@@ -134,13 +156,14 @@ func (r Rewriting) QueueRefined(b *store.WriteBatch, at time.Time) {
 }
 
 // Fail ends the run with a reason and returns the wording that it started from. It returns
-// pgx.ErrNoRows for a run that ended before or that a newer one replaced.
+// pgx.ErrNoRows for a run that ended before, that a newer one replaced, or whose heartbeat lapsed
+// (rows.LiveRewrite): a read gave that run as stopped, and its reason stays the one that read gave.
 func (r Rewriting) Fail(ctx context.Context, tx pgx.Tx, reason string) (model.TextWording, time.Time, error) {
 	var stored []byte
 	var finishedAt time.Time
 	if err := tx.QueryRow(ctx, `
 		update ask_rewrites set state = 'failed', reason = $3, finished_at = now(), draft = null
-		where ask_id = $1 and run = $2 and state = 'rewriting'
+		where ask_id = $1 and run = $2 and state = 'rewriting' and `+rows.LiveRewrite("ask_rewrites")+`
 		returning original, finished_at`, r.AskID, r.Run, reason).Scan(&stored, &finishedAt); err != nil {
 		return model.TextWording{}, time.Time{}, err
 	}

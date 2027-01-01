@@ -3,9 +3,11 @@ package asks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -147,5 +149,100 @@ func TestARunNamesItsQuestionOnlyWhileItHoldsItsRowRewriting(t *testing.T) {
 	}
 	if got := named(); got != asked {
 		t.Fatalf("the ended run names the question %q, want still %s", got, asked)
+	}
+}
+
+// A run whose heartbeat lapsed, which a read gives as stopped, writes nothing after that: no beat
+// renews its heartbeat, its state reads failed, and its side question, its rewrite and its failure
+// each fail and change nothing. The same write of a run whose heartbeat has not lapsed changes its
+// row, so each case shows its refusal.
+func TestARunWhoseHeartbeatLapsedWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	started := NewRewriting{AskedBy: alice, Original: model.TextWording{}, Bound: time.Hour}
+	const message = "77777777-7777-4777-8777-777777777777"
+	batch := func(write func(*store.WriteBatch)) error {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the write's transaction: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			write(b)
+			return nil
+		}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
+	n := 0
+	for _, write := range []struct {
+		name    string
+		by      func(Rewriting) error
+		refused error
+	}{
+		{"Beat", func(run Rewriting) error { return run.Beat(ctx, database.Pool) }, nil},
+		{"QueueQuestion", func(run Rewriting) error {
+			return batch(func(b *store.WriteBatch) { run.QueueQuestion(b, message) })
+		}, ErrRunEnded},
+		{"QueueRewritten", func(run Rewriting) error {
+			return batch(func(b *store.WriteBatch) { run.QueueRewritten(b, time.Now()) })
+		}, ErrRunEnded},
+		{"Fail", func(run Rewriting) error {
+			tx := beginLocked(t, database)
+			defer func() { _ = tx.Rollback(ctx) }()
+			if _, _, err := run.Fail(ctx, tx, "the model gave no rewrite"); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		}, ErrNone},
+	} {
+		for _, lapsed := range []bool{true, false} {
+			id := seedAsk(t, database, question(fmt.Sprintf("Who follows the %s, lapsed %v?", write.name, lapsed)))
+			n++
+			run := Rewriting{AskID: id, Run: fmt.Sprintf("1111%04d-1111-4111-8111-111111111111", n)}
+			tx := beginLocked(t, database)
+			if _, err := run.Start(ctx, tx, started); err != nil {
+				t.Fatalf("start run %s: %v", run.Run, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if lapsed {
+				if _, err := database.Pool.Exec(ctx, `
+					update ask_rewrites set heartbeat_at = heartbeat_at - $2::interval, started_at = started_at - $2::interval
+					where ask_id = $1`, id, fmt.Sprintf("%d seconds", rows.RewriteHeartbeatLapse/time.Second+1)); err != nil {
+					t.Fatalf("date run %s's heartbeat back past the lapse: %v", run.Run, err)
+				}
+			}
+			state, err := run.State(ctx, database.Pool)
+			switch {
+			case err != nil:
+				t.Fatalf("read the state of run %s: %v", run.Run, err)
+			case lapsed && state != model.RewriteFailed, !lapsed && state != model.RewriteRewriting:
+				t.Fatalf("run %s, its heartbeat lapsed %v, reads %q", run.Run, lapsed, state)
+			}
+			var before, after string
+			stored := func(into *string) {
+				t.Helper()
+				if err := database.Pool.QueryRow(ctx, `select row_to_json(r)::text from ask_rewrites r where ask_id = $1`, id).Scan(into); err != nil {
+					t.Fatalf("read run %s: %v", run.Run, err)
+				}
+			}
+			stored(&before)
+			err = write.by(run)
+			stored(&after)
+			switch {
+			case lapsed && !errors.Is(err, write.refused):
+				t.Errorf("%s of run %s, whose heartbeat lapsed, answered %v, want %v", write.name, run.Run, err, write.refused)
+			case lapsed && after != before:
+				t.Errorf("%s of run %s, whose heartbeat lapsed, changed its row from %s to %s", write.name, run.Run, before, after)
+			case !lapsed && err != nil:
+				t.Errorf("%s of run %s, whose heartbeat has not lapsed: %v", write.name, run.Run, err)
+			case !lapsed && after == before:
+				t.Errorf("%s of run %s, whose heartbeat has not lapsed, changed nothing, so the case shows nothing", write.name, run.Run)
+			}
+		}
 	}
 }
