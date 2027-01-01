@@ -579,7 +579,7 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 		t.Fatal(err)
 	}
 	defer gate.Rollback(t.Context())
-	if _, err := gate.Exec(t.Context(), `select 1 from projects where key = 'CORE' for no key update`); err != nil {
+	if _, err := gate.Exec(t.Context(), `lock table delivery_rank_order_wakes in share mode`); err != nil {
 		t.Fatal(err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
