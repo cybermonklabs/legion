@@ -161,10 +161,10 @@ var calls = []string{"split_part", "jsonb_set", "coalesce", "now", "in", "any", 
 // the changed table's rows to the project (keyTerms; its columns qualified by the table's name or
 // alias where the statement has a FROM, whose tables could hold the same columns), or two of them
 // join it to a table issues of the FROM and hold that to the project: <table>.issue = <issues>.key
-// and <issues>.project = '<PROJECT>'. An UPDATE does not set a project or an issue key, and the
-// statement calls no function but those that write nothing (calls). It returns the table the
-// statement changes, by its name, not its alias. Every other statement may change what every
-// project shares.
+// and <issues>.project = '<PROJECT>'. An UPDATE does not set a project or an issue key, or a column
+// to its DEFAULT, and the statement calls no function but those that write nothing (calls). It
+// returns the table the statement changes, by its name, not its alias. Every other statement may
+// change what every project shares.
 func oneProjectsRows(statement string) (change, bool) {
 	tokens, ok := lex(statement)
 	if !ok {
@@ -224,6 +224,10 @@ func oneProjectsRows(statement string) (change, bool) {
 		}
 		for _, set := range splitAt(sets, ",") {
 			if len(set) < 3 || !named(set[0]) || set[1] != word("=") || slices.Contains([]string{"project", "issue", "key"}, set[0].text) {
+				return change{}, false
+			}
+			// SET col = DEFAULT runs the column's default, which can call a function that writes.
+			if slices.Contains(set[2:], word("default")) {
 				return change{}, false
 			}
 		}
