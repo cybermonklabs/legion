@@ -32,6 +32,8 @@ type roleLists struct {
 	mu      sync.Mutex
 	kept    *roleListRead
 	reading *roleListRead
+	last    *roleListRead
+	began   time.Time
 }
 
 type roleListRead struct {
@@ -139,9 +141,7 @@ func (l *roleLists) joined(ctx context.Context) (map[string][]string, error) {
 	}
 	read := l.reading
 	if read == nil {
-		read = &roleListRead{asked: l.sides.clk.Now(), done: make(chan struct{})}
-		l.reading = read
-		go l.run(read)
+		read = l.begin()
 	}
 	l.mu.Unlock()
 	select {
@@ -152,11 +152,44 @@ func (l *roleLists) joined(ctx context.Context) (map[string][]string, error) {
 	}
 }
 
+func (l *roleLists) begin() *roleListRead {
+	read := &roleListRead{asked: l.sides.clk.Now(), done: make(chan struct{})}
+	l.reading, l.began = read, read.asked
+	go l.run(read)
+	return read
+}
+
+// elsewhere names the roles of a session that the listener does not serve, by the newest list that was read,
+// however old. It waits for none, and has one read beside it at most every ten seconds.
+func (l *roleLists) elsewhere(sessionID string) []string {
+	if l == nil || l.sides.listenerServesAll() {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.reading == nil && l.sides.clk.Now().Sub(l.began) >= roleListServes {
+		l.begin()
+	}
+	if l.last == nil {
+		return nil
+	}
+	var named []string
+	for _, role := range l.last.held[sessionID] {
+		if l.sides.serves(role) != nil {
+			named = append(named, role)
+		}
+	}
+	return named
+}
+
 func (l *roleLists) run(read *roleListRead) {
 	ctx, cancel := clock.WithShownTimeout(l.sides.clk, context.Background(), roleListReadWait)
 	defer cancel()
 	read.held, read.err = l.read(ctx)
 	l.mu.Lock()
+	if read.err == nil && (l.last == nil || !read.asked.Before(l.last.asked)) {
+		l.last = read
+	}
 	if l.reading == read {
 		l.reading = nil
 		if read.err == nil {
