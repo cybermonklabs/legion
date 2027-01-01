@@ -230,6 +230,14 @@ func checkNearestArchiveCases(t *testing.T, all storetest.Filled) {
 				}
 				database := storetest.OpenFilled(t, filled)
 				digestStarted := time.Now()
+				if c.every == 0 && c.few {
+					changed, err := database.Pool.Exec(t.Context(), `update public.projects set name = name || ' (clone fault)'
+						where key = (select min(key) from public.projects)`)
+					if err != nil || changed.RowsAffected() != 1 {
+						t.Fatalf("plant one restricted clone row: changed %d: %v", changed.RowsAffected(), err)
+					}
+					t.Log("planted exactly one changed project name in the restored restricted clone")
+				}
 				if err := searchcorpus.CheckNearestArchive(t.Context(), database, c.few); err != nil {
 					t.Fatal(err)
 				}
