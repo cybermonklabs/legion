@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "actor_owner.go",
         "agent_conversations.go",
         "answer_questions.go",
         "answer_tool_calls.go",

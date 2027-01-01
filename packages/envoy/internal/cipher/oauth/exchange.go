@@ -1414,7 +1414,7 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	case errors.Is(err, ErrSignInSubjectReplaced):
 		return SignInState{}, refusedGrant(causeSignInReplaced, oauth2.ErrInvalidGrant.WithHintf("The Google account this token was minted for no longer holds %s: another account holds that address now, and the broker takes no sign-in of the account it replaced.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInRevoked):
-		return SignInState{}, refusedGrant(causeSignInRevoked, oauth2.ErrInvalidGrant.WithHintf("%s revoked this machine's sign-in, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
+		return SignInState{}, refusedGrant(causeSignInRevoked, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this machine was revoked, so the key this proof was signed with trades nothing. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInMachineChanged):
 		return SignInState{}, refusedGrant(causeSignInMachineChanged, oauth2.ErrInvalidGrant.WithHintf("%s's sign-in on this box key was made on another machine, and a sign-in belongs to the machine it was made on. Sign in again with `agent-secrets login`.", person).WithWrap(err).WithDebugError(err))
 	case errors.Is(err, ErrSignInSubjectChanged):

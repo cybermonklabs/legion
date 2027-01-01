@@ -65,7 +65,7 @@ func TestPublishUnansweredHoldsNoRefusal(t *testing.T) {
 	}{
 		{name: "no acknowledgement of a publish that was sent", err: unacknowledged(nats.ErrTimeout, true), unanswered: true},
 		{name: "a denied resend of a publish that may be stored", err: unacknowledged(denied, true), unanswered: true},
-		{name: "an earlier publish under the id still in process", err: storedRefusal(&nats.APIError{Code: 409, ErrorCode: jsStreamDuplicateMessageConflict}), unanswered: true},
+		{name: "an earlier publish under the id still in process", err: storedRefusal(&nats.APIError{Code: 409, ErrorCode: StreamDuplicateInProcess}), unanswered: true},
 		{name: "no leader of the stream", err: nats.ErrNoStreamResponse, unanswered: true},
 		{name: "a send refused while the client reconnects", err: Reconnecting(nats.ErrConnectionReconnecting), unanswered: true},
 		{name: "a connection lost before the send", err: &connectionLost{unsent: true}, unanswered: true},

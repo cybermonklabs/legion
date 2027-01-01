@@ -319,9 +319,9 @@ the machine login that made it. From the moment the lease lapses, its next renew
 The broker's sweep, which runs every `BROKER_SWEEP_SECONDS`, then ends the enrollment on its first
 run after the lapse.
 What an end does to what the enrollment still holds depends on who ended it.
-An end a person makes, revoking the machine login or their sign-in on a box, revokes every grant
-the enrollment held and cancels every request it still had pending, so those leave the approver's
-Inbox and an approval can never land on a session that is gone.
+An end that a person or the broker's operator makes, revoking the machine login or the person's sign-in
+on a box, revokes every grant the enrollment held and cancels every request it still had pending, so those
+leave the approver's Inbox and an approval can never land on a session that is gone.
 An end of the box leaves both where they are: when the enrollment names a session, records the
 principal that session belongs to, and still holds a live grant or a pending request, the
 launcher's own revoke and a lapsed lease mark the row revoked and **dormant**, revoking nothing
@@ -678,9 +678,10 @@ bound to no pod. A device-code login that names a service is refused
 
 A person's launcher credential lapses `BROKER_LAUNCHER_CREDENTIAL_SECONDS` after its approval or
 its last refresh, so a machine whose helper keeps reaching the broker stays logged in. It may be
-revoked from Dispatch's machine-login page by the person who approved it and no one else, or from
-any of their machines under its machine login (`agent-secrets machine revoke`), before or after it
-expires, which also ends every session it enrolled and every refresh token it holds
+revoked from Dispatch's machine-login page by the person who approved it, from any of their machines
+under its machine login (`agent-secrets machine revoke`), or by
+[the broker's operator](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), and by no
+one else, before or after it expires, which also ends every session it enrolled and every refresh token it holds
 ([end a machine's login](/legion/broker/guides/revoke-a-session/#end-a-machines-login)). Its
 sessions outlive its expiry: a session renews its lease with its own key, and the broker reads no
 credential to renew one a person's machine login enrolled, so a box keeps working after the
@@ -1627,8 +1628,8 @@ a session of the person only where the cluster proves that the pod runs that ses
 (`BROKER_PERSON_POD_ATTESTED_AFTER`). The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
 service calls as itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page
-lists the login to the person alone, and only that person may revoke it, also while a roster
-refuses them. The pod logs in again with its own token under a new credential, so a revoke ends
+lists the login to the person alone, and only that person and the broker's operator may revoke
+it, also while a roster refuses them. The pod logs in again with its own token under a new credential, so a revoke ends
 what the login enrolled and does not keep the pod out.
 
 The broker reads `BROKER_POD_OPERATORS` at each decision about a pod it maps, not only when the pod
@@ -1736,6 +1737,13 @@ nobody: no member's session gets its agent-tier secret at once, no member may de
 no Inbox lists them, and its `requesters` entry admits no session. The broker reads as a reader
 account the deployment names (`BROKER_DIRECTORY_ACCOUNT`); with none, it reads no group, and every
 group admits nobody ([Operate](/legion/broker/operate/#what-to-run)).
+
+A sync outside the broker may also send it every group's members, the whole set at once, at
+`PUT /v1/groups`, as the caller `BROKER_API_ACCOUNTS` names `group-sync`
+([Operate](/legion/broker/operate/#what-to-run)). The broker keeps that set in its database
+(`groups.Directory` in `packages/envoy/internal/cipher/groups`). Each broker process loads the set
+at start, follows every write and exports the set's age, but no decision reads it yet: everything
+this section says of who is a member is still the Workspace read above.
 
 Who is a member is no part of the policy's version, so the broker checks every grant of a group's
 secret again at each release and at each reuse, whatever the version, as it checks every grant of
@@ -2415,8 +2423,8 @@ cancels those pending requests for good, with an `enrollment.carry_expired` audi
 Those 12 hours are the longest lifetime a request naming none gets (one naming a human-tier secret
 gets 15 minutes), so the default carry is never longer than the longest grant given by default; 0
 turns the carry off, and the broker refuses a window longer than a day.
-And it ends at once when a person revokes the grant itself, the machine login behind it, or their
-sign-in on a box.
+And it ends at once when a person revokes the grant itself, or when a person or the broker's operator
+revokes the machine login behind it or the person's sign-in on a box.
 The two login revokes reach the dormant enrollments that login made as well as its live ones, so a
 grant a person has just taken back never waits on the session's next box
 (`enroll.go`, `endCredential`).
@@ -3537,6 +3545,9 @@ broker lists as a caller (`BROKER_API_ACCOUNTS`), with that person's email from 
 session, and the broker takes that name on Dispatch's word. A listed account's token can therefore
 approve a machine login and revoke in any person's name, though never approve a secret request:
 list Dispatch's own account and nothing else.
+The operator of `BROKER_NATS_SERVICES` may [end a person's sign-ins and machine
+logins](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away) too, which is recorded
+under its own account, and it approves nothing.
 
 ### The model judge
 
@@ -3780,7 +3791,8 @@ token's `subject`, the `pod_uid` the token is bound to when it is, the URL of th
 signed a Kubernetes token, the login's `key_thumbprint`, the credential's `expires_at` and the
 token's own `token_expires_at`). Each row names its actor:
 `human:<email>` for a decision a person made on the broker's approval page or a change Dispatch
-made for its signed-in person, `session:<enrollment id>` for
+made for its signed-in person, `operator:<account>` for a person's sign-in or machine login that
+[the broker's operator ended](/legion/broker/operate/#end-a-persons-access-while-dispatch-is-away), `session:<enrollment id>` for
 a session's own, `launcher:<credential id>` for one
 a machine login made under its own credential, a person's revoke from their machine and a
 service's token login included, `judge:<model id>` for one the model judge made, or `broker`. No

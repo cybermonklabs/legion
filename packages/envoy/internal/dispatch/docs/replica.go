@@ -35,6 +35,7 @@ type roomRendering struct {
 	lastTaken takenRendering
 	scratch   noteScratch
 	notes     commitNotes
+	followers []*commitFollower
 	resident  residentRendering
 	verdict   atomic.Uint64
 
@@ -711,6 +712,9 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 			r.delivered = seq
 		}
 		r.hooks.classDelivered(r.room, r.cursor, seq, entry, note)
+		for _, follower := range r.followers {
+			follower.take(entry, seq, note != nil)
+		}
 		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
 			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
 			target := &through
