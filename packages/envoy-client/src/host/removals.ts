@@ -34,6 +34,7 @@ import {
   type MayWrite,
   type RecordView,
 } from "./records";
+import type { TopicChange } from "./records-native";
 import {
   followChange,
   followsAfter,
@@ -159,10 +160,19 @@ export interface RemovalClaim {
   readonly may: MayWrite;
 }
 
-export function removalClaim(binding: Binding, removal: Removal, now: number): RemovalClaim {
+export function removalClaim(
+  binding: Binding,
+  removal: Removal,
+  now: number,
+  changes: readonly TopicChange[] = []
+): RemovalClaim {
   const own = hostRecord(binding, "removal", removal, now);
+  const unfollow: FollowPayload = {
+    ...unfollowChange(removal.topics),
+    ...(changes.length === 0 ? {} : { native: { changes } }),
+  };
   return {
-    records: [hostRecord(binding, "follow-change", unfollowChange(removal.topics), now), own],
+    records: [hostRecord(binding, "follow-change", unfollow, now), own],
     may: ({ records }) =>
       !records.some(
         ({ record }) =>
@@ -545,7 +555,7 @@ interface AskedList {
 }
 
 async function refusedBy(
-  records: FollowRecords,
+  records: Pick<FollowRecords, "appendIf">,
   batch: readonly HostRecord[],
   may: MayWrite
 ): Promise<RecordView | undefined> {
@@ -557,12 +567,13 @@ async function refusedBy(
   return isSaved ? undefined : asked[0];
 }
 
-async function claimIn(
-  records: FollowRecords,
+export async function claimIn(
+  records: Pick<FollowRecords, "appendIf" | "binding" | "now">,
   { eventId, topics: named }: RemovalRequest,
   known: LedgerState | undefined,
   unsaved: FollowPayload | undefined,
-  isKept: (topic: string) => boolean
+  isKept: (topic: string) => boolean,
+  changesFor: (topics: readonly string[]) => readonly TopicChange[] = () => []
 ): Promise<Removal> {
   const endedIn = (saved: LedgerState | undefined): readonly string[] => {
     const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
@@ -577,7 +588,7 @@ async function claimIn(
   for (;;) {
     const topics = endedIn(saved);
     const removal: Removal = { eventId, topics, state: "taken-out" };
-    const claim = removalClaim(records.binding, removal, records.now());
+    const claim = removalClaim(records.binding, removal, records.now(), changesFor(topics));
     const newer = await refusedBy(
       records,
       claim.records,

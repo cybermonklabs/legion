@@ -46,6 +46,7 @@ import {
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "./identity";
 import { wasTakenBack } from "./legacy-takeover";
+import { createNativeRemovals, type NativeRemovalHost } from "./native-removals";
 import {
   type BeginCommand,
   bound,
@@ -81,6 +82,7 @@ import {
   type Notice,
   newsOf,
 } from "./records-native";
+import { type Removals, removalRequest } from "./removals";
 import { savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
@@ -230,6 +232,9 @@ export interface SessionMailHostSetup extends OpenRecord {
   readonly handledBefore?: HandledBefore | Promise<HandledBefore> | undefined;
   readonly earlierHere?: readonly string[] | undefined;
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>;
+  readonly removals?:
+    | (NativeRemovalHost & { readonly handOn: (changes: readonly TopicChange[]) => void })
+    | undefined;
   readonly mailTimes: () => MailTimes | undefined;
   readonly takes: () => readonly DeliveryCapability[];
   readonly opening: AbortSignal;
@@ -245,6 +250,7 @@ export interface StoppedMessage {
 export interface OpenSessionMail {
   readonly host: SessionMailHost;
   readonly options: SessionMailOptions;
+  readonly removals: Pick<Removals, "connected" | "start"> | undefined;
   change(
     wanted: readonly Pick<TopicChange, "topic" | "kind">[],
     handOn: (changes: readonly TopicChange[]) => void
@@ -731,6 +737,17 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const inOrder = createTurns();
+  const leaving = new AbortController();
+  let removals: Removals | undefined;
+  const endFollows = async ({ mail, signal }: OpenMail): Promise<void> => {
+    if (removals === undefined) return;
+    const request = removalRequest(
+      { data: JSON.stringify(mail.envelope), storedAtMs: mail.storedAt },
+      sessionId,
+      (text) => log(`envoy: ${text}`)
+    );
+    if (request !== undefined) await bound(removals.carryOut(request), signal);
+  };
   const keep = async (step: NativeStep): Promise<void> => {
     await append(step);
     showOwed();
@@ -1460,6 +1477,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       const word = await prepare(entry);
       if (word !== undefined) return word;
       await bound(before, entry.signal);
+      await endFollows(entry);
       if (mail.givenAt !== undefined && !rendered.skip)
         return await giveAgain(entry, mail.givenAt, admit);
       return await deliver(entry, (begin) => handOver(entry, begin), admit);
@@ -1654,6 +1672,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const told = await lineOf(given, before, admit, carried);
     if (told === undefined) return "handled-before";
     await told.saved;
+    if (!("role" in given)) removals?.ask();
     return "handled";
   };
 
@@ -1935,6 +1954,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
         });
         if (step !== undefined) await keep(step);
       });
+      if (saved.gap !== undefined || saved.followsGone === true) removals?.ask();
       nextOldSaveBy = clock.now() + NEXT_SAVE_WITHIN_MS;
     },
 
@@ -2004,9 +2024,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     ...(list === undefined ? {} : { savedList: savedListOf(list) }),
     listConfirmedAt: native.listConfirmedAt ?? firstAt,
     ...(pathChangeSaved === undefined ? {} : { pathChangeSaved }),
-    replaced: native.replaced.map(({ session, answer }) =>
-      answer === undefined ? { session } : { session, answer: answer.answer }
-    ),
+    replaced: native.replaced.map(({ session, answer }) => ({
+      session,
+      ...(answer === undefined ? {} : { answer: answer.answer }),
+      ...(answer?.by === undefined ? {} : { by: answer.by }),
+    })),
     projectRecord: native.projectRecord ?? (recordLostAt === undefined ? "none" : "lost"),
     listWasAsked: native.wholeListAsked && !isNew,
     ...(handledBefore === undefined ? {} : { handledBefore }),
@@ -2016,19 +2038,45 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   for (const saved of owed.filter(isAnswerOwed))
     if (saved.debt.delivery !== undefined) payAgain(saved, saved.debt.delivery);
 
+  const change: OpenSessionMail["change"] = (wanted, handOn) =>
+    inOrder(async () => {
+      const wishes = wanted.filter(({ topic }) => topic !== "");
+      const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
+      if (wishes.length === 0) return { refused };
+      const { step, changes } = stepOfWishes(await view(), wishes, newId);
+      await keep(step);
+      handOn(changes);
+      return { refused };
+    });
+  if (setup.removals !== undefined) {
+    const { handOn, ...removalHost } = setup.removals;
+    removals = createNativeRemovals(removalHost, {
+      binding,
+      handOn,
+      inOrder,
+      newId,
+      now,
+      opened,
+      pause,
+      view,
+      signal: AbortSignal.any([closing.signal, leaving.signal]),
+      appendIf: async (batch, may) =>
+        (await ask(savesOnce(records, binding, batch, may))).kind !== "refused",
+      save: (removal) => append({ kind: "removal", payload: removal }),
+      tell: async (text) => void (await note(text)),
+      unfollow: (topics) =>
+        change(
+          topics.map((topic) => ({ topic, kind: "unfollow" })),
+          handOn
+        ),
+    });
+  }
+
   return {
     host,
     options,
-    change: (wanted, handOn) =>
-      inOrder(async () => {
-        const wishes = wanted.filter(({ topic }) => topic !== "");
-        const refused = wanted.flatMap(({ topic }) => (topic === "" ? [topic] : []));
-        if (wishes.length === 0) return { refused };
-        const { step, changes } = stepOfWishes(await view(), wishes, newId);
-        await keep(step);
-        handOn(changes);
-        return { refused };
-      }),
+    removals,
+    change,
     saveAsked: (asked) =>
       inOrder(async () => {
         const payload = changeOfNames(await view(), asked, askedBefore);
@@ -2040,6 +2088,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     claimUnderWay: roles.claimUnderWay,
     async leave() {
       hasLeft = true;
+      leaving.abort(new DOMException(CLOSED, "AbortError"));
       putOff(() => true);
       await Promise.allSettled(unanswered);
     },
