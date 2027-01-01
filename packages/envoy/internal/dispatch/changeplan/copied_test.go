@@ -137,3 +137,116 @@ func TestACopiedReadIsOneTheCatalogueHoldsOfARecordTheWritesPathNames(t *testing
 		})
 	}
 }
+
+func TestAnUpdateThatChangesNoMemberAsksWhatShouldChange(t *testing.T) {
+	t.Parallel()
+	const commentID = "6f1f6f1e-0000-4000-8000-0000000c0001"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: readAsk, Method: "GET", Pattern: "/api/v2/asks/{id}", Group: "asks", Description: "Read one ask."},
+		{Name: "PATCH /api/v2/asks/{id}", Method: "PATCH", Pattern: "/api/v2/asks/{id}", Group: "asks", Description: "Edit the question or the options of an ask.", Row: "Change",
+			Body: json.RawMessage(`{"type":"object","properties":{"question":{"type":"string","minLength":1},"options":{"type":["array","null"],"items":{"type":"string"}}}}`)},
+		{Name: "GET /api/v2/comments/{id}", Method: "GET", Pattern: "/api/v2/comments/{id}", Group: "comments", Description: "Read one comment."},
+		{Name: "PATCH /api/v2/comments/{id}", Method: "PATCH", Pattern: "/api/v2/comments/{id}", Group: "comments", Description: "Edit the words of a comment.", Row: "Edit",
+			Body: json.RawMessage(`{"type":"object","properties":{"body":{"type":"string","minLength":1}}}`)},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		route   string
+		id      string
+		member  string
+		prose   string
+		touched bool
+		want    string
+	}{
+		{"an ask edit that names no member", "PATCH /api/v2/asks/{id}", askID, "question", `{"question":"Is the column order kept for each person?"}`, false, ""},
+		{"an ask edit with its question", "PATCH /api/v2/asks/{id}", askID, "question", `{"question":"Is the column order kept for each person?"}`, true,
+			`PATCH asks/` + askID + ` {"question":"Is the column order kept for each person?"}`},
+		{"a comment edit that names no member", "PATCH /api/v2/comments/{id}", commentID, "body", `{"body":"The freeze ends on Nov 23."}`, false, ""},
+		{"a comment edit with its words", "PATCH /api/v2/comments/{id}", commentID, "body", `{"body":"The freeze ends on Nov 23."}`, true,
+			`PATCH comments/` + commentID + ` {"body":"The freeze ends on Nov 23."}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(scripted{
+				choices: map[string]string{"route": tc.route, "path:id": tc.id},
+				yes:     map[string]bool{"touch:" + tc.member: tc.touched},
+				notes:   &[]string{},
+			}, tc.prose)
+			outcome, err := PlanChosen(t.Context(), source, Request{Words: "change " + tc.id, Project: "DEMO"}, catalogue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if outcome.Proposal != nil {
+				for _, change := range outcome.Proposal.Changes {
+					got = append(got, shownCall(t, change))
+				}
+			}
+			switch {
+			case tc.want == "" && (outcome.Proposal != nil || !strings.HasPrefix(outcome.Question, "I found nothing to change in ")):
+				t.Fatalf("plan = %s %q, want the question what should change, as no member changes", got, outcome.Question)
+			case tc.want != "" && !slices.Equal(got, []string{tc.want}):
+				t.Fatalf("plan = %s %q, want %s", got, outcome.Question, tc.want)
+			}
+		})
+	}
+}
+
+func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOne(t *testing.T) {
+	t.Parallel()
+	const reply = "POST /api/v2/issues/{key}/comments"
+	const said = "Production waits until the freeze ends on Nov 23."
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: reply, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Description: "Comment on an issue.", Row: "Comment on",
+			Records: map[string]string{"ask_id": issueAsksList},
+			Body:    json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string","minLength":1},"ask_id":{"type":["string","null"]}}}`)},
+		{Name: issueAsksList, Method: "GET", Pattern: "/api/v2/issues/{key}/asks", Group: "issues", Description: "List an issue's asks.",
+			Of: "/api/v2/asks/{id}", Noun: "ask", Label: "question",
+			Answer: json.RawMessage(`{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","required":["id","question","state"],` +
+				`"properties":{"id":{"type":"string"},"question":{"type":"string"},"state":{"type":"string"}}}}}}`)},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := `{"id":"a05","question":"May I rotate the production certificates tonight?","state":"open"}`
+	answered := `{"id":"a04","question":"Are requirements numbered from 1?","state":"answered"}`
+	other := `{"id":"a06","question":"Is a cut table a fail?","state":"open"}`
+	threaded := `POST OPS-9/comments {"ask_id":"a05","body":"` + said + `"}`
+	for _, tc := range []struct {
+		name string
+		asks string
+		want string
+	}{
+		{"the issue's only ask", `{"items":[` + cert + `]}`, threaded},
+		{"the issue's only open ask", `{"items":[` + answered + `,` + cert + `]}`, threaded},
+		{"two open asks the words do not tell apart", `{"items":[` + other + `,` + cert + `]}`, `POST OPS-9/comments {"body":"` + said + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(scripted{
+				issues:  map[string]Issue{"OPS-9": {Key: "OPS-9", Project: "OPS", Title: "Rotate the certificates"}},
+				choices: map[string]string{"route": reply, "path:key": "OPS-9", "value:ask_id": none},
+				yes:     map[string]bool{"touch:ask_id": true},
+				reads:   map[string]string{"/api/v2/issues/OPS-9/asks": tc.asks},
+				notes:   &[]string{},
+			}, `{"body":"`+said+`"}`)
+			request := Request{Words: "reply on the cert ask that production waits until the freeze ends on Nov 23", Project: "OPS", Issue: "OPS-9", Path: "/issues/OPS-9"}
+			outcome, err := PlanChosen(t.Context(), source, request, catalogue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if outcome.Proposal != nil {
+				for _, change := range outcome.Proposal.Changes {
+					got = append(got, shownCall(t, change))
+				}
+			}
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Fatalf("plan = %s %q, want %s", got, outcome.Question, tc.want)
+			}
+		})
+	}
+}

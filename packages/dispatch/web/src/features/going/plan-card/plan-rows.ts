@@ -282,6 +282,22 @@ export function specLead(spec: string): string {
     .join(" ");
 }
 
+const CLOSED_STATES: Readonly<Record<string, true>> = { closed: true, withdrawn: true };
+
+export function endsSomething(row: PlanRow, view: RowView): boolean {
+  if (valuesOf(row.arguments).method === "DELETE") return true;
+  const after = valuesOf(row.after);
+  const before = valuesOf(row.before);
+  if (after.status === "done" && before.status !== "done") return true;
+  if (row.class === "text" && typeof after.state === "string" && CLOSED_STATES[after.state]) {
+    return true;
+  }
+  return view.changes.some(
+    (change) =>
+      markedCount(change.before, "removed") > 0 && markedCount(change.after, "added") === 0
+  );
+}
+
 function inheritedLevel(
   before: Values
 ): { readonly from: string; readonly level: 0 | 1 | 2 | 3 } | undefined {
@@ -651,14 +667,14 @@ function blockText(edits: unknown): ReadonlyMap<unknown, unknown> {
   );
 }
 
-function callDocument(after: Values, before: Values | null): CallDocument | undefined {
+function callDocument(after: Values, was: Values): CallDocument | undefined {
   if (Array.isArray(after.edits) && typeof after.version === "number") {
-    const was = blockText(before?.edits);
+    const old = blockText(was.edits);
     return {
       diff: after.edits.flatMap((edit: unknown, at: number) => {
         const { block, markdown } = valuesOf(edit);
         const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
-        return [...gap, ...blockDiff(was.get(block), markdown)];
+        return [...gap, ...blockDiff(old.get(block), markdown)];
       }),
       hidden: ["edits", "version", "delete_count"],
       suggested: false,
@@ -769,7 +785,7 @@ function classView(
               ? [text(target.shown)]
               : [];
       const edited = valueEdits[row.row] ?? {};
-      const document = callDocument(after, before);
+      const document = callDocument(after, valuesOf(row.was));
       const hidden =
         document === undefined || (document.suggested && document.summary === undefined)
           ? []

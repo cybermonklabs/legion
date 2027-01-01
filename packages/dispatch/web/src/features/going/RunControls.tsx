@@ -21,45 +21,24 @@ export interface RunControlsModel {
 }
 
 interface LevelBound {
-  readonly calls: number;
-  readonly effort: string;
-  readonly gives: string;
   readonly label: string;
   readonly level: RunLevel;
+  readonly says: string;
 }
 
 export const LEVEL_BOUNDS: readonly [LevelBound, LevelBound, LevelBound] = [
-  {
-    calls: 6,
-    effort: "low",
-    gives: "a quick answer from a few reads",
-    label: "Fast",
-    level: "fast",
-  },
-  {
-    calls: 24,
-    effort: "medium",
-    gives: "reads more before it answers",
-    label: "Standard",
-    level: "standard",
-  },
-  {
-    calls: 80,
-    effort: "high",
-    gives: "reads the most and thinks longest, for hard questions",
-    label: "Deep",
-    level: "deep",
-  },
+  { label: "Fast", level: "fast", says: "quick lookups" },
+  { label: "Standard", level: "standard", says: "most questions" },
+  { label: "Deep", level: "deep", says: "big changes and reports; can take minutes" },
 ];
 
 function boundOf(level: RunLevel): LevelBound {
   return LEVEL_BOUNDS.find((one) => one.level === level) ?? LEVEL_BOUNDS[1];
 }
 
-export function levelDetail(level: RunLevel): string {
+export function levelLine(level: RunLevel): string {
   const bound = boundOf(level);
-  const gives = `${bound.gives.charAt(0).toUpperCase()}${bound.gives.slice(1)}`;
-  return `${gives}. Up to ${bound.calls} model calls, ${bound.effort} reasoning effort.`;
+  return `${bound.label}: ${bound.says}`;
 }
 
 export const MODE_LABELS: Readonly<Record<ApprovalMode, string>> = {
@@ -175,8 +154,7 @@ export function RunControls({
                 if (level !== undefined) controls.setLevel(level);
               },
               options: LEVEL_BOUNDS.map((bound) => ({
-                detail: levelDetail(bound.level),
-                label: bound.label,
+                label: levelLine(bound.level),
                 value: bound.level,
               })),
               value: controls.level,

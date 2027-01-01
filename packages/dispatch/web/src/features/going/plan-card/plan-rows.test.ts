@@ -11,6 +11,7 @@ import {
   planRow,
 } from "./plan-fixture";
 import {
+  endsSomething,
   type Part,
   partsText,
   planCount,
@@ -326,6 +327,46 @@ test("a spec's lead is its first three sentences, headings left out", () => {
   ).toBe(
     "A person who cannot see the board loses track of a card. Say each move aloud! Say the column it lands in?"
   );
+});
+
+test("a row that closes, deletes or removes something ends something, and others do not", () => {
+  const ends = (row: Parameters<typeof rowView>[0]) => endsSomething(row, shown(row).view);
+  expect(ends(planRow(0))).toBe(false);
+  expect(
+    ends(planRow(0, { after: { status: "done" }, before: { status: "todo" }, fields: ["status"] }))
+  ).toBe(true);
+  expect(
+    ends(
+      planRow(0, {
+        after: { labels: ["bug"] },
+        before: { labels: ["bug", "ux"] },
+        fields: ["labels"],
+      })
+    )
+  ).toBe(true);
+  expect(
+    ends(
+      planRow(0, {
+        after: { labels: ["bug", "ux"] },
+        before: { labels: ["bug"] },
+        fields: ["labels"],
+      })
+    )
+  ).toBe(false);
+  expect(ends(callRow(0, "DELETE", "/api/v2/issues/DEMO-1/comments/c-1", []))).toBe(true);
+  expect(
+    ends(
+      planRow(0, {
+        ...BOARD,
+        after: { state: "closed" },
+        before: { state: "open" },
+        class: "text",
+        fields: ["state"],
+        tool: "dispatch_ask",
+      })
+    )
+  ).toBe(true);
+  expect(ends(commentCall)).toBe(false);
 });
 
 test("parts keep the key apart so it can be linked", () => {
@@ -731,7 +772,7 @@ test("a block edit call row shows each block's old text beside its new text and 
       { editable: false, in: "body", name: "version", type: "integer", value: 3 },
     ],
     {
-      before: {
+      was: {
         edits: [
           { block: "b-2", markdown: "The board shows columns." },
           { block: "b-4", markdown: "Fast to read." },

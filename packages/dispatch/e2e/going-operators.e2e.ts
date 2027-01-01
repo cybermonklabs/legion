@@ -62,16 +62,23 @@ test("the operator forms are offered as the words are typed, and each narrows th
     const search = page.getByRole("combobox", { name: "Search" });
     const options = dialog.getByRole("option");
     const rows = () => options.evaluateAll((all) => all.map((option) => option.id));
-    const forms = dialog.getByTestId("search-operators");
+    const forms = page.getByRole("dialog", { name: "Filters" }).getByTestId("search-operators");
     const inUse = (name: string) => forms.locator(`[data-operator="${name}"][data-in-use="true"]`);
+    const behindFilters = async (check: () => Promise<void>) => {
+      await openFilterPanel(page, dialog);
+      await check();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog", { name: "Filters" })).toHaveCount(0);
+    };
 
-    await search.fill("brass");
-    await expect.soft(forms, "plain words offer no forms").toHaveCount(0);
     await search.fill('"brass');
-    await expect
-      .soft(forms.getByRole("listitem"), "a quote offers the three forms")
-      .toContainText(['"two words"', "this OR that", "-word"]);
-    await expect.soft(inUse("phrase")).toHaveCount(0);
+    await expect.soft(forms, "the forms show only behind Filters").toHaveCount(0);
+    await behindFilters(async () => {
+      await expect
+        .soft(forms.getByRole("listitem"), "the three forms, behind Filters")
+        .toContainText(['"two words"', "this OR that", "-word"]);
+      await expect.soft(inUse("phrase")).toHaveCount(0);
+    });
 
     await search.fill("brass astrolabe");
     await expect
@@ -96,7 +103,7 @@ test("the operator forms are offered as the words are typed, and each narrows th
           "Brass astrolabe theodolite steel mount"
         )
       );
-    await expect.soft(inUse("phrase")).toHaveCount(1);
+    await behindFilters(() => expect.soft(inUse("phrase")).toHaveCount(1));
 
     await search.fill('"brass astrolabe" sextant OR theodolite');
     await expect
@@ -104,12 +111,14 @@ test("the operator forms are offered as the words are typed, and each narrows th
       .toEqual(
         rowsOf("Brass astrolabe theodolite steel mount", "Brass astrolabe sextant case").sort()
       );
-    await expect.soft(inUse("or")).toHaveCount(1);
-    await expect.soft(inUse("phrase")).toHaveCount(1);
+    await behindFilters(async () => {
+      await expect.soft(inUse("or")).toHaveCount(1);
+      await expect.soft(inUse("phrase")).toHaveCount(1);
+    });
 
     await search.fill('"brass astrolabe" sextant OR theodolite -steel');
     await expect.poll(rows).toEqual(rowsOf("Brass astrolabe sextant case"));
-    await expect.soft(inUse("exclude")).toHaveCount(1);
+    await behindFilters(() => expect.soft(inUse("exclude")).toHaveCount(1));
 
     const degraded = dialog.getByTestId("search-degraded");
     if (usesFakeEmbedder) {

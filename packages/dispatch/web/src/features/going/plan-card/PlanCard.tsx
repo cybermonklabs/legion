@@ -88,6 +88,7 @@ import {
 import {
   cannotUndo,
   type DiffLine,
+  endsSomething,
   fieldLabel,
   type Part,
   partsText,
@@ -162,6 +163,7 @@ export interface RunModel {
   readonly answer: string | undefined;
   readonly blocks: readonly GoingBlockData[];
   readonly reply: string | undefined;
+  readonly replaced?: boolean;
   readonly spoken?: string;
   readonly running: readonly RunningStep[];
   readonly status: string;
@@ -1025,11 +1027,12 @@ function PlanRowItem({
   readonly running: number | undefined;
 }): ReactNode {
   const view = rowView(row, plan, model.edits, model.values);
-  const reviewing = model.phase === "review" && inReview(row);
+  const reviewing = model.phase === "review" && model.replaced !== true && inReview(row);
   const reversal = reversalOf(row, plan, model.undo);
   const kind = markOf(row, model, running, reversal);
   const failed = row.state === "failed";
   const quiet = kind === "undone" || kind === "rejected" || kind === "skipped";
+  const danger = !quiet && !failed && endsSomething(row, view);
   const fields = undoFields(model.undo, plan, row.row);
   const notUndone = fields.filter((field) => !field.ok).map(keptWords);
   const undoneInPart =
@@ -1097,6 +1100,7 @@ function PlanRowItem({
   return (
     <li
       className={`flex min-w-0 items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0 any-pointer-coarse:pt-1 any-pointer-coarse:pb-3 ${borderDefault}`}
+      data-plan-danger={danger ? "" : undefined}
       data-plan-mark={kind}
       data-plan-row={row.row}
     >
@@ -1123,7 +1127,9 @@ function PlanRowItem({
             <NewIssueFields marks={marks} model={model} row={row.row} view={view} />
           ) : (
             <p
-              className={`min-w-0 break-words ${quiet ? textMutedOnSurface : textPrimaryOnSurface}`}
+              className={`min-w-0 break-words ${
+                quiet ? textMutedOnSurface : danger ? dangerText : textPrimaryOnSurface
+              }`}
             >
               {itemKey === undefined ? (
                 <Parts parts={view.sentence} />
@@ -1134,7 +1140,9 @@ function PlanRowItem({
             </p>
           )}
           {view.changes.length === 0 ? null : (
-            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <div
+              className={`flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs ${danger ? dangerText : ""}`}
+            >
               {view.changes.map((change) => (
                 <ChangeLine change={change} key={change.field} />
               ))}
@@ -1271,11 +1279,8 @@ function PlanFoot({
             refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
             variant="secondary"
           >
-            Reject
+            Discard
           </Button>
-          <span className={`text-xs ${textMutedOnSurface}`}>
-            Nothing changes until you approve.
-          </span>
         </>
       );
       break;
@@ -1290,7 +1295,7 @@ function PlanFoot({
       );
       break;
     case "rejected":
-      body = <span className={textSecondaryOnSurface}>Rejected. Nothing changed.</span>;
+      body = <span className={textSecondaryOnSurface}>Discarded. Nothing changed.</span>;
       break;
     default: {
       const { undo } = model;
@@ -1301,7 +1306,7 @@ function PlanFoot({
               {undo !== undefined
                 ? undoneWords(rows, plan, undo)
                 : plan.state === "rejected"
-                  ? `${resultWords(plan)}. You rejected the rest.`
+                  ? `${resultWords(plan)}. You discarded the rest.`
                   : resultWords(plan)}
             </span>
             {notMade === undefined || undo !== undefined ? null : (
@@ -1418,7 +1423,8 @@ export function PlanList({
     }
   };
   const { asked, made } = madeCounts(rows);
-  const reviewing = model.phase === "review";
+  const replaced = model.replaced === true;
+  const reviewing = model.phase === "review" || replaced;
   const title = planTitle(rows);
   const summary = plan.summary.trim();
   const summaryShown = reviewing && summary !== "" && !sameWords(summary, title);
@@ -1426,7 +1432,7 @@ export function PlanList({
     model.undo !== undefined
       ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
       : model.phase === "rejected" || plan.state === "rejected"
-        ? "Plan · rejected"
+        ? "Plan · discarded"
         : model.phase === "landing"
           ? model.waitsForChanges
             ? "Plan · approved · waiting"
@@ -1447,7 +1453,7 @@ export function PlanList({
           >
             {title}
           </span>
-          <ApprovalLink mode={plan.mode} />
+          {replaced ? null : <ApprovalLink mode={plan.mode} />}
         </header>
       ) : (
         <header
@@ -1474,7 +1480,7 @@ export function PlanList({
           <PlanRowItem key={row.row} model={model} plan={plan} row={row} running={running} />
         ))}
       </ol>
-      <PlanFoot model={model} plan={plan} rows={rows} />
+      {replaced ? null : <PlanFoot model={model} plan={plan} rows={rows} />}
     </section>
   );
 }
@@ -1783,17 +1789,24 @@ export function TurnView({
   readonly turn: string;
 }): ReactNode {
   const said = saidNow(model);
+  const replaced = model.replaced === true;
   return (
-    <div className="flex min-w-0 flex-col gap-3" data-plan-earlier={turn} tabIndex={-1}>
+    <div
+      className={`flex min-w-0 flex-col gap-3 ${replaced ? "opacity-60" : ""}`}
+      data-plan-earlier={turn}
+      data-plan-replaced={replaced ? "" : undefined}
+      tabIndex={-1}
+    >
       <RequestHeading corrections={model.corrections} words={model.words} />
+      {replaced ? <p className={`self-start ${QUIET_CHIP}`}>Replaced</p> : null}
       <Steps model={model} />
       <RunBlocks blocks={model.blocks} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {said === undefined ? null : <RunWords model={model} words={said} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
       {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
-      <RunFoot model={model} />
-      {model.note === undefined ? null : (
+      {replaced ? null : <RunFoot model={model} />}
+      {replaced || model.note === undefined ? null : (
         <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
       )}
       <p aria-live="polite" className="sr-only" role="status">

@@ -371,12 +371,16 @@ test("a plan that moved under the approval says so on the screen, not only to a 
   }
 });
 
-test("the promise that nothing changes until an approval stands where there is no wide screen", async () => {
+test("a waiting plan's foot holds Approve and Discard and no other words", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
-    const promise = within(planFoot()).getByText("Nothing changes until you approve.");
-    expect(promise.className).not.toContain("hidden");
+    expect(
+      within(planFoot())
+        .getAllByRole("button")
+        .map((button) => button.textContent)
+    ).toEqual(["Approve 3 changes", "Discard"]);
+    expect(planFoot().textContent).not.toContain("Nothing changes until you approve.");
   } finally {
     bar.restore();
   }
@@ -805,7 +809,7 @@ test("words typed while a plan waits stop the run without rejecting its request,
   }
 });
 
-test("Reject ends the plan with nothing changed", async () => {
+test("Discard ends the plan with nothing changed", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () => {
     const rejected = changePlan(threeRows, { state: "rejected" });
@@ -819,10 +823,10 @@ test("Reject ends the plan with nothing changed", async () => {
   });
   try {
     await planSeen(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
-    expect(runView().textContent).toContain("Plan · rejected");
-    expect(runView().textContent).toContain("Nothing changed.");
+    expect(runView().textContent).toContain("Plan · discarded");
+    expect(runView().textContent).toContain("Discarded. Nothing changed.");
     expect(runView().textContent).not.toContain("PLAN_REJECTED");
   } finally {
     bar.restore();
@@ -1021,7 +1025,7 @@ test("searched words put the first hit on top: Enter opens it, and the arrows re
   }
 });
 
-test("with Ask marked, the bar says nothing about search forms the person did not use", async () => {
+test("the bar says nothing about search forms under the box, with Ask marked or not", async () => {
   const bar = openBar({ asks: true, hits: [astrolabe] });
   const forms = () => screen.queryByRole("list", { name: "What the words can do" });
   try {
@@ -1033,7 +1037,7 @@ test("with Ask marked, the bar says nothing about search forms the person did no
     await bar.user.clear(box());
     await bar.user.paste('"astrolabe history"');
     await flush();
-    expect(forms()).not.toBeNull();
+    expect(forms()).toBeNull();
   } finally {
     bar.restore();
   }
@@ -1464,12 +1468,12 @@ test("a question from the bar is said beside the drawn mark, and the box asks fo
   }
 });
 
-test("the search Filter leaves the box while a run is open", async () => {
+test("the search Filters leave the box while a run is open", async () => {
   const bar = openBar();
   try {
-    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
     await startRun(bar);
-    expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filters" })).toBeNull();
   } finally {
     bar.restore();
   }

@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"strings"
@@ -150,5 +151,32 @@ func TestACommandBarBlockEditIsUndoneByTheEditItsRouteDeclares(t *testing.T) {
 	}
 	if after := f.Document(t); after.Markdown != before.Markdown {
 		t.Fatalf("after Undo the document reads %q, want the text from before the run %q", after.Markdown, before.Markdown)
+	}
+}
+
+func TestACommandBarBlockEditRowShowsTheTextOfEachBlockBeforeIt(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	path, _ := f.Propose(t, testserver.CommandDocumentWords, f.EditChange(t))
+	plan := f.ReadPlan(t, path)
+	type blockText struct{ Block, Markdown string }
+	was := func(row goingplan.Row) []blockText {
+		var members map[string]json.RawMessage
+		var shown struct{ Edits []blockText }
+		if json.Unmarshal(row.Was, &members) != nil || len(members) != 1 || json.Unmarshal(row.Was, &shown) != nil {
+			return nil
+		}
+		return shown.Edits
+	}
+	want := []blockText{{f.Blocks[1].ID, "North gate opens at eight."}, {f.Blocks[2].ID, "See the old ferry map."}}
+	if len(plan.Rows) != 1 || !slices.Equal(was(plan.Rows[0]), want) || string(plan.Rows[0].Before) != "null" {
+		t.Fatalf("the block edit's row shows was %s and before %s, want before null and was only the edits, each block's text before the edit in the order of the edits: %+v",
+			plan.Rows[0].Was, plan.Rows[0].Before, want)
+	}
+	apitest.RequireCommandStatus(t, "approve the block edit", f.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	if approved := f.ReadPlan(t, path); approved.State != "approved" || len(approved.Rows) != 1 || approved.Rows[0].State != "approved" ||
+		!slices.Equal(was(approved.Rows[0]), want) {
+		t.Fatalf("the approval of an unchanged document left the plan %s with its row %s showing was %s; want it approved, still showing %+v",
+			approved.State, approved.Rows[0].State, approved.Rows[0].Was, want)
 	}
 }

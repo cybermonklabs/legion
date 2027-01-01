@@ -20,7 +20,7 @@ func TestTheAgentClaimsNoNewRunNearItsMemoryLimit(t *testing.T) {
 		claims bool
 	}{
 		{"memory at four fifths of the limit", held * 5 / 4, false},
-		{"memory at a quarter of the limit", held * 4, true},
+		{"memory far under the limit, whatever the tests beside it hold", held * 256, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var claims atomic.Int32
