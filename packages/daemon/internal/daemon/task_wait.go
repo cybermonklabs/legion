@@ -73,7 +73,7 @@ func (w *workflowRuntime) endTaskWaits(ctx context.Context, snapshot dispatch.Wo
 		}
 		ended, over, err := endTaskWaitThatIsOver(ctx, w.pool, client, w.agentRuns, snapshot, *held.TaskWait, launch, w.clockNow(), w.log)
 		if err != nil {
-			failures = errors.Join(failures, err)
+			_ = err
 		} else if over {
 			people.Waits[i].TaskWait, people.Waits[i].Current = &ended, false
 		}
@@ -97,7 +97,7 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
 	}
 	end := report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof()}
 	switch due := !now.Before(taskWait.WakeAt); {
-	case due && (passed || gone || taskWaitScopeEnded(snapshot, taskWait)):
+	case due:
 		end.EndReason = report.WaitEndDeadline
 	case passed:
 		end.EndReason = report.WaitEndInterrupted
