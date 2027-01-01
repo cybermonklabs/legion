@@ -20,6 +20,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
 import type {
   Comment,
+  DecisionEntry,
   GraphReferences,
   IssueAskRow,
   IssueCoverage,
@@ -100,7 +101,7 @@ function six(): Store {
   store.decisions = {
     ...store.decisions,
     entries: (store.decisions.entries ?? []).filter(
-      (decision) => !reviewed.slice(1).includes(decisionBlockId(decision) ?? decision.node.id)
+      (decision) => !reviewed.slice(1).includes(decision.node.id)
     ),
   };
   const kinds = itemsOf(store).map((item) => item.kind);
@@ -327,9 +328,7 @@ async function answered(client: QueryClient, store: Store, item: WaitingItem): P
     case "decision":
       store.decisions = {
         ...store.decisions,
-        entries: (store.decisions.entries ?? []).filter(
-          (decision) => (decisionBlockId(decision) ?? decision.node.id) !== item.id
-        ),
+        entries: (store.decisions.entries ?? []).filter((decision) => decision.node.id !== item.id),
       };
       return refresh(client, ["decisions", KEY]);
     case "thread":
@@ -603,21 +602,30 @@ test("the header's count is the length of Dashboard's list at every state", asyn
   }
 });
 
-test("a decision that two documents hold: both counts and the walk meet it once", async () => {
+test("two documents that each hold a decision with one block id: both counts and the walk meet each once", async () => {
   const user = userEvent.setup();
   const store = six();
-  const keys = keysOf(store);
+  const length = keysOf(store).length + 1;
   const held = itemsOf(store).find((item) => item.kind === "decision");
-  if (held?.kind !== "decision") throw new Error("the seed holds no decision");
-  const again = { ...held.decision, ref: held.decision.ref.replace("/spec#", "/amendment#") };
-  expect(again.ref).not.toBe(held.decision.ref);
-  expect(decisionBlockId(again)).toBe(held.id);
+  const other = store.issue.artifacts?.find(
+    (one) => one.id === store.issue.verification_artifact_id
+  );
+  if (held?.kind !== "decision" || other === undefined) throw new Error("the seed lacks a part");
+  const block = decisionBlockId(held.decision) ?? "";
+  const node = `${KEY}/${other.slug}#${block}`;
+  const ref = `dispatch://${KEY}/artifact/${other.slug}`;
+  const again: DecisionEntry = {
+    ...held.decision,
+    document: { artifact_id: other.id, block: node, block_id: block, ref },
+    node: { id: node, kind: "block" },
+    ref: `${ref}#b-${block}`,
+  };
   store.decisions = { ...store.decisions, entries: [...(store.decisions.entries ?? []), again] };
   const view = drawPage(CONVERSATION, store);
   try {
-    await expectCounts(keys.length, { list: false });
-    await walk(user, keys, keys.length + 1);
-    await expectCounts(keys.length);
+    await expectCounts(length, { list: false });
+    await walk(user, keysOf(store), length + 1);
+    await expectCounts(length);
   } finally {
     view.unmount();
   }

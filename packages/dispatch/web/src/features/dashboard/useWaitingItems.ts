@@ -15,7 +15,6 @@ import type {
   MyReplyRow,
 } from "../../api/types";
 import { compareTimestamps, isTimestamp, newestTimeFirst } from "../../lib/timestamps";
-import { decisionBlockId } from "../decision-card/change-anchor";
 import { approvalDocuments } from "../doc/approval-documents";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
@@ -36,7 +35,6 @@ export type WaitingIssue = Pick<
 
 export interface NodeStateRead {
   readonly id: string;
-  readonly block_id?: string;
   readonly state: string;
 }
 
@@ -102,9 +100,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const { viewer, issue } = reads;
   if (viewer === undefined) return [];
   const overtaken = new Set(
-    (reads.nodes ?? [])
-      .filter((node) => node.state === "overtaken")
-      .flatMap((node) => (node.block_id === undefined ? [node.id] : [node.id, node.block_id]))
+    (reads.nodes ?? []).filter((node) => node.state === "overtaken").map((node) => node.id)
   );
 
   const readersAsks = readersTurn(
@@ -160,29 +156,23 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
       ? new Map<string, ChangeComment>()
       : decisionChanges(reads.decisions, reads.changes, issue, undefined);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
-  const drawnBlocks = new Set<string>();
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
-        const block = decisionBlockId(decision) ?? decision.node.id;
-        if (
-          !inReviewList(decision, isStatement, changed.has(decision.ref)) ||
-          overtaken.has(block) ||
-          drawnBlocks.has(block)
-        ) {
-          return [];
-        }
-        drawnBlocks.add(block);
-        return [
-          {
-            at: newest([
-              decision.changed_at,
-              ...(decision.shaped ?? []).map((link) => link.created_at),
-            ]),
-            decision,
-            id: block,
-            kind: "decision" as const,
-          },
-        ];
+        const node = decision.node.id;
+        return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
+          !overtaken.has(node)
+          ? [
+              {
+                at: newest([
+                  decision.changed_at,
+                  ...(decision.shaped ?? []).map((link) => link.created_at),
+                ]),
+                decision,
+                id: node,
+                kind: "decision" as const,
+              },
+            ]
+          : [];
       })
     : [];
 
