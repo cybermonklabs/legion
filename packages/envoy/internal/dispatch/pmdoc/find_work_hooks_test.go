@@ -59,14 +59,10 @@ func TestAMarkedQuoteInARepeatedTextIsNotCheckedRuneByRune(t *testing.T) {
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
 func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	const paragraphs, spaces = 1_024, 16_384
-	doc := parseFixture(t, strings.Repeat("x y\n\n", paragraphs))
-	valid, err := ValidateDocument(doc, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	finder := validOf(t, parseFixture(t, strings.Repeat("x y\n\n", paragraphs))).EditQuoteFinder()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err = valid.EditQuoteFinder().Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
+	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
 	runtime.ReadMemStats(&after)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != paragraphs {

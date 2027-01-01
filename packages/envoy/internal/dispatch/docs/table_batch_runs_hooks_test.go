@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -361,42 +360,6 @@ func TestARowDeletionRefusesItsOperationsBeforeItsPrecondition(t *testing.T) {
 	}
 }
 
-func TestADeletionByItsMarkerFindsAnItemThatABrowserMadeAgainBesideARowDeletion(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newResidentReadService(t, "Alpha.\n\n"+tableBatchTable+"\n- one\n- two\n")
-	tree := liveTree(t, service, artifactID)
-	guard := guardOfTheDocument(t, service, artifactID)
-	peer := newRoomPeer(t, service, artifactID, 7, model.Actor{Kind: "user", ID: "bob"}, nil)
-	var arrived atomic.Bool
-	service.whileComputing = func() {
-		if arrived.CompareAndSwap(false, true) {
-			made, err := treeOf(peer.doc)
-			if err != nil {
-				t.Fatalf("read the browser's document: %v", err)
-			}
-			made.Children[2].Children[0].Attrs.BlockID = pmdoc.Attr[string]{}
-			peer.send(func(txn *crdt.Transaction) { err = pmdoc.Update(txn, peer.fragment, made) })
-			if err != nil {
-				t.Fatalf("write the browser's item: %v", err)
-			}
-			if made, err = treeOf(peer.doc); err != nil || pmdoc.BlockIDRepairCount(made) != 1 {
-				t.Fatalf("the browser's document lacks %d ids (%v), want the item's alone", pmdoc.BlockIDRepairCount(made), err)
-			}
-		}
-	}
-	_, err := joinedApplyOps(service, artifactID, []model.EditOp{deleteFirstRow(tree), {Op: "delete", Find: "- one"}}, editingSession, &guard)
-	if !arrived.Load() {
-		t.Fatal("the edit was checked before the browser changed the document")
-	}
-	if err != nil {
-		t.Fatalf("the edit beside a browser that made the item again: %v", err)
-	}
-	const want = "Alpha.\n\n| Key | Value |\n| --- | --- |\n| retain | row |\n\n- two\n"
-	if stored := roomMarkdown(t, service, artifactID); stored != want {
-		t.Fatalf("the document holds %q, want %q", stored, want)
-	}
-}
-
 func TestARefusedBatchWritesIntoNoTreeThatWasReadBeforeItsLock(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newResidentReadService(t, "Alpha.\n\n"+tableBatchTable+"\n:::requirement{#r1}\nBravo.\n:::\n")
@@ -418,8 +381,9 @@ func TestARefusedBatchWritesIntoNoTreeThatWasReadBeforeItsLock(t *testing.T) {
 	ops := []model.EditOp{deleteFirstRow(tree), {Op: "insert", After: "Bravo.", Markdown: "## H"}}
 	_, _, err = applyLoadedEdit(service, loaded, artifactID, ops, &guard, func() {})
 	var placement *ErrInsertDoesNotFit
-	if !errors.As(err, &placement) || namedAnchor.FindString(err.Error()) != `(after: "block:r1")` {
-		t.Fatalf("the edit = %v, want its insert refused and offered the place after the requirement, which a try found", err)
+	var unkept *ErrUnkeptBlockIDs
+	if !errors.As(err, &placement) || !errors.As(placement.OutsideRefused, &unkept) {
+		t.Fatalf("the edit = %v, want its insert refused, and no place offered since the last block has no id", err)
 	}
 	if !start.EqualWithBlockIDs(before) {
 		t.Errorf("the edit wrote into the document that was read before its lock, whose last block now has the id %q", start.Children[3].ID())

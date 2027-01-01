@@ -906,9 +906,10 @@ func markdownQuote(quote string) (quoteStep, bool) {
 		return quoteStep{}, false
 	}
 	needle, _ := rendered.normalizedForm()
+	endsInSpace := unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value))
 	return quoteStep{form: textNormalized, needle: string(needle), match: func(text flattenedText) []quoteMatch {
 		matches := normalizedMarkdownQuoteMatches(text, &rendered)
-		if unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value)) {
+		if endsInSpace {
 			return text.throughEndSpace(matches)
 		}
 		return matches
@@ -943,7 +944,7 @@ type range16 struct {
 
 func normalizedQuoteMatches(text flattenedText, needle []rune) []quoteMatch {
 	normalizedText, textSpans := text.normalizedForm()
-	if len(needle) == 0 || len(textSpans) == 0 {
+	if len(textSpans) == 0 {
 		return nil
 	}
 

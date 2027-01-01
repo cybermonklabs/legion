@@ -87,9 +87,9 @@ The line of a `POST` to a document's `edits` route also has these fields:
 - `edit_operations`: the number of operations in its batch.
 
 - `edit_document_bytes`: the size of the document as Markdown, with the edit in it.
-  An edit that changed nothing, or that was refused before its text was made, has none.
-  An edit that fails later, at its version or at its commit, keeps the size.
-  Where a block schema is installed between the two, the size can differ from the stored version's by a default of that schema.
+  An edit that changed nothing or was refused has none.
+  An edit that fails after it changed the document, at its version or at its commit, keeps the size.
+  If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.
