@@ -3,7 +3,7 @@ import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
-import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
+import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
@@ -45,7 +45,7 @@ import {
   rankPickerRows,
   readTrigger,
 } from "./ref-picker";
-import { agentArtifactsQuery, architectureQuery } from "./reference-queries";
+import { agentArtifactsQuery, architectureQuery, referencesOfKindQuery } from "./reference-queries";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -485,9 +485,8 @@ export function useRefPicker({
   const openedNode = openedParts?.kind === "blocks" ? openedParts.address : undefined;
   const openedSession = openedParts?.kind === "documents" ? openedParts.session : undefined;
   const parts = useQuery({
+    ...referencesOfKindQuery(openedNode, "part_of"),
     enabled: openedNode !== undefined,
-    queryFn: () => api.getReferences(openedNode ?? "", { kind: "part_of" }),
-    queryKey: ["references", "to", openedNode, "part_of"],
   });
   const documents = useQuery({
     ...agentArtifactsQuery(openedSession),

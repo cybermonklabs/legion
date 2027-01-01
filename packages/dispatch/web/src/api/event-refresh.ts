@@ -1349,13 +1349,6 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["project-plans"], discardData: true },
   { queryKey: ["handoffs"], discardData: true },
   { queryKey: ["handoff"], discardData: true },
-  { queryKey: ["referenced-by"], discardData: true },
-  { queryKey: ["referenced-by-count"], discardData: true },
-  {
-    queryKey: ["references", "to"],
-    matchesKey: (key) => key[3] !== "node",
-    discardData: true,
-  },
   {
     queryKey: ["events"],
     matchesKey: (key) =>
@@ -1366,6 +1359,22 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   {
     queryKey: ["issue"],
     matchesKey: (key) => key.length === 3 && key[2] === "steps",
+    discardData: true,
+  },
+];
+
+export const accessChangeReads: readonly RefreshTarget[] = [
+  ...accessSensitiveReads,
+  { queryKey: ["referenced-by"], discardData: true },
+  { queryKey: ["referenced-by-count"], discardData: true },
+  {
+    queryKey: ["references", "to"],
+    matchesKey: (key) => key[3] !== "node",
+    discardData: true,
+  },
+  {
+    queryKey: ["issue"],
+    matchesKey: (key) => key[2] === "references",
     discardData: true,
   },
 ];
@@ -1467,15 +1476,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? [...accessSensitiveReads]
+      ? [...accessChangeReads]
       : [
           { exact: true, queryKey: projectAccessQuery(project).queryKey },
           { queryKey: projectsKey },
-          ...accessSensitiveReads,
+          ...accessChangeReads,
         ];
   }
   if (event.type === "access_group.changed") {
-    return [{ queryKey: projectsKey }, ...accessSensitiveReads];
+    return [{ queryKey: projectsKey }, ...accessChangeReads];
   }
   if (event.type === "github_repository.invalidated") {
     return [];

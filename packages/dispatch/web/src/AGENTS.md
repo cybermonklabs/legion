@@ -4,5 +4,5 @@ Run `bun run e2e:layout` from `packages/dispatch` to check that issue tabs fit a
 Review page changes against the layout rules.
 
 With `cancelRefetch: false`, TanStack Query's `refetch` and `fetchNextPage` join a read of the query that is already out, whichever of the two sent it, and settle with that read's result.
-So do not take the result as the answer to your own request.
+So in a query that is read in pages, do not take the result as the answer to your own request.
 Compare what the query holds afterwards with what it held before, and ask again while the rows that you asked for are missing, as `#next` and `#read` in `features/refs/referenced-by-pages.ts` do.

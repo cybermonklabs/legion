@@ -1,10 +1,21 @@
 import { expect, test } from "bun:test";
 import { DISPATCH_EVENT_TYPES } from "@legion/contracts/dispatch-api-constants";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
+import {
+  questionsQuery,
+  referenceNodeQuery,
+  referencesOfKindQuery,
+  referencesQuery,
+} from "../features/refs/reference-queries";
+import {
+  referencedByCountQuery,
+  referencedByPagesQuery,
+} from "../features/refs/referenced-by-pages";
 import { eventRefreshTargets } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
+import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
 import type { DispatchEvent } from "./types";
 
 const VIEWER = "alice";
@@ -265,17 +276,19 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
   (type) => {
     const client = new QueryClient();
     const item = "dispatch://CORE-1/comment/11111111-2222-4333-8444-666666666666";
-    const dropped = [
-      ["referenced-by", "dispatch://CORE-1", "details"],
-      ["referenced-by", "dispatch://CORE-1", "header"],
-      ["referenced-by-count", "dispatch://CORE-1", "details"],
-      ["references", "to", item],
-      ["references", "to", "dispatch://CORE-1", "blocked_by"],
-      ["references", "to", "dispatch://CORE-1/spec", "part_of"],
+    const dropped: readonly QueryKey[] = [
+      referencedByPagesQuery("dispatch://CORE-1", "details").queryKey,
+      referencedByPagesQuery("dispatch://CORE-1", "header").queryKey,
+      referencedByCountQuery("dispatch://CORE-1", "details").queryKey,
+      referencesQuery(item).queryKey,
+      referencesOfKindQuery("dispatch://CORE-1", "blocked_by").queryKey,
+      referencesOfKindQuery("dispatch://CORE-1/spec", "part_of").queryKey,
+      issueReferenceCountsQuery("CORE-1").queryKey,
+      issueReferencesPageQuery("CORE-1", "out").queryKey,
     ];
-    const kept = [
-      ["references", "to", item, "node"],
-      ["references", "questions", "comment", "comment-1"],
+    const kept: readonly QueryKey[] = [
+      referenceNodeQuery(item).queryKey,
+      questionsQuery({ id: "comment-1", kind: "comment" }).queryKey,
     ];
     for (const queryKey of [...dropped, ...kept]) client.setQueryData(queryKey, { held: true });
     refreshQueries(client, eventRefreshTargets(eventOf(type, PAYLOAD_BASE), VIEWER));

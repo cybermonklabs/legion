@@ -12,6 +12,7 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import {
+  accessChangeReads,
   accessSensitiveReads,
   askThreadsIssue,
   eventRefreshTargets,
@@ -202,7 +203,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
-          refreshQueries(queryClient, accessSensitiveReads);
+          refreshQueries(queryClient, accessChangeReads);
           refreshEverything();
         } else if (afterGap) {
           // `onGap` dropped these answers and read them again while Dispatch may have been out of

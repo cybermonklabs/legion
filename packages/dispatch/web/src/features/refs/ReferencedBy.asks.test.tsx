@@ -382,8 +382,10 @@ for (const edited of [false, true]) {
   });
 }
 
+const cardAt = (index: number) => rows()[index]?.closest("[data-reference-card]");
+
 for (const form of FORMS) {
-  test(`${form.name}: a change of the reader's access drops the rows at once, and the list draws the rows it then reads`, async () => {
+  test(`${form.name}: a change of the reader's access drops the rows at once, and the list draws the rows it then reads, with the focus on the same row`, async () => {
     const user = userEvent.setup();
     const reads = stubReads();
     const list = openList(form, reads);
@@ -392,6 +394,9 @@ for (const form of FORMS) {
     await user.click(controlOf(form));
     await waitFor(() => expect(rows()).toHaveLength(40));
     await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    const focused = cardAt(32)?.querySelector<HTMLElement>("a[href]");
+    act(() => focused?.focus());
+    expect(document.activeElement).toBe(focused ?? null);
 
     const first = reads.hold(0);
     reads.rows = comments(6, 45);
@@ -399,6 +404,7 @@ for (const form of FORMS) {
     expect(rows()).toHaveLength(0);
     expect(within(panel()).getByText("Loading references…")).toBeDefined();
     expect(control(form)).toBeNull();
+    expect(document.activeElement).toBe(panel());
 
     await act(async () => first.resolve(referencedByPageAt(ISSUE, reads.rows, 0)));
     await waitFor(() => expect(rows()).toHaveLength(40));
@@ -406,6 +412,29 @@ for (const form of FORMS) {
     expect(reads.offsets()).toEqual([0, 20, 0, 20]);
     expect(rowWords()[0]).toContain("Comment 6");
     expect(control(form)).toBeNull();
+    expect(cardAt(27)?.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.getAttribute("href")).toBe(focused?.getAttribute("href") ?? "");
+  });
+
+  test(`${form.name}: a press that waits while the reader's access changes moves the focus to the first row it draws, and to no row before it`, async () => {
+    const user = userEvent.setup();
+    const reads = stubReads();
+    const list = openList(form, reads);
+    await waitFor(() => expect(control(form)).not.toBeNull());
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    reads.hold(20);
+    await user.click(controlOf(form));
+    await waitFor(() => expect(reads.offsets()).toEqual([0, 20]));
+
+    const landed: Element[] = [];
+    panel().addEventListener("focusin", ({ target }) => landed.push(target as Element));
+    act(() => refreshQueries(list.client, eventRefreshTargets(ACCESS_CHANGE, "alice")));
+    await waitFor(() => expect(rows()).toHaveLength(40));
+    await waitFor(() => expect(list.client.isFetching()).toBe(0));
+    await waitFor(() => expect(cardAt(20)?.contains(document.activeElement)).toBe(true));
+    expect(landed.filter((element) => element !== panel())).toEqual([
+      document.activeElement as Element,
+    ]);
   });
 
   test(`${form.name}: a change of the reader's access after a failed refresh drops the rows and the failure, and the list reads again`, async () => {

@@ -124,9 +124,10 @@ export function mountReferencedByMargin(
   surface: ReferencedBySurface
 ): () => void {
   const count = referencedByCountQuery(reference, surface);
-  const unobserve = new QueryObserver(client, { ...count, enabled: false }).subscribe(
-    () => undefined
-  );
+  const unobserve = new QueryObserver(client, {
+    ...count,
+    enabled: ({ state }) => state.data === undefined && state.dataUpdateCount > 0,
+  }).subscribe(() => undefined);
   if (client.getQueryData(count.queryKey) !== undefined) {
     void client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
   }
@@ -654,7 +655,7 @@ export class ReferencedByReads implements ReferencedByRead {
     if (this.#settled === settled) return "cancelled";
     const asks = [...this.#asks];
     if (answer.isError) {
-      if (this.#held() !== undefined && asks.some((ask) => ask.pressed)) this.#fail();
+      if (before !== undefined && asks.some((ask) => ask.pressed)) this.#fail();
       return "failed";
     }
     if (answer.data?.pages[0]?.sent === before?.pages[0]?.sent) {
