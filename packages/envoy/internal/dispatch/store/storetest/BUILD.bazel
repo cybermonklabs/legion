@@ -68,6 +68,8 @@ go_library(
         "second.go",
         "sent.go",
         "server_template.go",
+        "set_viewer_nohooks.go",
+        "set_viewer_testhooks.go",
         "statement_timeout.go",
         "storetest.go",
         "template_clock.go",

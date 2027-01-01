@@ -232,3 +232,134 @@ func TestARetroStartedBeforeAReopenStaysTheMergesOneRun(t *testing.T) {
 	r.requireTakeRefused(t, generatedRetroKey(2, firstKey))
 	r.requireClosed(t)
 }
+
+func TestAPlanEditKeepsItsInputCheckAndRetainedWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, role                          string
+		reopen, heldMerge, addMerge, refuse bool
+	}{
+		{name: "reopen with the original reviewer", role: "reviewer", reopen: true},
+		{name: "review the open input pull without claiming it", role: "reviewer"},
+		{name: "retain a tester that reports its input pull", role: "tester"},
+		{name: "retain an existing merge declaration", role: "reviewer", heldMerge: true},
+		{name: "reopen with an explicit merge duty for the delivered pull", role: "reviewer", reopen: true, addMerge: true},
+		{name: "refuse a new merge binding for the open pull", role: "reviewer", addMerge: true, refuse: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newReopenRig(t)
+			source := nextChangeWork{head: firstReopenMerge.head, pull: firstReopenMerge.number, merge: firstReopenMerge.landed}
+			openNextChangePulls(t, r.TaskSettlementFixture, source)
+			read := func() *workflowstore.TaskWorkflow {
+				t.Helper()
+				w, err := workflowstore.ReadTaskWorkflow(t.Context(), r.Database.Pool, r.Issue.Key)
+				if err != nil {
+					t.Fatalf("read the issue's workflow: %v", err)
+				}
+				return w
+			}
+			document := testserver.CreateIssueDocument(t, r.Handler, r.Issue.Key, "plan.md",
+				":::plan_task{#work}\nImplement the change.\n:::\n\n:::plan_task{#check}\nCheck the change.\n:::\n")
+			work := map[string]any{"id": "work", "role": "implementer", "merges": true}
+			check := map[string]any{"id": "check", "role": tc.role, "needs": []string{"work"}, "attests": []string{"work"},
+				"repository": apitest.SettlementRepo, "pull_request": source.pull}
+			if tc.heldMerge {
+				check["merges"] = true
+			}
+			selectVersion := func(version, wantStatus int, tasks ...map[string]any) {
+				t.Helper()
+				testserver.AwaitSettled(t, r.Database, document.ID)
+				planID := uuid.NewString()
+				response := r.Call(t, http.MethodPut, "/plans/"+planID, r.Daemon, map[string]any{
+					"source": "owner", "generation": version, "artifact_id": document.ID, "version": version, "tasks": tasks,
+				})
+				apitest.WantStatus(t, fmt.Sprintf("select the authored plan version %d", version), response, wantStatus)
+				selected, err := workflowstore.NewestPlan(t.Context(), r.Database.Pool, r.Issue.Key)
+				if err != nil || selected == nil {
+					t.Fatalf("read the selected plan: %+v, %v", selected, err)
+				}
+				if wantStatus == http.StatusOK {
+					if selected.ID != planID || selected.Generation != int64(version) || selected.Document == nil || selected.Document.Version != version {
+						t.Fatalf("plan version %d was not selected: %+v", version, selected)
+					}
+				} else {
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "PLAN_INPUT")
+					reason := workflowstore.DuplicateTaskPullBindingReason("work", "check", apitest.SettlementRepo, source.pull)
+					if !strings.Contains(response.Body.String(), reason) || selected.Generation != 1 {
+						t.Fatalf("the duplicate refusal did not preserve the prior plan: %s, selected %+v", response.Body, selected)
+					}
+				}
+			}
+			selectVersion(1, http.StatusOK, work, check)
+			implementation := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "work"))
+			implementer := r.Worker(t, "session-reopen-work")
+			receipt := r.ReportFor(t, implementation, r.ConfirmAt(t, implementation, implementer, source.head), implementer, source.published("Published the work"))
+			checked := testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, r.Workflow(t), "check"))
+			worker := r.Worker(t, "session-reopen-check")
+			binding := r.ConfirmAt(t, checked, worker, source.head)
+			facts := report.Facts{Summary: "Checked the work", Commit: source.head, Verdict: "pass", Body: "{}"}
+			if tc.role == "tester" {
+				facts.PullRequest = &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: source.pull}
+			}
+			checkReport := r.ReportFor(t, checked, binding, worker, facts)
+			if tc.role == "tester" && (checkReport.PullRequest == nil ||
+				checkReport.PullRequest.Repository != apitest.SettlementRepo || checkReport.PullRequest.Number != source.pull) {
+				t.Fatalf("the tester's receipt did not name the input pull: %+v", checkReport)
+			}
+			if tc.reopen {
+				workKey := apitest.TaskSlotIn(t, r.Workflow(t), "work").Key
+				retro := r.launch(t, r.take(t, r.requireOneRetro(t, workKey, 1)))
+				source.merged(t, r.TaskSettlementFixture)
+				r.passCheck(t, firstReopenMerge)
+				r.requireClosed(t)
+				retrospective := apitest.TaskAttemptIn(t, *read(), retro.attempt)
+				launch := retrospective.LatestLaunch()
+				if launch == nil || launch.Session != retro.worker.Token || launch.Placement == nil ||
+					launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil {
+					t.Fatalf("the retrospective's confirmed launch did not survive verified close: %+v", launch)
+				}
+				apitest.SetIssueStatus(t, r.Handler, r.Issue.Key, "todo")
+				before := read()
+				if !before.Open || before.Status != "todo" || !before.Attempt(implementation).Delivered ||
+					before.Attempt(retro.attempt).Report != nil {
+					t.Fatal("want delivered work and a running retrospective at the reopen")
+				}
+			}
+			if tc.addMerge {
+				check["merges"] = true
+			}
+
+			apitest.EditToVersion(t, r.Handler, document.ID, 2, map[string]any{
+				"op": "insert", "after": "end", "markdown": ":::plan_task{#next}\nMake the next change.\n:::\n",
+			})
+			want := http.StatusOK
+			if tc.refuse {
+				want = http.StatusBadRequest
+			}
+			before := read()
+			selectVersion(2, want, work, check, map[string]any{"id": "next", "role": "implementer", "merges": false})
+			if tc.refuse {
+				if after := read(); !workflowstore.SameSelectedTaskPlan(before.Plan, after.Plan) || before.Revision != after.Revision {
+					t.Fatal("the refused plan changed the selected workflow")
+				}
+				return
+			}
+			after := read()
+			workSlot := apitest.TaskSlotIn(t, *after, "work")
+			retained := after.TaskResultAttempt(&workSlot)
+			if retained == nil || retained.Delivered != tc.reopen || retained.Report == nil ||
+				retained.Report.ID != receipt.ID || !retained.Report.Facts.SameAs(receipt.Facts) {
+				t.Fatalf("plan version 2 did not retain the work report: %+v", retained)
+			}
+			checkSlot := apitest.TaskSlotIn(t, *after, "check")
+			if retained := after.TaskResultAttempt(&checkSlot); retained == nil || retained.Report == nil ||
+				retained.Report.ID != checkReport.ID || !retained.Report.Facts.SameAs(checkReport.Facts) {
+				t.Fatalf("plan version 2 did not retain the check report: %+v", retained)
+			}
+			if tc.reopen {
+				testserver.TakeGeneratedRolesTask(t, r.TaskSettlementFixture, apitest.TaskSlotIn(t, *after, "next"))
+			}
+		})
+	}
+}
