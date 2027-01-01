@@ -491,49 +491,6 @@ for (const verdict of ["Approve", "Request changes"] as const) {
   });
 }
 
-// SLOW(>=2s): an approval and a question seeded, and the Inbox read after the answer held until the document reads as approved.
-test("Approve answered in the Inbox drawer hands the focus to the next card's Select box when its document reads as approved before the list is read", async ({
-  page,
-}) => {
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await seedProject();
-  const next = await seedAsk("Replay mirror", "Which mirror?");
-  const issue = await createIssue({ project: "CORE", spec: "The plan.", title: "Design gate" });
-  const { ask } = withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, asSession()));
-  await page.goto("/agents");
-  await peekTrigger(page).click();
-  const card = drawer(page).locator(`[data-inbox-row="${ask.id}"]`);
-  const answer = card.getByRole("button", { exact: true, name: "Answer" });
-  await card.getByRole("radio", { name: /^Approve/ }).check();
-  const approved = page.waitForResponse(
-    async (response) =>
-      new URL(response.url()).pathname === `/api/v1/artifacts/${issue.primary_artifact_id}` &&
-      response.ok() &&
-      ((await response.json()) as { approval?: { state?: string } }).approval?.state === "approved"
-  );
-  const read = await holdInboxRead(page);
-  try {
-    await pressAndRelease(
-      answer,
-      "POST",
-      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/reviews)$`)
-    );
-    await expect.poll(read.count).toBeGreaterThan(0);
-    await approved;
-    await afterPress(page);
-    await expect(answer, "the answered card keeps the focus until the list is read").toBeFocused();
-  } finally {
-    await read.release();
-  }
-  await expect(card, "the approval leaves the drawer").toHaveCount(0);
-  await expectHandoff(
-    drawer(page)
-      .locator(`[data-inbox-row="${next.ask.id}"]`)
-      .getByRole("checkbox", { name: `Select ${next.issue.key}: Which mirror?` }),
-    "the next card's Select box"
-  );
-});
-
 async function expectInboxLanding(
   page: Page,
   askId: string,

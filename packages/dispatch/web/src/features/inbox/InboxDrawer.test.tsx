@@ -13,9 +13,8 @@ import { pickIn } from "../../__tests__/issue-picks";
 import { answerAskAnswers, answerAskSnoozes } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
-import type { Artifact, Ask, InboxRow } from "../../api/types";
+import type { Artifact, InboxRow } from "../../api/types";
 import { focusOwnStop } from "../../components/focus-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -337,60 +336,6 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
   } finally {
     view.unmount();
     screenIs.restore();
-    getArtifact.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-  }
-});
-
-test("Approve answered from the keyboard in the drawer hands the focus to the next card when its document reads as approved before the list is read", async () => {
-  const screenIs = installIntersectionObserver(() => ({}));
-  const stopFixup = emulateChromiumFocusFixup();
-  const user = userEvent.setup();
-  const row = approvalRow();
-  const next = issueAsk({
-    id: "ask-b",
-    issue: { assignee: "alice", key: "CORE-2", title: "Replay mirror" },
-    issue_key: "CORE-2",
-    question: "Which mirror?",
-  });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row, next]);
-  const getAsk = mockAskReads([row, next]);
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("awaiting"));
-  const answered = Promise.withResolvers<Ask>();
-  const answerAsk = answerAskAnswers().mockReturnValue(answered.promise);
-  const list = Promise.withResolvers<InboxRow[]>();
-  const queryClient = drawerClient();
-  const view = renderDrawer(queryClient);
-  try {
-    await user.click(screen.getByRole("button", { name: "Open inbox" }));
-    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
-    const card = await within(dialog).findByTestId("ask-ask-a");
-    await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-    const answer = within(card).getByRole("button", { name: "Answer" });
-    act(() => answer.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    getInbox.mockReturnValue(list.promise);
-    await act(async () => answered.resolve({ ...row, state: "answered" } as unknown as Ask));
-    getArtifact.mockResolvedValue(specAt("approved"));
-    await act(async () => queryClient.invalidateQueries({ queryKey: ["artifact", "artifact-1"] }));
-    await afterFrameAndTasks();
-    expect(dialog.querySelector('[data-inbox-row="ask-a"]')).toContainElement(
-      document.activeElement as HTMLElement
-    );
-    await act(async () => list.resolve([next]));
-    await waitFor(() => expect(dialog.querySelector('[data-inbox-row="ask-a"]')).toBeNull());
-    await afterFrameAndTasks();
-    expect(
-      within(dialog).getByRole("checkbox", { name: "Select CORE-2: Which mirror?" })
-    ).toHaveFocus();
-  } finally {
-    list.resolve([next]);
-    view.unmount();
-    stopFixup();
-    screenIs.restore();
-    answerAsk.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();

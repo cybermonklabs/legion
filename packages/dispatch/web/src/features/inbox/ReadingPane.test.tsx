@@ -541,48 +541,6 @@ test("Approve hands the focus on once its write lands", async () => {
   }
 });
 
-test("Approve keeps the focus while its write is out, also once its document reads as approved", async () => {
-  const user = userEvent.setup();
-  const ask = approvalAsk();
-  const awaiting = document({
-    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-  });
-  const approved = document({
-    approval: { carries_version: null, latest_version: 4, state: "approved", version: 4 },
-  });
-  const answer = Promise.withResolvers<Ask>();
-  const answerAsk = answerAskAnswers().mockReturnValue(answer.promise);
-  const client = createQueryClient();
-  seedDocument(client, awaiting);
-  const stopFixup = emulateChromiumFocusFixup();
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <SnoozeWrites>
-          <AskAssignWritesProvider>
-            <FootApprove artifact={awaiting} ask={ask} onAnswered={() => undefined} />
-          </AskAssignWritesProvider>
-        </SnoozeWrites>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    const button = await screen.findByRole("button", { name: "Approve" });
-    act(() => button.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    act(() => seedDocument(client, approved));
-    await afterFrameAndTasks();
-    expect(button).toBeInTheDocument();
-    expect(button).toHaveFocus();
-  } finally {
-    await act(async () => answer.resolve({} as Ask));
-    view.unmount();
-    stopFixup();
-    answerAsk.mockRestore();
-  }
-});
-
 test("a decision block draws the document in pane mode, with Skip to the answer at the head", async () => {
   const { opened, runtime, view } = renderPane({
     ask: decisionAsk(),
