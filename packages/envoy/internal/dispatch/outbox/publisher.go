@@ -654,7 +654,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			if alone != nil {
 				failures = append(failures, alone)
 			}
-			if done.lostHold || (alone != nil && !refused) {
+			if alone != nil && !refused {
 				break
 			}
 		}
