@@ -3,7 +3,7 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
@@ -27,8 +27,14 @@ import { DocumentPage } from "../document/DocumentPage";
 import { renderRecipients } from "../inbox/ask-recipients-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
-import { DetailsPeople } from "../issue-page/details-more";
+import {
+  DETAILS_ATTRIBUTE,
+  type MarginDrawer,
+  type MarginDrawerCause,
+  MarginSlotProvider,
+} from "../issue-page/margin-slot";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { PeopleLists } from "../issue-page/sidebar/people-lists";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MAX_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -212,10 +218,10 @@ async function openDetails(): Promise<OpenPlace> {
   const view = drawn(
     client,
     <NoTooltips>
-      <DetailsPeople issue={ISSUE} state={undefined} />
+      <PeopleLists issue={ISSUE} />
     </NoTooltips>
   );
-  await userEvent.click(await screen.findByRole("button", { name: /^Subscribers: ?[1-9]/u }));
+  await userEvent.click(await screen.findByRole("button", { name: /^Subscribers [1-9]/u }));
   return {
     client,
     close: () => {
@@ -1477,3 +1483,73 @@ test.each<[string, KeptState, string]>([
     }
   }
 );
+
+test("an unsubscribe refusal in the issue page's Details that lands after the reader closed Details opens it once, and a later close stays", async () => {
+  const calls: { readonly cause: MarginDrawerCause; readonly open: boolean }[] = [];
+  function Drawer(): ReactNode {
+    const [open, setOpen] = useState(true);
+    const drawer: MarginDrawer = {
+      closedByReader: () => false,
+      open,
+      setOpen: (next, cause) => {
+        calls.push({ cause, open: next });
+        setOpen(next);
+      },
+      setPage: () => undefined,
+    };
+    return (
+      <MarginSlotProvider drawer={drawer}>
+        <button onClick={() => drawer.setOpen(false, "reader")} type="button">
+          Close Details
+        </button>
+        <aside hidden={!open} {...{ [DETAILS_ATTRIBUTE]: "" }}>
+          <NoTooltips>
+            <PeopleLists issue={ISSUE} />
+          </NoTooltips>
+        </aside>
+      </MarginSlotProvider>
+    );
+  }
+  const user = userEvent.setup();
+  const held = Promise.withResolvers<Response>();
+  answer = () => held.promise;
+  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => listed);
+  const view = drawn(pageClient(), <Drawer />);
+  const details = () => view.container.querySelector(`aside[${DETAILS_ATTRIBUTE}]`);
+  const refusals = () => calls.filter(({ cause }) => cause === "refusal");
+
+  try {
+    await user.click(await screen.findByRole("button", { name: /^Subscribers [1-9]/u }));
+    await confirmUnsubscribe(
+      { client: pageClient(), close: () => undefined, container: view.container },
+      user
+    );
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await user.click(screen.getByRole("button", { name: "Close Details" }));
+    expect(details(), "the reader's close left Details open").toHaveAttribute("hidden");
+
+    await act(async () => held.resolve(await refusedWith("NOT_REMOVABLE", 409)()));
+    await waitFor(() =>
+      expect(refusals(), "the refusal did not open Details").toEqual([
+        { cause: "refusal", open: true },
+      ])
+    );
+    expect(details(), "Details is still shut after the refusal opened it").not.toHaveAttribute(
+      "hidden"
+    );
+    expect(
+      within(view.container).getByRole("alert"),
+      "the Subscribers row does not say the refusal"
+    ).toHaveTextContent(NOT_TAKEN);
+
+    await user.click(screen.getByRole("button", { name: "Close Details" }));
+    await act(async () => {
+      await new Promise((settled) => setTimeout(settled, 50));
+    });
+    expect(details(), "the standing refusal opened Details again").toHaveAttribute("hidden");
+    expect(refusals(), "the refusal opened Details more than once").toHaveLength(1);
+  } finally {
+    view.unmount();
+    subscribers.mockRestore();
+  }
+});

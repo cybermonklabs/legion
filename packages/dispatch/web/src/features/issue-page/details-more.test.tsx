@@ -11,7 +11,7 @@ import {
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
@@ -64,7 +64,7 @@ import {
   queuedWait,
   safeRetryGuidance,
 } from "../conversation/delivery";
-import { conversationItemId, pinnedItemMarker } from "../issue/pins";
+import { conversationItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
 import { UNSUBSCRIBE_SENDING } from "../issue/unsubscribe-words";
 import {
   DESKTOP_WIDTH,
@@ -90,8 +90,7 @@ import {
   DetailsDrawerShell,
   detailsDrawerClient,
 } from "./details-drawer-fixture";
-import { PropertySection } from "./details-leaves";
-import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
+import { DetailsFocusedNode, DetailsHistory } from "./details-more";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { Opener } from "./details-rows-fixture";
 import { useDrawerPage } from "./drawer-page";
@@ -108,6 +107,7 @@ import {
 import { NoTooltips } from "./NoTooltips";
 import { framesByHand, type HeldFrames } from "./outline-fixtures";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
+import { PROPERTY_GROUP_NAMES } from "./page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -123,9 +123,12 @@ import { PROPERTY_LABELS } from "./property-labels";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
+import { PeopleGroup } from "./sidebar/PeopleGroup";
+import { COUNT_THEM, PeopleLists } from "./sidebar/people-lists";
+import { usePropertyFolds } from "./sidebar/property-folds";
 import { renderAtBrowserEntry } from "./slots/stage-fixtures";
+import { useIssueHeaderWrites } from "./useIssueHeaderWrites";
 import * as issueSubscribers from "./useIssueSubscribers";
-import { useMarginSections } from "./useMarginSections";
 
 const KEY = "CORE-1";
 
@@ -366,14 +369,26 @@ function renderPeople() {
   const view = render(
     <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
       <QueryClientProvider client={client}>
-        <DetailsPeople issue={issue} state={undefined} />
+        <PeopleLists issue={issue} />
       </QueryClientProvider>
     </MemoryRouter>
   );
   return { client, unmount: view.unmount };
 }
 
-const SUBSCRIBERS = new RegExp(`^${PROPERTY_LABELS.subscribers}`, "u");
+function peopleControl(
+  row: "collaborators" | "subscribers",
+  scope: ParentNode = document
+): HTMLElement {
+  const found = scope.querySelector<HTMLElement>(`[${DETAILS_ROW_ATTRIBUTE}="${row}"] button`);
+  if (found === null) throw new Error(`the People rows drew no ${row} control`);
+  return found;
+}
+
+function expectCount(control: HTMLElement, count: number, message?: string): void {
+  expect(control.textContent, message).toBe(String(count));
+  expect(control, message).toHaveAccessibleName(`${PROPERTY_LABELS.subscribers} ${count}`);
+}
 
 function failRefreshThenFirstRead(
   client: QueryClient,
@@ -404,14 +419,14 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
   const view = renderPeople();
   try {
     expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
-    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
-    expect(subscribers.textContent).toBe(PROPERTY_LABELS.subscribers);
+    const subscribers = peopleControl("subscribers");
+    expect(subscribers.textContent).toBe(COUNT_THEM);
 
     await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.retry }));
 
     await waitFor(() => expect(getIssueSubscribers).toHaveBeenCalledTimes(2));
     expect(getIssueSubscribers).toHaveBeenLastCalledWith(KEY);
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    await waitFor(() => expectCount(subscribers, 1));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
 
@@ -430,9 +445,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
       screen.queryByRole("alert"),
       "a failed refetch said a failure over the agents it held"
     ).toBeNull();
-    expect(subscribers.textContent, "a failed refetch dropped the count it held").toBe(
-      `${PROPERTY_LABELS.subscribers}:1`
-    );
+    expectCount(subscribers, 1, "a failed refetch dropped the count it held");
     expect(
       screen.queryByRole("button", { name: "Unsubscribe" }),
       "a failed refetch dropped the agents it held"
@@ -461,8 +474,8 @@ test("a failed Unsubscribe says so, with Retry", async () => {
     });
   const view = renderPeople();
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 1));
     await userEvent.click(subscribers);
     await userEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
     expect(unsubscribeIssueSession, "Unsubscribe wrote before Confirm").not.toHaveBeenCalled();
@@ -494,7 +507,7 @@ test("a failed Unsubscribe says so, with Retry", async () => {
     ).toBe(retry);
 
     land();
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:0`));
+    await waitFor(() => expectCount(subscribers, 0));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.activeElement, "the focus fell to the page with Retry").toBe(subscribers);
   } finally {
@@ -518,8 +531,8 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
     });
   const view = renderPeople();
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 1));
     await userEvent.click(subscribers);
     await userEvent.click(screen.getByRole("button", { name: "Unsubscribe" }));
     await userEvent.click(
@@ -553,7 +566,7 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
     ).toHaveBeenCalledTimes(2);
 
     land();
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:0`));
+    await waitFor(() => expectCount(subscribers, 0));
     expect(unsubscribeIssueSession).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
@@ -570,8 +583,8 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
   const view = renderPeople();
   const key = ["subscribers", KEY];
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 1));
     await userEvent.click(subscribers);
     await screen.findByRole("button", { name: "Unsubscribe" });
     await failRefreshThenFirstRead(view.client, getIssueSubscribers, "the agents", () =>
@@ -608,10 +621,10 @@ test("two presses of the subscribers' Retry before a render send one read", asyn
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
   const view = renderPeople();
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 1));
     await failRefreshThenFirstRead(view.client, getIssueSubscribers, "the count", () =>
-      expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`)
+      expectCount(subscribers, 1)
     );
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
     const again = Promise.withResolvers<Subscriber[]>();
@@ -647,7 +660,7 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
   try {
     const failed = await screen.findByRole("alert");
     expect(failed.textContent).toBe(STATE_LINES.subscribers_unreadable);
-    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
+    const subscribers = peopleControl("subscribers");
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
     const again = Promise.withResolvers<Subscriber[]>();
     getIssueSubscribers.mockImplementationOnce(() => again.promise);
@@ -693,7 +706,7 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
     expect(document.activeElement, "Retry lost the focus when the read failed again").toBe(retry);
 
     await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    await waitFor(() => expectCount(subscribers, 1));
     expect(screen.queryByRole("alert")).toBeNull();
     expect(
       document.activeElement,
@@ -720,15 +733,15 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
   );
   const view = renderPeople();
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 3));
     await userEvent.click(subscribers);
     const [plannerOff] = await screen.findAllByRole("button", { name: "Unsubscribe" });
     act(() => plannerOff?.focus());
 
     subscribed = [tester, reviewer];
     await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
+    await waitFor(() => expectCount(subscribers, 2));
     expect(plannerOff?.isConnected, "the planner's Unsubscribe stayed").toBe(false);
     expect(
       document.activeElement,
@@ -741,7 +754,7 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
     await userEvent.click(
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    await waitFor(() => expectCount(subscribers, 1));
     expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "tester", keyedAttempt);
     expect(
       document.activeElement,
@@ -770,15 +783,15 @@ test("an Unsubscribe of an agent that Dispatch no longer finds hands the focus t
   const view = renderPeople();
   try {
     const user = userEvent.setup();
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 3));
     await user.click(subscribers);
     const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
     act(() => testerOff?.focus());
     await user.keyboard("{Enter}");
     act(() => within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }).focus());
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
+    await waitFor(() => expectCount(subscribers, 2));
     expect(screen.getByRole("alert")).toBeDefined();
     expect(document.activeElement).toBe(reviewerOff ?? null);
   } finally {
@@ -812,8 +825,8 @@ test("an Unsubscribe that turns into its request's mark hands the focus to the n
     );
   };
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 3));
     await userEvent.click(subscribers);
     const [testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
     expect(marks()).toBe(1);
@@ -859,7 +872,7 @@ test.each([
       await onFakeClock(async () => {
         const user = userOnFakeClock();
         await tick(100);
-        const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
+        const subscribers = peopleControl("subscribers");
         act(() => subscribers.focus());
         await user.keyboard("{Enter}");
         const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
@@ -919,8 +932,8 @@ test("an Unsubscribe whose write lands after a live update took away the control
   const elsewhere = document.body.appendChild(document.createElement("button"));
   elsewhere.textContent = "Elsewhere";
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:3`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 3));
     await userEvent.click(subscribers);
     const [, testerOff, reviewerOff] = screen.getAllByRole("button", { name: "Unsubscribe" });
     if (testerOff === undefined || reviewerOff === undefined) {
@@ -949,7 +962,7 @@ test("an Unsubscribe whose write lands after a live update took away the control
       written.resolve();
       await written.promise;
     });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:2`));
+    await waitFor(() => expectCount(subscribers, 2));
     expect(testerOff.isConnected, "the tester's Unsubscribe stayed").toBe(false);
     expect(reviewerOff.isConnected, "the reviewer's Unsubscribe left the page").toBe(true);
     await nextFrame();
@@ -983,8 +996,8 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
   const agents = () =>
     within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:45`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 45));
     await userEvent.click(subscribers);
     expect(agents(), "the list does not draw its first 20 agents").toHaveLength(20);
     const more = screen.getByRole("button", { name: SHOW_MORE });
@@ -1001,7 +1014,7 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
 
     subscribed = [...subscribed, ...subscribedAgents(1, subscribed.length)];
     await act(() => view.client.invalidateQueries({ queryKey: ["subscribers", KEY] }));
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:46`));
+    await waitFor(() => expectCount(subscribers, 46));
     expect(more.textContent, "an agent read after the list's own is not in its count").toBe(
       showMoreName(6)
     );
@@ -1031,8 +1044,8 @@ test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of 
   const agents = () =>
     within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
   try {
-    const subscribers = await screen.findByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:25`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 25));
     await userEvent.click(subscribers);
     expect(agents(), "the list does not draw its first 20 agents").toHaveLength(PAGE_SIZE);
     const last = agents()[PAGE_SIZE - 1];
@@ -1042,7 +1055,7 @@ test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of 
       within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" })
     );
 
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:24`));
+    await waitFor(() => expectCount(subscribers, 24));
     expect(unsubscribeIssueSession).toHaveBeenLastCalledWith(KEY, "agent-20", keyedAttempt);
     expect(last.isConnected, "the 20th agent's row stayed").toBe(false);
     expect(agents(), "the list does not draw 20 agents after the Unsubscribe").toHaveLength(
@@ -1108,12 +1121,12 @@ test("each following of the collaborators' address opens their list, though the 
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={readsHeld()}>
         <Navigator />
-        <DetailsPeople issue={issue} state={undefined} />
+        <PeopleLists issue={issue} />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
-    const collaborators = screen.getByRole("button", { name: PROPERTY_LABELS.collaborators });
+    const collaborators = peopleControl("collaborators");
     expect(collaborators.getAttribute("aria-expanded")).toBe("true");
     expect(enterPresses(collaborators), "Enter held on Collaborators").toEqual(ONCE);
     await userEvent.click(collaborators);
@@ -1138,12 +1151,12 @@ test("a preset switch draws the People rows no more", async () => {
   const view = renderAtBrowserEntry(
     presetPath(KEY, "plan"),
     <QueryClientProvider client={client}>
-      <DetailsPeople issue={issue} state={undefined} />
+      <PeopleLists issue={issue} />
     </QueryClientProvider>
   );
   try {
-    const subscribers = screen.getByRole("button", { name: SUBSCRIBERS });
-    await waitFor(() => expect(subscribers.textContent).toBe(`${PROPERTY_LABELS.subscribers}:1`));
+    const subscribers = peopleControl("subscribers");
+    await waitFor(() => expectCount(subscribers, 1));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const drawn = draws.mock.calls.length;
     view.follow(presetPath(KEY, "spec"));
@@ -3186,15 +3199,23 @@ interface PeopleHold {
 }
 
 function PeopleSection({ of }: { of: IssueDetails }): ReactNode {
-  const sections = useMarginSections();
+  const whole = useMemo(() => ({ ...drawerIssue, ...of }), [of]);
+  const folds = usePropertyFolds(
+    document.querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}]`)
+  );
+  const writes = useIssueHeaderWrites(whole, stateForIssue(READ_THROUGH_TWO, whole.key));
+  const routeControl = useRef<HTMLButtonElement>(null);
   return (
-    <PropertySection
-      drawerBox={document.querySelector<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}]`)}
-      name="people"
-      sections={sections}
-    >
-      <DetailsPeople issue={of} state={READ_THROUGH_TWO} />
-    </PropertySection>
+    <PeopleGroup
+      editingRoute={false}
+      fold={folds.fold("people")}
+      isClosed={false}
+      issue={whole}
+      onCloseEditor={() => undefined}
+      onEditRoute={() => undefined}
+      routeControl={routeControl}
+      writes={writes}
+    />
   );
 }
 
@@ -3239,13 +3260,7 @@ function PeopleInDrawer({
         <div data-testid="details-box" style={{ overflowY: "auto" }}>
           <div>
             <div data-testid="row-above" />
-            {drawn ? (
-              peopleSection ? (
-                <PeopleSection of={of} />
-              ) : (
-                <DetailsPeople issue={of} state={READ_THROUGH_TWO} />
-              )
-            ) : null}
+            {drawn ? peopleSection ? <PeopleSection of={of} /> : <PeopleLists issue={of} /> : null}
             <div data-testid="row-below" />
             {drawn ? <DetailsHistory issue={of} state={READ_THROUGH_TWO} /> : null}
           </div>
@@ -3368,7 +3383,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
       if (row.contains(this)) {
         if (row.matches(HISTORY_BLOCK)) return placeIn(row, top, this);
         const head = row.matches(`[${DETAILS_ROW_ATTRIBUTE}]`)
-          ? row.firstElementChild?.firstElementChild
+          ? row.querySelector(":scope > dd")?.firstElementChild?.firstElementChild
           : null;
         return head?.contains(this) === true
           ? rectOf(top, ROW_HEIGHT)
@@ -4479,9 +4494,9 @@ test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
 );
 
 test("a pending collaborators reveal from an unmounted page cannot reopen the next drawer or its People section", async () => {
-  const sectionsKey = userPreferenceStorageKey("alice", "issue.margin-sections");
-  const keptSections = window.localStorage.getItem(sectionsKey);
-  window.localStorage.removeItem(sectionsKey);
+  const foldsKey = userPreferenceStorageKey("alice", "issue.property-groups");
+  const keptFolds = window.localStorage.getItem(foldsKey);
+  window.localStorage.removeItem(foldsKey);
   const controls = render(<button type="button">Reader's next place</button>);
   const source = controls.getByRole("button", { name: "Reader's next place" });
   act(() => source.focus());
@@ -4543,7 +4558,9 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
       source.focus();
       hold.navigate?.(`/issues/${KEY}`);
     });
-    const people = await within(drawer).findByRole("button", { name: /^People/ });
+    const people = await within(drawer).findByRole("button", {
+      name: PROPERTY_GROUP_NAMES.people,
+    });
     expect(people, "the current page's People section did not start open").toHaveAttribute(
       "aria-expanded",
       "true"
@@ -4574,8 +4591,8 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
     for (const read of reads) read.mockRestore();
     viewport();
     frames.restore();
-    if (keptSections === null) window.localStorage.removeItem(sectionsKey);
-    else window.localStorage.setItem(sectionsKey, keptSections);
+    if (keptFolds === null) window.localStorage.removeItem(foldsKey);
+    else window.localStorage.setItem(foldsKey, keptFolds);
   }
 });
 
@@ -4625,7 +4642,7 @@ function drawPhoneDetails(path: string) {
           {drawn ? (
             <>
               <IssueScope />
-              <DetailsPeople issue={issue} state={READ_THROUGH_TWO} />
+              <PeopleLists issue={issue} />
               <DetailsHistory issue={issue} state={READ_THROUGH_TWO} />
             </>
           ) : null}
@@ -4701,7 +4718,7 @@ for (const address of ["collaborators", "activity"] as const) {
           );
           const target =
             address === "collaborators"
-              ? within(page.drawer).getByRole("button", { name: PROPERTY_LABELS.collaborators })
+              ? peopleControl("collaborators", page.drawer)
               : within(page.drawer).getByTestId("details-close");
           expect(
             document.activeElement,
@@ -4734,7 +4751,7 @@ test.each(["tv", "to"] as const)(
       const target =
         chord === "tv"
           ? within(page.drawer).getByTestId("issue-history")
-          : within(page.drawer).getByRole("button", { name: PROPERTY_LABELS.collaborators });
+          : peopleControl("collaborators", page.drawer);
       expect(
         document.activeElement,
         "the fresh phone chord lost its final intended destination"
@@ -4753,9 +4770,7 @@ test.each(["reader", "automatic"] as const)(
     try {
       act(() => page.hold.draw?.());
       await nextFrames(4);
-      const collaborators = within(page.drawer).getByRole("button", {
-        name: PROPERTY_LABELS.collaborators,
-      });
+      const collaborators = peopleControl("collaborators", page.drawer);
       expect(collaborators, "the setup did not reach Collaborators before Close").toHaveFocus();
       expect(dialogOpen()).toBe(true);
       const pending = abortOnReaderAct();
@@ -4796,9 +4811,9 @@ test.each(["reader", "automatic"] as const)(
 );
 
 test("a cancelled Collaborators chord leaves People closed, while Back reveals and focuses Collaborators", async () => {
-  const sectionsKey = userPreferenceStorageKey("alice", "issue.margin-sections");
-  const keptSections = window.localStorage.getItem(sectionsKey);
-  window.localStorage.removeItem(sectionsKey);
+  const foldsKey = userPreferenceStorageKey("alice", "issue.property-groups");
+  const keptFolds = window.localStorage.getItem(foldsKey);
+  window.localStorage.removeItem(foldsKey);
   const page = drawPeopleInDrawer(`/issues/${KEY}`, { peopleSection: true });
   const controls = render(<button type="button">Chord source</button>);
   let frames: HeldFrames | undefined;
@@ -4806,7 +4821,7 @@ test("a cancelled Collaborators chord leaves People closed, while Back reveals a
     act(() => page.hold.open?.(true));
     await waitFor(() => expect(page.box.querySelector(HISTORY_BLOCK)).not.toBeNull());
     await nextFrames(2);
-    const people = within(page.box).getByRole("button", { name: /^People/ });
+    const people = within(page.box).getByRole("button", { name: PROPERTY_GROUP_NAMES.people });
     expect(people).toHaveAttribute("aria-expanded", "true");
     const source = controls.getByRole("button", { name: "Chord source" });
     act(() => source.focus());
@@ -4834,8 +4849,8 @@ test("a cancelled Collaborators chord leaves People closed, while Back reveals a
     page.restore();
     controls.unmount();
     frames?.restore();
-    if (keptSections === null) window.localStorage.removeItem(sectionsKey);
-    else window.localStorage.setItem(sectionsKey, keptSections);
+    if (keptFolds === null) window.localStorage.removeItem(foldsKey);
+    else window.localStorage.setItem(foldsKey, keptFolds);
   }
 });
 
@@ -4914,7 +4929,7 @@ test.each(
     );
     const view = renderPeople();
     try {
-      const opener = await screen.findByRole("button", { name: SUBSCRIBERS });
+      const opener = peopleControl("subscribers");
       await waitFor(() => expect(opener.textContent).toContain(String(rows.length)));
       await userEvent.click(opener);
       const pressed = (await screen.findAllByRole("button", { name: "Unsubscribe" })).find(
