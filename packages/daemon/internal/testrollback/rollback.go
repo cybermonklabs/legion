@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	_ "github.com/sjawhar/legion/daemon/internal/zznotexist"
+
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
