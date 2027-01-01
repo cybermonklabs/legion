@@ -81,7 +81,7 @@ func (f *DispatchFanout) Followers(ctx context.Context, topic string) (TopicFoll
 			answers = append(answers, answer)
 			missing = native.MissingFanoutSlices(answers)
 		}
-		return len(missing) == 0
+		return true
 	})
 	if len(useless) > 0 {
 		f.requester.Logger().Error("envoy fan-out gave an answer that does not count",
