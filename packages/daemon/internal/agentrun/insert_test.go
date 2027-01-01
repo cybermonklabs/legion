@@ -305,6 +305,21 @@ func TestANoteThatTheConversationDoesNotShowGoesOutOnceWhenATurnHadIt(t *testing
 	})
 }
 
+func TestAQuietJobIsSavedWhenTheTurnThatHadItEnds(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.launch()
+		r.stoppedTurn()
+		pass(time.Minute)
+		wantHeld(t, r, "job:One")
+		r.agent.Play = endsBetweenLooks
+		r.turn("m-2", "Go on.")
+		pass(20 * time.Millisecond)
+		wantHeld(t, r)
+	})
+}
+
 func TestAQuietJobIsForgottenWhenNoPersonStoppedTheTurn(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
