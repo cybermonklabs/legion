@@ -483,11 +483,23 @@ func TestAStartThatOnlyTheListenerHoldsIsWrittenDownWhenTheSessionMoves(t *testi
 
 func (rig *sessionConsumerRig) noted(t *testing.T, sessionID string) bool {
 	t.Helper()
-	_, err := rig.harness.client.LastStoredMessage(testwait.Context(t), bus.SessionResumeSubject(sessionID))
-	if err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+	return rig.note(t, sessionID) != nil
+}
+
+func (rig *sessionConsumerRig) note(t *testing.T, sessionID string) *bus.SessionResumeRecord {
+	t.Helper()
+	last, err := rig.harness.client.LastStoredMessage(testwait.Context(t), bus.SessionResumeSubject(sessionID))
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return nil
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	return err == nil
+	note := &bus.SessionResumeRecord{}
+	if err := json.Unmarshal(last.Data, note); err != nil {
+		t.Fatal(err)
+	}
+	return note
 }
 
 func TestARelayStopsForAMoveAndStartsAgainAfterTheWayBack(t *testing.T) {
@@ -1159,7 +1171,10 @@ func TestARestartWhoseCreateGotNoAnswerAsksAgain(t *testing.T) {
 				rig.requireNoConsumer(t, session)
 			}
 			if c.moves && !c.fails {
-				waitFor(t, "the start that the restart held to be noted", func() bool { return rig.noted(t, session) })
+				waitFor(t, "the note of the restart, which counts only for a while, to give way to one that lasts", func() bool {
+					note := rig.note(t, session)
+					return note != nil && note.Restart == "" && note.Since.IsZero()
+				})
 			}
 		})
 	}
