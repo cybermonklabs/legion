@@ -1,11 +1,10 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -610,7 +610,7 @@
+@@ -628,4 +628,7 @@
  	}
- 	attempt, _, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
+ 	attempt, launcher, err := e.admitLaunch(ctx, r.Session, r.Epoch, r.Call, gen)
  	if err != nil {
--		return e.refuseStart(ctx, r, spec.Output, err)
 +		return nil
- 	}
- 	sup, err := e.startToolwrap(ctx, &spec, gen, attempt)
- 	if err != nil {
++	}
++	if err != nil {
+ 		if attempt == uuid.Nil {
