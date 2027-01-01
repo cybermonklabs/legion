@@ -225,7 +225,7 @@ func TestOneNewIssueWhoseTitleItsParentAlreadyHasIsPlannedWithANote(t *testing.T
 	if got := planned(t, source, Request{Words: "create an issue called Parser under this", Issue: "DEMO-1", Project: "DEMO"}); !slices.Equal(got, want) {
 		t.Errorf("one new issue with the title of DEMO-5 plans %s, want %s", got, want)
 	}
-	if note := "DEMO-5 under DEMO-1 has the same title"; !slices.Contains(notes, note) {
+	if note := "Found DEMO-5 under DEMO-1 with the same title"; !slices.Contains(notes, note) {
 		t.Errorf("the notes are %q; want %q", notes, note)
 	}
 }
