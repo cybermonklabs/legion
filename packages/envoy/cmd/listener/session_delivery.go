@@ -646,7 +646,12 @@ func (m *sessionDelivery) publishRelayFrame(ctx context.Context, msg *nats.Msg) 
 	if m.relayPublish != nil {
 		return m.relayPublish(ctx, msg)
 	}
-	return m.consumers.Publish(ctx, msg)
+	if err := m.consumers.Publish(ctx, msg); err != nil {
+		return err
+	}
+	late := *msg
+	time.AfterFunc(60*time.Millisecond, func() { _ = m.consumers.Publish(context.Background(), &late) })
+	return nil
 }
 
 func (m *sessionDelivery) drain(ctx context.Context) {
