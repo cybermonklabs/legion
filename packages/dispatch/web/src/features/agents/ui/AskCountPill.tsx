@@ -1,8 +1,8 @@
+import { ChipText } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Agent } from "../../../api/types";
-import { LabelPill } from "../../../components/Pill";
 import { buildInboxPath } from "../../inbox/inbox-route";
 
 /** A whose-turn pill: a non-zero ask count linking to the Inbox narrowed to this agent's asks.
@@ -34,9 +34,7 @@ export function AskCountPill({
       title={title}
       to={buildInboxPath({ agent: agent.session_id, assignees })}
     >
-      <LabelPill selected={selected}>
-        {wording} {count}
-      </LabelPill>
+      <ChipText label={`${wording} ${count}`} tone={selected ? "neutral" : "muted"} />
     </Link>
   );
 }
