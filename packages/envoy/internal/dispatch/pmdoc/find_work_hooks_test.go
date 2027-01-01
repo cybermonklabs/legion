@@ -93,7 +93,7 @@ func TestAnEditFindsItsQuoteWithNoCopyOfTheText(t *testing.T) {
 		if allocated := after.TotalAlloc - before.TotalAlloc; allocated > most {
 			t.Errorf("the search for %q allocated %d bytes beside a text of %d, want at most %d", quote, allocated, markdown.Len(), most)
 		}
-		edited.parts.texts = [2]searched[blockText]{}
+		edited.parts.texts = [2]searched[[]unitText]{}
 	}
 }
 

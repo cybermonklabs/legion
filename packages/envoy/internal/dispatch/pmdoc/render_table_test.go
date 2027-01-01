@@ -440,3 +440,32 @@ func TestTableCodePipesFindsEverySpanInDocumentOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestAChangeGainsACodePipeInTheCellsItChangesAlone(t *testing.T) {
+	t.Parallel()
+	code := Mark{Type: "inlineCode"}
+	cell := func(text string, marks ...Mark) *Node {
+		return &Node{Type: "table_cell", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: text, Marks: marks}}}}}
+	}
+	row := func(cells ...*Node) *Node { return &Node{Type: "table_row", Children: cells} }
+	table := func(rows ...*Node) *Node { return &Node{Type: "table", Children: rows} }
+	pipe, plain := cell("a\\|b", code), cell("text")
+	header, held := row(cell("one"), cell("two")), row(pipe, plain)
+	before := []*Node{table(header, held)}
+	for _, test := range []struct {
+		name  string
+		after []*Node
+		gains bool
+	}{
+		{"nothing changes", before, false},
+		{"a cell beside one that holds such code", []*Node{table(header, row(pipe, cell("other")))}, false},
+		{"a row is added", []*Node{table(header, held, row(cell("more"), plain))}, false},
+		{"a cell gains such code", []*Node{table(header, row(pipe, cell("c\\|d", code)))}, true},
+		{"a row that holds such code is added", []*Node{table(header, held, row(cell("c\\|d", code), plain))}, true},
+		{"a table that holds such code is added", []*Node{before[0], table(row(cell("c\\|d", code)))}, true},
+	} {
+		if gains, err := GainsTableCodePipe(before, test.after); err != nil || gains != test.gains {
+			t.Errorf("%s: GainsTableCodePipe = %t, %v, want %t", test.name, gains, err, test.gains)
+		}
+	}
+}
