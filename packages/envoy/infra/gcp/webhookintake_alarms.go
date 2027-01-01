@@ -161,15 +161,15 @@ func webhookIntakeServiceAlarms(ctx *pulumi.Context, name string, args *WebhookI
 	var receiverLogFilter, receiverLabels pulumi.StringOutput
 	var description string
 	if receiver != nil {
-		receiverLogFilter = pulumi.Sprintf(`resource.type = "cloud_run_revision" AND resource.labels.project_id = %q AND resource.labels.service_name = %q AND resource.labels.location = %q AND log_id("run.googleapis.com/requests") AND httpRequest.requestMethod = "POST" AND httpRequest.requestUrl =~ "^https?://[^/]+/webhook/(github|slack)([?].*)?$" AND ((httpRequest.status >= 500 AND httpRequest.status < 600) OR httpRequest.status = 429)`,
-			args.Project, receiver.Name, args.Location)
+		receiverLogFilter = pulumi.Sprintf(`resource.type = "cloud_run_revision" AND resource.labels.project_id = %q AND resource.labels.service_name = %q AND resource.labels.location = %q AND log_id("run.googleapis.com/requests") AND httpRequest.requestMethod = "POST" AND httpRequest.requestUrl =~ "^https?://[^/]+/webhook/(%s|%s)([?].*)?$" AND ((httpRequest.status >= 500 AND httpRequest.status < 600) OR httpRequest.status = 429)`,
+			args.Project, receiver.Name, args.Location, core.IntakeGitHubRoute, core.IntakeSlackRoute)
 		receiverLabels = pulumi.Sprintf(`monitored_resource="cloud_run_revision", project_id=%q, service_name=%q, location=%q`,
 			args.Project, receiver.Name, args.Location)
 		description = "Cloud Run webhook POSTs answered with HTTP 5xx or 429"
 	} else {
 		container := args.KubernetesReceiver.Container
-		receiverLogFilter = pulumi.String(webhookIntakePodFilter(args, container) +
-			` AND log_id("stderr") AND jsonPayload.msg = "intake refused" AND jsonPayload.route = ("github" OR "slack") AND jsonPayload.reason = ("no_room" OR "store_timeout" OR "store_error")`).ToStringOutput()
+		receiverLogFilter = pulumi.Sprintf(`%s AND log_id("stderr") AND jsonPayload.msg = "intake refused" AND jsonPayload.route = (%q OR %q) AND jsonPayload.reason = ("no_room" OR "store_timeout" OR "store_error")`,
+			webhookIntakePodFilter(args, container), core.IntakeGitHubRoute, core.IntakeSlackRoute)
 		receiverLabels = pulumi.Sprintf(`monitored_resource="k8s_container", project_id=%q, container_name=%q, cluster_name=%q, location=%q, namespace_name=%q`,
 			args.Project, container, args.ListenerCluster, args.ListenerLocation, args.ListenerNamespace)
 		description = "Temporary webhook refusals reported by the Kubernetes receiver application"

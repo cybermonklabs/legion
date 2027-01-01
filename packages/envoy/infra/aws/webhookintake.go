@@ -149,7 +149,7 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 			MaxMessageSize: pulumi.Int(1 << 20), MessageRetentionSeconds: pulumi.Int(14 * 24 * 60 * 60),
 			ReceiveWaitTimeSeconds: pulumi.Int(20), SqsManagedSseEnabled: pulumi.Bool(true), Tags: tags,
 			Policy: policy,
-		}, child...)
+		}, withOpts(child, pulumi.Protect(true))...)
 		if err != nil {
 			return nil, err
 		}

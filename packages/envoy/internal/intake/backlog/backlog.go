@@ -12,6 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
+const (
+	CIPageThreshold    = 1000
+	OtherPageThreshold = 20
+	PageHoldMinutes    = 5
+)
+
 type Operation string
 
 const (
@@ -38,7 +44,7 @@ func (r Report) Record(op Operation, lane delivery.Lane, at time.Time) error {
 	return r(op, lane, at)
 }
 
-// StartID identifies a counted publish start by its lane and original log timestamp.
+// StartID labels a counted publish start with its lane and original log timestamp.
 func StartID(lane delivery.Lane, at time.Time) string {
 	return string(lane) + "/" + at.UTC().Format(time.RFC3339Nano)
 }

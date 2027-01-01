@@ -6,6 +6,8 @@ body: |-
   Google work subscriptions use regional exactly-once delivery. A count-only
   Cloud Run program keeps backlog alarms through delayed Pub/Sub measurements
   and restarts. Amazon uses visible and in-flight SQS counts from CloudWatch.
+  Amazon protects all three SQS queues from deletion.
+  Unprotect the three inventoried trial queues before a planned destroy.
 time: 2026-12-31T00:47:24Z
 custom:
   Issue: INFRA-7056

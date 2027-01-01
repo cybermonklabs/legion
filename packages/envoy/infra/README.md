@@ -185,7 +185,7 @@ Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closur
 
 ### Webhook intake
 
-Give the component an explicit provider, references to the two signing secrets, and a digest-pinned `envoy-intake-receiver` image from a release that stores events in Pub/Sub or SQS.
+For a managed receiver on Google Cloud Run or Amazon Fargate, give the component an explicit provider, references to the two signing secrets, and a digest-pinned `envoy-intake-receiver` image from a release that stores events in Pub/Sub or SQS.
 Use different identities for the listener and the resend command.
 Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
 Send one-hour failure warnings and failed-queue notices to destinations that do not page.
@@ -205,6 +205,14 @@ The Amazon backlog alarm adds visible and in-flight messages from CloudWatch. Th
 For a listener running on Google Kubernetes Engine (GKE), set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
 Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.
 Set `ENVOY_INTAKE_PUBSUB_REGION` to the Google region the listener uses for both work subscriptions. All listener replicas use that same location endpoint for pull, lease changes and acknowledgment. The work subscriptions enable exactly-once delivery so an expired acknowledgment cannot subtract a second count for one stored copy.
+
+For a receiver you run on GKE, set `kubernetesReceiver.member` to its workload identity principal and `kubernetesReceiver.container` to its container name in the listener's cluster and namespace.
+Pass an explicit Google provider.
+Omit `receiverImage`, `receiverServiceAccount`, `githubSecret` and `slackSecret` from the component inputs.
+In that receiver, set `ENVOY_INTAKE_QUEUE_CI` and `ENVOY_INTAKE_QUEUE_OTHER` from `receiverCi` and `receiverOther`.
+The receiver deployment supplies the two signing secrets and its ingress.
+The component counts refusals recorded by that container.
+Configure the ingress to page on sustained refusals that occur before a request reaches the receiver.
 
 On Google, supply `backlogImage` as the digest-pinned `envoy-intake-backlog` image from the release.
 Cloud Logging routes the receiver and listener count entries to `backlogTopic`. Give the same topic to the resend job.
@@ -226,8 +234,10 @@ The Google evaluator saves the lane state in its checkpoint. When an evaluator s
 Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.
 Preview an existing stack before updating it.
 For the change to exactly-once delivery, verify that each work subscription with waiting messages updates in place before applying the plan.
-On Google, the work and failed subscriptions and the backlog checkpoint are protected.
-For a planned trial teardown, unprotect only the named trial resources before destroying that trial stack.
+Amazon protects the `ci`, `other` and `failed` SQS queues from deletion.
+Google protects the three delivery subscriptions, the raw and batch count subscriptions, and the backlog checkpoint bucket and object.
+For a planned trial teardown, save the current stack inventory and use `pulumi state unprotect '<urn>'` for each of those resources in the trial before destroying the stack.
+The checkpoint bucket and object have the same logical name and distinct resource URNs.
 
 ### The AWS provider for `aws:NatsService`
 

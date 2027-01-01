@@ -195,7 +195,7 @@ func newIntakeRoute(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, t
 			lb.ListenerRuleConditionArgs{HostHeader: lb.ListenerRuleConditionHostHeaderArgs{Values: pulumi.StringArray{pulumi.String(args.Hostname)}}},
 			lb.ListenerRuleConditionArgs{HttpRequestMethod: lb.ListenerRuleConditionHttpRequestMethodArgs{Values: pulumi.StringArray{pulumi.String("POST")}}},
 			lb.ListenerRuleConditionArgs{PathPattern: lb.ListenerRuleConditionPathPatternArgs{
-				Values: pulumi.ToStringArray([]string{"/webhook/github", "/webhook/slack"}),
+				Values: pulumi.ToStringArray([]string{"/webhook/" + core.IntakeGitHubRoute, "/webhook/" + core.IntakeSlackRoute}),
 			}},
 		},
 	}, child...)

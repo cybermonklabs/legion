@@ -140,23 +140,47 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 
 	t.Run("native_time_series_read", func(t *testing.T) {
 		require.Equal(t, webhookIntakeTestProject, role.Inputs["project"].StringValue())
-		require.Equal(t, webhookIntakeTestProject, monitoringGrant.Inputs["project"].StringValue())
+		require.Equal(t, project, monitoringGrant.Inputs["project"].StringValue())
 		require.Equal(t, member, monitoringGrant.Inputs["member"].StringValue())
 		require.Equal(t, "projects/"+webhookIntakeTestProject+"/roles/"+role.Inputs["roleId"].StringValue(), monitoringGrant.Inputs["role"].StringValue())
 		require.True(t, monitoringGrant.Inputs["condition"].IsNull(), "the evaluator can list native time series in the project")
 		require.Contains(t, monitoringGrant.RPC.GetPropertyDependencies()["role"].GetUrns(), webhookIntakeChildURN(t, role))
-		require.Equal(t, []resource.PropertyValue{resource.NewProperty("monitoring.timeSeries.list")}, role.Inputs["permissions"].ArrayValue(),
-			"the evaluator can list native time series without project-wide writes, delivery access, or secret access")
+		const readSeries = "monitoring.timeSeries.list"
+		permissions := role.Inputs["permissions"]
+		require.True(t, permissions.IsArray())
+		assigned := make(map[string]int)
+		for _, permission := range permissions.ArrayValue() {
+			require.True(t, permission.IsString())
+			assigned[permission.StringValue()]++
+		}
+		require.Equal(t, map[string]int{readSeries: 1}, assigned)
 	})
 
 	t.Run("checkpoint_replacement", func(t *testing.T) {
 		require.Equal(t, member, checkpointGrant.Inputs["member"].StringValue(), "the component grants checkpoint access only to the evaluator")
 		require.Equal(t, bucketName, checkpointGrant.Inputs["bucket"].StringValue())
-		require.Equal(t, "roles/storage.objectUser", checkpointGrant.Inputs["role"].StringValue(), "replacement requires both object create and delete permissions")
+		roleActions, known := intakeStorageRoleActions[checkpointGrant.Inputs["role"].StringValue()]
+		require.True(t, known, "unmodeled checkpoint role %q", checkpointGrant.Inputs["role"].StringValue())
 		condition := checkpointGrant.Inputs["condition"]
 		require.True(t, condition.IsObject())
-		require.Equal(t, fmt.Sprintf(`resource.name == %q`, "projects/_/buckets/"+bucketName+"/objects/"+objectName),
-			condition.ObjectValue()["expression"].StringValue(), "the grant covers the exact checkpoint and excludes sibling objects")
+		expression := intakeParse(t, condition.ObjectValue()["expression"].StringValue())
+		expression.expect("resource.name")
+		expression.expect("==")
+		protectedName := expression.value()
+		require.Empty(t, expression.tokens, "the grant must name exactly one resource")
+
+		bucketResource := "projects/_/buckets/" + bucketName
+		checkpointResource := bucketResource + "/objects/" + objectName
+		can := func(target, action string) bool {
+			return target == protectedName && slices.Contains(roleActions, action)
+		}
+		for _, action := range []string{"storage.objects.get", "storage.objects.create", "storage.objects.delete"} {
+			require.True(t, can(checkpointResource, action), "the evaluator requests %s on the checkpoint", action)
+		}
+		require.False(t, can(checkpointResource, "storage.objects.setIamPolicy"))
+		require.False(t, can(checkpointResource, "storage.objects.setRetention"))
+		require.False(t, can(bucketResource, "storage.objects.list"))
+		require.False(t, can(bucketResource, "storage.buckets.delete"))
 		for _, reg := range m.Registrations() {
 			if strings.HasPrefix(reg.Type, "gcp:storage/bucketIAM") {
 				require.Equal(t, webhookIntakeChildURN(t, checkpointGrant), webhookIntakeChildURN(t, reg), "unexpected checkpoint bucket grant")
@@ -192,6 +216,14 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 		require.Equal(t, webhookIntakePhysicalName(topic.Name, "topics"), envs["ENVOY_INTAKE_BACKLOG_"+lane.env+"_TOPIC"])
 		require.Equal(t, webhookIntakePhysicalName(work.Name, "subscriptions"), envs["ENVOY_INTAKE_BACKLOG_"+lane.env+"_SUBSCRIPTION"])
 	}
+}
+
+var intakeStorageRoleActions = map[string][]string{
+	"roles/storage.objectViewer":  {"storage.objects.get", "storage.objects.list"},
+	"roles/storage.objectCreator": {"storage.objects.create"},
+	"roles/storage.objectUser":    {"storage.objects.get", "storage.objects.create", "storage.objects.delete", "storage.objects.list"},
+	"roles/storage.objectAdmin":   {"storage.objects.get", "storage.objects.create", "storage.objects.delete", "storage.objects.list", "storage.objects.setIamPolicy", "storage.objects.setRetention"},
+	"roles/storage.admin":         {"storage.objects.get", "storage.objects.create", "storage.objects.delete", "storage.objects.list", "storage.objects.setIamPolicy", "storage.objects.setRetention", "storage.buckets.delete"},
 }
 
 func TestWebhookIntakeBacklogConstructUsesPregrantedIdentity(t *testing.T) {

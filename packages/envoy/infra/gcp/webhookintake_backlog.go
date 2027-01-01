@@ -35,8 +35,8 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 	if args.KubernetesReceiver != nil {
 		receiver = webhookIntakePodFilter(args, args.KubernetesReceiver.Container) + ` AND log_id("stdout")`
 	}
-	filter := fmt.Sprintf(`jsonPayload.msg =~ "^intake backlog count$" AND jsonPayload.lane =~ "^(ci|other)$" AND ((%s AND jsonPayload.producer =~ "^receiver$" AND jsonPayload.operation =~ "^(store_started|not_stored)$") OR (%s AND log_id("stdout") AND jsonPayload.producer =~ "^listener$" AND jsonPayload.operation =~ "^acknowledged$"))`,
-		receiver, webhookIntakeListenerFilter(args))
+	filter := fmt.Sprintf(`jsonPayload.msg =~ "^intake backlog count$" AND jsonPayload.lane =~ "^(%s|%s)$" AND ((%s AND jsonPayload.producer =~ "^receiver$" AND jsonPayload.operation =~ "^(store_started|not_stored)$") OR (%s AND log_id("stdout") AND jsonPayload.producer =~ "^listener$" AND jsonPayload.operation =~ "^acknowledged$"))`,
+		core.IntakeCILane, core.IntakeOtherLane, receiver, webhookIntakeListenerFilter(args))
 	sink, err := logging.NewProjectSink(ctx, countName, &logging.ProjectSinkArgs{
 		Project:              project,
 		Filter:               pulumi.String(filter),

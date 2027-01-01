@@ -1,5 +1,10 @@
 package core
 
+import (
+	"github.com/sjawhar/envoy/internal/intake/backlog"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+)
+
 const (
 	IntakeQueueCI    = "ENVOY_INTAKE_QUEUE_CI"
 	IntakeQueueOther = "ENVOY_INTAKE_QUEUE_OTHER"
@@ -7,17 +12,20 @@ const (
 	IntakeGitHubSecret = "ENVOY_GITHUB_WEBHOOK_SECRET"
 	IntakeSlackSecret  = "ENVOY_SLACK_SIGNING_SECRET"
 
-	IntakeCILane     = "ci"
-	IntakeOtherLane  = "other"
+	IntakeCILane     = string(delivery.LaneCI)
+	IntakeOtherLane  = string(delivery.LaneOther)
 	IntakeFailedLane = "failed"
+
+	IntakeGitHubRoute = string(delivery.GitHub)
+	IntakeSlackRoute  = string(delivery.Slack)
 
 	IntakeReceiver = "receiver"
 	IntakeListener = "listener"
 	IntakeResend   = "resend"
 
-	IntakeCIBacklog          = 1000
-	IntakeOtherBacklog       = 20
-	IntakeSustainedMinutes   = 5
+	IntakeCIBacklog          = backlog.CIPageThreshold
+	IntakeOtherBacklog       = backlog.OtherPageThreshold
+	IntakeSustainedMinutes   = backlog.PageHoldMinutes
 	IntakeCrashCount         = 3
 	IntakeCrashWindowMinutes = 60
 	IntakeFailureWarning     = "intake delivery failing for an hour"

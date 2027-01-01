@@ -2,7 +2,6 @@ package gcp_test
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -39,50 +38,88 @@ func webhookIntakeKubernetesInputs() map[string]property.Value {
 	return inputs
 }
 
-type rigGrant struct{ resource, role, member string }
+type rigQueueEndpoint struct {
+	lane, action, id string
+}
 
-func checkRigGrants(registrations []pulumitest.Registration) error {
-	want := map[rigGrant]int{
-		{"projects/example-intake/topics/example-ci-topics-physical", "roles/pubsub.publisher", rigReceiverMember}:                   1,
-		{"projects/example-intake/topics/example-other-topics-physical", "roles/pubsub.publisher", rigReceiverMember}:                1,
-		{"projects/example-intake/topics/example-failed-topics-physical", "roles/pubsub.publisher", rigListenerMember}:               1,
-		{"projects/example-intake/subscriptions/example-ci-subscriptions-physical", "roles/pubsub.subscriber", rigListenerMember}:    1,
-		{"projects/example-intake/subscriptions/example-other-subscriptions-physical", "roles/pubsub.subscriber", rigListenerMember}: 1,
-		{"projects/example-intake/topics/example-ci-topics-physical", "roles/pubsub.publisher", rigResendMember}:                     1,
-		{"projects/example-intake/topics/example-other-topics-physical", "roles/pubsub.publisher", rigResendMember}:                  1,
-		{"projects/example-intake/topics/example-backlog-counts-topics-physical", "roles/pubsub.publisher", rigResendMember}:         1,
-		{"projects/example-intake/subscriptions/example-failed-subscriptions-physical", "roles/pubsub.subscriber", rigResendMember}:  1,
+type rigGrant struct{ target, action, member string }
+
+const (
+	rigPublish = "pubsub.topics.publish"
+	rigConsume = "pubsub.subscriptions.consume"
+	rigSession = "serviceAccount:session@example-intake.iam.gserviceaccount.com"
+)
+
+func checkRigGrants(registrations []pulumitest.Registration, endpoints []rigQueueEndpoint) error {
+	actors := []string{rigReceiverMember, rigListenerMember, rigResendMember, rigSession}
+	queues := make(map[string]bool)
+	for _, endpoint := range endpoints {
+		if endpoint.lane != "raw-counts" {
+			queues[endpoint.id] = true
+		}
 	}
 	observed := make(map[rigGrant]int)
 	for _, reg := range registrations {
-		for _, member := range []string{rigReceiverMember, rigListenerMember, rigResendMember} {
-			if !strings.Contains(reg.Type, "IAM") && !strings.Contains(reg.Type, "Iam") {
-				continue
+		if !strings.Contains(reg.Type, "IAM") && !strings.Contains(reg.Type, "Iam") {
+			continue
+		}
+		targetsQueue := false
+		for _, field := range []resource.PropertyKey{"topic", "subscription"} {
+			target := reg.Inputs[field]
+			targetsQueue = targetsQueue || (target.IsString() && queues[target.StringValue()])
+		}
+		if !targetsQueue && !slices.ContainsFunc(actors, func(actor string) bool {
+			return strings.Contains(fmt.Sprint(reg.Inputs), actor)
+		}) {
+			continue
+		}
+		grantee := reg.Inputs["member"]
+		if !grantee.IsString() || grantee.StringValue() == "" || !reg.Inputs["condition"].IsNull() ||
+			reg.Inputs["project"] != resource.NewStringProperty(webhookIntakeTestProject) {
+			return fmt.Errorf("unexpected IAM binding %s", reg.Name)
+		}
+		member := grantee.StringValue()
+		var target resource.PropertyValue
+		var action string
+		switch {
+		case reg.Type == webhookIntakeTestTopicGrant && reg.Inputs["role"] == resource.NewStringProperty("roles/pubsub.publisher"):
+			target, action = reg.Inputs["topic"], rigPublish
+		case reg.Type == webhookIntakeTestSubscriptionGrant && reg.Inputs["role"] == resource.NewStringProperty("roles/pubsub.subscriber"):
+			target, action = reg.Inputs["subscription"], rigConsume
+		default:
+			return fmt.Errorf("unexpected IAM grant %s for %s", reg.Name, member)
+		}
+		if !target.IsString() || target.StringValue() == "" {
+			return fmt.Errorf("missing IAM target in %s for %s", reg.Name, member)
+		}
+		observed[rigGrant{target.StringValue(), action, member}]++
+	}
+	for _, endpoint := range endpoints {
+		work := endpoint.lane == "ci" || endpoint.lane == "other"
+		for _, actor := range actors {
+			var allowed bool
+			switch actor {
+			case rigReceiverMember:
+				allowed = work && endpoint.action == rigPublish
+			case rigListenerMember:
+				allowed = (work && endpoint.action == rigConsume) || (endpoint.lane == "failed" && endpoint.action == rigPublish)
+			case rigResendMember:
+				allowed = ((work || endpoint.lane == "raw-counts") && endpoint.action == rigPublish) ||
+					(endpoint.lane == "failed" && endpoint.action == rigConsume)
 			}
-			if !strings.Contains(fmt.Sprint(reg.Inputs), member) {
-				continue
+			key := rigGrant{endpoint.id, endpoint.action, actor}
+			count := observed[key]
+			if !allowed && count != 0 {
+				return fmt.Errorf("unexpected grant %s on %s for %s", key.action, key.target, key.member)
 			}
-			if !reg.Inputs["member"].IsString() || reg.Inputs["member"].StringValue() != member || !reg.Inputs["condition"].IsNull() || reg.Inputs["project"].StringValue() != "example-intake" {
-				return fmt.Errorf("unexpected IAM binding %s for %s", reg.Name, member)
+			if allowed && count != 1 {
+				return fmt.Errorf("%s on %s for %s has %d grants, want one", key.action, key.target, key.member, count)
 			}
-			var target string
-			switch reg.Type {
-			case webhookIntakeTestTopicGrant:
-				target = reg.Inputs["topic"].StringValue()
-			case webhookIntakeTestSubscriptionGrant:
-				target = reg.Inputs["subscription"].StringValue()
-			default:
-				return fmt.Errorf("unexpected IAM type %s for %s", reg.Type, member)
-			}
-			key := rigGrant{target, reg.Inputs["role"].StringValue(), member}
-			if want[key] == 0 {
-				return fmt.Errorf("unexpected grant %s on %s for %s", key.role, target, member)
-			}
-			observed[key]++
+			delete(observed, key)
 		}
 	}
-	if !maps.Equal(want, observed) {
-		return fmt.Errorf("got grants %v, want %v", observed, want)
+	for key := range observed {
+		return fmt.Errorf("unexpected grant %s on %s for %s", key.action, key.target, key.member)
 	}
 	return nil
 }
@@ -92,10 +129,33 @@ func TestWebhookIntakeKubernetesGrants(t *testing.T) {
 	m, response, err := constructWebhookIntakeWithInputs(t, webhookIntakeKubernetesInputs())
 	require.NoError(t, err)
 	render := m.Registrations()
+	var endpoints []rigQueueEndpoint
+	for _, lane := range []string{"ci", "other", "failed"} {
+		topic := m.Named(t, webhookIntakeTestTopic, "example-"+lane)
+		subscription := m.Named(t, webhookIntakeTestSubscription, "example-"+lane)
+		endpoints = append(endpoints,
+			rigQueueEndpoint{lane, rigPublish, webhookIntakeTestID(topic)},
+			rigQueueEndpoint{lane, rigConsume, webhookIntakeTestID(subscription)})
+	}
+	rawTopic := m.Named(t, webhookIntakeTestTopic, "example-backlog-counts")
+	rawTopicID := webhookIntakeTestID(rawTopic)
+	require.Equal(t, rawTopicID, response.State.Get("backlogTopic").AsString())
+	endpoints = append(endpoints, rigQueueEndpoint{"raw-counts", rigPublish, rawTopicID})
+	grant := m.Named(t, webhookIntakeTestTopicGrant, "example-ci-receiver")
+	withoutReceiver := slices.DeleteFunc(slices.Clone(render), func(reg pulumitest.Registration) bool {
+		return reg.Type == grant.Type && reg.Name == grant.Name
+	})
+	require.ErrorContains(t, checkRigGrants(withoutReceiver, endpoints), "has 0 grants, want one")
+	require.ErrorContains(t, checkRigGrants(append(slices.Clone(render), grant), endpoints), "has 2 grants, want one")
+	ciSubscription := webhookIntakeTestID(m.Named(t, webhookIntakeTestSubscription, "example-ci"))
+	for _, member := range []string{rigReceiverMember, "serviceAccount:second-session@example-intake.iam.gserviceaccount.com"} {
+		planted := pulumitest.Registration{Type: webhookIntakeTestSubscriptionGrant, Name: "rig-ci-extra", Inputs: resource.NewPropertyMapFromMap(map[string]any{
+			"project": webhookIntakeTestProject, "subscription": ciSubscription, "role": "roles/pubsub.subscriber", "member": member,
+		})}
+		require.EqualError(t, checkRigGrants(append(slices.Clone(render), planted), endpoints),
+			fmt.Sprintf("unexpected grant %s on %s for %s", rigConsume, ciSubscription, member))
+	}
 	for _, planted := range []pulumitest.Registration{
-		{Type: webhookIntakeTestSubscriptionGrant, Name: "rig-ci-receiver", Inputs: resource.NewPropertyMapFromMap(map[string]any{
-			"project": "example-intake", "subscription": "projects/example-intake/subscriptions/example-ci-subscriptions-physical", "role": "roles/pubsub.subscriber", "member": rigReceiverMember,
-		})},
 		{Type: webhookIntakeTestTopicGrant, Name: "production-ci-receiver", Inputs: resource.NewPropertyMapFromMap(map[string]any{
 			"project": "example-intake", "topic": "projects/example-intake/topics/webhook-intake-ci-z4c920", "role": "roles/pubsub.publisher", "member": rigReceiverMember,
 		})},
@@ -106,12 +166,10 @@ func TestWebhookIntakeKubernetesGrants(t *testing.T) {
 			"project": "example-intake", "topic": "projects/example-intake/topics/webhook-intake-ci-z4c920", "role": "roles/pubsub.publisher", "member": rigResendMember,
 		})},
 	} {
-		require.ErrorContains(t, checkRigGrants(append(slices.Clone(render), planted)), "unexpected grant ")
+		require.ErrorContains(t, checkRigGrants(append(slices.Clone(render), planted), endpoints), "unexpected grant ")
 		t.Logf("control refused %s", planted.Name)
 	}
-	require.NoError(t, checkRigGrants(render))
-	t.Log("actual render grants exactly nine resource-scoped rights to the three Kubernetes workload principals")
-	grant := m.Named(t, webhookIntakeTestTopicGrant, "example-ci-receiver")
+	require.NoError(t, checkRigGrants(render, endpoints))
 	require.Contains(t, grant.RPC.GetPropertyDependencies()["member"].GetUrns(), string(rigReceiverURN))
 	for _, reg := range render {
 		require.False(t, strings.HasPrefix(reg.Type, "kubernetes:"), reg.Name)
@@ -219,38 +277,101 @@ func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
 	t.Parallel()
 	m, _, err := constructWebhookIntakeWithInputs(t, webhookIntakeKubernetesInputs())
 	require.NoError(t, err)
-	receiver := `resource.type = "k8s_container" AND resource.labels.project_id = "example-intake" AND resource.labels.container_name = "trial-receiver" AND resource.labels.cluster_name = "trial-cluster" AND resource.labels.location = "us-west1" AND resource.labels.namespace_name = "trial-space"`
-	listener := strings.Replace(receiver, "trial-receiver", "trial-listener", 1)
+	inputs := webhookIntakeKubernetesInputs()
+	receiver := inputs["kubernetesReceiver"].AsMap().Get("container").AsString()
+	listener := inputs["listenerContainer"].AsString()
 	metric := m.Named(t, webhookIntakeTestMetric, "example-receiver-refusals")
-	wantRefusalFilter := receiver + ` AND log_id("stderr") AND jsonPayload.msg = "intake refused" AND jsonPayload.route = ("github" OR "slack") AND jsonPayload.reason = ("no_room" OR "store_timeout" OR "store_error")`
-	exactRefusalFilter := func(filter string) error {
-		if filter != wantRefusalFilter {
-			return fmt.Errorf("receiver refusal filter differs: %s", filter)
+	refusalScope := rigLogRow(inputs, receiver, "stderr")
+	refusalScope["jsonPayload.msg"] = "intake refused"
+	refusalScope["jsonPayload.reason"] = "store_error"
+	refusals := intakeLogPredicate(t, metric.Inputs["filter"].StringValue())
+	for _, route := range []string{"github", "slack"} {
+		row := intakeRowWith(refusalScope, "jsonPayload.route", route)
+		for _, reason := range []string{"no_room", "store_timeout", "store_error"} {
+			require.True(t, refusals(intakeRowWith(row, "jsonPayload.reason", reason)), "%s refusal: %s", route, reason)
 		}
-		return nil
+		for field, foreign := range rigForeignScope {
+			require.False(t, refusals(intakeRowWith(row, field, foreign)), "refusal from foreign %s (%s)", field, route)
+		}
+		for field, foreign := range map[string]string{
+			"logName":            "projects/example-intake/logs/stdout",
+			"jsonPayload.msg":    "intake stored",
+			"jsonPayload.route":  "health",
+			"jsonPayload.reason": "bad_signature",
+		} {
+			require.False(t, refusals(intakeRowWith(row, field, foreign)), "non-refusal %s=%q (%s)", field, foreign, route)
+		}
+		delete(row, "jsonPayload.reason")
+		require.False(t, refusals(row), "absent reason is not a transient refusal (%s)", route)
 	}
-	got := metric.Inputs["filter"].StringValue()
-	for _, wrong := range []struct{ from, to string }{
-		{`namespace_name = "trial-space"`, `namespace_name = "production"`},
-		{`cluster_name = "trial-cluster"`, `cluster_name = "other-cluster"`},
-		{`container_name = "trial-receiver"`, `container_name = "trial-listener"`},
-		{`log_id("stderr")`, `log_id("stdout")`},
-		{`OR "store_error"`, `OR "store_error" OR "bad_signature"`},
-	} {
-		require.Contains(t, got, wrong.from, "the control must change the rendered filter")
-		require.Error(t, exactRefusalFilter(strings.Replace(got, wrong.from, wrong.to, 1)))
-	}
-	require.NoError(t, exactRefusalFilter(got))
-	t.Log("refusal filter refused foreign scope, the wrong stream and a nontransient refusal")
 	require.NotContains(t, metric.Inputs["description"].StringValue(), "HTTP")
 	sink := m.One(t, webhookIntakeTestSink)
-	filter := sink.Inputs["filter"].StringValue()
-	require.Contains(t, filter, receiver+` AND log_id("stdout") AND jsonPayload.producer =~ "^receiver$" AND jsonPayload.operation =~ "^(store_started|not_stored)$"`)
-	require.Contains(t, filter, listener+` AND log_id("stdout") AND jsonPayload.producer =~ "^listener$" AND jsonPayload.operation =~ "^acknowledged$"`)
-	require.NotContains(t, filter, "cloud_run_revision")
+	forwards := intakeLogPredicate(t, sink.Inputs["filter"].StringValue())
+	for _, producer := range []struct {
+		name, container string
+		operations      []string
+		wrongOperation  string
+	}{
+		{"receiver", receiver, []string{"store_started", "not_stored"}, "acknowledged"},
+		{"listener", listener, []string{"acknowledged"}, "store_started"},
+	} {
+		t.Run(producer.name+"_counts", func(t *testing.T) {
+			row := rigLogRow(inputs, producer.container, "stdout")
+			row["jsonPayload.msg"] = "intake backlog count"
+			row["jsonPayload.producer"] = producer.name
+			for _, lane := range []string{"ci", "other"} {
+				laneRow := intakeRowWith(row, "jsonPayload.lane", lane)
+				for _, operation := range producer.operations {
+					require.True(t, forwards(intakeRowWith(laneRow, "jsonPayload.operation", operation)), "%s %s", lane, operation)
+				}
+			}
+			row["jsonPayload.lane"], row["jsonPayload.operation"] = "ci", producer.operations[0]
+			for field, foreign := range rigForeignScope {
+				require.False(t, forwards(intakeRowWith(row, field, foreign)), "count from foreign %s", field)
+			}
+			for field, foreign := range map[string]string{
+				"logName":               "projects/example-intake/logs/stderr",
+				"jsonPayload.msg":       "intake backlog count diagnostic",
+				"jsonPayload.lane":      "oci",
+				"jsonPayload.producer":  producer.name + "-copy",
+				"jsonPayload.operation": producer.wrongOperation,
+			} {
+				require.False(t, forwards(intakeRowWith(row, field, foreign)), "count lookalike %s=%q", field, foreign)
+			}
+			require.False(t, forwards(intakeRowWith(row, "jsonPayload.operation", producer.operations[0]+"_retry")))
+			otherContainer := receiver
+			if producer.container == receiver {
+				otherContainer = listener
+			}
+			require.False(t, forwards(intakeRowWith(row, "resource.labels.container_name", otherContainer)), "count emitted by the other workload")
+		})
+	}
 	alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-receiver-refusals")
 	condition := webhookIntakeRoutedCondition(t, alarm, "CRITICAL", "pageNotificationChannels")["conditionPrometheusQueryLanguage"].ObjectValue()
-	require.Contains(t, condition["query"].StringValue(), `monitored_resource="k8s_container", project_id="example-intake", container_name="trial-receiver", cluster_name="trial-cluster", location="us-west1", namespace_name="trial-space"`)
+	require.True(t, condition["disableMetricValidation"].BoolValue())
+	requireIntakeRefusalWindow(t, condition["query"].StringValue())
+	require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, metric))
+	series := map[string]string{"__name__": "logging.googleapis.com/user/example-observed-refusal-metric", "monitored_resource": refusalScope["resource.type"]}
+	for field, value := range refusalScope {
+		if label, ok := strings.CutPrefix(field, "resource.labels."); ok {
+			series[label] = value
+		}
+	}
+	selectors := webhookIntakePromQLSelectors(condition["query"].StringValue())
+	require.NotEmpty(t, selectors, "refusal page must select monitored time series")
+	for _, selector := range selectors {
+		matches := intakePromQLSelector(t, selector.selector)
+		require.True(t, matches(series), "receiver refusal series is watched")
+		for field, foreign := range rigForeignScope {
+			label := strings.TrimPrefix(field, "resource.labels.")
+			if field == "resource.type" {
+				label = "monitored_resource"
+			}
+			require.False(t, matches(intakeRowWith(series, label, foreign)), "page selects foreign %s", label)
+		}
+		require.False(t, matches(intakeRowWith(series, "container_name", listener)), "listener is not the refusing workload")
+		require.False(t, matches(intakeRowWith(series, "__name__", "logging.googleapis.com/user/another-metric")))
+	}
 	for _, name := range []string{"example-backlog", "example-backlog-relay"} {
 		service := m.Named(t, webhookIntakeTestService, name)
 		container := service.Inputs["template"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
@@ -264,5 +385,27 @@ func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {
 		} {
 			require.Equal(t, want, envs["ENVOY_INTAKE_BACKLOG_"+key], name+" "+key)
 		}
+	}
+}
+
+var rigForeignScope = map[string]string{
+	"resource.type":                  "cloud_run_revision",
+	"resource.labels.project_id":     "other-project",
+	"resource.labels.container_name": "unrelated-container",
+	"resource.labels.cluster_name":   "other-cluster",
+	"resource.labels.location":       "europe-west1",
+	"resource.labels.namespace_name": "production",
+}
+
+func rigLogRow(inputs map[string]property.Value, container, stream string) map[string]string {
+	project := inputs["project"].AsString()
+	return map[string]string{
+		"logName":                        "projects/" + project + "/logs/" + stream,
+		"resource.type":                  "k8s_container",
+		"resource.labels.project_id":     project,
+		"resource.labels.container_name": container,
+		"resource.labels.cluster_name":   inputs["listenerCluster"].AsString(),
+		"resource.labels.location":       inputs["listenerLocation"].AsString(),
+		"resource.labels.namespace_name": inputs["listenerNamespace"].AsString(),
 	}
 }

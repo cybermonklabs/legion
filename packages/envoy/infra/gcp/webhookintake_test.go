@@ -276,7 +276,17 @@ func TestWebhookIntakeConstructScopesListenerAlarms(t *testing.T) {
 	warningConditions := warning.Inputs["conditions"].ArrayValue()
 	require.Len(t, restartConditions, 1)
 	require.Len(t, warningConditions, 1)
-	restartFilter := restartConditions[0].ObjectValue()["conditionThreshold"].ObjectValue()["filter"].StringValue()
+	restart := restartConditions[0].ObjectValue()["conditionThreshold"].ObjectValue()
+	alignments := restart["aggregations"].ArrayValue()
+	require.Len(t, alignments, 1)
+	require.Equal(t, "ALIGN_DELTA", alignments[0].ObjectValue()["perSeriesAligner"].StringValue())
+	require.Equal(t, "3600s", alignments[0].ObjectValue()["alignmentPeriod"].StringValue())
+	require.Equal(t, "0s", restart["duration"].StringValue())
+	require.Equal(t, "COMPARISON_GT", restart["comparison"].StringValue())
+	threshold := restart["thresholdValue"].NumberValue()
+	require.False(t, float64(12-10) > threshold, "two restarts within the hour stay quiet")
+	require.True(t, float64(13-10) > threshold, "the third restart pages")
+	restartFilter := restart["filter"].StringValue()
 	warningFilter := warningConditions[0].ObjectValue()["conditionMatchedLog"].ObjectValue()["filter"].StringValue()
 	for _, filter := range []string{restartFilter, warningFilter} {
 		terms := strings.Split(filter, " AND ")
@@ -405,28 +415,38 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 	})
 
 	t.Run("page policies", func(t *testing.T) {
-		var pageCount, warningCount int
+		routes := map[string]string{
+			"example-receiver-refusals":    "pageNotificationChannels",
+			"example-listener-restarts":    "pageNotificationChannels",
+			"example-backlog-blind":        "pageNotificationChannels",
+			"example-failure-warning":      "warningNotificationChannels",
+			"example-backlog-unreconciled": "warningNotificationChannels",
+			"example-failed-backlog":       "failedNotificationChannels",
+		}
+		for _, lane := range []string{"ci", "other"} {
+			routes["example-"+lane+"-backlog"] = "pageNotificationChannels"
+			routes["example-"+lane+"-native-backlog"] = "warningNotificationChannels"
+		}
 		for _, reg := range m.Registrations() {
 			if reg.Type != webhookIntakeTestAlertPolicy {
 				continue
 			}
+			route, expected := routes[reg.Name]
+			require.True(t, expected, "unexpected or duplicate policy %s", reg.Name)
+			delete(routes, reg.Name)
 			labels := reg.Inputs["userLabels"]
-			switch reg.Inputs["severity"].StringValue() {
-			case "CRITICAL":
-				pageCount++
+			if route == "pageNotificationChannels" {
+				webhookIntakeRoutedCondition(t, reg, "CRITICAL", route)
 				require.True(t, labels.IsObject(), reg.Name)
 				require.Equal(t, map[string]any{"routing": "urgent", "team": "ops"}, labels.ObjectValue().Mappable(), reg.Name)
 				require.Contains(t, reg.RPC.GetPropertyDependencies()["userLabels"].GetUrns(), string(routing), reg.Name)
-			case "WARNING":
-				warningCount++
+			} else {
+				webhookIntakeRoutedCondition(t, reg, "WARNING", route)
 				require.True(t, labels.IsNull(), reg.Name)
 				require.NotContains(t, reg.RPC.GetDependencies(), string(routing), reg.Name)
-			default:
-				t.Fatalf("unexpected alert severity on %s", reg.Name)
 			}
 		}
-		require.Equal(t, 5, pageCount)
-		require.Equal(t, 5, warningCount)
+		require.Empty(t, routes, "missing policy destinations")
 	})
 }
 

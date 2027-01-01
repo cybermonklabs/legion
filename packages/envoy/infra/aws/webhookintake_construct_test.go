@@ -23,12 +23,13 @@ func TestWebhookIntakeConstructUsesTheCertificateOutput(t *testing.T) {
 	checkWebhookIntakeConstruct(t, "", "")
 }
 
+const intakeTestGitHubKey = "arn:aws:kms:us-west-2:000000000000:key/4e043039-b4ba-48ce-8787-cc832ce719f2"
+const intakeTestSlackKey = "arn:aws:kms:us-west-2:000000000000:key/mrk-086f91f4f0214b4db417f32ba4d53174"
+
 func TestWebhookIntakeConstructScopesSigningKeys(t *testing.T) {
-	const githubKey = "arn:aws:kms:us-west-2:000000000000:key/4e043039-b4ba-48ce-8787-cc832ce719f2"
-	const slackKey = "arn:aws:kms:us-west-2:000000000000:key/mrk-086f91f4f0214b4db417f32ba4d53174"
-	t.Run("GitHub only", func(t *testing.T) { checkWebhookIntakeConstruct(t, githubKey, "") })
-	t.Run("Slack only", func(t *testing.T) { checkWebhookIntakeConstruct(t, "", slackKey) })
-	t.Run("both", func(t *testing.T) { checkWebhookIntakeConstruct(t, githubKey, slackKey) })
+	t.Run("GitHub only", func(t *testing.T) { checkWebhookIntakeConstruct(t, intakeTestGitHubKey, "") })
+	t.Run("Slack only", func(t *testing.T) { checkWebhookIntakeConstruct(t, "", intakeTestSlackKey) })
+	t.Run("both", func(t *testing.T) { checkWebhookIntakeConstruct(t, intakeTestGitHubKey, intakeTestSlackKey) })
 }
 
 func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
@@ -147,6 +148,7 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 	queuePolicies := make(map[string][]intakePolicyStatement)
 	for logicalName, name := range queueNames {
 		queue := m.Named(t, queueType, logicalName)
+		require.True(t, queue.RPC.GetProtect(), "%s must be protected against deletion", logicalName)
 		require.Contains(t, queue.Inputs, resource.PropertyKey("policy"), "%s must get its data policy at creation", logicalName)
 		require.EqualValues(t, 1048576, queue.Inputs["maxMessageSize"].NumberValue())
 		require.EqualValues(t, 1209600, queue.Inputs["messageRetentionSeconds"].NumberValue())
@@ -241,7 +243,15 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 	logStreams := logOutputs["arn"].StringValue() + ":log-stream:" + prefix + "/*"
 
 	registrations := m.Registrations()
+	policy := m.Named(t, rolePolicyType, "example-intake-execution")
+	require.Equal(t, executionName, policy.Inputs["role"].StringValue())
+	for _, registration := range registrations {
+		if registration.Type == rolePolicyType && registration.Inputs["role"].StringValue() == executionName {
+			require.Equal(t, policy.Name, registration.Name, "unexpected inline policy on the execution role")
+		}
+	}
 	execution, keyGrants := intakeRoleGrants(t, registrations, executionName)
+	requireIntakeDecryptDecisions(t, keyGrants, githubKey, githubARN, slackKey, slackARN)
 	require.ElementsMatch(t, []string{githubARN, slackARN}, execution["secretsmanager:getsecretvalue"])
 	for action, resources := range execution {
 		if strings.HasPrefix(action, "secretsmanager:") {
@@ -257,22 +267,7 @@ func checkWebhookIntakeConstruct(t *testing.T, githubKey, slackKey string) {
 	require.Equal(t, []string{logStreams}, execution["logs:createlogstream"])
 	require.Equal(t, []string{logStreams}, execution["logs:putlogevents"])
 	require.Equal(t, []string{"arn:aws:ecr:us-west-2:000000000000:repository/example/receiver"}, execution["ecr:batchgetimage"])
-	var wantKeys []intakePolicyStatement
-	for _, fixture := range []struct{ key, secret string }{{githubKey, githubARN}, {slackKey, slackARN}} {
-		if fixture.key == "" {
-			continue
-		}
-		wantKeys = append(wantKeys, intakePolicyStatement{
-			Effect: "Allow", Action: "kms:Decrypt", Resource: fixture.key,
-			Condition: map[string]map[string]any{"StringEquals": {
-				"kms:EncryptionContext:SecretARN": fixture.secret,
-				"kms:ViaService":                  "secretsmanager.us-west-2.amazonaws.com",
-			}},
-		})
-	}
-	require.ElementsMatch(t, wantKeys, keyGrants, "only the execution role gets decrypt access for the supplied signing keys")
-	if len(wantKeys) > 0 {
-		policy := m.Named(t, rolePolicyType, "example-intake-execution")
+	if githubKey != "" || slackKey != "" {
 		require.Contains(t, policy.RPC.GetPropertyDependencies()["policy"].GetUrns(), string(upstream), "signing key outputs reach the execution policy")
 	}
 
@@ -392,6 +387,64 @@ func intakePolicyMatches(t *testing.T, member any, value string, foldCase bool) 
 		}
 	}
 	return false
+}
+
+func requireIntakeDecryptDecisions(t *testing.T, grants []intakePolicyStatement, githubKey, githubSecret, slackKey, slackSecret string) {
+	t.Helper()
+	const foreignKey = "arn:aws:kms:us-west-2:000000000000:key/0c12d44a-980a-4d32-9cf6-16091579166a"
+	const foreignSecret = "arn:aws:secretsmanager:us-west-2:000000000000:secret:example/unrelated-123abc"
+	const secretsManager = "secretsmanager.us-west-2.amazonaws.com"
+	const secretContext = "kms:encryptioncontext:secretarn"
+	const viaService = "kms:viaservice"
+	keys := map[string]bool{intakeTestGitHubKey: true, intakeTestSlackKey: true, foreignKey: true}
+	secrets := map[string]bool{githubSecret: true, slackSecret: true, foreignSecret: true, "": true}
+	services := map[string]bool{secretsManager: true, "secretsmanager.us-east-1.amazonaws.com": true, "": true}
+	for _, grant := range grants {
+		for _, key := range intakePolicyStrings(t, grant.Resource) {
+			require.True(t, key == githubKey || key == slackKey, "unexpected kms:Decrypt key resource %q", key)
+		}
+		for operator, conditions := range grant.Condition {
+			require.Equal(t, "StringEquals", operator, "unsupported condition operator on kms:Decrypt")
+			for field, member := range conditions {
+				values := intakePolicyStrings(t, member)
+				require.NotEmpty(t, values, field)
+				switch strings.ToLower(field) {
+				case secretContext:
+					for _, value := range values {
+						secrets[value] = true
+					}
+				case viaService:
+					for _, value := range values {
+						services[value] = true
+					}
+				default:
+					t.Fatalf("unsupported kms:Decrypt condition key %q", field)
+				}
+			}
+		}
+	}
+	for key := range keys {
+		for secret := range secrets {
+			for service := range services {
+				context := map[string]string{secretContext: secret, viaService: service}
+				want := service == secretsManager &&
+					((key == githubKey && secret == githubSecret) || (key == slackKey && secret == slackSecret))
+				allowed := slices.ContainsFunc(grants, func(grant intakePolicyStatement) bool {
+					if !intakePolicyMatches(t, grant.Resource, key, false) {
+						return false
+					}
+					for field, member := range grant.Condition["StringEquals"] {
+						value := context[strings.ToLower(field)]
+						if value == "" || !slices.Contains(intakePolicyStrings(t, member), value) {
+							return false
+						}
+					}
+					return true
+				})
+				require.Equal(t, want, allowed, "kms:Decrypt on %s with SecretARN %q via %q", key, secret, service)
+			}
+		}
+	}
 }
 
 func intakeRoleGrants(t *testing.T, registrations []pulumitest.Registration, role string) (map[string][]string, []intakePolicyStatement) {

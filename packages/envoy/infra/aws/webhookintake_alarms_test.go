@@ -1,13 +1,17 @@
 package aws
 
 import (
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,11 +28,17 @@ const intakeTestALB = "app/intake-public/1234567890123456"
 const intakeTestTargets = "targetgroup/intake-receiver/6543210987654321"
 
 type intakeAlarmMonitor struct {
-	alarms  chan pulumi.MockResourceArgs
-	filters chan resource.PropertyMap
+	mu           sync.Mutex
+	alarms       []pulumi.MockResourceArgs
+	filters      []resource.PropertyMap
+	crashRules   []pulumi.MockResourceArgs
+	crashTargets []resource.PropertyMap
+	logGroups    []resource.PropertyMap
 }
 
-func (m intakeAlarmMonitor) NewResource(args pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+func (m *intakeAlarmMonitor) NewResource(args pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	switch args.TypeToken {
 	case "aws:sqs/queue:Queue":
 		name := map[string]string{"intake-ci": "check-runs", "intake-other": "push-and-slack", "intake-failed": "discarded-deliveries"}[args.Name]
@@ -38,11 +48,16 @@ func (m intakeAlarmMonitor) NewResource(args pulumi.MockResourceArgs) (string, r
 			"url":  resource.NewProperty("https://sqs.example/000000000000/" + name),
 		}, nil
 	case "aws:cloudwatch/metricAlarm:MetricAlarm":
-		m.alarms <- args
+		m.alarms = append(m.alarms, args)
 	case "aws:cloudwatch/logMetricFilter:LogMetricFilter":
-		m.filters <- args.Inputs
+		m.filters = append(m.filters, args.Inputs)
+	case "aws:cloudwatch/eventRule:EventRule":
+		m.crashRules = append(m.crashRules, args)
+	case "aws:cloudwatch/eventTarget:EventTarget":
+		m.crashTargets = append(m.crashTargets, maps.Clone(args.Inputs))
 	case "aws:cloudwatch/logGroup:LogGroup":
 		args.Inputs["arn"] = resource.NewProperty("arn:aws:logs:us-west-2:000000000000:log-group:" + args.Inputs["name"].StringValue())
+		m.logGroups = append(m.logGroups, args.Inputs)
 		return args.Name + "-id", args.Inputs, nil
 	case "aws:lb/loadBalancer:LoadBalancer":
 		args.Inputs["arnSuffix"] = resource.NewProperty(intakeTestALB)
@@ -55,7 +70,7 @@ func (m intakeAlarmMonitor) NewResource(args pulumi.MockResourceArgs) (string, r
 	return args.Name + "-id", args.Inputs, nil
 }
 
-func (m intakeAlarmMonitor) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+func (m *intakeAlarmMonitor) Call(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	switch args.Token {
 	case "aws:index/getRegion:getRegion":
 		return resource.PropertyMap{"region": resource.NewProperty("us-west-2")}, nil
@@ -70,9 +85,7 @@ func (m intakeAlarmMonitor) Call(args pulumi.MockCallArgs) (resource.PropertyMap
 
 func registerIntakeAlarms(t *testing.T) map[string]resource.PropertyMap {
 	t.Helper()
-	m := intakeAlarmMonitor{
-		alarms: make(chan pulumi.MockResourceArgs, 8), filters: make(chan resource.PropertyMap, 8),
-	}
+	m := &intakeAlarmMonitor{}
 	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 		provider, err := sdkaws.NewProvider(ctx, "fixture-aws", &sdkaws.ProviderArgs{Region: pulumi.String("us-west-2")})
 		if err != nil {
@@ -98,15 +111,136 @@ func registerIntakeAlarms(t *testing.T) map[string]resource.PropertyMap {
 		}, pulumi.Providers(provider))
 		return err
 	}, pulumi.WithMocks("p", "s", m))
+	const warningMetric = "DeliveryFailingForAnHour"
+	const crashMetric = "ListenerCrashes"
 	require.NoError(t, err)
-	close(m.alarms)
-	alarms := map[string]resource.PropertyMap{}
-	for alarm := range m.alarms {
-		require.NotContains(t, alarms, alarm.Name)
-		alarms[alarm.Name] = alarm.Inputs
+	namespaces := map[string]string{}
+	for _, filter := range m.filters {
+		metric := filter["metricTransformation"].ObjectValue()
+		name := metric["name"].StringValue()
+		require.NotContains(t, namespaces, name, "duplicate log metric filter")
+		namespaces[name] = metric["namespace"].StringValue()
+		if name == warningMetric {
+			event := map[string]string{"$.msg": "intake delivery failing for an hour"}
+			require.True(t, intakeCloudWatchLogMatches(t, filter, "/ecs/fixture-listener", event), "the listener warning reaches its metric")
+			require.False(t, intakeCloudWatchLogMatches(t, filter, "/ecs/foreign-listener", event))
+			require.False(t, intakeCloudWatchLogMatches(t, filter, "/ecs/fixture-listener",
+				map[string]string{"$.msg": "intake delivery recovered"}))
+		}
 	}
-	require.Len(t, alarms, 6)
+	require.NotEmpty(t, namespaces[warningMetric], "missing metric published by the listener failure warning filter")
+	require.NotEmpty(t, namespaces[crashMetric], "missing metric published by the listener crash filter")
+	expected := map[intakeAlarmMetric]struct{ name, destination string }{
+		{"AWS/SQS", "ApproximateNumberOfMessagesVisible", "check-runs"}:           {"check-runs", intakeTestPager},
+		{"AWS/SQS", "ApproximateNumberOfMessagesVisible", "push-and-slack"}:       {"push-and-slack", intakeTestPager},
+		{"AWS/SQS", "ApproximateNumberOfMessagesVisible", "discarded-deliveries"}: {"discarded-deliveries", intakeTestFailed},
+		{"AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", ""}:                      {"refusals", intakeTestPager},
+		{namespaces[warningMetric], warningMetric, ""}:                            {"hour-long failures", intakeTestWarning},
+		{namespaces[crashMetric], crashMetric, ""}:                                {"listener crashes", intakeTestPager},
+	}
+	alarms := map[string]resource.PropertyMap{}
+	names := map[string]bool{}
+	for _, alarm := range m.alarms {
+		require.NotContains(t, names, alarm.Name, "duplicate CloudWatch alarm registration")
+		names[alarm.Name] = true
+		metrics := intakeAlarmMetrics(alarm.Inputs)
+		matched := false
+		for _, metric := range metrics {
+			want, ok := expected[metric]
+			if !ok {
+				continue
+			}
+			require.False(t, matched, "CloudWatch alarm %q matches more than one signal", alarm.Name)
+			require.NotContains(t, alarms, want.name, "duplicate CloudWatch alarm %q for %+v", alarm.Name, metric)
+			requireIntakeAlarmRoute(t, alarm.Inputs, want.destination)
+			alarms[want.name] = alarm.Inputs
+			matched = true
+		}
+		require.True(t, matched, "unexpected CloudWatch alarm %q with metrics %+v", alarm.Name, metrics)
+	}
+	for signal, want := range expected {
+		require.Contains(t, alarms, want.name, "missing CloudWatch alarm for %+v", signal)
+	}
 	return alarms
+}
+
+var intakeLogTerm = regexp.MustCompile(`^\s*(\$\.[\w.]+)\s*=\s*(\*|"[^"]*")\s*$`)
+
+func intakeCloudWatchLogMatches(t *testing.T, filter resource.PropertyMap, group string, event map[string]string) bool {
+	t.Helper()
+	pattern, opened := strings.CutPrefix(filter["pattern"].StringValue(), "{")
+	pattern, closed := strings.CutSuffix(pattern, "}")
+	require.True(t, opened && closed, "unsupported CloudWatch log filter")
+	if group != filter["logGroupName"].StringValue() {
+		return false
+	}
+	for _, term := range strings.Split(pattern, "&&") {
+		match := intakeLogTerm.FindStringSubmatch(term)
+		require.NotEmpty(t, match, "unsupported CloudWatch log filter term %q", term)
+		value, present := event[match[1]]
+		if !present || (match[2] != "*" && strconv.Quote(value) != match[2]) {
+			return false
+		}
+	}
+	return true
+}
+
+func intakeCrashPatternMatches(t *testing.T, pattern, event string) bool {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	var values map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(pattern), &fields))
+	require.NoError(t, json.Unmarshal([]byte(event), &values))
+	for key, field := range fields {
+		if key == "detail" {
+			if !intakeCrashPatternMatches(t, string(field), string(values[key])) {
+				return false
+			}
+			continue
+		}
+		var permitted []string
+		var value string
+		require.NoError(t, json.Unmarshal(field, &permitted))
+		if json.Unmarshal(values[key], &value) != nil || !slices.Contains(permitted, value) {
+			return false
+		}
+	}
+	return true
+}
+
+type intakeAlarmMetric struct{ namespace, name, queue string }
+
+var intakeInsightsMetric = regexp.MustCompile(`(?i)^\s*SELECT\s+\w+\s*\(\s*(\w+)\s*\)\s+FROM\s+SCHEMA\s*\(\s*"([^"]+)"\s*[,)]`)
+
+func intakeAlarmMetrics(alarm resource.PropertyMap) []intakeAlarmMetric {
+	var metrics []intakeAlarmMetric
+	if namespace, name := alarm["namespace"], alarm["metricName"]; namespace.IsString() && name.IsString() {
+		metrics = append(metrics, intakeAlarmMetric{namespace.StringValue(), name.StringValue(), ""})
+	}
+	if !alarm["metricQueries"].IsArray() {
+		return metrics
+	}
+	for _, entry := range alarm["metricQueries"].ArrayValue() {
+		query := entry.ObjectValue()
+		if input := query["metric"]; input.IsObject() {
+			metric := input.ObjectValue()
+			var queue string
+			if dimensions := metric["dimensions"]; dimensions.IsObject() {
+				if name := dimensions.ObjectValue()["QueueName"]; name.IsString() {
+					queue = name.StringValue()
+				}
+			}
+			if namespace, name := metric["namespace"], metric["metricName"]; namespace.IsString() && name.IsString() {
+				metrics = append(metrics, intakeAlarmMetric{namespace.StringValue(), name.StringValue(), queue})
+			}
+		}
+		if expression := query["expression"]; expression.IsString() {
+			if parts := intakeInsightsMetric.FindStringSubmatch(expression.StringValue()); parts != nil {
+				metrics = append(metrics, intakeAlarmMetric{parts[2], parts[1], ""})
+			}
+		}
+	}
+	return metrics
 }
 
 func requireIntakeAlarmRoute(t *testing.T, alarm resource.PropertyMap, destination string) {
@@ -221,16 +355,15 @@ func intakeAlarmFires(t *testing.T, alarm resource.PropertyMap, datapoints []flo
 func TestWebhookIntakeBacklogAlarmRoutes(t *testing.T) {
 	alarms := registerIntakeAlarms(t)
 	for _, lane := range []struct {
-		alarm, queue                  string
+		queue                         string
 		breach, atLimit, heldForRetry intakeMinuteCount
 	}{
-		{"intake-ci-backlog", "check-runs", intakeMinuteCount{995, 6}, intakeMinuteCount{995, 5}, intakeMinuteCount{0, 1001}},
-		{"intake-other-backlog", "push-and-slack", intakeMinuteCount{17, 4}, intakeMinuteCount{17, 3}, intakeMinuteCount{0, 21}},
+		{"check-runs", intakeMinuteCount{995, 6}, intakeMinuteCount{995, 5}, intakeMinuteCount{0, 1001}},
+		{"push-and-slack", intakeMinuteCount{17, 4}, intakeMinuteCount{17, 3}, intakeMinuteCount{0, 21}},
 	} {
 		t.Run(lane.queue, func(t *testing.T) {
-			alarm := alarms[lane.alarm]
+			alarm := alarms[lane.queue]
 			visible, inflight, expression := intakeBacklogMetrics(t, alarm, lane.queue, "Minimum")
-			requireIntakeAlarmRoute(t, alarm, intakeTestPager)
 			breach, atLimit, held := lane.breach, lane.atLimit, lane.heldForRetry
 			for _, stimulus := range []struct {
 				name    string
@@ -254,9 +387,8 @@ func TestWebhookIntakeBacklogAlarmRoutes(t *testing.T) {
 		})
 	}
 
-	failed := alarms["intake-failed-backlog"]
+	failed := alarms["discarded-deliveries"]
 	visible, inflight, expression := intakeBacklogMetrics(t, failed, "discarded-deliveries", "Maximum")
-	requireIntakeAlarmRoute(t, failed, intakeTestFailed)
 	for _, single := range []intakeMinuteCount{{1, 0}, {0, 1}} {
 		datapoints := intakeMetricDatapoints(t, expression, visible, inflight, []intakeMinuteCount{{}, single, {}, {}})
 		require.True(t, intakeAlarmFires(t, failed, datapoints), "one failed delivery must send a notice, evaluated %v", datapoints)
@@ -264,11 +396,9 @@ func TestWebhookIntakeBacklogAlarmRoutes(t *testing.T) {
 	empty := intakeMetricDatapoints(t, expression, visible, inflight, make([]intakeMinuteCount, 4))
 	require.False(t, intakeAlarmFires(t, failed, empty), "an empty failed queue must stay quiet")
 
-	warning := alarms["intake-hour-failure"]
-	requireIntakeAlarmRoute(t, warning, intakeTestWarning)
+	warning := alarms["hour-long failures"]
 	require.True(t, intakeAlarmFires(t, warning, []float64{0, 1}), "one delivery failing for an hour must send a warning")
 	require.False(t, intakeAlarmFires(t, warning, []float64{0, 1, 0}), "an earlier warning must age out")
-	requireIntakeAlarmRoute(t, alarms["intake-listener-crashes"], intakeTestPager)
 }
 
 func intakeBacklogMetrics(t *testing.T, alarm resource.PropertyMap, queue, statistic string) (visible, inflight, expression string) {
@@ -285,8 +415,7 @@ func intakeBacklogMetrics(t *testing.T, alarm resource.PropertyMap, queue, stati
 }
 
 func TestWebhookIntakeRefusalAlarmCountsBoth5xxSources(t *testing.T) {
-	alarm := registerIntakeAlarms(t)["intake-refusals"]
-	requireIntakeAlarmRoute(t, alarm, intakeTestPager)
+	alarm := registerIntakeAlarms(t)["refusals"]
 	metrics, expression := readIntakeAlarmQueries(t, alarm, "AWS/ApplicationELB", "Sum")
 	require.Contains(t, metrics, "HTTPCode_ELB_5XX_Count")
 	require.Contains(t, metrics, "HTTPCode_Target_5XX_Count")
@@ -333,9 +462,7 @@ func TestWebhookIntakeRefusalAlarmCountsBoth5xxSources(t *testing.T) {
 
 func TestWebhookIntakeCrashAlarmCountsDistinctTasks(t *testing.T) {
 	const namespace = "Envoy/Diagnostics/DistinctCrashes"
-	m := intakeAlarmMonitor{
-		alarms: make(chan pulumi.MockResourceArgs, 4), filters: make(chan resource.PropertyMap, 4),
-	}
+	m := &intakeAlarmMonitor{}
 	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 		return newIntakeCrashAlarm(ctx, "fixture", namespace,
 			pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/fixture"), pulumi.String("listener"),
@@ -344,8 +471,24 @@ func TestWebhookIntakeCrashAlarmCountsDistinctTasks(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, m.filters, 1)
 	require.Len(t, m.alarms, 1)
+	require.Len(t, m.crashRules, 1)
+	require.Len(t, m.crashTargets, 1)
+	require.Len(t, m.logGroups, 1)
+	rule, target, logs, filter := m.crashRules[0], m.crashTargets[0], m.logGroups[0], m.filters[0]
+	require.Equal(t, rule.Name+"-physical", target["rule"].StringValue())
+	require.Equal(t, logs["arn"], target["arn"])
+	group := logs["name"].StringValue()
+	pattern := rule.Inputs["eventPattern"].StringValue()
+	event := `{"source":"aws.ecs","detail-type":"ECS Task State Change","detail":{"clusterArn":"arn:aws:ecs:us-west-2:000000000000:cluster/fixture","group":"service:listener","lastStatus":"STOPPED","stopCode":"EssentialContainerExited","taskArn":"arn:aws:ecs:us-west-2:000000000000:task/fixture/a"}}`
+	require.True(t, intakeCrashPatternMatches(t, pattern, event), "the listener crash reaches its event target")
+	require.False(t, intakeCrashPatternMatches(t, pattern, strings.Replace(event, "service:listener", "service:foreign", 1)))
+	require.False(t, intakeCrashPatternMatches(t, pattern, strings.Replace(event, "EssentialContainerExited", "ServiceSchedulerInitiated", 1)))
+	require.False(t, intakeCrashPatternMatches(t, pattern, strings.Replace(event, "cluster/fixture", "cluster/foreign", 1)))
+	require.False(t, intakeCloudWatchLogMatches(t, filter, group, map[string]string{
+		"$.detail.lastStatus": "STOPPED", "$.detail.stopCode": "EssentialContainerExited",
+	}), "a crashed task with no identity cannot affect the distinct-task count")
 
-	alarm := (<-m.alarms).Inputs
+	alarm := m.alarms[0].Inputs
 	requireIntakeAlarmRoute(t, alarm, intakeTestPager)
 	require.True(t, alarm["metricQueries"].IsArray(), "the alarm must count distinct task series instead of summing stop events")
 	queries := alarm["metricQueries"].ArrayValue()
@@ -364,7 +507,7 @@ func TestWebhookIntakeCrashAlarmCountsDistinctTasks(t *testing.T) {
 	period := time.Duration(perTask["period"].NumberValue()) * time.Second
 	require.Positive(t, period)
 	require.Equal(t, perTask["period"].NumberValue(), total["period"].NumberValue(), "the queries must use the same window")
-	transformation := (<-m.filters)["metricTransformation"].ObjectValue()
+	transformation := m.filters[0]["metricTransformation"].ObjectValue()
 	require.Equal(t, namespace, transformation["namespace"].StringValue())
 	require.True(t, transformation["defaultValue"].IsNull(), "CloudWatch rejects a default on a dimensioned metric filter")
 	require.NotEmpty(t, transformation["name"].StringValue())
@@ -424,9 +567,11 @@ func TestWebhookIntakeCrashAlarmCountsDistinctTasks(t *testing.T) {
 					continue
 				}
 				event := map[string]string{
-					"$.detail.taskArn": "arn:aws:ecs:us-west-2:000000000000:task/fixture/" + sample.task,
-					"$.id":             strconv.Itoa(i),
+					"$.detail.taskArn":    "arn:aws:ecs:us-west-2:000000000000:task/fixture/" + sample.task,
+					"$.id":                strconv.Itoa(i),
+					"$.detail.lastStatus": "STOPPED", "$.detail.stopCode": "EssentialContainerExited",
 				}
+				require.True(t, intakeCloudWatchLogMatches(t, filter, group, event))
 				group, ok := event[taskField]
 				require.True(t, ok, "crash metric reads an unavailable event field %q", taskField)
 				tasks[group] = aggregate(queryParts[1], tasks[group], increment)

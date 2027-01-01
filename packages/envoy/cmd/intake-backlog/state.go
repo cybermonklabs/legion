@@ -9,6 +9,9 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/intake/backlog"
+	intakedelivery "github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
 const (
@@ -30,16 +33,16 @@ const (
 
 func (l lane) name() string {
 	if l == ci {
-		return "ci"
+		return string(intakedelivery.LaneCI)
 	}
-	return "other"
+	return string(intakedelivery.LaneOther)
 }
 
 func (l lane) threshold() int64 {
 	if l == ci {
-		return 1000
+		return backlog.CIPageThreshold
 	}
-	return 20
+	return backlog.OtherPageThreshold
 }
 
 type operation uint8
@@ -396,7 +399,7 @@ func (c *checkpoint) evaluate(l lane, now time.Time, pending, relayRequired bool
 			s.CloseAfter = 0
 		}
 	}
-	if !s.Open && known && observed.since > 0 && settled-observed.since >= int64(5*time.Minute) {
+	if !s.Open && known && observed.since > 0 && settled-observed.since >= int64(backlog.PageHoldMinutes*time.Minute) {
 		s.Open = true
 		if relayRequired {
 			s.CloseAfter = settled
