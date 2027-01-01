@@ -862,6 +862,8 @@ func reportedBy(t *testing.T, e *KnownExpiry, front ExpiryKey) []uint64 {
 func TestAFrontReportLeavesALossToBeToldThatCanStandForMailAfterItsGap(t *testing.T) {
 	t.Parallel()
 	named, unnamed := notedMail(4, positionAge), positionMail(4, positionAge)
+	notedSince := walkedRead(6, 5)
+	notedSince.NotedFrom = 6
 	caughtUp := walkedRead(6, 7)
 	caughtUp.Proof = ExpiryProof{From: 10, Through: 12, At: positionNow, CaughtUp: true}
 	stored := func(t *testing.T, e *KnownExpiry) {
@@ -907,6 +909,7 @@ func TestAFrontReportLeavesALossToBeToldThatCanStandForMailAfterItsGap(t *testin
 			e.Pass(notedMail(7, positionAge))
 		}, caughtUp, nil},
 		{"the walk stands behind a message that has left", 4, func(e *KnownExpiry) { e.Pass(named) }, walkedRead(6, 4), nil},
+		{"a walker that notes nothing passed the mail behind it", 4, func(e *KnownExpiry) { e.Pass(named) }, notedSince, nil},
 		{"nothing says how far the walk has noted", 4, func(e *KnownExpiry) { e.Pass(named) }, positionRead(6, ExpiryProof{}), nil},
 		{"the walk has not noted what waits behind it", 4, func(e *KnownExpiry) { e.Pass(unnamed) }, walkedRead(6, 5), nil},
 		{"more messages wait behind it than the record names", 4, func(e *KnownExpiry) {
