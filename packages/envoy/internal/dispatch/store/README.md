@@ -754,7 +754,7 @@ Statement triggers on `search_items` note each saved row in `search_items_unwrit
 The triggers note the saves of a server of an earlier release too.
 A row saved before the migration that made them has no note, so that migration moves the sequence `search_items_moved` on, and the first pass of each later worker process writes the indexes out.
 Until the first of these passes has ended, the one keyword list can score such a row too low, as below after a key fill.
-The migration writes no index out itself, because a write-out waits for the searches that read the index, no `lock_timeout` ends that wait, and every save would wait with it.
+The migration writes no index out itself, because a write-out waits for the searches that read the index, no `lock_timeout` ends that wait, and every write of `search_items` would wait with it.
 Only the job below clears the notes, so while no server of this release or a later one runs, the table keeps a note for each item saved since, of deleted items too.
 An update that changes no indexed column and leaves each row on its page gives no index an entry, so it is not noted; where one row of the statement moves, all its rows are.
 The trigger learns this from PostgreSQL's own counts of the session, so with `track_counts` off it notes every update.

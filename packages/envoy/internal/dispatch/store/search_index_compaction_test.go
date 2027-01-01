@@ -636,8 +636,8 @@ func notesMigration(t *testing.T, direction string) string {
 	return string(text)
 }
 
-// The migration of the notes behind an open save of a search row, which can last long. It gives up by a
-// limit of its own, so that a later save waits behind it no longer than that, and applies nothing.
+// The migration of the notes behind an open write of search_items, which can last long. It gives up by a
+// limit of its own, so that a later write waits behind it no longer than that, and applies nothing.
 func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
 	t.Parallel()
 	s := openTestStore(t)
@@ -668,9 +668,9 @@ func TestTheMigrationOfTheNotesGivesUpBehindAnOpenTransaction(t *testing.T) {
 }
 
 // The migration of the notes, on an index that holds a row in its memory and owes a join. It writes no
-// index out, since saves would wait with it for the searches that read the index, and joins nothing. It
-// moves the sequence on instead, which makes the worker's first pass write the indexes out. Each later
-// save gets a note.
+// index out, since the writes of search_items would wait with it for the searches that read the index,
+// and joins nothing. It moves the sequence on instead, which makes the worker's first pass write the
+// indexes out. Each later save gets a note.
 //
 // Negative control: a migration that writes the index out leaves it one segment more.
 func TestTheMigrationOfTheNotesLeavesTheIndexesToTheWorker(t *testing.T) {

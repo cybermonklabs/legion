@@ -10,9 +10,10 @@
 -- that moves rows leaves no note and moves a sequence on. A job of the worker writes the indexes out,
 -- at once where the sequence moved, and then clears the notes.
 --
--- create trigger waits for the open saves of search_items, and each later save waits behind it. A
--- person's change of the owner or the project of a document, an ask, a comment or a message can save
--- its search row too. So after half a second this gives up, and the runner tries it again.
+-- create trigger waits for the open writes of search_items, and each later write waits behind it. They
+-- are those of the search worker, and a person's change of the project of an ask or a comment, of the
+-- project, the owner or the parties of a document, or of those and the addressees of a message. So
+-- after half a second this gives up, and the runner tries it again.
 set local lock_timeout = '500ms';
 
 create table public.search_items_unwritten (
@@ -74,6 +75,6 @@ create trigger search_items_unwritten_update after update on public.search_items
 
 -- A row saved before this has no note, and an index can still hold it in its memory. So this moves the
 -- sequence on, and the first pass of each later worker process writes the indexes out. A write-out here
--- would wait, index after index, for the searches that read it, with every save waiting behind it, and
--- lock_timeout ends no such wait.
+-- would wait, index after index, for the searches that read it, with each write of
+-- search_items waiting behind it, and lock_timeout ends no such wait.
 select nextval('public.search_items_moved');

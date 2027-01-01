@@ -1,13 +1,17 @@
 kind: Fixed
 body: |-
   Migration `20261230080000_search_items_unwritten` no longer writes the keyword indexes out. Release
-  v79.2.0 holds its first text, which wrote each of them out while it held back every save of
-  `search_items`. A write-out waits for the searches that read the index, and `lock_timeout` does not
-  end that wait, so slow searches could hold up all saves for seconds. The migration now moves the
-  sequence `search_items_moved` on, and the first pass of each worker that starts after it writes the
-  indexes out. Until that pass has ended, a search with `DISPATCH_SEARCH_KEYWORD_LIST=one` can place a
-  row saved before the migration too low. A database that ran the first text takes the new one as
-  applied, runs nothing again and needs no step by hand.
+  v79.2.0 holds its first text, which wrote each of them out while it held back every write of the
+  table `search_items`. A write-out waits for the searches that read the index, and `lock_timeout`
+  does not end that wait, so slow searches could hold these writes up for seconds. The search worker
+  makes most of them, so new text was found that much later. A person's change of the project of an
+  ask or a comment waited too, and one of the project, the owner or the parties of a document or a
+  message, or of those a message is sent to. A new comment, ask, message or document did not wait, nor
+  did an edit of a text. The migration now moves the sequence `search_items_moved` on, and the first
+  pass of each worker that starts after it writes the indexes out. Until that pass has ended, a search
+  with `DISPATCH_SEARCH_KEYWORD_LIST=one` can miss a row saved before the migration or place it too
+  low. A database that ran the first text takes the new one as applied, runs nothing again and needs
+  no step by hand.
 time: 2027-01-01T00:43:48Z
 custom:
   Issue: INFRA-7302
