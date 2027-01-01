@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -39,9 +40,9 @@ func heldReasonIn(t *testing.T, block any, issue string) string {
 	return ""
 }
 
-func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateMessage, any) {
+func lastAdmissionMessage(t *testing.T, r *admissionStateRig) (stateevent.Message, any) {
 	t.Helper()
-	var message stateMessage
+	var message stateevent.Message
 	var block any
 	for _, state := range statesPublished(t, r.publisher, 0) {
 		for _, event := range state.events {
@@ -83,7 +84,7 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 		member.Tree, member.Parent = root, &parent
 		return recordtest.WriteIssue(ctx, tx, records, member)
 	})
-	r.apply(t, "entry-sweep", "sweep", intake.EntrySweep{})
+	r.apply(t, "linger", "first-pass", intake.LingerDeadline{})
 	r.drain(t)
 	if !time.Now().Before(until) {
 		t.Fatalf("the first pass ended after the linger's deadline %s; the case needs it to end before", until)

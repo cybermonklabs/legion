@@ -61,7 +61,7 @@ func (r *Reconciler) serve(now time.Time) {
 }
 
 func (r *Reconciler) knowsTheLastHour(now time.Time) bool {
-	read := !r.markCursor.At.IsZero() && now.Sub(r.markCursor.At) < MarkWindow
+	read := now.Sub(r.markCursor.At) < MarkWindow && now.Sub(r.marksUnreadAt) >= MarkWindow
 	return read || now.Sub(r.servingSince) >= MarkWindow
 }
 

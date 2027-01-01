@@ -8,6 +8,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type escapeContext struct {
@@ -201,6 +203,9 @@ func inlineSignature(nodes []*Node) []string {
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)
+			if link, linkTitle, linked := imageLink(node); linked {
+				signature = append(signature, link, linkTitle)
+			}
 			lastMarks = "\x00"
 			continue
 		}
@@ -254,7 +259,7 @@ func lineStartOf(value string, lineStart, offset int, char rune, escape, paragra
 
 func lineStartMarker(value string, offset int, char rune) bool {
 	if char == '[' {
-		return taskCheckboxText(value, offset)
+		return taskCheckboxText(value, offset) || !strings.Contains(value[offset:], "]")
 	}
 	return strings.ContainsRune("-*_=~:<|", char)
 }
@@ -266,7 +271,7 @@ func taskCheckboxText(value string, offset int) bool {
 }
 
 func closesTypedBlock(line, prefix string) bool {
-	return fenceColons(strings.TrimPrefix(line, prefix)) == 3
+	return text.ClosingColons(strings.TrimPrefix(line, prefix)) == 3
 }
 
 func typedFenceReach(typed, prefix string) bool {
@@ -517,7 +522,7 @@ func (s *forwardScan) indexFrom(offset int, b byte) int {
 		} else {
 			slot.next = offset + found
 		}
-		renderWork.Add(indexByteWork(len(s.value)-offset, found))
+		countRenderSearch(len(s.value)-offset, found)
 	}
 	if slot.next == len(s.value) {
 		return -1

@@ -3,6 +3,7 @@ package bus
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -41,7 +42,47 @@ func TestAConsumerNotActiveReportIsAWarning(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// The grant probe (SessionConsumers.ProbeConsumerCalls) asks the notification stream's consumer
+// list ($JS.API.CONSUMER.LIST.<stream>) to learn whether the connection's user holds the session
+// consumers' calls, which Dispatch's and every host's user do not (natsgrant.Dispatch,
+// natsgrant.Host): their listener's probe draws the server's refusal, as the listener's sweep
+// list does on such a user, and each caller reads that refusal from its own answer
+// (ErrConsumerNotGranted) and logs its episode once (cmd/listener's grantRefusal). The async error
+// report of that refusal restated it as an ERROR, about six an hour on Dispatch's listener. It is
+// a DEBUG. Every other permissions violation stays an ERROR: the list of another stream, another
+// consumer call on the stream, a subject that only begins with the list's, and a refusal of a
+// subscription to the list's subject.
+func TestARefusedSessionConsumerListIsNoError(t *testing.T) {
+	t.Parallel()
+	logs := captureLogs()
+	lines := newCallbackLines(logs.logger, "consumer-list-refusal-test")
+	report := options(lines, "consumer-list-refusal-test", nil, connectCallbacks{}, nil).AsyncErrorCB
+	violation := func(text string) error { return fmt.Errorf("%w: %s", nats.ErrPermissionViolation, text) }
+	for _, text := range []string{
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST."+Stream),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST.OTHER"),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.INFO."+Stream+".s-ses_a"),
+		fmt.Sprintf("Permissions Violation for Publish to %q", "$JS.API.CONSUMER.LIST."+Stream+"_OTHER"),
+		fmt.Sprintf("Permissions Violation for Subscription to %q", "$JS.API.CONSUMER.LIST."+Stream),
+	} {
+		report(nil, nil, violation(text))
+	}
+
+	var got []string
+	for _, record := range recordsHandedBefore(t, lines, logs, "consumer-list-refusal-test") {
+		got = append(got, fmt.Sprint(record["level"], " ", record["error"]))
+	}
+	want := []string{
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.LIST.OTHER"`,
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.INFO.` + Stream + `.s-ses_a"`,
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$JS.API.CONSUMER.LIST.` + Stream + `_OTHER"`,
+		`ERROR nats: permissions violation: Permissions Violation for Subscription to "$JS.API.CONSUMER.LIST.` + Stream + `"`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("async errors logged at INFO or above:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestAHandshakeTheServerClosedIsAFailedReconnectAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -358,16 +399,65 @@ func TestOnlyTheServersRefusalOfTheCoreSubscriptionMarksItRefused(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			queue := cmp.Or(tc.queue, "live")
 			client := &Client{Conn: current}
-			client.subscriptions[coreSubscription] = recoverableSubscription{
-				transport: coreSubscription,
-				subject:   "notifications.>",
-				queue:     queue,
-				handler:   func(*nats.Msg) {},
+			client.coreSubscriptions = map[string]*recoverableSubscription{
+				"notifications.>": {transport: coreSubscription, subject: "notifications.>", queue: queue, handler: func(*nats.Msg) {}},
 			}
 			client.onAsyncError(tc.conn, tc.err)
-			if got := client.subscriptions[coreSubscription].refused; got != tc.want {
+			if got := client.coreSubscriptions["notifications.>"].refused; got != tc.want {
 				t.Fatalf("refused = %t after %v, want %t", got, tc.err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAReplacedConnectionsLateErrorDoesNotHideTheCurrentSubscriptionAnswer(t *testing.T) {
+	t.Parallel()
+	current := &nats.Conn{}
+	client := &Client{Conn: current}
+	refusal := fmt.Errorf("%w: Permissions Violation for Subscription to %q using queue %q", nats.ErrPermissionViolation, "roles.read", "listeners")
+	client.onAsyncError(current, refusal)
+	client.onAsyncError(&nats.Conn{}, nats.ErrSlowConsumer)
+	if !SameError(client.coreAnswers[current], refusal) {
+		t.Fatal("a retired connection replaced the current connection's recorded answer")
+	}
+}
+
+func TestALateErrorOfTheEarlierConnectionDoesNotHideWhatTheNextOneHeardAtItsStart(t *testing.T) {
+	t.Parallel()
+	earlier, next := &nats.Conn{}, &nats.Conn{}
+	client := &Client{Conn: earlier, installing: next}
+	refusal := fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, "roles.write")
+	client.onAsyncError(next, refusal)
+	client.onAsyncError(earlier, nats.ErrSlowConsumer)
+	client.Conn, client.installing = next, nil
+	client.onAsyncError(earlier, nats.ErrSlowConsumer)
+	if !SameError(client.coreAnswers[next], refusal) {
+		t.Fatal("the earlier connection's late error replaced what the next one heard while it was installed")
+	}
+}
+
+func TestASubscriptionIsConfirmedAfterTheStartHeardARefusal(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, "$JS.API.CONSUMER.CREATE.>", "$JS.API.CONSUMER.DURABLE.CREATE.>")
+	client, err := ConnectOwningStream([]string{uri}, answered(t,
+		WithEnvironment(testnats.SeedOnly(seed)), WithKeepInterval(time.Hour))...)
+	if err != nil {
+		t.Fatalf("start with a grant that refuses the retention durable: %v", err)
+	}
+	t.Cleanup(client.Close)
+	client.HoldRetention()
+	conn := client.Connection()
+	if last := conn.LastError(); !errors.Is(last, nats.ErrPermissionViolation) {
+		t.Fatalf("UNKNOWN: the start left the connection's last error at %v, want a refusal", last)
+	}
+	const subject = "roles.send"
+	if _, err := client.SubscribeCore(subject, func(*nats.Msg) {}, "listeners"); err != nil {
+		t.Fatalf("subscribe after the start: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(testnats.Context(t), RequestTimeout)
+	defer cancel()
+	if err := client.CoreRefusal(ctx, conn, subject); err != nil {
+		t.Fatalf("the granted subscription was not confirmed: %v", err)
 	}
 }

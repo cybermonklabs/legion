@@ -59,10 +59,23 @@ func (w *Writer) WriteFrameContext(ctx context.Context, f Frame) error {
 	}
 	defer w.release()
 	w.buf.Reset()
-	if err := w.json.Encode(f); err != nil {
+	if err := w.encode(f); err != nil {
 		return fmt.Errorf("encode the %s frame: %w", f.FrameType(), err)
 	}
 	return w.writeHeld(ctx)
+}
+
+func (w *Writer) encode(f Frame) error {
+	own, ok := f.(interface{ line() ([]byte, error) })
+	if !ok {
+		return w.json.Encode(f)
+	}
+	line, err := own.line()
+	if err != nil {
+		return err
+	}
+	w.buf.Write(line)
+	return w.buf.WriteByte('\n')
 }
 
 func (w *Writer) WriteLine(line []byte) error {

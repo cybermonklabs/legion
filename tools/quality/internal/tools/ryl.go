@@ -34,7 +34,7 @@ func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) 
 		return run.Result{}, err
 	}
 	bin := filepath.Join(npm, "node_modules", ".bin", "ryl")
-	version, err := command(ctx, side.Root, nil, bin, "--version")
+	version, err := command(ctx, run.Work{Step: "version"}, side.Root, nil, bin, "--version")
 	if err != nil {
 		return run.Result{}, err
 	}
@@ -48,7 +48,7 @@ func (rylTool) Run(ctx context.Context, env run.Env, side run.Side, _ run.Plan) 
 	}
 	args := []string{"check", "--no-cache", "-c", config, "-f", "parsable", "-o", "-", "--"}
 	args = append(args, side.Files...)
-	out, err := command(ctx, side.Root, nil, bin, args...)
+	out, err := command(ctx, run.Work{Step: "lint"}, side.Root, nil, bin, args...)
 	if err != nil {
 		return run.Result{}, err
 	}

@@ -1,14 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactBlock, IssueDetails, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../api/queries";
-import type { Artifact, ArtifactBlock, IssueDetails, ReferenceTarget } from "../../api/types";
 import { pageStateText } from "../../theme/classes";
 import { blockWords } from "../decision-card/block-words";
 import { MarginProvider } from "../margin/margin-context";
@@ -387,6 +386,26 @@ test("each row is one tab stop, and Enter on it turns its filter on", async () =
   }
 });
 
+test("an Enter held down on a row turns its filter on once", () => {
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}`]}>
+      <Head look="contents" root={treeNode(KEY, "issue")} summary={undefined} />
+    </MemoryRouter>
+  );
+  try {
+    for (const filter of ["plan", "verification"] as const) {
+      const presses = (init: KeyboardEventInit) =>
+        rowFor(filter).dispatchEvent(
+          new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...init })
+        );
+      expect(presses({}), `${filter}: the first Enter`).toBe(true);
+      expect(presses({ repeat: true }), `${filter}: an Enter that repeats`).toBe(false);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the checks are counted once each, by state, adding up to the number of checks", () => {
   const served = checkNode(1, "passed");
   const root = treeNode(KEY, "issue", {
@@ -746,7 +765,7 @@ function issueDetails(): IssueDetails {
     progress: { children: null, tasks: null },
     project: "CORE",
     rank: "U",
-    referenced_by_count: 0,
+    referenced_by_count: null,
     repo: null,
     resolved_priority: null,
     resolved_repo: null,

@@ -33,11 +33,11 @@ type packPart struct {
 }
 
 func runReplayPack(args []string) error {
-	fl := flag.NewFlagSet("replay-pack", flag.ContinueOnError)
-	in := fl.String("in", "", "bundle directory")
-	out := fl.String("out", "", "part prefix: parts are <prefix>.part00, .part01, ...")
+	fl := newCommandFlagSet("replay-pack", flag.ContinueOnError)
+	in := fl.String("in", "", "bundle directory (required)")
+	out := fl.String("out", "", "part prefix: parts are <prefix>.part00, .part01, ... (required)")
 	partSize := fl.String("part-size", "24MiB", "largest part, in bytes or with a KiB, MiB or GiB suffix")
-	if err := fl.Parse(args); err != nil {
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *in == "" || *out == "" {
@@ -175,9 +175,9 @@ func (s *splitWriter) abort() {
 }
 
 func runReplayUnpack(args []string) error {
-	fl := flag.NewFlagSet("replay-unpack", flag.ContinueOnError)
-	out := fl.String("out", "", "directory to unpack into")
-	if err := fl.Parse(args); err != nil {
+	fl := newCommandFlagSet("replay-unpack", flag.ContinueOnError)
+	out := fl.String("out", "", "directory to unpack into (required)")
+	if err := parseCommandFlags(fl, args); err != nil {
 		return err
 	}
 	if *out == "" || fl.NArg() == 0 {

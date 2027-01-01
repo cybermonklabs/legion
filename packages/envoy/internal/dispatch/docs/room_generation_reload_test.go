@@ -1,0 +1,261 @@
+//go:build testhooks
+
+package docs
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestARoomReloadsWhenItsDocumentsGenerationRises(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+
+	const (
+		baseText     = "Base line.\n"
+		branchText   = "Base line.\n\nObsolete branch.\n"
+		obsoleteMark = "Obsolete branch."
+	)
+
+	setupBehind := func(t *testing.T) (processPair, *docstest.Peer, *crdt.Doc, int64) {
+		t.Helper()
+		pair := newSeededProcessPair(t, baseText)
+		pair.taskA.settle, pair.taskB.settle = time.Hour, time.Hour
+		writer := newProofHistory(t, 980, storedUpdatesInOrder(t, pair.database, pair.artifactID)...)
+		appendUpdates(t, NewPgVersioned(pair.database), pair.artifactID, writer.write(branchText))
+		V := storedHead(t, pair.database, pair.artifactID)
+		if generation, head := docRoomStateRow(t, pair.database, pair.artifactID); generation != 0 || head != V {
+			t.Fatalf("the seeded history left the row (%d, %d), want (0, %d)", generation, head, V)
+		}
+
+		alice := pair.openReader(t, pair.serverA, "alice")
+		first := pair.taskA.srv.GetDoc(pair.artifactID)
+		if first == nil {
+			t.Fatal("process A holds no room after its browser connected")
+		}
+		cursor := pair.taskA.cursorOf(first)
+		if cursor == nil {
+			t.Fatal("process A's room lists no cursor")
+		}
+		if through := cursor.heldThrough(); through != V {
+			t.Fatalf("process A's room stands at %d, want the head %d it loaded", through, V)
+		}
+		if markdown := peerMarkdown(alice); !strings.Contains(markdown, obsoleteMark) {
+			t.Fatalf("process A's browser reads %q, want the branch %q the replacements take out", markdown, obsoleteMark)
+		}
+		return pair, alice, first, V
+	}
+
+	regrow := func(t *testing.T, pair processPair, client crdt.ClientID, markdowns ...string) {
+		t.Helper()
+		writer := newProofHistory(t, client, storedUpdatesInOrder(t, pair.database, pair.artifactID)...)
+		for _, markdown := range markdowns {
+			if _, err := pair.taskB.persistence.AppendUpdate(ctx, pair.artifactID, writer.write(markdown)); err != nil {
+				t.Fatalf("append %q onto the stored history: %v", markdown, err)
+			}
+		}
+	}
+
+	awaitFirstSweep := func(t *testing.T, pair processPair) {
+		t.Helper()
+		notes := watchCatchUps(t, pair.taskA)
+		catchUps := pair.taskA.catchUps
+		catchUps.mu.Lock()
+		catchUps.attempts[pair.artifactID] = 0
+		catchUps.mu.Unlock()
+		runRoomSync(t, newRoomSync(pair.taskA))
+		waitNote(t, notes.reads, pair.artifactID, "process A's first sweep to read the stored history")
+		testwait.Eventually(t, "process A's first sweep to settle its decision", func() bool {
+			catchUps.mu.Lock()
+			defer catchUps.mu.Unlock()
+			_, undecided := catchUps.attempts[pair.artifactID]
+			return !undecided
+		})
+	}
+
+	requireRoomReloaded := func(t *testing.T, pair processPair, alice *docstest.Peer, first *crdt.Doc, what string) {
+		t.Helper()
+		awaitFirstSweep(t, pair)
+		ended := false
+		if pair.taskA.srv.GetDoc(pair.artifactID) != first {
+			requireEnds(t, alice, what)
+			ended = true
+		}
+		stored := storedMarkdown(t, pair.database, pair.artifactID)
+		reloaded := connectPeer(t, pair.serverA.URL, pair.artifactID, "alice")
+		if ended {
+			_ = reloaded.WaitForText(peerMarkdown, stored, roomWait(t))
+		} else {
+			testwait.Until(t, "the browser connecting to process A to receive a document", func() (string, bool) {
+				markdown := peerMarkdown(reloaded)
+				return markdown, markdown != ""
+			})
+		}
+		switch markdown := peerMarkdown(reloaded); {
+		case markdown != stored:
+			t.Fatalf("%s: a browser connecting to process A reads %q, want the stored text %q", what, markdown, stored)
+		case strings.Contains(markdown, obsoleteMark):
+			t.Fatalf("%s: a browser connecting to process A still reads the obsolete branch %q in %q", what, obsoleteMark, markdown)
+		}
+		if !ended {
+			t.Fatalf("%s: process A's first room instance stayed resident, so its browser's socket never ended", what)
+		}
+	}
+
+	t.Run("prune and regrow past V", func(t *testing.T) {
+		pair, alice, first, V := setupBehind(t)
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
+			t.Fatalf("prune below the room's cursor: %v", err)
+		}
+		regrow(t, pair, 981, "Base line.\n\nRegrown one.\n", "Base line.\n\nRegrown one.\n\nRegrown two.\n")
+
+		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
+		if generation != 1 || head <= V {
+			t.Fatalf("the prune and its regrowth left the row (%d, %d), want generation 1 at a head past %d", generation, head, V)
+		}
+		if low := lowestStoredVersion(t, pair.database, pair.artifactID); low == 0 || low > V {
+			t.Fatalf("the regrown history's lowest stored version is %d, want one at or below the room's cursor %d: nothing here is tested unless the bounds read as intact", low, V)
+		}
+		requireRoomReloaded(t, pair, alice, first, "prune and regrow past V")
+	})
+
+	t.Run("prune and regrow to V", func(t *testing.T) {
+		pair, alice, first, V := setupBehind(t)
+		if err := newTakingProcess(pair.database).PruneAfter(ctx, pair.artifactID, persistence.Version(V-1), nil); err != nil {
+			t.Fatalf("prune below the room's cursor: %v", err)
+		}
+		regrow(t, pair, 982, "Base line.\n\nRegrown to the same head.\n")
+
+		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
+		if generation != 1 || head != V {
+			t.Fatalf("the prune and its regrowth left the row (%d, %d), want generation 1 at the room's own head %d", generation, head, V)
+		}
+		requireRoomReloaded(t, pair, alice, first, "prune and regrow to V")
+	})
+
+	t.Run("rebuild", func(t *testing.T) {
+		pair, alice, first, V := setupBehind(t)
+		pruneAsTheBuildBefore(t, pair.database, pair.artifactID, V-1)
+		replaceStoredHistory(t, pair.database, pair.artifactID, "Rebuilt on the other process.\n")
+
+		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
+		if generation != 1 || head != V {
+			t.Fatalf("the rebuild left the row (%d, %d), want generation 1 at the room's own head %d", generation, head, V)
+		}
+		if low := lowestStoredVersion(t, pair.database, pair.artifactID); low != V {
+			t.Fatalf("the rebuilt history's lowest stored version is %d, want the room's cursor %d: nothing here is tested unless the bounds read as intact", low, V)
+		}
+		requireRoomReloaded(t, pair, alice, first, "rebuild")
+	})
+
+	t.Run("rebuild then regrow past V", func(t *testing.T) {
+		pair, alice, first, V := setupBehind(t)
+		writerStore := pair.taskB.store
+		pruneAsTheBuildBefore(t, writerStore, pair.artifactID, V-1)
+		replaceStoredHistory(t, writerStore, pair.artifactID, "Rebuilt on the other process.\n")
+		if generation, head := docRoomStateRow(t, writerStore, pair.artifactID); generation != 1 || head != V {
+			t.Fatalf("the rebuild left the row (%d, %d), want generation 1 at reused head %d", generation, head, V)
+		}
+		regrow(t, pair, 987,
+			"Rebuilt on the other process.\n\nRegrown one.\n",
+			"Rebuilt on the other process.\n\nRegrown one.\n\nRegrown two.\n")
+
+		generation, head := docRoomStateRow(t, writerStore, pair.artifactID)
+		low := lowestStoredVersion(t, writerStore, pair.artifactID)
+		if generation != 1 || head <= V || low != V {
+			t.Fatalf("the rebuilt and regrown history has row (%d, %d), low %d; want generation 1, head past %d and low %d", generation, head, low, V, V)
+		}
+		if pair.taskA.srv.GetDoc(pair.artifactID) != first {
+			t.Fatal("A's original room closed before its explicit catch-up")
+		}
+		if cursor := pair.taskA.cursorOf(first); cursor == nil || cursor.heldThrough() != V {
+			t.Fatalf("A no longer holds its original room at cursor %d before catch-up", V)
+		}
+		if markdown := peerMarkdown(alice); !strings.Contains(markdown, obsoleteMark) {
+			t.Fatalf("A's original socket lost its obsolete text before catch-up: %q", markdown)
+		}
+		requireRoomReloaded(t, pair, alice, first, "rebuild then regrow past V")
+	})
+
+	t.Run("delete then appends", func(t *testing.T) {
+		pair, alice, first, V := setupBehind(t)
+		if err := NewPgVersioned(pair.database).Delete(ctx, pair.artifactID); err != nil {
+			t.Fatalf("delete the document's stored history: %v", err)
+		}
+		regrow(t, pair, 983,
+			"Written after the delete.\n",
+			"Written after the delete.\n\nAnd again.\n",
+			"Written after the delete.\n\nAnd again.\n\nAnd once more.\n")
+
+		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
+		if generation != 1 || head <= V {
+			t.Fatalf("the delete and its appends left the row (%d, %d), want generation 1 at a head past %d", generation, head, V)
+		}
+		if low := lowestStoredVersion(t, pair.database, pair.artifactID); low == 0 || low > V {
+			t.Fatalf("the history written after the delete starts at version %d, want one at or below the room's cursor %d", low, V)
+		}
+		requireRoomReloaded(t, pair, alice, first, "delete then appends")
+	})
+
+	t.Run("same generation, higher head", func(t *testing.T) {
+		pair, alice, first, V := setupBehind(t)
+		const appended = "Base line.\n\nObsolete branch.\n\nBob's paragraph.\n"
+		regrow(t, pair, 984, appended)
+
+		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
+		if generation != 0 || head != V+1 {
+			t.Fatalf("the append left the row (%d, %d), want generation 0 at %d", generation, head, V+1)
+		}
+
+		awaitFirstSweep(t, pair)
+		if pair.taskA.srv.GetDoc(pair.artifactID) != first {
+			t.Fatal("same generation, higher head: process A's room was closed, want it caught up from the stored rows")
+		}
+		select {
+		case <-alice.Ended:
+			t.Fatal("same generation, higher head: the browser's socket on process A ended, want it left open")
+		default:
+		}
+		stored := storedMarkdown(t, pair.database, pair.artifactID)
+		if err := alice.WaitForText(peerMarkdown, stored, roomWait(t)); err != nil {
+			t.Fatalf("same generation, higher head: the browser on process A never read the appended row (%q, want %q): %v",
+				peerMarkdown(alice), stored, err)
+		}
+		if roomBehind(t, pair.taskA, pair.artifactID) {
+			t.Fatal("same generation, higher head: process A's room stands behind the head after its catch-up")
+		}
+	})
+
+	t.Run("the build before's prune", func(t *testing.T) {
+		pair, alice, first, V := setupBehind(t)
+		pruneAsTheBuildBefore(t, pair.database, pair.artifactID, V-1)
+
+		generation, head := docRoomStateRow(t, pair.database, pair.artifactID)
+		if generation != 0 || head != V {
+			t.Fatalf("the build before's prune left the row (%d, %d), want the (0, %d) it found: that build writes no row", generation, head, V)
+		}
+		if stored := storedHead(t, pair.database, pair.artifactID); stored != V-1 {
+			t.Fatalf("the build before's prune left the stored head at %d, want %d", stored, V-1)
+		}
+		requireRoomReloaded(t, pair, alice, first, "the build before's prune")
+	})
+}
+
+func lowestStoredVersion(t *testing.T, database *store.Store, artifactID string) int64 {
+	t.Helper()
+	var low int64
+	if err := database.Pool.QueryRow(testwait.Context(t), `
+		select coalesce(min(version), 0) from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&low); err != nil {
+		t.Fatalf("read the document's lowest stored version: %v", err)
+	}
+	return low
+}

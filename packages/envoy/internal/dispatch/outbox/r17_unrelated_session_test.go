@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestR17UnrelatedAuthorCopyFirstPass(t *testing.T) {
@@ -40,7 +40,8 @@ func TestR17UnrelatedAuthorCopyFirstPass(t *testing.T) {
 			SuppressRoute: true, SuppressedRoute: route, MentionsDecideRoutes: true,
 		},
 	})
-	seedDelivery(t, rig.database, commentID, target, "", "pending")
+	seedRetriedDelivery(t, rig.database, commentID, target, "")
+	seedIntents(t, rig.database, comment, commentID)
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	_, _, reached := eventState(t, rig.database, comment.ID)
@@ -53,11 +54,12 @@ func TestR17UnrelatedAuthorCopyFirstPass(t *testing.T) {
 	t.Logf("R17 FIRST PASS: ses-u copy sent=%v reached=%v published=%v attempts=%d next re-read in %v",
 		sentFirst, reached, publishedAt(t, rig.database, comment.ID) != nil, attempts, reread.Round(10*time.Millisecond))
 
-	rig.claim(t, role, holder, session.SessionEntry{SelfSubscribed: true})
-	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2) where comment_id = $1 and target = $3`,
+	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set session_id = $2 where comment_id = $1 and target = $3`,
 		commentID, holder, target); err != nil {
 		t.Fatal(err)
 	}
+	settleMentions(t, rig.database, commentID, "sent")
 	dueNow(t, rig.database, comment.ID)
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	_, _, reached = eventState(t, rig.database, comment.ID)
@@ -91,7 +93,8 @@ func TestR17UnrelatedAuthorCopyOrder(t *testing.T) {
 			MentionsDecideRoutes: true,
 		},
 	})
-	seedDelivery(t, rig.database, firstID, target, "", "pending")
+	seedRetriedDelivery(t, rig.database, firstID, target, "")
+	seedIntents(t, rig.database, first, firstID)
 	secondID := seedComment(t, rig.database, "T-1", alice, "and one more thing", &rootID)
 	second := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
@@ -101,10 +104,7 @@ func TestR17UnrelatedAuthorCopyOrder(t *testing.T) {
 	})
 
 	holding(t, rig.deps()).scan(ctx, unfenced{})
-	if _, err := rig.database.Pool.Exec(ctx, `update comment_deliveries set state = 'failed', error = $3 where comment_id = $1 and target = $2`,
-		firstID, target, contracts.NoLiveSession); err != nil {
-		t.Fatal(err)
-	}
+	settleMentions(t, rig.database, firstID, "failed")
 	dueNow(t, rig.database, first.ID)
 	holding(t, rig.deps()).scan(ctx, unfenced{})
 	var order []string

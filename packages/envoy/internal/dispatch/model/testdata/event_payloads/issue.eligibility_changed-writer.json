@@ -1,0 +1,8 @@
+{
+  "type": "issue.eligibility_changed",
+  "payload": {
+    "key": "ACME-1",
+    "eligible": false,
+    "unmet_blockers": ["ACME-2"]
+  }
+}

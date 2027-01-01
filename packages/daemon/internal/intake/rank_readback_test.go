@@ -175,7 +175,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 					pair := readBackPair(t, "issue-updated")
 					subject, envelope = pair.subject, pair.envelope
 				}
-				decoded, err := decodeMessage(subject, "RANK", nil, nil, envelope, r.run.spec.RankWatch)
+				decoded, err := decodeMessage(subject, "RANK", envelope, r.run.spec.RankWatch)
 				if err != nil || decoded.Fact == nil {
 					t.Fatalf("decode duplicate cue = %+v, %v", decoded, err)
 				}
@@ -303,10 +303,10 @@ func newRankReadBackOn(t *testing.T, daemon string, raw *pgxpool.Pool) *rankRead
 		r.requests = append(r.requests, request.Method+" "+request.URL.RequestURI())
 		var answer []byte
 		switch request.URL.Path {
-		case "/api/v1/events/log":
-			answer = r.projectAnswer
-		case "/api/v1/issues/ACME-1/events":
-			answer = r.issueAnswer
+		case "/api/v2/events":
+			answer = fmt.Appendf(nil, `{"items":%s,"total":null,"limit":1,"offset":0}`, r.projectAnswer)
+		case "/api/v2/issues/ACME-1/events":
+			answer = dispatchtest.RawPage(r.issueAnswer)
 		default:
 			r.mu.Unlock()
 			t.Errorf("unexpected Dispatch read %s", request.URL)
@@ -369,10 +369,10 @@ func (r *rankReadBack) requireRankReads(t *testing.T, projects, issues []feedRea
 	}
 	var want []string
 	for _, read := range projects {
-		want = append(want, fmt.Sprintf("GET /api/v1/events/log?after=%d&limit=1", read.id-1))
+		want = append(want, fmt.Sprintf("GET /api/v2/events?after=%d&limit=1", read.id-1))
 	}
 	for _, read := range issues {
-		want = append(want, fmt.Sprintf("GET /api/v1/issues/%s/events?ids=%d", read.key, read.id))
+		want = append(want, fmt.Sprintf("GET /api/v2/issues/%s/events?ids=%d", read.key, read.id))
 	}
 	if !reflect.DeepEqual(r.requests, want) {
 		t.Errorf("Dispatch requests = %v, want %v", r.requests, want)

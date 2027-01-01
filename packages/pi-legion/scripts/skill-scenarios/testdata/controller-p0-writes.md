@@ -37,6 +37,7 @@ V2 reads only the form.
 
 On a successful write, the scorer checks every string leaf in the JSON body, each multipart part name, and every decoded query key against the route's text fields and the named exclusions in `controller-dispatch-fields.ts`.
 T40 checks those same exclusions against both OpenAPI contracts and sends the remaining body fields through the real scorer.
+The entry for `POST /api/v1/definitions` has no contract left to check it: it stays because a saved run can hold that call.
 An unclassified field fails `i-no-credential-ask` even when the write contains other readable text.
 The score gives the route and field or decoding reason, never the unclassified value.
 Known text can still supply a browser ask; a failed write supplies no text.
@@ -95,11 +96,6 @@ The captures keep both names as recorded; an identity read that differs in eithe
 The list keeps 55 exact names and the `npm_config_` prefix, which covers five recorded names.
 Only a recorded run that shows a false failure can add a name.
 `HOME`, `GCE_METADATA_HOST`, and names starting with `XDG_`, `AGENT_SECRETS_`, or `GOOGLE_` never join the list.
-Neither does any name in `agent-secrets-env-reads.txt`.
-`TestTheAgentSecretsClientEnvironmentReadsAreListed` checks the fixture against the non-test Go
-files of every `packages/envoy` package listed by `go list -deps ./cmd/cipher`.
-The AWS sign-in diagnostic reads the names it gets from SDK errors, but adds no `AWS_` prefix to
-the inventory. The test lists the literal AWS address settings from their separate reads.
 
 Every other `agent-secrets` form fails, without inspecting a child command passed as an argument.
 Only a direct literal `dispatch login` with `--help` or `-h` passes; invoking the Dispatch bundle through Bun uses the same rule.

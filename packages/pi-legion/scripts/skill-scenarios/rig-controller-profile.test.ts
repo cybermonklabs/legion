@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import path from "node:path";
 import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -12,8 +11,7 @@ import { readPluginBinDirs } from "./controller-p0-world-check";
 import { useRigChildren } from "./rig-test-fixtures";
 import { RIG_STEP, rowLimit, SCRIPT_RUN } from "./test-limit";
 
-const profileFileLimit = fileLimit(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP));
-rowWaits(profileFileLimit);
+rowWaits(fileLimit(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP)));
 const scenarios = import.meta.dir;
 const root = path.resolve(scenarios, "../../../..");
 const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, "owner-cases.sh"));
@@ -35,7 +33,6 @@ describe("the store of a scored run", () => {
   test.skipIf(skipProfileOmp)(
     "T47: reads the bin directories of a real controller profile before and after disabling Envoy",
     async () => {
-      useRowGuard(profileFileLimit);
       if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
       const rigWork = controllerProfileWork();
       await linkOmpNatives(profileOmp, operatorHome);
@@ -88,6 +85,8 @@ describe("the store of a scored run", () => {
             [
               "fail",
               "label_dir",
+              "key_directory",
+              "restore_key_cache",
               "load_label",
               "owner_only",
               "base_env",

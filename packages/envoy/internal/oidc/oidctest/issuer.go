@@ -77,6 +77,7 @@ type Issuer struct {
 	omitCodeFlow      bool
 	omitRevocation    bool
 	tokenAuthMethods  []string
+	tokenQuery        string
 	codeFlow          *codeFlow
 }
 
@@ -109,6 +110,7 @@ type codeFlow struct {
 type tokenFailure struct {
 	status  int
 	code    string
+	answer  map[string]string
 	drop    bool
 	cut     cutAnswer
 	stalled chan struct{}
@@ -375,6 +377,19 @@ func (i *Issuer) FailToken(status int, code string) {
 	i.codeFlow.token = tokenFailure{status: status, code: code}
 }
 
+// QueryTokenEndpoint makes discovery name a token endpoint that ends in query, "?" included.
+func (i *Issuer) QueryTokenEndpoint(query string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.tokenQuery = query
+}
+
+func (i *Issuer) RefuseToken(status int, answer map[string]string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.token = tokenFailure{status: status, answer: answer}
+}
+
 func (i *Issuer) DropToken() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -595,7 +610,7 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.discoveryRequests++
 	status, issuer, omitCodeFlow, omitRevocation := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation
-	tokenAuthMethods, hold := i.tokenAuthMethods, i.discoveryHold
+	tokenAuthMethods, tokenQuery, hold := i.tokenAuthMethods, i.tokenQuery, i.discoveryHold
 	i.mu.Unlock()
 	if !held(r, hold) {
 		return
@@ -611,7 +626,7 @@ func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	}
 	if !omitCodeFlow {
 		document["authorization_endpoint"] = i.server.URL + "/authorize"
-		document["token_endpoint"] = i.server.URL + "/token"
+		document["token_endpoint"] = i.server.URL + "/token" + tokenQuery
 		document["device_authorization_endpoint"] = i.server.URL + "/device_authorization"
 		document["grant_types_supported"] = []string{"authorization_code", "refresh_token", deviceCodeGrantType}
 		if len(tokenAuthMethods) > 0 {
@@ -705,9 +720,13 @@ func (i *Issuer) handleDeviceAuthorization(w http.ResponseWriter, r *http.Reques
 }
 
 func tokenError(w http.ResponseWriter, status int, code string) {
+	tokenRefusal(w, status, map[string]string{"error": code})
+}
+
+func tokenRefusal(w http.ResponseWriter, status int, answer map[string]string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	_ = json.NewEncoder(w).Encode(answer)
 }
 
 func wait(r *http.Request, c clock.Clock, delay time.Duration) bool {

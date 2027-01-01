@@ -8,9 +8,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -22,6 +25,7 @@ func newSeamService(t *testing.T, deps Deps) *Service {
 	t.Helper()
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, testwait.Context(t), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -38,89 +42,53 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 	}
 }
 
-func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
-	t.Parallel()
-	const settle = time.Hour
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "# First")
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
-	deps.Settle, deps.Clock = settle, fake
-	service := newSeamService(t, deps)
-	service.SetFormGate(formKept)
-	seedServiceText(t, service, artifactID, "Before.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	started := make(chan struct{}, 1)
-	service.beforeSettleStart = func(room string) {
-		if room != artifactID {
-			return
-		}
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-	}
-
-	editLiveTree(t, service, artifactID, replaceRun("Before.", "After."))
-	requireDueAt(t, fake, "the room's settlement after the write", fake.Now().Add(settle))
-	select {
-	case <-started:
-		t.Fatal("the room's settlement started before the fake reached its timer")
-	default:
-	}
-	fake.Advance(time.Nanosecond)
-	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
+type contextBoundLoads struct {
+	VersionedStore
+	room    string
+	entered chan struct{}
+	ended   <-chan struct{}
 }
 
-func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
-	t.Parallel()
-	const settle = time.Hour
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into projects (key, name, default_assignee) values ('DOC', 'Documents', 'alice')
-	`); err != nil {
-		t.Fatalf("create the test project: %v", err)
+func (s *contextBoundLoads) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
+	if room != s.room {
+		return s.VersionedStore.Load(ctx, room)
 	}
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
-	deps := testServiceDeps(database)
-	deps.Settle, deps.Clock = settle, fake
-	service := newSeamService(t, deps)
-	project := "DOC"
-	var created model.Artifact
-	var written WrittenText
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		var err error
-		created, written, err = CreateDocument(ctx, service, NewArtifact{
-			Project: &project, RefPrefix: project, Slug: "asking-md", Name: "asking-md.md",
-			CreatedBy: model.Actor{Kind: "user", ID: "alice"},
-		}, "# Asks\n\n:::ask{#ship urgency=\"med\"}\nShip it?\n:::\n")
-		return err
-	}); err != nil {
-		t.Fatalf("create the document: %v", err)
-	}
-	if !written.OwesSettlement {
-		t.Fatal("CreateDocument answered that the document holding an ask block owes no settlement: this test is for one that owes one")
-	}
-	started := make(chan struct{}, 1)
-	service.beforeSettleStart = func(room string) {
-		if room != created.ID {
-			return
-		}
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-	}
-
-	service.ScheduleSettlement(created.ID)
-	requireDueAt(t, fake, "the created document's settlement", fake.Now().Add(settle))
 	select {
-	case <-started:
-		t.Fatal("the created document's settlement started before the fake reached its timer")
+	case s.entered <- struct{}{}:
 	default:
 	}
-	fake.Advance(time.Nanosecond)
-	testwait.Receive(t, "the created document's settlement to start once the fake reached its timer", started)
+	select {
+	case <-ctx.Done():
+		return persistence.LoadResult{}, ctx.Err()
+	case <-s.ended:
+		return persistence.LoadResult{}, errors.New("test: the test ended with the load held")
+	}
+}
+
+func (s *contextBoundLoads) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	if room != s.room {
+		return s.VersionedStore.LoadForEdit(ctx, room, client)
+	}
+	_, err := s.Load(ctx, room)
+	return LoadedDocument{}, err
+}
+
+func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
+	t.Parallel()
+	service, artifactID, fake := newFakeSettleService(t)
+	seedServiceText(t, service, artifactID, "Before.\n")
+	settleCurrentGeneration(t, service, artifactID)
+
+	editLiveTree(t, service, artifactID, replaceRun("Before.", "During."))
+	first := fake.Now().Add(service.settle)
+	requireDueAt(t, fake, "the settlement after the first edit", first)
+	editLiveTree(t, service, artifactID, replaceRun("During.", "After."))
+	const restarted = "the settlement a whole delay after the second edit"
+	second := fake.Now().Add(service.settle)
+	if armed := fake.AwaitArmedAt(t, restarted, second); slices.ContainsFunc(armed, first.Equal) {
+		t.Fatalf("the settlement of the first edit, due at %v, is still pending beside the second edit's (pending: %v)", first, armed)
+	}
+	requireDueAt(t, fake, restarted, second)
 }
 
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
@@ -144,6 +112,36 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	}
 }
 
+func TestAPublishedLossCheckEndsAtItsTimeout(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	for _, row := range []struct {
+		name        string
+		wait, bound time.Duration
+	}{
+		{"production's wait", roomQueryWait, publishedLossTimeout},
+		{"a query wait of a minute", time.Minute, publishedLossTimeout},
+	} {
+		fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+		loads := &contextBoundLoads{VersionedStore: NewPgVersioned(database), room: artifactID, entered: make(chan struct{}, 1), ended: t.Context().Done()}
+		deps := testServiceDeps(database)
+		deps.Clock, deps.Persistence = fake, loads
+		service := newSeamService(t, deps)
+		service.roomAnswerWait = func() time.Duration { return row.wait }
+		due := fake.Now().Add(row.bound)
+		checked := make(chan struct{})
+		go func() {
+			defer close(checked)
+			service.recordPublishedLoss(&liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil)
+		}()
+		testwait.Receive(t, row.name+": the loss check to load the stored document", loads.entered)
+		requireDueAt(t, fake, row.name+": the published write's loss check", due)
+		fake.Advance(time.Nanosecond)
+		testwait.Receive(t, row.name+": the loss check to end once the fake reached its bound", checked)
+	}
+}
+
 func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -155,7 +153,7 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	at := time.Date(2026, 11, 28, 10, 30, 0, 0, time.FixedZone("UTC+1", 3600))
 	actor := model.Actor{Kind: "user", ID: "alice@example.com"}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionWithdrawn, "Withdrawn.", actor, at, nil)
+		_, err := settleAsk(ctx, tx, service.events, artifactID, ask.ID, asks.NowWithdrawn(asks.Resolution(model.AskResolutionWithdrawn, "Withdrawn.", actor, at)))
 		return err
 	})
 

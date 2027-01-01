@@ -1,7 +1,8 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { useHeldThroughAnswer } from "../../components/held-press";
-import { RefusableButton } from "../../components/RefusableButton";
+import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { PagePalette } from "../../components/tooltips";
 import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "./write-words";
 
 export function StopTrying({
@@ -12,16 +13,16 @@ export function StopTrying({
   readonly stopping: boolean;
 }): ReactNode {
   useHeldThroughAnswer(stopping);
-  if (stopping) {
-    return (
-      <RefusableButton look="secondary-compact" refusal={STOPPING_REASON}>
-        {STOPPING_LABEL}
-      </RefusableButton>
-    );
-  }
   return (
-    <RefusableButton look="secondary-compact" onPress={onStop} refusal={null}>
-      {STOP_TRYING_LABEL}
-    </RefusableButton>
+    <PagePalette>
+      <Button
+        data-acts-at-once=""
+        onClick={heldPress(stopping, onStop).onClick}
+        refused={stopping ? STOPPING_REASON : undefined}
+        variant="secondary-compact"
+      >
+        {stopping ? STOPPING_LABEL : STOP_TRYING_LABEL}
+      </Button>
+    </PagePalette>
   );
 }

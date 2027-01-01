@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
@@ -254,4 +255,22 @@ func TestARestrictedMembersTradeIsRefusedWhenDispatchRefusesOrNamesAnUnknownKind
 	if stored := f.tokensOf(t, "ada-devbox"); stored != 1 {
 		t.Fatalf("the trade answered once Dispatch answers again stored %d tokens, want 1", stored)
 	}
+}
+
+func TestASelectedAccessClockKeepsTheRestrictedLifetimeClamp(t *testing.T) {
+	t.Parallel()
+	selected := clocktest.New(time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour))
+	access := newFakeAccess()
+	access.kinds[person] = projectaccess.MemberRestricted
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.AccessLifetime = time.Hour
+		c.AccessTokenNow, c.IntrospectionNow = selected.Now, selected.Now
+		c.Exchange.Clock = clocktest.WithNow(clock.Real(), selected.Now)
+		c.Exchange.Projects = access
+	})
+	key := newKey(t)
+	machine := f.devBoxToken(t, key, person)
+	status, body := f.machineTrade(t, machine, project, key)
+	token := accessTokenOf(t, status, body)
+	f.requireAccessExpiry(t, token, body, selected.Now().Add(270*time.Second), 270)
 }

@@ -5,6 +5,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   createProjectDocument,
@@ -13,6 +14,7 @@ import {
   editComment,
   getIssue,
 } from "./api";
+import { coveredPresses } from "./design-audits";
 import { documentEditor } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
@@ -142,6 +144,61 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   await editComment(reply.id, { body: "Unblocked; the dependency is gone." });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);
   await expect(references).not.toContainText("after the rollback", live);
+});
+
+test.describe("a finger on a wide window", () => {
+  test.use({ hasTouch: true, viewport: { height: 900, width: 1440 } });
+
+  // SLOW(>=2s): it seeds two issues, a plan and a document that cites it, then opens the backlinks
+  test("no press square of a backlink list's text buttons covers the link next to it", async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const target = await createIssue({ project: "CORE", title: "Cited plan" });
+    const plan = `dispatch://${target.key}/artifact/plan-md`;
+    await createIssueArtifact(target.key, {
+      content: `:::plan_task{#t0}
+Add the routes.
+:::
+
+:::plan_task{#t1 needs="${plan}#b-t0"}
+Draw the panel.
+:::
+`,
+      name: "plan.md",
+    });
+    const source = await createIssue({ project: "CORE", title: "Citing issue" });
+    await createIssueArtifact(source.key, {
+      content: ["First", "Second"]
+        .map((which) => `${which} wait on ${plan}#b-t1. ${"The panel comes last. ".repeat(12)}`)
+        .join("\n\n"),
+      name: "notes.md",
+    });
+
+    await page.goto(`/issues/${target.key}/plan`);
+    await expect(documentEditor(page)).toContainText("Draw the panel.");
+    const root = '[data-plan-task="t1"]';
+    const task = page.locator(root);
+    const covered = () => coveredPresses(page, root);
+
+    const toggle = task.getByRole("button", { exact: true, name: "Referenced by" });
+    await toggle.scrollIntoViewIfNeeded();
+    await expect(toggle).toBeInViewport({ ratio: 1 });
+    await expect(task.getByRole("link", { name: "Add the routes." })).toBeInViewport({ ratio: 1 });
+    expect(await covered(), "around Referenced by").toEqual([]);
+
+    await toggle.tap();
+    const more = task.getByRole("button", { exact: true, name: "Show more" });
+    await expect(more).toHaveCount(2);
+    const second = task
+      .getByRole("region", { name: "Referenced by" })
+      .locator("a:has(time)")
+      .nth(1);
+    await second.scrollIntoViewIfNeeded();
+    await expect(second).toBeInViewport({ ratio: 1 });
+    await expect(more.first()).toBeInViewport({ ratio: 1 });
+    expect(await covered(), "around Show more").toEqual([]);
+  });
 });
 
 test("Inbox cards gain and move their backlink control as writes elsewhere cite their asks", async ({
@@ -329,6 +386,7 @@ test("an issue header's count follows an ask whose question cites it @phone", as
   await page.goto(`/issues/${target.key}`);
   const header = page.getByTestId("issue-header");
   await openIssueDetails(page);
+  await header.getByRole("button", { exact: true, name: "Referenced by" }).click();
   await expect(header.getByRole("button", { name: /^Referenced by \(1\)$/ })).toBeVisible();
 
   const decision = await createAsk(source.key, {
@@ -361,7 +419,8 @@ test("an issue's backlinks skip an edge of a node kind this build does not know"
   await page.goto(`/issues/${target.key}`);
   await openIssueDetails(page);
   const header = page.getByTestId("issue-header");
-  await header.getByRole("button", { name: /^Referenced by \(2\)$/ }).click();
+  await header.getByRole("button", { exact: true, name: "Referenced by" }).click();
+  await expect(header.getByRole("button", { name: /^Referenced by \(2\)$/ })).toBeVisible();
   const references = header.getByRole("region", { name: "Referenced by" });
   await expect(references).toContainText(`Message · ${source.key}`);
   await expect(references).toContainText(`Waiting on ${target.key} to land.`);

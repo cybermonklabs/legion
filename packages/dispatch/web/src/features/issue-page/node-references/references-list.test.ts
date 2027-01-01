@@ -35,6 +35,7 @@ const NO_KNOWN: LineNames = {
   issues: [],
   lines: new Map(),
   names: new Map<string, string>(),
+  unread: new Set(),
 };
 
 function run(text: string, ...marks: DisplayTree[]): DisplayTree {
@@ -205,6 +206,19 @@ test("a tuple of the model names the row over a mention, and keeps the mention's
     "block:p-8 needs",
     "comment:c-1 mentions",
   ]);
+});
+
+test("an issue that needs the row reads as blocked by it under either name of the link", () => {
+  const needed = (kind: GraphEdge["kind"]) =>
+    referenceRows(
+      NO_WORDS,
+      [edge({ id: "LAY-3", kind, nodeKind: "issue", ref: "dispatch://LAY-3" })],
+      NO_TARGETS,
+      NO_KNOWN,
+      undefined
+    );
+  expect(needed("needs").map((row) => row.kind)).toEqual(["blocked_by"]);
+  expect(needed("needs")).toEqual(needed("blocked_by"));
 });
 
 test("a node outside this issue's items carries no line of the read's text", () => {

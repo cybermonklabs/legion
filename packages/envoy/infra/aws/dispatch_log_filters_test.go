@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -101,6 +102,28 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 	require.Equal(t, written, counted, "the filter counts just that line")
 	requireDispatchFilterControls(t, poolPattern, written[0], "ERROR", poolMessage)
 
+	var cloud logtest.Buffer
+	logtest.SetDefault(t, logging.NewCloudHandler(&cloud))
+	_, err = store.NewPool(nil).Begin(ctx)
+	require.ErrorIs(t, err, poolguard.ErrNestedAcquire)
+	poolJSONPattern := dispatchFilter(t, children, "nested-pool-acquire-json-filter")
+	var cloudWritten, cloudCounted []string
+	for _, line := range strings.Split(strings.TrimRight(cloud.String(), "\n"), "\n") {
+		if strings.Contains(line, `"message":"`+poolMessage+`"`) {
+			cloudWritten = append(cloudWritten, line)
+		}
+		if filterMatches(t, poolJSONPattern, line) {
+			cloudCounted = append(cloudCounted, line)
+		}
+		require.False(t, cloudWatchMatches(t, poolPattern, line), "the text filter counts no JSON line: %s", line)
+	}
+	require.Len(t, cloudWritten, 1, "Dispatch's Cloud form writes one %q line:\n%s", poolMessage, cloud.String())
+	require.Equal(t, cloudWritten, cloudCounted, "the JSON filter counts just that line")
+	requireDispatchJSONFilterControls(t, poolJSONPattern, cloudWritten[0], "ERROR", poolMessage)
+	for _, line := range written {
+		require.False(t, filterMatches(t, poolJSONPattern, line), "the JSON filter counts no text line: %s", line)
+	}
+
 	// Dispatch no longer owns the stream. Its registered filter still recognizes lines from
 	// older Dispatch binaries that reconciled the stream and wrote the warning.
 	const legacyMessage = "envoy nats stream subject replaced by an overlapping one"
@@ -108,6 +131,21 @@ func TestDispatchLogFiltersCountTheLinesDispatchWrites(t *testing.T) {
 	legacyPattern := dispatchFilter(t, children, "stream-subject-dropped-filter")
 	require.True(t, cloudWatchMatches(t, legacyPattern, legacyLine))
 	requireDispatchFilterControls(t, legacyPattern, legacyLine, "WARN", legacyMessage)
+	legacyJSONLine := `{"time":"fixture","severity":"WARNING","message":"` + legacyMessage + `","dropped":"notifications.legion.example.>","kept":["notifications.legion.>"]}`
+	legacyJSONPattern := dispatchFilter(t, children, "stream-subject-dropped-json-filter")
+	require.True(t, filterMatches(t, legacyJSONPattern, legacyJSONLine))
+	requireDispatchJSONFilterControls(t, legacyJSONPattern, legacyJSONLine, "WARNING", legacyMessage)
+}
+
+func requireDispatchJSONFilterControls(t *testing.T, pattern, line, severity, message string) {
+	t.Helper()
+	for _, control := range []string{
+		strings.Replace(line, `"severity":"`+severity+`"`, `"severity":"INFO"`, 1),
+		strings.Replace(line, `"message":"`+message+`"`, `"message":"quoting `+message+`"`, 1),
+	} {
+		require.NotEqual(t, line, control, "the control must change the emitted line")
+		require.False(t, filterMatches(t, pattern, control), "control %q", control)
+	}
 }
 
 func requireDispatchFilterControls(t *testing.T, pattern, line, level, message string) {
@@ -147,7 +185,9 @@ func TestDispatchRegistersTheRenderedFilters(t *testing.T) {
 
 			want := []expectation{
 				{"stream-subject-dropped-filter", "stream-subject-dropped", "StreamSubjectsDropped"},
+				{"stream-subject-dropped-json-filter", "stream-subject-dropped", "StreamSubjectsDropped"},
 				{"nested-pool-acquire-filter", "nested-pool-acquire", "NestedPoolAcquire"},
+				{"nested-pool-acquire-json-filter", "nested-pool-acquire", "NestedPoolAcquire"},
 			}
 			if row.broker {
 				want = append(want, expectation{

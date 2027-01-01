@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type ClaimRelease struct {
@@ -96,29 +94,30 @@ type LingerClose struct {
 func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 
 type IssueSuspend struct {
-	Tree           string     `json:"tree"`
-	Generation     uint64     `json:"generation"`
-	TreeGeneration uint64     `json:"treeGeneration"`
-	TurnStart      *time.Time `json:"turnStart,omitempty"`
-	PodUID         string     `json:"podUid,omitempty"`
+	Tree              string     `json:"tree"`
+	Generation        uint64     `json:"generation"`
+	TreeGeneration    uint64     `json:"treeGeneration"`
+	TurnStart         *time.Time `json:"turnStart,omitempty"`
+	PodUID            string     `json:"podUid,omitempty"`
+	SandboxUID        string     `json:"sandboxUid,omitempty"`
+	SandboxGeneration int64      `json:"sandboxGeneration,omitempty"`
 }
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
-type IssueWorkspaceCheck struct {
-	Tree           string       `json:"tree"`
-	Generation     uint64       `json:"generation"`
-	TreeGeneration uint64       `json:"treeGeneration"`
-	Role           claim.Role   `json:"role"`
-	Claim          claim.Token  `json:"claim,omitempty"`
-	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
-	TurnStart      time.Time    `json:"turnStart,omitzero"`
-	Launcher       bool         `json:"launcher,omitempty"`
-	Close          bool         `json:"close,omitempty"`
-	PodUID         string       `json:"podUid,omitempty"`
+// BindIssueSuspensionSandbox keeps the authorized Sandbox on the leased row before any Kubernetes write.
+func BindIssueSuspensionSandbox(ctx context.Context, tx pgx.Tx, row OutboxRow, uid string, generation int64) error {
+	tag, err := tx.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('sandboxUid', $3::text, 'sandboxGeneration', $4::bigint)
+		where id = $1 and kind = 'issue_suspend' and lease_token = $2 and not payload ? 'sandboxUid'`,
+		row.ID, row.LeaseToken, uid, generation)
+	if err != nil {
+		return fmt.Errorf("bind the Sandbox to issue suspension row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("bind the Sandbox to issue suspension row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
 }
-
-func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
 
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`
@@ -137,21 +136,11 @@ type CheckWakeDue struct {
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
-type CheckLook struct {
-	Look     int       `json:"look"`
-	OpenedAt time.Time `json:"openedAt,omitzero"`
-}
-
-func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
+// CheckWakeEventPrefix identifies processed outbox wake events before their rows settle.
+const CheckWakeEventPrefix = "check-wake:"
 
 type CheckBound struct {
 	OpenedAt time.Time `json:"openedAt,omitzero"`
 }
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
-
-type RetroBound struct {
-	Generation uint64 `json:"generation"`
-}
-
-func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }

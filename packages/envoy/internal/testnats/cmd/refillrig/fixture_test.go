@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 	uri := testnats.URL(t)
@@ -52,9 +53,7 @@ func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 			after.Created, after.State.LastSeq, before.Created, before.State.LastSeq)
 	}
 
-	if err := bustest.Provision(conn, 1); err != nil {
-		t.Fatalf("provision the server: %v", err)
-	}
+	bustest.ProvisionURL(t, uri, 1)
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("clear the fixture's session bucket so seed must create it: %v", err)
 	}
@@ -86,9 +85,7 @@ func TestRefillrigSetsMaxAgeOfBothSelectedBuckets(t *testing.T) {
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	if err := bustest.Provision(conn, 1); err != nil {
-		t.Fatal(err)
-	}
+	bustest.ProvisionURL(t, uri, 1)
 	const ttl = 82 * time.Second
 	if err := runSeed([]string{"-nats", uri, "-buckets", "sessions,interests", "-create", "-ttl", ttl.String()}); err != nil {
 		t.Fatal(err)

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -94,9 +94,6 @@
+ }
+ 
+ func sourceRefusal(source, first string) string {
+-	if source == native.CopyPublisherLegionDaemon && native.ParseAgentInputSubject(first).Class != native.AgentInputOutside {
+-		return ""
+-	}
+ 	return copyrules.SourceRefusal(source, contracts.PublicForm(first))
+ }
+ 

@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  What a Claude Code or Codex session follows now survives late, failed and repeated calls. An
+  unsubscribe takes away exactly the topics it names, so a topic stays that the session still
+  follows beside its `.>` form. A person's unsubscribe in Dispatch ends no follow that is newer than
+  the request, also after a restart. A topic that a session has left no longer comes back at its
+  next start: a resumed Claude Code session follows what it had saved. Claude Code's fallback
+  server, which serves the Envoy tools where the channel does not run, changes its topics one call
+  at a time, so a refused subscribe no longer takes away or adds a topic of another call. A role
+  that a session gives back and takes again is no longer lost to the older call.
+time: 2026-12-31T19:40:00Z
+custom:
+  Issue: INFRA-9352

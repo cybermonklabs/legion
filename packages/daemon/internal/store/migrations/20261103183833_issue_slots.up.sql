@@ -36,8 +36,14 @@
 -- header (migrations.WayBack), runs with the daemon stopped and before the earlier image is
 -- pinned, every daemon sharing the database moving together. Block A puts the slots back in the
 -- shape the earlier release reads; read the count its insert wrote against the deployment's
--- admissionCap before starting the earlier image. Block B deletes the outbox rows the earlier
--- release refuses, with or without a dump restored.
+-- admissionCap before starting the earlier image: it writes a row per running root whatever the
+-- cap, as this migration does, and the earlier release's cap loop drains the surplus as trees
+-- finish rather than refusing to boot. Set admissionCap back to the value it had before the
+-- upgrade in the same change that pins the earlier image, since this release's value counts issues
+-- and the earlier one's counts trees. Block B deletes the outbox rows the earlier release refuses, with or
+-- without a dump restored. The way back of 20261108055000_awaiting_slot_notice deletes the
+-- waiting-for-slot notices; run both with the daemon stopped,
+-- before the earlier image is pinned.
 --
 -- -- Block A: once, only where no dump taken before the upgrade is restored.
 -- -- Every slot a child holds, which the earlier release never writes and counts against its cap.
@@ -110,8 +116,8 @@ on conflict do nothing;
 --
 -- This insert and the lifecycle insert above act on every project in the database, not only on
 -- the project of the daemon that runs the migration: the issues, the slots and the tree
--- lifecycles are one table each, shared by every daemon of the database (docs/rollbacks/sections/rolling-back-the-release-whose-cap-counts-issues.md,
--- "Rolling back the release whose cap counts issues"). A daemon still on the earlier release that
+-- lifecycles are one table each, shared by every daemon of the database.
+-- A daemon still on the earlier release that
 -- shares it counts the new child slots against its own cap and admits nothing until they drain,
 -- so every daemon of one database moves to this release together. The deploy note says so where
 -- an operator reads it.

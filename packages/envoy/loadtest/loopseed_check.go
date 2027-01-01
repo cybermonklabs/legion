@@ -154,8 +154,8 @@ type loopSeedCheckFlags struct {
 }
 
 func (f *loopSeedCheckFlags) register(fs *flag.FlagSet) {
-	fs.StringVar(&f.plan, "plan", "", "the plan the seed was written from (loopseed.plan.json)")
-	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database the seed was written to, with no password in it")
+	fs.StringVar(&f.plan, "plan", "", "the plan the seed was written from (loopseed.plan.json; required)")
+	f.pgGiven.register(fs, "pg", &f.pg, pgValueRefusal, "direct Postgres URL of the dispatch database the seed was written to, with no password in it (required, or -pg-file)")
 	fs.StringVar(&f.pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
 }
 
@@ -173,7 +173,7 @@ func (f *loopSeedCheckFlags) resolve() error {
 }
 
 func runLoopSeedCheck(args []string) error {
-	fs := flag.NewFlagSet("loop-seed-check", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-check", flag.ExitOnError)
 	var f loopSeedCheckFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -191,7 +191,7 @@ func runLoopSeedCheck(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, f.pg)
+	conn, err := connectWithoutStatementTimeout(ctx, f.pg)
 	if err != nil {
 		return err
 	}

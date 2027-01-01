@@ -1,0 +1,14 @@
+# nats-accounts-names-a-server-that-answered-an-account-twice: a refused read gives what a server said that answered twice about an account.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_answers_twice_about_an_account
+--- a/packages/envoy/natscensus/accounts.go
++++ b/packages/envoy/natscensus/accounts.go
+@@ -130,7 +130,7 @@
+ 		read.Accounts[account] = detail
+ 		return nil
+ 	})
+-	if _, twice := errors.AsType[repeated](err); twice {
++	if _, twice := errors.AsType[repeated](err); twice && err == nil {
+ 		return ServerAccounts{}, err
+ 	}
+ 	if changed != nil {

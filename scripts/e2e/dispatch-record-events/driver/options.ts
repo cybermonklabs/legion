@@ -6,7 +6,6 @@ export interface Options {
   project: string;
   scopeProjects: string;
   scopeOut: string;
-  not: string;
   agentToken: string;
   databaseUrl: string;
   databaseName: string;
@@ -16,7 +15,6 @@ export interface ParsedOptions {
   bus?: string;
   dispatch?: string;
   nats?: string;
-  not?: string;
   project?: string;
   "scope-out"?: string;
   state?: string;
@@ -29,7 +27,6 @@ const current: Options = {
   databaseName: "",
   databaseUrl: "",
   natsUrl: "",
-  not: "",
   project: "",
   scopeOut: "",
   scopeProjects: "",
@@ -45,7 +42,6 @@ export function setOptions(values: ParsedOptions): void {
     databaseName: process.env.ACC_DATABASE_NAME ?? "",
     databaseUrl: process.env.ACC_DATABASE_URL ?? "",
     natsUrl: values.nats ?? "",
-    not: values.not ?? "",
     project: values.project ?? "LEG",
     scopeOut: values["scope-out"] ?? "",
     scopeProjects: values.project ?? "PA,PB",

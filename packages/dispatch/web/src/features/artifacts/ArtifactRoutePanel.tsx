@@ -8,6 +8,7 @@ import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
+import { KeptPanel } from "../shell/KeptPanel";
 import { ArtifactDetails } from "./ArtifactDetails";
 import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
 import { ArtifactsTab } from "./ArtifactsTab";
@@ -23,6 +24,7 @@ export function ArtifactRoutePanel({
   documentHasWords,
   isClosed,
   isPrimaryArtifactRoute,
+  listSearch,
   mounted,
   onShowDiffChange,
   route,
@@ -31,27 +33,25 @@ export function ArtifactRoutePanel({
 }: {
   active: boolean;
   artifact: Artifact | undefined;
-  artifactFailure: { error: unknown; isFetching: boolean; refetch: () => unknown } | undefined;
+  artifactFailure:
+    | { error: unknown; isFetching: boolean; refetch: () => Promise<unknown> }
+    | undefined;
   artifactPending: boolean;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
   children: ReactNode;
   documentHasWords?: boolean;
   isClosed: boolean;
   isPrimaryArtifactRoute: boolean;
+  listSearch: string;
   mounted: boolean;
   onShowDiffChange(next: boolean): void;
   route: DispatchRoute;
   showDiff: boolean;
   toolbar: DocumentToolbar | undefined;
 }): ReactNode {
+  const listOf = (key: string) => `${buildIssuePath({ key, kind: "artifacts" })}${listSearch}`;
   return (
-    <div
-      aria-hidden={!active}
-      aria-labelledby="issue-artifacts-tab"
-      hidden={!active}
-      id="issue-artifacts-panel"
-      role="tabpanel"
-    >
+    <KeptPanel aria-labelledby="issue-artifacts-tab" id="issue-artifacts-panel" shown={active}>
       {mounted ? (
         route.kind === "artifacts" ? (
           <ArtifactsTab isClosed={isClosed} />
@@ -65,36 +65,30 @@ export function ArtifactRoutePanel({
               <QueryError
                 error={artifactFailure.error}
                 message="Could not load this artifact."
-                onRetry={() => void artifactFailure.refetch()}
+                onRetry={() => artifactFailure.refetch()}
                 retrying={artifactFailure.isFetching}
               />
             </div>
           ) : artifact === undefined ? (
-            <DeletedDocumentRoute
-              missing={
-                <section className="space-y-3">
-                  <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
-                    No artifact {artifactRoute.slug} on {artifactRoute.key}.
-                  </p>
-                  <Link
-                    className={`font-medium underline ${linkText} ${linkHoverText}`}
-                    to={buildIssuePath({ key: artifactRoute.key, kind: "artifacts" })}
-                  >
-                    View artifacts
-                  </Link>
-                  <KeptEditsNotFound
-                    owner={{ issue: artifactRoute.key }}
-                    slug={artifactRoute.slug}
-                  />
-                </section>
-              }
-              owner={{ issue: artifactRoute.key }}
-              slug={artifactRoute.slug}
-            />
+            <DeletedDocumentRoute owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug}>
+              <section className="space-y-3">
+                <p className={dangerText} {...{ elementtiming: "issue-panel-empty" }}>
+                  No artifact {artifactRoute.slug} on {artifactRoute.key}.
+                </p>
+                <Link
+                  className={`font-medium underline ${linkText} ${linkHoverText}`}
+                  to={listOf(artifactRoute.key)}
+                >
+                  View artifacts
+                </Link>
+                <KeptEditsNotFound owner={{ issue: artifactRoute.key }} slug={artifactRoute.slug} />
+              </section>
+            </DeletedDocumentRoute>
           ) : (
             <div className="space-y-4">
               <ArtifactHeader
                 artifact={artifact}
+                artifactsList={listOf(artifactRoute.key)}
                 highlight
                 isClosed={isClosed}
                 nameTiming={
@@ -123,6 +117,6 @@ export function ArtifactRoutePanel({
           )
         ) : null
       ) : null}
-    </div>
+    </KeptPanel>
   );
 }

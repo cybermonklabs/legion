@@ -1,8 +1,7 @@
+import type { ArtifactBlock, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-
-import type { ArtifactBlock, IssueDetails } from "../../api/types";
 import type { CitedPost } from "../refs/post-citation";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
@@ -93,6 +92,7 @@ export function lineNamesOf(
     issues: knownIssueKeys(names),
     lines,
     names,
+    unread: new Set(),
   };
 }
 

@@ -21,7 +21,7 @@ import (
 const (
 	blockRefProbeBefore      = "20261126050007_graph_edges_store_class_last"
 	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
-	kindsRestatement         = "20261222162113_component_depends_kind"
+	newestRestatement        = "20261231202300_graph_edges_block_membership"
 	viewBefore               = "graph_edges_before"
 )
 
@@ -40,7 +40,7 @@ func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 	ctx := context.Background()
 	document := seedBlockRefProbe(t, ctx, database.Pool)
 	createViewBefore(t, ctx, database.Pool)
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	for _, node := range []struct {
 		kind, id string
 		citers   int
@@ -217,11 +217,11 @@ func viewBeforeText(t *testing.T) string {
 	if probeAfter == "" {
 		t.Fatalf("%s and %s state graph_edges alike, so neither has a probe of its own", blockRefProbeBefore, blockRefProbeRestatement)
 	}
-	kinds := strings.Join(statementLines(viewText(t, kindsRestatement)), "\n")
-	if count := strings.Count(kinds, probeAfter); count != 1 {
-		t.Fatalf("%s holds %s's block_ref probe %d times, not once:\n%s", kindsRestatement, blockRefProbeRestatement, count, probeAfter)
+	newest := strings.Join(statementLines(viewText(t, newestRestatement)), "\n")
+	if count := strings.Count(newest, probeAfter); count != 1 {
+		t.Fatalf("%s holds %s's block_ref probe %d times, not once:\n%s", newestRestatement, blockRefProbeRestatement, count, probeAfter)
 	}
-	return strings.Replace(kinds, probeAfter, probeBefore, 1)
+	return strings.Replace(newest, probeAfter, probeBefore, 1)
 }
 
 func statementLines(view string) []string {

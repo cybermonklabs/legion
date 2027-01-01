@@ -8,17 +8,17 @@
 # must fail: TestTheChartValuesRefuseAJetStreamDomain/listed-template
 --- a/packages/envoy/infra/core/chart_domain.go
 +++ b/packages/envoy/infra/core/chart_domain.go
-@@ -18,9 +18,6 @@
- // and no value the hubs give uses them, so each is refused as one the rule cannot read. Values with
- // no config and no template key pass.
- func ChartJetStreamDomainRefusal(values map[string]any) error {
--	if err := chartTemplateKey(values, ""); err != nil {
+@@ -19,9 +19,6 @@
+ // caller vouches that this text sets no value of the chart. Values with no config and no template key
+ // pass.
+ func ChartJetStreamDomainRefusal(values map[string]any, trusted ...string) error {
+-	if err := chartTemplateKey(values, "", trusted); err != nil {
 -		return err
 -	}
  	config, err := chartBlock(values, "config", "config")
  	if err != nil || config == nil {
  		return err
-@@ -37,11 +34,11 @@
+@@ -38,11 +35,11 @@
  			return chartDomainErrorf(patch.path, "%s patches the nats configuration, which could set a JetStream domain the flow-control deny does not name; set no patch", patch.path)
  		}
  	}
@@ -32,7 +32,7 @@
  	if err != nil {
  		return err
  	}
-@@ -92,6 +89,19 @@
+@@ -89,6 +86,19 @@
  	return keys
  }
  
@@ -49,6 +49,6 @@
 +	return merge, nil
 +}
 +
- // chartTemplateKey refuses a key of value, or of a map or list within it, that starts with $tpl,
- // at path: the first it meets, depth first in sorted key order. Before the bundled chart (2.15.1)
- // reads config, it runs each one-key $tplYaml or $tplYamlSpread map anywhere in its values as a
+ func chartTemplateKey(value any, path string, trusted []string) error {
+ 	switch value := value.(type) {
+ 	case map[string]any:

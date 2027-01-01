@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { thumbprintOf } from "@legion/cipher-client/test/sign-ins";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import type { NatsConnection, Status } from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
 import type { Subprocess } from "bun";
-import { connect, Events, type NatsConnection } from "nats";
 import {
   awaitReady,
   checkoutBinaries,
@@ -55,11 +56,13 @@ function verifiedProof(sig: string): {
   return read;
 }
 
+const configFile = () => path.join(tempDir(), "envoy.json");
+
 async function resolved(
   env: EnvoyEnvironment,
-  file?: unknown
+  file?: unknown,
+  config = configFile()
 ): Promise<NatsCredential | { readonly off: string }> {
-  const config = path.join(tempDir(), "envoy.json");
   if (file !== undefined) writeFileSync(config, JSON.stringify(file));
   const settings = await envoySettings(
     env,
@@ -105,13 +108,18 @@ describe("which credential a session connects to NATS with", () => {
   // If this test fails because it is brittle, delete it.
   test("a hub with no auth service is refused naming the setting that chose the broker token", async () => {
     const env = podEnvironment("http://broker.test");
-    const fromFile = await resolved(env, {
-      envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" },
-    });
+    const config = configFile();
+    const fromFile = await resolved(
+      env,
+      { envoy: { natsUrls: ["nats://nats.internal.example:4222"], natsAuth: "broker" } },
+      config
+    );
     if (!("kind" in fromFile) || fromFile.kind !== "broker")
       throw new Error("no broker credential");
     expect(() => fromFile.broker.authenticator(undefined)).toThrow(
-      /^envoy\.natsAuth in \/.+\/envoy\.json is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub$/
+      new Error(
+        `envoy.natsAuth in ${config} is broker, but the NATS server sent no nonce to sign: it runs no auth service, so take natsAuth out of that file for this hub`
+      )
     );
     const fromVariable = await resolved({ ...env, NATS_AUTH: "broker" });
     if (!("kind" in fromVariable) || fromVariable.kind !== "broker")
@@ -124,10 +132,10 @@ describe("which credential a session connects to NATS with", () => {
   test("envoy.natsAuth broker goes only to the servers written beside it", async () => {
     const env = podEnvironment("http://broker.test");
     for (const natsUrls of [["nats://nats.elsewhere.example:4222"], undefined]) {
-      const fromFile = await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } });
-      expect("off" in fromFile && fromFile.off).toMatch(
-        /^ENVOY_NATS_URL names other servers than \/.+\/envoy\.json's envoy\.natsUrls; set NATS_AUTH=broker for them$/
-      );
+      const config = configFile();
+      expect(await resolved(env, { envoy: { natsUrls, natsAuth: "broker" } }, config)).toEqual({
+        off: `ENVOY_NATS_URL names other servers than ${config}'s envoy.natsUrls; set NATS_AUTH=broker for them`,
+      });
     }
     const fromVariable = await resolved(
       { ...env, NATS_AUTH: "broker" },
@@ -197,15 +205,15 @@ describe("which credential a session connects to NATS with", () => {
     expect(await resolved({ ...env, NATS_AUTH: "SUAPASTEDSEED" })).toEqual({
       off: "NATS_AUTH is neither broker nor none",
     });
-    const fromFile = await resolved(env, { envoy: { natsAuth: "Broker" } });
-    expect("off" in fromFile && fromFile.off).toMatch(
-      /^envoy\.natsAuth in \/.+\/envoy\.json is neither broker nor none$/
-    );
+    const config = configFile();
+    expect(await resolved(env, { envoy: { natsAuth: "Broker" } }, config)).toEqual({
+      off: `envoy.natsAuth in ${config} is neither broker nor none`,
+    });
   });
 
   test("a caller that opens no NATS connection resolves no credential", async () => {
     const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
+    const config = await readEnvoyConfig(configFile(), env, {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, { nats: false });
@@ -216,7 +224,7 @@ describe("which credential a session connects to NATS with", () => {
 
   test("NATS_AUTH=broker for a caller that names no session resolves inbound off naming it", async () => {
     const env = { ...podEnvironment("http://broker.test"), NATS_AUTH: "broker" };
-    const config = await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, {
+    const config = await readEnvoyConfig(configFile(), env, {
       cwd: tempDir(),
     });
     const settings = await envoySettings(env, config, {});
@@ -259,14 +267,16 @@ describe("the broker token's authenticator", () => {
     const proof = verifiedProof(auth.sig);
     expect(proof.header.typ).toBe("dpop+jwt");
     expect(proof.header.alg).toBe("ES256");
-    expect(proof.claims.nonce).toBe("nonce-1");
-    expect(proof.claims.htm).toBe("CONNECT");
-    expect(proof.claims.htu).toBe("nats:connect");
-    expect(proof.claims.ath).toBe(createHash("sha256").update(auth.auth_token).digest("base64url"));
+    expect(proof.claims["nonce"]).toBe("nonce-1");
+    expect(proof.claims["htm"]).toBe("CONNECT");
+    expect(proof.claims["htu"]).toBe("nats:connect");
+    expect(proof.claims["ath"]).toBe(
+      createHash("sha256").update(auth.auth_token).digest("base64url")
+    );
     expect(await thumbprintOf(proof.header.jwk)).toBe(minted?.jkt ?? "no key");
     const again = credential.authenticator("nonce-2") as { auth_token: string; sig: string };
     expect(again.auth_token).toBe(auth.auth_token);
-    expect(verifiedProof(again.sig).claims.nonce).toBe("nonce-2");
+    expect(verifiedProof(again.sig).claims["nonce"]).toBe("nonce-2");
     for (const nonce of [undefined, ""]) {
       expect(() => credential.authenticator(nonce)).toThrow(
         "NATS_AUTH is broker, but the NATS server sent no nonce to sign: it runs no auth service, so unset NATS_AUTH for this hub"
@@ -290,9 +300,9 @@ describe("one token per session for HTTP and NATS", () => {
     await credential.ready();
     const auth = credential.authenticator("nonce-1") as { auth_token: string; sig: string };
     expect(broker.state.minted).toHaveLength(1);
-    expect(headers.Authorization).toBe(`DPoP ${auth.auth_token}`);
+    expect(headers["Authorization"]).toBe(`DPoP ${auth.auth_token}`);
     const httpKey = JSON.parse(
-      Buffer.from((headers.DPoP ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
+      Buffer.from((headers["DPoP"] ?? "").split(".")[0] ?? "", "base64url").toString("utf8")
     ) as { readonly jwk: JsonWebKey };
     expect(await thumbprintOf(verifiedProof(auth.sig).header.jwk)).toBe(
       await thumbprintOf(httpKey.jwk)
@@ -412,6 +422,10 @@ async function closeWithin(connection: NatsConnection | undefined): Promise<void
   );
 }
 
+function statusNote(status: Status): string {
+  return status.type === "error" ? `${status.type} ${status.error.name}` : status.type;
+}
+
 describe.skipIf(!envoyStackEnabled)(
   "a session's connection to a hub behind the auth service",
   () => {
@@ -468,8 +482,8 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           opened.subscribe("notifications.envoy.deliver.ses_e2e");
@@ -560,8 +574,8 @@ describe.skipIf(!envoyStackEnabled)(
           const reconnected: number[] = [];
           void (async () => {
             for await (const status of opened.status()) {
-              note(`status ${status.type} ${JSON.stringify(status.data)}`);
-              if (status.type === Events.Reconnect) reconnected.push(Date.now());
+              note(`status ${statusNote(status)}`);
+              if (status.type === "reconnect") reconnected.push(Date.now());
             }
           })();
           const warnings: string[] = [];
@@ -590,7 +604,7 @@ describe.skipIf(!envoyStackEnabled)(
           expect(hub.refusals()).toBeGreaterThanOrEqual(2);
           expect(broker.state.minted.length).toBe(2);
           expect(warnings.join("\n")).toContain(
-            "refused the connection's live broker token (AUTHORIZATION_VIOLATION)"
+            "refused the connection's live broker token (Authorization Violation)"
           );
           for (const one of broker.state.minted)
             expect(warnings.join("\n")).not.toContain(one.value);

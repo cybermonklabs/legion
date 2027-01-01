@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/procchildren"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -48,6 +49,7 @@ type twoTreeBuild struct {
 	Entries        string              `json:"entries"`
 	SourceEvidence string              `json:"sourceEvidence"`
 	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
+	Plugins        string              `json:"plugins,omitempty"`
 	Digests        map[string]string   `json:"digests"`
 }
 
@@ -157,6 +159,12 @@ func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
 		if digest != build.Digests["legion"] {
 			t.Fatalf("tree-identities: %s binary digest %s, declared %s", build.Ref, digest, build.Digests["legion"])
 		}
+		legiond := filepath.Join(filepath.Dir(build.Legion), "legiond")
+		if _, err := os.Stat(legiond); err == nil || build.Digests["legiond"] != "" {
+			if digest := twoTreeDigest(t, legiond); digest != build.Digests["legiond"] {
+				t.Fatalf("tree-identities: %s legiond digest %s, declared %s", build.Ref, digest, build.Digests["legiond"])
+			}
+		}
 		if got := twoTreeDigest(t, build.SourceEvidence); got != build.Digests["source-contracts"] {
 			t.Fatalf("tree-identities: %s source evidence digest %s, declared %s", build.Ref, got, build.Digests["source-contracts"])
 		}
@@ -240,8 +248,9 @@ type twoTreeObservation struct {
 }
 
 type twoTreeSeenPane struct {
-	boot int
-	pane twoTreePane
+	boot             int
+	pane             twoTreePane
+	launchSourceRoot string
 }
 
 type twoTreeHarness struct {
@@ -334,12 +343,17 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.Rename(path+".server-next", path); err != nil {
 		h.t.Fatal(err)
 	}
+	daemonPath, daemonDigest := path, server.Digests["legion"]
 	legiond := filepath.Join(bin, "legiond")
-	if _, err := os.Stat(filepath.Join(filepath.Dir(server.Legion), "legiond")); err == nil {
-		h.copyExecutable(filepath.Join(filepath.Dir(server.Legion), "legiond"), legiond+".server-next")
+	sourceDaemon := filepath.Join(filepath.Dir(server.Legion), "legiond")
+	if _, err := os.Stat(sourceDaemon); err == nil {
+		daemonPath, daemonDigest = legiond, twoTreeDigest(h.t, sourceDaemon)
+		h.copyExecutable(sourceDaemon, legiond+".server-next")
 		if err := os.Rename(legiond+".server-next", legiond); err != nil {
 			h.t.Fatal(err)
 		}
+	} else if !os.IsNotExist(err) {
+		h.t.Fatal(err)
 	} else if err := os.Remove(legiond); err != nil && !os.IsNotExist(err) {
 		h.t.Fatal(err)
 	}
@@ -410,7 +424,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		h.t.Fatalf("config-check: %s refused the harness's legion.yaml: %v\n%s", server.Commit, err, checked)
 	}
 	h.observe("config-check", map[string]any{"commit": server.Commit, "output": string(checked)})
-	cmd := exec.Command(path, "start", "--config", cfg)
+	cmd := exec.Command(daemonPath, "start", "--config", cfg)
 	cmd.Dir, cmd.Env = h.home, env
 	cmd.ExtraFiles = []*os.File{h.socket}
 	h.logs = &syncBuffer{}
@@ -428,18 +442,18 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
-		return err == nil && strings.TrimSuffix(got, " (deleted)") == path
+		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath
 	})
 	actual := twoTreeDigest(h.t, proc)
-	if actual != server.Digests["legion"] {
-		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, server.Digests["legion"])
+	if actual != daemonDigest {
+		h.t.Fatalf("tree-identities: daemon PID %d digest %s, want server %s", cmd.Process.Pid, actual, daemonDigest)
 	}
-	fmt.Printf("   daemon pid=%d commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, server.Commit, server.Tree, server.Contract, actual)
+	fmt.Printf("   daemon pid=%d path=%s commit=%s tree=%s contract=%d /proc/exe-sha256=%s\n", cmd.Process.Pid, daemonPath, server.Commit, server.Tree, server.Contract, actual)
 	h.copyExecutable(helpers.Legion, path+".next")
 	if err := os.Rename(path+".next", path); err != nil {
 		h.t.Fatal(err)
 	}
-	if actual := twoTreeDigest(h.t, proc); actual != server.Digests["legion"] {
+	if actual := twoTreeDigest(h.t, proc); actual != daemonDigest {
 		h.t.Fatalf("tree-identities: swapping helpers changed daemon %s", actual)
 	}
 	h.daemon = &daemon{t: h.t, cfg: h.cfg, base: h.cfg.DaemonURL, client: &http.Client{Timeout: 10 * time.Second}}
@@ -491,19 +505,19 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 
 func (h *twoTreeHarness) await(what string, ready func() bool) {
 	h.t.Helper()
-	until := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(until) {
+	if !testwait.Holds(2*time.Minute, testwait.Poll, func() bool {
 		if ready() {
-			return
+			return true
 		}
 		select {
 		case <-h.exited:
 			h.t.Fatalf("two-tree %s: daemon exited\n%s", what, h.logs.String())
 		default:
 		}
-		time.Sleep(10 * time.Millisecond)
+		return false
+	}) {
+		h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 	}
-	h.t.Fatalf("two-tree %s: wait expired\n%s", what, h.logs.String())
 }
 
 func (h *twoTreeHarness) copyExecutable(from, to string) {
@@ -588,6 +602,9 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 		pane.HostPID, pane.HostStart, pane.PluginCommit, pane.PluginPaths, pane.PluginDigests, found.PluginContract)
 	h.observe("pane", twoTreePaneEvidence(pane))
 	seen := h.seenPanes[token]
+	if seen.pane.ShimPID != pane.ShimPID || seen.pane.HostPID != pane.HostPID || seen.pane.HostStart != pane.HostStart {
+		seen.launchSourceRoot = h.currentServer.Root
+	}
 	if seen.pane.ShimPID != pane.ShimPID || seen.pane.Session != pane.Session {
 		seen.boot = h.bootCount
 	}
@@ -610,23 +627,16 @@ func (h *twoTreeHarness) descendants(pid int) []int {
 	found := []int{pid}
 	seen := map[int]bool{pid: true}
 	for i := 0; i < len(found); i++ {
-		lists, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", found[i]))
+		children, err := procchildren.Of(found[i])
 		if err != nil {
-			h.t.Fatal(err)
+			continue
 		}
-		for _, list := range lists {
-			body, err := os.ReadFile(list)
-			if err != nil {
+		for _, child := range children {
+			if seen[child] || !threadGroupLeader(child) {
 				continue
 			}
-			for _, word := range strings.Fields(string(body)) {
-				child, err := strconv.Atoi(word)
-				if err != nil || seen[child] || !threadGroupLeader(child) {
-					continue
-				}
-				seen[child] = true
-				found = append(found, child)
-			}
+			seen[child] = true
+			found = append(found, child)
 		}
 	}
 	return found

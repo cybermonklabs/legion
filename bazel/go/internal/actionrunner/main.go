@@ -21,8 +21,8 @@ func main() {
 }
 
 func run(args []string) (err error) {
-	if !(len(args) == 5 && args[0] == "sdk" || (len(args) == 10 || len(args) == 12) && args[0] == "coverage") {
-		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES SOURCES [STD_COVERPKG OVERLAY_TOOL]")
+	if !(len(args) == 5 && args[0] == "sdk" || (len(args) == 12 || len(args) == 14) && args[0] == "coverage") {
+		return errors.New("usage: actionrunner sdk GO GOROOT OUT PACKAGE, or actionrunner coverage GO GOROOT OUT DIRECTORY PROXY MODE COVERPKG MODULES TAGS LDFLAGS SOURCES [STD_COVERPKG OVERLAY_TOOL]")
 	}
 	goBin, err := filepath.Abs(args[1])
 	if err != nil {
@@ -54,8 +54,16 @@ func run(args []string) (err error) {
 		"GOTOOLCHAIN=local",
 		"GOSUMDB=off",
 		"HOME=" + tmp,
+		"XDG_CONFIG_HOME=" + filepath.Join(tmp, ".config"),
 		"TMPDIR=" + tmp,
 		"TMP=" + tmp,
+	}
+	telemetry := filepath.Join(tmp, ".config", "go", "telemetry")
+	if err := os.MkdirAll(telemetry, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(telemetry, "mode"), []byte("off\n"), 0o644); err != nil {
+		return err
 	}
 	if args[0] == "sdk" {
 		cmd := goCommand(goBin, tmp, append(env, "GOWORK=off", "GOPROXY=off"), "build", "-trimpath", "-o", out, args[4])
@@ -63,7 +71,7 @@ func run(args []string) (err error) {
 	}
 
 	root := filepath.Join(tmp, "src")
-	if err := stageSources(root, args[9]); err != nil {
+	if err := stageSources(root, args[11]); err != nil {
 		return err
 	}
 	cwd := filepath.Join(root, args[4])
@@ -77,19 +85,23 @@ func run(args []string) (err error) {
 	}
 	fileProxy := url.URL{Scheme: "file", Path: proxy}
 	env = append(env, "GOFLAGS=-modcacherw", "GOPROXY="+fileProxy.String())
+	var tags []string
+	if args[9] != "" {
+		tags = []string{"-tags=" + args[9]}
+	}
 	coverpkg := args[7]
 	if modules := args[8]; modules != "" {
-		coverpkg, err = listPackages(goBin, cwd, env, modules)
+		coverpkg, err = listPackages(goBin, cwd, env, tags, modules)
 		if err != nil {
 			return err
 		}
 	}
-	test := []string{"test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-covermode=" + args[6]}
-	if len(args) == 12 {
-		if std := args[10]; std != "" {
+	test := append([]string{"test", "-c", "-o", out, "-p", "4", "-trimpath", "-vet=off", "-ldflags=" + args[10], "-covermode=" + args[6]}, tags...)
+	if len(args) == 14 {
+		if std := args[12]; std != "" {
 			coverpkg += "," + std
 		}
-		if tool := args[11]; tool != "" {
+		if tool := args[13]; tool != "" {
 			tool, err := filepath.Abs(tool)
 			if err != nil {
 				return err
@@ -117,8 +129,9 @@ func goCommand(goBin, dir string, env []string, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func listPackages(goBin, cwd string, env []string, modules string) (string, error) {
-	cmd := goCommand(goBin, cwd, env, "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
+func listPackages(goBin, cwd string, env, tags []string, modules string) (string, error) {
+	listArgs := append(append([]string{"list", "-deps"}, tags...), "-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
+	cmd := goCommand(goBin, cwd, env, listArgs...)
 	cmd.Stdout = nil
 	raw, err := cmd.Output()
 	if err != nil {

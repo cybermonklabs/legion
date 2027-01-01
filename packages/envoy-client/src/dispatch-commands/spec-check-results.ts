@@ -38,7 +38,6 @@ export async function specCheckResultCommand(
 function specCheckResultLine(result: SpecCheckResult): string {
   const { predicate, subject } = result.attestation;
   const leg = predicate.leg === "" ? "no leg" : `leg ${printable(predicate.leg)}`;
-  // biome-ignore lint/complexity/useLiteralKeys: digest is an index signature, and claude-envoy's tsconfig refuses dot access on one.
   const commit = subject?.[0]?.digest?.["gitCommit"] ?? "an unnamed commit";
   return `- #${result.seq} ${printable(predicate.check)}: ${printable(predicate.verdict)}. Job ${printable(predicate.job)}, ${leg}, run ${printable(predicate.run.run_id)} attempt ${predicate.run.attempt}, commit ${printable(commit)}.`;
 }
@@ -79,7 +78,7 @@ function specCheckRunReadsOutput(
     return `Dispatch answered no record of its reads of CI-results runs ${at}.`;
   }
   if (json) return printableJson(JSON.stringify(reads, null, 2));
-  if (reads.length === 0) return `No read of a CI-results run ${at} is recorded.`;
+  if (reads.length === 0) return `Dispatch shows you no read of a CI-results run ${at}.`;
   return [`Reads of CI-results runs ${at}, newest first:`, ...reads.map(specCheckRunReadLine)].join(
     "\n"
   );

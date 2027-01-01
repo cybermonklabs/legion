@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -32,6 +33,7 @@ func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSes
 		s.armRepair(wait)
 	} else {
 		s.startWatch(kv)
+		go s.awaitFirstRead()
 	}
 	go s.sweepUntilStopped()
 	return s, nil
@@ -60,16 +62,13 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 	var kv bus.KeyValue
 	opening, err := knownJetStream(conn, s.openWait)
 	if err == nil {
-		if s.openings != nil {
-			opening = s.openings(opening)
-		}
-		kv, err = openKnownBucket(ctx, conn, s.replicas, opening, s.serveWait)
+		kv, err = openKnownBucket(ctx, conn, s.replicas, s.hooks.opening(opening), s.serveWait)
 	}
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
-	if err == nil && s.bucketWrap != nil {
-		kv = s.bucketWrap(kv)
+	if err == nil {
+		kv = s.bucketWrap.Apply(kv)
 	}
 	return kv, err
 }
@@ -79,6 +78,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, opening
 		kv, _, err := bus.Bounded(ctx, nil, func() (nats.KeyValue, error) {
 			return opening.KeyValue(bus.KnownSessionBucket)
 		})
+		eventline.APIError("openKnownBucket", "STREAM.INFO", err)
 		return kv, err
 	})
 	if errors.Is(err, nats.ErrBucketNotFound) {

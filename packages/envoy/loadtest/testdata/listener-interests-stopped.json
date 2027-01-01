@@ -1,0 +1,38 @@
+[
+ {
+  "session_id": "00000123-4567-89ab-0000-0000000000a1",
+  "machine_id": "",
+  "dir": "/work/00000123-4567-89ab-0000-0000000000a1",
+  "topics": [
+   "notifications.dispatch.issue.ACME-1",
+   "notifications.dispatch.issue.ACME-1.>"
+  ],
+  "updated_at": 1796266818860,
+  "stopped": true,
+  "last_seen": 1796266818861
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-0000000000b2",
+  "machine_id": "",
+  "dir": "/work/00000123-4567-89ab-0000-0000000000b2",
+  "topics": [
+   "notifications.dispatch.issue.ACME-1",
+   "notifications.dispatch.issue.ACME-1.>"
+  ],
+  "updated_at": 1796266818899,
+  "stopped": true,
+  "last_seen": 1796266818900
+ },
+ {
+  "session_id": "00000123-4567-89ab-0000-0000000000c3",
+  "machine_id": "capture-1",
+  "dir": "/work/00000123-4567-89ab-0000-0000000000c3",
+  "topics": [
+   "notifications.agent.00000123-4567-89ab-0000-0000000000c3",
+   "notifications.dispatch.issue.ACME-1",
+   "notifications.dispatch.issue.ACME-1.>"
+  ],
+  "updated_at": 1796270721194,
+  "last_seen": 1796270781221
+ }
+]

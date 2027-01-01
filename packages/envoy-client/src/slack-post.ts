@@ -1,14 +1,26 @@
 import { BlockList, isIP } from "node:net";
 
-export const SLACK_BOT_TOKEN_SECRET = "LEGION_SLACK_BOT_TOKEN";
+const SLACK_POST_SECRET_NAME_VARIABLE = "SLACK_POST_SECRET_NAME";
+const BROKER_SECRET_NAME = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$/;
 
 const SLACK_POST_API_URL_VARIABLE = "SLACK_POST_API_URL";
+const SLACK_API_URL = "https://slack.com/api";
+
+const POSTER_TOKEN_VARIABLE = "SLACK_POST_BOT_TOKEN";
 
 const SLACK_ANSWER_MS = 10_000;
 
 const POSTER_FLUSH_MS = 5_000;
 
 const POST_TIMEOUT_MS = 30_000;
+
+const SLACK_CHANNEL_ID = /^C[A-Z0-9]+$/;
+const SLACK_GROUP_ID = /^G[A-Z0-9]+$/;
+const SLACK_DIRECT_MESSAGE_ID = /^D[A-Z0-9]+$/;
+const SLACK_PERSON_ID = /^[UW][A-Z0-9]+$/;
+
+const CHANNELS_ONLY =
+  "Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message";
 
 const SLACK_ERROR_CODES = [
   "access_denied",
@@ -82,9 +94,10 @@ const SLACK_ERROR_CODES = [
   "two_factor_setup_required",
 ];
 
-const POSTER = `
+function poster(secretName: string): string {
+  return `
 const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
-const token = process.env.LEGION_SLACK_BOT_TOKEN || "";
+const token = process.env.${POSTER_TOKEN_VARIABLE} || "";
 const out = (value) => {
   let line = JSON.stringify(value);
   if (token !== "") line = line.split(token).join("[redacted]");
@@ -105,12 +118,53 @@ let sent = false;
 try {
   const input = JSON.parse(await Bun.stdin.text());
   if (token === "") {
-    out({ invalid: "the poster's environment carries no LEGION_SLACK_BOT_TOKEN" });
+    out({ unsent: ${JSON.stringify(`the poster's environment carries no ${POSTER_TOKEN_VARIABLE}, the token of ${secretName}`)} });
     await exit();
   }
-  const base = (process.env.SLACK_POST_API_URL || "https://slack.com/api").replace(/\\/+$/, "");
+  const base = String(input.api).replace(/\\/+$/, "");
+  const read = await (async () => {
+    try {
+      const response = await fetch(base + "/conversations.info?channel=" + encodeURIComponent(input.channel), {
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(${SLACK_ANSWER_MS}),
+      });
+      return { status: response.status, headers: response.headers, raw: await response.text() };
+    } catch {
+      return undefined;
+    }
+  })();
+  if (read === undefined) {
+    out({ unread: "Slack did not answer" });
+    await exit();
+  }
+  const limited = read.status === 403 && read.headers.get("Cipher-Proxy-Code") === "CHANNEL_NOT_ALLOWED" &&
+    read.headers.get("Cipher-Proxy-Forwarded") === "false";
+  if (!limited) {
+    let info;
+    try {
+      info = JSON.parse(read.raw);
+    } catch {}
+    if (!info || typeof info !== "object" || typeof info.ok !== "boolean") {
+      out({ unread: "HTTP " + Number(read.status) + " with a body that is not Slack's JSON" });
+      await exit();
+    }
+    if (!info.ok) {
+      out({ unread: typeof info.error === "string" && Object.hasOwn(codes, info.error) ? info.error : "an error code slack_post does not pass on" });
+      await exit();
+    }
+    const conversation = info.channel;
+    if (!conversation || typeof conversation !== "object" || typeof conversation.is_im !== "boolean" || typeof conversation.is_mpim !== "boolean") {
+      out({ unread: "an answer that does not say whether the conversation is a direct message" });
+      await exit();
+    }
+    if (conversation.is_im || conversation.is_mpim) {
+      out({ direct: conversation.is_mpim ? "mpim" : "im" });
+      await exit();
+    }
+  }
   let status = 0;
   let raw = "";
+  let airlock = null;
   try {
     sent = true;
     const response = await fetch(base + "/chat.postMessage", {
@@ -121,8 +175,24 @@ try {
     });
     status = response.status;
     raw = await response.text();
+    const code = response.headers.get("Cipher-Proxy-Code");
+    if (code !== null && /^[A-Z_]{1,64}$/.test(code) && response.headers.get("Cipher-Proxy-Forwarded") === "false") {
+      airlock = code;
+    }
   } catch {
     out({ unanswered: true });
+    await exit();
+  }
+  if (airlock !== null) {
+    let masked = raw;
+    if (token !== "") masked = masked.split(token).join("[redacted]");
+    const firstLine = masked.trim().split("\\n")[0];
+    let end = Math.min(firstLine.length, 600);
+    if (end > 0 && end < firstLine.length) {
+      const last = firstLine.charCodeAt(end - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) end--;
+    }
+    out({ airlock, said: firstLine.slice(0, end) });
     await exit();
   }
   let answer;
@@ -142,10 +212,11 @@ try {
     out({ ts: answer.ts, channel: answer.channel === undefined ? input.channel : answer.channel });
   }
 } catch {
-  out(sent ? { unanswered: true } : { invalid: "a reply the poster could not read" });
+  out(sent ? { unanswered: true } : { unsent: "the poster could not read the reply to post" });
 }
 await exit();
 `;
+}
 
 export interface SlackReply {
   readonly channel: string;
@@ -165,11 +236,14 @@ interface PosterLine {
   readonly refused?: string | null;
   readonly unanswered?: true;
   readonly invalid?: string;
+  readonly unsent?: string;
+  readonly direct?: "im" | "mpim";
+  readonly unread?: string;
+  readonly airlock?: string;
+  readonly said?: string;
 }
 
 const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
-
-const AGENT_SECRETS_INJECTION = `agent-secrets: ${SLACK_BOT_TOKEN_SECRET} from `;
 
 const URL_CANDIDATE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,31}:\/\/[^\s<>|"'`]+/gi;
 const WEB_SCHEME = /^https?:\/\//i;
@@ -264,15 +338,37 @@ function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: 
   return fromUrl && !host.includes(".");
 }
 
+/**
+ * Posts `reply` to Slack with the bot token in the secrets broker secret that
+ * `SLACK_POST_SECRET_NAME` names. The broker's client, `agent-secrets`, releases the token to the
+ * one process that calls Slack, never to the session, and puts it in that process's
+ * `SLACK_POST_BOT_TOKEN` (its `NAME=VARIABLE` form), so a secret named as another variable the
+ * process reads cannot replace that variable. When `SLACK_POST_SECRET_NAME` is unset, empty or not
+ * an uppercase broker secret name, it asks the broker nothing and throws an error that says
+ * nothing was posted.
+ */
 export async function postSlackReply(
   reply: SlackReply,
   options: { readonly env?: Record<string, string | undefined>; readonly timeoutMs?: number } = {}
 ): Promise<SlackPosted> {
+  const notChannel = notAChannel(reply.channel);
+  if (notChannel !== undefined) throw new Error(notChannel);
   const env = options.env ?? process.env;
   const internal = linkInsideCluster(reply.text, env);
   if (internal !== undefined) {
     throw new Error(
       `the reply links ${internal}, an address inside the cluster nobody in Slack can open; link Dispatch's dashboard instead (dispatch prints it when DISPATCH_PUBLIC_URL is set); nothing was posted`
+    );
+  }
+  const secretName = env[SLACK_POST_SECRET_NAME_VARIABLE];
+  if (secretName === undefined || secretName === "") {
+    throw new Error(
+      `${SLACK_POST_SECRET_NAME_VARIABLE} is unset or empty: slack_post posts with the secrets broker's Slack bot token that this variable names, and this session's deployment named none; post with the Slack tool your deployment's instructions name; nothing was posted`
+    );
+  }
+  if (!BROKER_SECRET_NAME.test(secretName)) {
+    throw new Error(
+      `${SLACK_POST_SECRET_NAME_VARIABLE} must name a secrets broker secret, in capital letters and digits joined by single underscores, such as ACME_SLACK_BOT_TOKEN; its value is not quoted here, in case it holds a token; post with the Slack tool your deployment's instructions name; nothing was posted`
     );
   }
   const override = env[SLACK_POST_API_URL_VARIABLE];
@@ -281,6 +377,7 @@ export async function postSlackReply(
       `${SLACK_POST_API_URL_VARIABLE} must be an https URL, or http on a loopback host; nothing was posted`
     );
   }
+  const api = override === undefined || override === "" ? SLACK_API_URL : override;
   const { PATH: searchPath = "" } = env;
   const client = Bun.which("agent-secrets", { PATH: searchPath });
   if (client === null) {
@@ -293,11 +390,27 @@ export async function postSlackReply(
       ? `slack_post: new message in Slack channel ${reply.channel}`
       : `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
   const child = Bun.spawn(
-    [client, SLACK_BOT_TOKEN_SECRET, "--reason", reason, "--wait", "0s", "--", "bun", "-e", POSTER],
+    [
+      client,
+      `${secretName}=${POSTER_TOKEN_VARIABLE}`,
+      "--reason",
+      reason,
+      "--wait",
+      "0s",
+      "--",
+      "bun",
+      "-e",
+      poster(secretName),
+    ],
     {
       env,
       stdin: new Blob([
-        JSON.stringify({ channel: reply.channel, thread_ts: reply.threadTs, text: reply.text }),
+        JSON.stringify({
+          api,
+          channel: reply.channel,
+          thread_ts: reply.threadTs,
+          text: reply.text,
+        }),
       ]),
       stdout: "pipe",
       stderr: "pipe",
@@ -311,7 +424,8 @@ export async function postSlackReply(
     child.exited,
   ]).finally(() => clearTimeout(timer));
   const stderrLines = stderr.trim().split("\n").filter(Boolean);
-  const injectedAt = stderrLines.findIndex((line) => line.startsWith(AGENT_SECRETS_INJECTION));
+  const injection = `agent-secrets: ${secretName} from `;
+  const injectedAt = stderrLines.findIndex((line) => line.startsWith(injection));
   const beforeInjection =
     injectedAt < 0 ? stderrLines.join(" ") : stderrLines.slice(0, injectedAt).join(" ");
   const line = posterLine(stdout);
@@ -320,7 +434,7 @@ export async function postSlackReply(
     if (child.signalCode === "SIGKILL") {
       if (injectedAt < 0) {
         throw new Error(
-          `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} within ${timeoutMs / 1000} s${detail}; nothing was posted`
+          `the secrets broker did not release ${secretName} within ${timeoutMs / 1000} s${detail}; nothing was posted`
         );
       }
       throw new Error(`slack_post got no answer within ${timeoutMs / 1000} s: ${MAY_HAVE_POSTED}`);
@@ -328,20 +442,38 @@ export async function postSlackReply(
     if (injectedAt < 0 && stderrLines.at(-1)?.startsWith("agent-secrets:") === true) {
       if (code === 75) {
         throw new Error(
-          `the secrets broker has not granted ${SLACK_BOT_TOKEN_SECRET}: its request is waiting for approval (${beforeInjection}); nothing was posted`
+          `the secrets broker has not granted ${secretName}: its request is waiting for approval (${beforeInjection}); nothing was posted`
         );
       }
       if (code === 77) {
         throw new Error(
-          `the secrets broker denied ${SLACK_BOT_TOKEN_SECRET} (${beforeInjection}); nothing was posted`
+          `the secrets broker denied ${secretName} (${beforeInjection}); nothing was posted`
         );
       }
       throw new Error(
-        `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} (${beforeInjection}); nothing was posted`
+        `the secrets broker did not release ${secretName} (${beforeInjection}); nothing was posted`
       );
     }
     throw new Error(
       `slack_post's poster exited ${code} without an answer${detail}: ${MAY_HAVE_POSTED}`
+    );
+  }
+  if (line.unsent !== undefined) {
+    throw new Error(`slack_post's poster did not call Slack: ${line.unsent}; nothing was posted`);
+  }
+  if (line.direct !== undefined) {
+    throw new Error(
+      `Slack says ${reply.channel} is a ${line.direct === "mpim" ? "group direct message" : "direct message"}: ${CHANNELS_ONLY}; nothing was posted`
+    );
+  }
+  if (line.unread !== undefined) {
+    throw new Error(
+      `slack_post could not read from Slack's conversations.info whether ${reply.channel} is a channel (${line.unread}), and posts only to a conversation it read as one; nothing was posted`
+    );
+  }
+  if (line.airlock !== undefined) {
+    throw new Error(
+      `the secrets broker's airlock refused chat.postMessage (${line.airlock}: ${line.said ?? ""}); nothing was posted`
     );
   }
   if (line.refused === null) {
@@ -362,6 +494,19 @@ export async function postSlackReply(
     ...(reply.threadTs === undefined ? {} : { threadTs: reply.threadTs }),
     ts: line.ts,
   };
+}
+
+function notAChannel(channel: string): string | undefined {
+  if (SLACK_CHANNEL_ID.test(channel)) return undefined;
+  const quoted = JSON.stringify(channel);
+  const what = SLACK_DIRECT_MESSAGE_ID.test(channel)
+    ? `${quoted} is a direct message conversation`
+    : SLACK_PERSON_ID.test(channel)
+      ? `${quoted} is a person, and Slack delivers a post to a person as a direct message`
+      : SLACK_GROUP_ID.test(channel)
+        ? `${quoted} starts with G, which Slack gives a group direct message`
+        : `${quoted} is not a Slack channel id`;
+  return `${what}: ${CHANNELS_ONLY}. Name a channel by its id, which starts with C (a mention's channel_id); nothing was posted`;
 }
 
 function posterLine(stdout: string): PosterLine | undefined {
