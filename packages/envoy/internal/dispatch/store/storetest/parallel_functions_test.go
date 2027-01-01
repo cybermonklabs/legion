@@ -18,8 +18,6 @@ var unsafeOnMain string
 
 const asOnMain = "as on `main`"
 
-const copiesOfTheGraph = "only the triggers that fill and check a row of the command bar call it, and no statement that writes has a parallel plan"
-
 var unsafeWithReason = map[string]string{
 	"dispatch_session_visible(text)":         "every statement that lists a session calls it, and no such statement has a parallel plan on `main`, whose session_clause_visible is not parallel safe",
 	"dispatch_session_content_visible(text)": "as dispatch_session_visible, in the place of `main`'s session_content_visible",
@@ -28,8 +26,6 @@ var unsafeWithReason = map[string]string{
 	"dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamp with time zone,timestamp with time zone,text,integer,tid[],text[],jsonb)": "" +
 		"it executes SQL that it builds, with title checks and BM25 scoring that are not parallel safe",
 	"dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])": "it takes ordered key share locks and advisory locks",
-	"going_request_copies(uuid)":                                   copiesOfTheGraph,
-	"going_run_copies(uuid)":                                       copiesOfTheGraph,
 }
 
 func unsafeReasons(t *testing.T) map[string]string {
