@@ -792,7 +792,8 @@ func (w *window) subject(i int) bool {
 		return true
 	}
 	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
-	if o != nil && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED") {
+	hand := p.handLayer()
+	if o != nil && !hand && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED") {
 		return false
 	}
 	r := w.readiness[i]
@@ -803,7 +804,7 @@ func (w *window) subject(i int) bool {
 	if r.Ready || r.Unread != "" {
 		return true
 	}
-	return o != nil && (o.Review == "APPROVED" ||
+	return o != nil && (hand || o.Review == "APPROVED" ||
 		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
 }
 

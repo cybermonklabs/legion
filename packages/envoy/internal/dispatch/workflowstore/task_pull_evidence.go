@@ -320,7 +320,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		conflictInvalidatedAt *time.Time
 		rulesRef              string
 
-		configured, baseCurrent, rulesRefCurrent, hand, latestIdentity bool
+		configured, baseCurrent, rulesRefCurrent, hand, handLayer, latestIdentity bool
 	}
 	var read []taskPullRow
 	for rows.Next() {
@@ -343,7 +343,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 	hands := map[string]mergewindow.HandTopology{}
 	for i := range read {
 		r := &read[i]
-		if r.facts.namedObservationOnly || !r.hand || r.rulesRef == "" {
+		if r.facts.namedObservationOnly || !r.hand {
 			continue
 		}
 		repo := strings.ToLower(r.p.Repository)
@@ -355,6 +355,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			hands[repo] = topology
 		}
 		want := topology.TrunkOf(mergewindow.PullRequest{Number: r.p.Number, BaseRef: r.p.Base, StackKnown: true})
+		r.handLayer = want != ""
 		if want == "" {
 			want = r.p.Base
 		}
@@ -370,7 +371,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			readiness.Head == p.Head && readiness.BaseRef == p.Base && !readiness.ReadAt.IsZero() &&
 			facts.repositoryID > 0 && facts.pullRequestID > 0 &&
 			readiness.RepositoryID == facts.repositoryID && readiness.PullID == facts.pullRequestID
-		p.GitHubReadiness = readiness.forPull(p, r.configured, sameReadinessSubject, r.baseCurrent, r.rulesRefCurrent)
+		p.GitHubReadiness = readiness.forPull(p, r.configured, sameReadinessSubject, r.baseCurrent, r.rulesRefCurrent, r.handLayer)
 		facts.currentConflict = sameReadinessSubject && r.latestIdentity && r.baseCurrent &&
 			(r.conflictInvalidatedAt == nil || readiness.ReadAt.After(*r.conflictInvalidatedAt)) && readiness.Conflict == "CONFLICTING"
 		if sameReadinessSubject && r.rulesRefCurrent &&
@@ -541,7 +542,7 @@ type taskPullCheck struct {
 	At    time.Time `json:"at"`
 }
 
-func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, baseCurrent, policyCurrent bool) *report.GitHubReadiness {
+func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, baseCurrent, policyCurrent, handLayer bool) *report.GitHubReadiness {
 	if !configured {
 		return nil
 	}
@@ -549,32 +550,43 @@ func (o *taskPullWindowReadiness) forPull(p TaskPull, configured, sameSubject, b
 		return &report.GitHubReadiness{State: report.GitHubReadinessUnknown}
 	}
 	fact := &report.GitHubReadiness{Head: o.Head, State: report.GitHubReadinessUnknown}
+	review := o.Review
+	if handLayer {
+		review = o.handReview()
+	}
 	switch {
 	case o.Head != p.Head || o.BaseRef != p.Base:
 		fact.State = report.GitHubReadinessStale
-	case sameSubject && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED" ||
+	case sameSubject && (review == "REVIEW_REQUIRED" || review == "CHANGES_REQUESTED" ||
 		o.OpenReviewRequests != nil && *o.OpenReviewRequests > 0 || baseCurrent && o.Conflict == "CONFLICTING"):
 		fact.State = report.GitHubReadinessNo
 	case sameSubject && !o.NonCandidate && baseCurrent && policyCurrent && o.Conflict == "MERGEABLE" &&
-		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet() && o.requiredChecksEnded():
+		o.OpenReviewRequests != nil && *o.OpenReviewRequests == 0 && o.reviewPolicyMet(review) && o.requiredChecksEnded():
 		fact.State = report.GitHubReadinessYes
 	}
 	return fact
 }
 
-func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
+func (o *taskPullWindowReadiness) handReview() string {
+	if o.Rules == nil || o.Rules.Reviews == nil || o.Rules.Reviews.Approvals > 0 || o.Rules.Reviews.CodeOwners {
+		return ""
+	}
+	return "NONE"
+}
+
+func (o *taskPullWindowReadiness) reviewPolicyMet(review string) bool {
 	if o.Rules == nil || !o.Rules.Checks.Read || o.Rules.Reviews == nil {
 		return false
 	}
 	reviews := o.Rules.Reviews
-	if o.Review == "NONE" {
+	if review == "NONE" {
 		return reviews.Approvals == 0 && !reviews.CodeOwners && !reviews.LastPushApproval &&
 			!reviews.ThreadResolution && !reviews.RequiredReviewers
 	}
 	if (reviews.CodeOwners || reviews.RequiredReviewers || reviews.LastPushApproval) && !o.AllApprovalsCurrent {
 		return false
 	}
-	return o.Review == "APPROVED" && o.HeadApprovals >= max(1, reviews.Approvals)
+	return review == "APPROVED" && o.HeadApprovals >= max(1, reviews.Approvals)
 }
 
 func (o *taskPullWindowReadiness) requiredChecksEnded() bool {

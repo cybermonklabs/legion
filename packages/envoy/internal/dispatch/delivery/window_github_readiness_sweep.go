@@ -383,16 +383,24 @@ func (repo windowReadinessRepo) rulesRef(p windowGitHubPull) string {
 	case p.Stack != nil:
 		return p.Stack.BaseRef
 	}
-	if trunk := repo.hands.TrunkOf(mergewindow.PullRequest{Number: p.Number, BaseRef: p.BaseRef, StackKnown: true}); trunk != "" {
+	if trunk := repo.handTrunk(p); trunk != "" {
 		return trunk
 	}
 	return p.BaseRef
 }
 
+func (repo windowReadinessRepo) handTrunk(p windowGitHubPull) string {
+	if p.StackUnread || p.Stack != nil {
+		return ""
+	}
+	return repo.hands.TrunkOf(mergewindow.PullRequest{Number: p.Number, BaseRef: p.BaseRef, StackKnown: true,
+		CrossRepository: p.Cross != nil && *p.Cross})
+}
+
 func (repo windowReadinessRepo) candidate(p windowGitHubPull) bool {
 	review, ref := windowReviewDecision(p.ReviewDecision), repo.rulesRef(p)
 	if p.State != "OPEN" || p.Draft || p.Mergeable == "CONFLICTING" ||
-		(review != "APPROVED" && review != "NONE") || ref == "" {
+		(review != "APPROVED" && review != "NONE" && repo.handTrunk(p) == "") || ref == "" {
 		return false
 	}
 	if ref == repo.trunk {
@@ -636,7 +644,7 @@ func (repo windowReadinessRepo) covered(p windowGitHubPull, o *mergewindow.GitHu
 	if repo.readsReviewCheckPolicy(p) {
 		return o.Rules != nil && o.HeadChecks != nil
 	}
-	if p.Draft || o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED" || o.Conflict == "CONFLICTING" {
+	if p.Draft || (o.Review == "CHANGES_REQUESTED" || o.Review == "REVIEW_REQUIRED") && repo.handTrunk(p) == "" || o.Conflict == "CONFLICTING" {
 		return true
 	}
 	ref := repo.rulesRef(p)

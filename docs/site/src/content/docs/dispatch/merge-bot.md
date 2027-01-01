@@ -159,6 +159,13 @@ and tells its issue, where it has one.
 GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and `CHANGES_REQUESTED`
 do not. An explicit null passes only when the effective rule requires no general approvals.
 It does not prove code-owner approval. Dispatch does not count votes or resolve code owners.
+GitHub gives a pull request's review decision under the rules of its own base branch. So for a
+layer of a chain made by hand, whose base branch is the head branch of the layer below, Dispatch
+never counts that decision. Where the trunk's rules require an approval or a code owner's review,
+the layer is not ready until it is a layer of a GitHub stack and GitHub gives its decision under
+the trunk's rules; while its other facts pass, the window reads that decision as unread and the
+bot knows that only the GitHub stack gives it. Where the trunk's rules require no review, the
+layer's checks decide.
 
 Each required context must pass with the producer GitHub's rules identify. A check run passes
 with each conclusion GitHub accepts for a required check, `success`, `neutral` or `skipped`, and a

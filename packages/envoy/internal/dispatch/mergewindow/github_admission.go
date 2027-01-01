@@ -81,11 +81,14 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	if o.Conflict == MergeableConflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d conflicts with %s", pr.Number, pr.BaseRef), Copied: true}
 	}
-	switch o.Review {
-	case "REVIEW_REQUIRED":
-		return Readiness{Reason: "GitHub requires a review"}
-	case "CHANGES_REQUESTED":
-		return Readiness{Reason: "GitHub reports changes requested"}
+	hand := pr.handLayer()
+	if !hand {
+		switch o.Review {
+		case "REVIEW_REQUIRED":
+			return Readiness{Reason: "GitHub requires a review"}
+		case "CHANGES_REQUESTED":
+			return Readiness{Reason: "GitHub reports changes requested"}
+		}
 	}
 	if o.Conflict != MergeableYes {
 		return pr.unreadAs(UnreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
@@ -101,6 +104,9 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 	if rules == nil || !rules.Checks.Read || ref == "" || rules.Ref != ref || slices.Contains(pr.Unread, UnreadStack) ||
 		slices.Contains(pr.Unread, UnreadReviewRules) {
 		return pr.unreadAs(UnreadReviewRules, fmt.Sprintf("the effective rules for #%d", pr.Number))
+	}
+	if hand {
+		return handAdmission(pr, o, producer, policy)
 	}
 	var basis string
 	switch o.Review {
@@ -118,6 +124,27 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		return r
 	}
 	return Readiness{Ready: true, Basis: basis}
+}
+
+func (pr PullRequest) handLayer() bool {
+	return pr.HandTrunk != "" && pr.Stack == nil
+}
+
+func (r ReviewRules) requireReview() bool {
+	return r.Approvals > 0 || r.CodeOwners
+}
+
+func handAdmission(pr PullRequest, o *GitHubReadiness, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
+	if r := admissionChecks(pr, o, producer, policy); !r.Ready {
+		return r
+	}
+	if !o.Rules.Reviews.requireReview() {
+		return Readiness{Ready: true, Basis: "no general review required"}
+	}
+	r := pr.unreadAs(UnreadReviews, fmt.Sprintf("the review decision of #%d under %s's rules, which GitHub gives once #%d is a layer of a GitHub stack",
+		pr.Number, pr.HandTrunk, pr.Number))
+	r.Copied, r.AwaitsGitHubStack = true, true
+	return r
 }
 
 func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
