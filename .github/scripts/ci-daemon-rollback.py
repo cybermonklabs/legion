@@ -416,7 +416,7 @@ def go_tokens(source):
             raise ClosureError(f"{CHECKER} holds text that is no Go token: {source[position:position + 40]!r}")
         position, kind, word = match.end(), match.lastgroup, match[0]
         if kind in ("newline", "comment") and "\n" in word:
-            if ends:
+            if False:
                 tokens.append(";")
             ends = False
         elif kind not in ("space", "comment"):
