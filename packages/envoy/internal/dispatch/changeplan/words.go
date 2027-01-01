@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
@@ -21,10 +22,8 @@ var (
 	titleStart    = regexp.MustCompile(`(?i)\b(?:to|as)\b|:`)
 	clauseStart   = regexp.MustCompile(`(?i)[.,;]\s|\s(?:and|then)\s`)
 	isoDate       = regexp.MustCompile(`\b20[0-9]{2}-[01][0-9]-[0-3][0-9]\b`)
-	monthDate     = regexp.MustCompile(`(?i)\b(?:(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? ([0-3]?[0-9])|([0-3]?[0-9]) (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?)(?:,? (20[0-9]{2}))?\b`)
 	relativeSpan  = regexp.MustCompile(`(?i)\bin (a|an|one|two|three|four|[0-9]{1,3}) (day|week|month)s?\b`)
 	spelledNumber = map[string]int{"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4}
-	monthNames    = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 	issueNoun     = regexp.MustCompile(`^(?:sub-?issues?|issues?|bugs?|tasks?|tickets?|follow-?ups?|child|children|stor(?:y|ies)|epics?|chores?|parts?)$`)
 	childrenNoun  = regexp.MustCompile(`^(?:sub-?issues|children)$`)
 	creating      = []string{"create", "file", "log", "open", "add", "raise", "write", "report", "make", "draft", "record", "track", "note", "capture", "jot"}
@@ -162,31 +161,21 @@ func dates(words string, now time.Time) []string {
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	var found []string
 	add := func(at time.Time) {
-		if text := at.Format(time.DateOnly); !slices.Contains(found, text) {
-			found = append(found, text)
+		if written := at.Format(time.DateOnly); !slices.Contains(found, written) {
+			found = append(found, written)
 		}
 	}
-	for _, text := range isoDate.FindAllString(words, -1) {
-		if at, err := time.Parse(time.DateOnly, text); err == nil {
+	for _, named := range text.NamedDays(words) {
+		year := named.Year
+		if year == 0 {
+			year = day.Year()
+			if at, _ := named.In(year); at.Before(day) {
+				year++
+			}
+		}
+		if at, real := named.In(year); real {
 			add(at)
 		}
-	}
-	for _, match := range monthDate.FindAllStringSubmatch(words, -1) {
-		name, number := match[1]+match[4], match[2]+match[3]
-		month := slices.Index(monthNames, strings.ToLower(name)) + 1
-		date, _ := strconv.Atoi(number)
-		year, stated := day.Year(), match[5] != ""
-		if stated {
-			year, _ = strconv.Atoi(match[5])
-		}
-		at := time.Date(year, time.Month(month), date, 0, 0, 0, 0, time.UTC)
-		if at.Day() != date {
-			continue
-		}
-		if !stated && at.Before(day) {
-			at = at.AddDate(1, 0, 0)
-		}
-		add(at)
 	}
 	for _, match := range relativeSpan.FindAllStringSubmatch(words, -1) {
 		count, known := spelledNumber[strings.ToLower(match[1])]

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 )
 
@@ -129,7 +130,7 @@ func TestAFollowUpThatWaitsForItsIssueIsNotItsChild(t *testing.T) {
 		yes:     map[string]bool{"op:create": true, "op:block": true, "this": true, "wait:$0:DEMO-16": true},
 		choices: map[string]string{"project:$0": "DEMO", "parent:$0": "DEMO-16", "priority:$0": none, "assignee:$0": nobody},
 	}
-	request := Request{Words: "file a follow-up to this for the docs, blocked by this one", Issue: "DEMO-16", Project: "DEMO"}
+	request := Request{Words: "file a follow-up to this for the docs, blocked by this one", Page: going.Page{Issue: "DEMO-16", Project: "DEMO"}}
 	for name, tc := range map[string]struct {
 		waits bool
 		want  string
@@ -217,7 +218,7 @@ func TestADescribedGroupIsPlannedBesideTheIssuesTheRequestNames(t *testing.T) {
 		},
 	} {
 		source := scripted{issues: issues, listed: login, yes: tc.yes, choices: tc.choices}
-		if got := planned(t, source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+		if got := planned(t, source, Request{Words: tc.words, Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: plan = %s, want %s", name, got, tc.want)
 		}
 	}
@@ -232,7 +233,7 @@ func TestALabelAskedForEveryNewIssueReachesEachOfThem(t *testing.T) {
 		choices: map[string]string{"project:$0": "DEMO", "project:$1": "DEMO", "parent:$0": none, "parent:$1": none, "priority:$0": none, "priority:$1": none, "assignee:$0": nobody, "assignee:$1": nobody},
 	}
 	want := []string{`POST issues {"labels":["bug"],"project":"DEMO","title":"Search is slow"}`, `POST issues {"labels":["bug"],"project":"DEMO","title":"Logo disappears"}`}
-	if got := planned(t, source, Request{Words: "file bugs for: slow search; lost logo", Project: "DEMO"}); !slices.Equal(got, want) {
+	if got := planned(t, source, Request{Words: "file bugs for: slow search; lost logo", Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
 }
@@ -269,12 +270,12 @@ func TestAWordShapedLikeAKeyIsNotAlwaysAnIssue(t *testing.T) {
 		titles: `{"issues":[{"title":"UTF-8 names break the export"}]}`,
 		yes:    map[string]bool{"op:create": true},
 	}
-	request := Request{Words: "file a bug: UTF-8 names break the export", Project: "DEMO"}
+	request := Request{Words: "file a bug: UTF-8 names break the export", Page: going.Page{Project: "DEMO"}}
 	if got, want := planned(t, source, request), []string{`POST issues {"project":"DEMO","title":"UTF-8 names break the export"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
 	source.yes = map[string]bool{"op:status": true, "key:DEMO-99": true}
-	if got, want := planned(t, source, Request{Words: "close DEMO-99", Project: "DEMO"}), "I cannot find DEMO-99. Which issue do you mean?"; got[0] != want {
+	if got, want := planned(t, source, Request{Words: "close DEMO-99", Page: going.Page{Project: "DEMO"}}), "I cannot find DEMO-99. Which issue do you mean?"; got[0] != want {
 		t.Fatalf("answer = %q, want %q", got, want)
 	}
 }
@@ -317,7 +318,7 @@ func TestALargeGroupIsSearchedNearestFirstAndSaysSo(t *testing.T) {
 	var notes []string
 	source := scripted{listed: listed, total: 4000, notes: &notes,
 		yes: map[string]bool{"op:priority": true, "described": true, "DEMO-900": true}, choices: map[string]string{"priority:" + group: "1"}}
-	request := Request{Words: "set the login issues to P1", Project: "DEMO"}
+	request := Request{Words: "set the login issues to P1", Page: going.Page{Project: "DEMO"}}
 	if got, want := planned(t, source, request), []string{`PATCH DEMO-900 {"priority":1}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -392,7 +393,7 @@ func TestABlockIsPlannedForAnIssueThatIsNotATarget(t *testing.T) {
 			for _, one := range tc.issues {
 				held[one.Key] = one
 			}
-			if got := planned(t, scripted{issues: held, scores: tc.scores}, Request{Words: tc.words, Issue: tc.page, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			if got := planned(t, scripted{issues: held, scores: tc.scores}, Request{Words: tc.words, Page: going.Page{Issue: tc.page, Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 		})
@@ -407,7 +408,7 @@ func TestAnIssueNamedForItsRoleKeepsItsOwnValues(t *testing.T) {
 		leans:   map[string]bool{"priority:DEMO-2": true},
 		choices: map[string]string{"priority:DEMO-1": "0", "priority:DEMO-2": "0"},
 	}
-	request := Request{Words: "P0 for this, and it blocks DEMO-2", Issue: "DEMO-1", Project: "DEMO"}
+	request := Request{Words: "P0 for this, and it blocks DEMO-2", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}
 	want := []string{`PATCH DEMO-1 {"priority":0}`, `PATCH DEMO-2 {"needs_add":["DEMO-1"]}`}
 	if got := planned(t, source, request); !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
@@ -424,7 +425,7 @@ func TestAWeakMoveBesideABlockIsNotPlanned(t *testing.T) {
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
 		choices: map[string]string{"parent:DEMO-2": "DEMO-1"},
 	}
-	request := Request{Words: "block this on DEMO-2", Issue: "DEMO-1", Project: "DEMO"}
+	request := Request{Words: "block this on DEMO-2", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}
 	block, move := `PATCH DEMO-1 {"needs_add":["DEMO-2"]}`, `PATCH DEMO-2 {"parent":"DEMO-1"}`
 	for weight, want := range map[float64][]string{0.55: {block}, 0.8: {move, block}} {
 		source.scores = map[string]float64{"op:block": 0.9, "op:parent": weight, "wait:DEMO-1:DEMO-2": 0.9}
@@ -441,7 +442,7 @@ func TestAValueTheModelIsNotSureOfIsNotPlanned(t *testing.T) {
 		yes:     map[string]bool{"op:unblock": true, "op:status": true, "op:parent": true, "this": true, "itself:DEMO-1": true, "unblocked:DEMO-1": true, "unblock:DEMO-1:DEMO-2": true},
 		choices: map[string]string{"status:DEMO-1": "in_progress", "parent:DEMO-1": "DEMO-2"},
 	}
-	request := Request{Words: "take DEMO-2 off this", Issue: "DEMO-1", Project: "DEMO"}
+	request := Request{Words: "take DEMO-2 off this", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}
 	sure := []string{`PATCH DEMO-1 {"needs_remove":["DEMO-2"]}`, `PATCH DEMO-1 {"status":"in_progress"}`, `PATCH DEMO-1 {"parent":"DEMO-2"}`}
 	if got := planned(t, source, request); !slices.Equal(got, sure) {
 		t.Fatalf("plan = %s, want %s", got, sure)
@@ -458,7 +459,7 @@ func TestATieToANewIssueMustBeFirm(t *testing.T) {
 		issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
 		titles: `{"issues":[{"title":"Write the parser"}]}`,
 	}
-	request := Request{Words: "split a parser off this, and it blocks DEMO-2", Issue: "DEMO-1", Project: "DEMO"}
+	request := Request{Words: "split a parser off this, and it blocks DEMO-2", Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}
 	for tie, want := range map[float64]string{0.8: `PATCH DEMO-2 {"needs_add":["DEMO-1"]}`, 0.95: `PATCH DEMO-2 {"needs_add":["$0","DEMO-1"]}`} {
 		source.scores = map[string]float64{"op:create": 1, "op:block": 1, "wait:DEMO-2:DEMO-1": 0.95, "wait:DEMO-2:$0": tie}
 		if got := planned(t, source, request); len(got) != 2 || got[1] != want {
@@ -486,7 +487,7 @@ func TestABlockThatIsLeftOutIsSaid(t *testing.T) {
 				issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}, "DEMO-2": {Key: "DEMO-2", Project: "DEMO"}},
 				yes:    tc.yes, notes: &notes, choices: map[string]string{"status:DEMO-2": "done"},
 			}
-			if got := planned(t, source, Request{Words: tc.words, Issue: "DEMO-1", Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			if got := planned(t, source, Request{Words: tc.words, Page: going.Page{Issue: "DEMO-1", Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 				t.Fatalf("plan = %s, want %s", got, tc.want)
 			}
 			if slices.Contains(notes, unclear) != (tc.says != "") {
@@ -503,7 +504,7 @@ func TestANewIssuesStatusDoesNotHideItsBlock(t *testing.T) {
 		titles: `{"issues":[{"title":"Change the schema"}]}`,
 		yes:    map[string]bool{"op:create": true, "op:block": true, "op:status": true, "described": true, "others": true, "wait:DEMO-1:$0": true},
 	}
-	got := planned(t, source, Request{Words: "file a schema change that blocks DEMO-1, and close the login bugs", Project: "DEMO"})
+	got := planned(t, source, Request{Words: "file a schema change that blocks DEMO-1, and close the login bugs", Page: going.Page{Project: "DEMO"}})
 	if want := []string{`POST issues {"project":"DEMO","title":"Change the schema"}`, `PATCH DEMO-1 {"needs_add":["$0"]}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -516,7 +517,7 @@ func TestANewIssueCannotWaitForALaterOne(t *testing.T) {
 		titles: `{"issues":[{"title":"Ship it"},{"title":"Test it"}]}`, notes: &notes,
 		yes: map[string]bool{"op:create": true, "op:block": true, "wait:$0:$1": true},
 	}
-	got := planned(t, source, Request{Words: "file ship it and test it, ship waits for test", Project: "DEMO"})
+	got := planned(t, source, Request{Words: "file ship it and test it, ship waits for test", Page: going.Page{Project: "DEMO"}})
 	if want := []string{`POST issues {"project":"DEMO","title":"Ship it"}`, `POST issues {"project":"DEMO","title":"Test it"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
@@ -528,7 +529,7 @@ func TestANewIssueCannotWaitForALaterOne(t *testing.T) {
 func TestAPageWhoseIssueThePersonMayNotReadNamesNoIssue(t *testing.T) {
 	t.Parallel()
 	source := scripted{yes: map[string]bool{"op:status": true, "children": true, "this": true}}
-	got := planned(t, source, Request{Words: "close the sub-issues of this", Issue: "DEMO-7", Project: "DEMO"})
+	got := planned(t, source, Request{Words: "close the sub-issues of this", Page: going.Page{Issue: "DEMO-7", Project: "DEMO"}})
 	if want := "Which issue do you mean? Give its key, or ask from its page."; len(got) != 1 || got[0] != want {
 		t.Fatalf("answer = %q, want %q", got, want)
 	}
@@ -539,7 +540,7 @@ func TestThisOnAProjectsPageAsksWhichIssue(t *testing.T) {
 	source := scripted{listed: []Issue{{Key: "DEMO-1", Project: "DEMO", Title: "Export page"}},
 		yes: map[string]bool{"op:status": true, "this": true, "DEMO-1": true}, choices: map[string]string{"status:DEMO-1": "done", "status:" + group: "done"}}
 	which := "Which issue do you mean? Give its key, or ask from its page."
-	if got := planned(t, source, Request{Words: "close this", Project: "DEMO"})[0]; got != which {
+	if got := planned(t, source, Request{Words: "close this", Page: going.Page{Project: "DEMO"}})[0]; got != which {
 		t.Fatalf("answer = %q, want %q", got, which)
 	}
 	source.yes = map[string]bool{"op:status": true, "DEMO-1": true}
@@ -548,7 +549,7 @@ func TestThisOnAProjectsPageAsksWhichIssue(t *testing.T) {
 		want            string
 	}{{0.8, 0.55, which}, {0.55, 0.8, `PATCH DEMO-1 {"status":"done"}`}} {
 		source.scores = map[string]float64{"this": tc.this, "described": tc.described}
-		if got := planned(t, source, Request{Words: "close this export page", Project: "DEMO"})[0]; got != tc.want {
+		if got := planned(t, source, Request{Words: "close this export page", Page: going.Page{Project: "DEMO"}})[0]; got != tc.want {
 			t.Errorf("this %v and described %v plan %q, want %q", tc.this, tc.described, got, tc.want)
 		}
 	}
@@ -614,7 +615,7 @@ func TestAWeakLabelYesBesideAnotherChangeIsDroppedAndAPlainOneAsks(t *testing.T)
 			yes:     map[string]bool{"op:priority": tc.priority},
 			choices: map[string]string{"priority:DEMO-10": "2"},
 		}
-		if got := planned(t, source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+		if got := planned(t, source, Request{Words: tc.words, Page: going.Page{Project: "DEMO"}}); !slices.Equal(got, tc.want) {
 			t.Errorf("%q with label_add %.2f plans %s, want %s", tc.words, tc.labelAdd, got, tc.want)
 		}
 	}

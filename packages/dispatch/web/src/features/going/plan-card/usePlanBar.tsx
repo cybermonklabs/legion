@@ -1788,17 +1788,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     shownPhase === "review" && local.busy === undefined
   );
   const model: RunModel = {
+    ...restingModel(live, input.login, toBox, said),
     approve: approveDrawn,
-    asker: input.login,
-    busy: local.busy,
     carried,
-    changed: live.changed,
-    corrections: said.slice(1),
-    edit: live.edit,
-    editValue: live.editValue,
-    edits: live.edits,
     ended,
-    endedAt: endedAtOf(run),
     enter: enterOnPlan,
     enterApproves:
       !typedWords &&
@@ -1813,7 +1806,6 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           : WORDS_WAIT_WHILE_LANDING
         : WORDS_WAIT_WHILE_BUSY
       : undefined,
-    items: run?.issues ?? NO_ITEMS,
     noteAction:
       local.stuck === "new"
         ? {
@@ -1831,26 +1823,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         : local.stuck === "leave"
           ? { label: "Leave this run", run: () => leave() }
           : undefined,
-    lost: lostLine(live),
-    note: local.note,
     phase: shownPhase,
-    plan,
-    pressedEarly: live.pressedEarly,
     readable: live.readable && planReady({ ...stateOf("all", drawn), busy: false }),
-    reading: live.reading,
     reject,
-    answer: local.answer,
-    blocks: local.blocks,
-    reply: live.reply,
-    status: statusOf(shownPhase, plan, local, {
-      failure: shownFailure?.text,
-      moved: live.changed.size > 0,
-      notKept,
-      reply: live.reply,
-      signIn: signInEnded(run?.stop_reason ?? ""),
-      undo: live.undo,
-      waits: kept,
-    }),
+    replaced: undefined,
     retry:
       shownPhase === "question" && run?.state === "done" && plan === undefined
         ? {
@@ -1866,20 +1842,21 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
               }),
           }
         : undefined,
-    running: local.running,
-    steps: local.steps,
-    ticks: live.ticks,
-    toBox,
-    toggle: live.toggle,
-    undo: live.undo,
+    spoken: undefined,
+    status: statusOf(shownPhase, plan, local, {
+      failure: shownFailure?.text,
+      moved: live.changed.size > 0,
+      notKept,
+      reply: live.reply,
+      signIn: signInEnded(run?.stop_reason ?? ""),
+      undo: live.undo,
+      waits: kept,
+    }),
     undoRun,
-    values: live.values,
-    undoable: run?.undoable === true,
     waitsForChanges: kept,
     words: said[0] ?? asked,
-    worked: run?.used.working_ms,
-    writing: local.writing === undefined ? undefined : closeOpenMarks(local.writing),
   };
+
   const asks = shownPhase === "question" && asksBack(model.status);
   const boxSays: keyof typeof BOX_WORDS = asks
     ? "answer"
