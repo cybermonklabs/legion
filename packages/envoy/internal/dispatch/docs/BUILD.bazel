@@ -934,6 +934,7 @@ go_test(
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
         "stored_before_release_test.go",
+        "stored_reading_hooks_test.go",
         "stored_text_earlier_renderer_test.go",
         "stored_text_proof_test.go",
         "stored_text_read_test.go",
