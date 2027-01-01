@@ -56,6 +56,11 @@ var (
 	// SourceMapMissing is the {chunk} of GET /assets/{chunk}.js.map that names no source map a
 	// build stored: a name that no chunk can have, or one whose map no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+	// SourceMapNameHoldsNUL is a name in GET /assets/{chunk}.js.map that holds U+0000.
+	SourceMapNameHoldsNUL = Condition{"source map name holds a nul character"}
+	// SourceMapNameNotUTF8 is a name in GET /assets/{chunk}.js.map that holds a byte that is not
+	// UTF-8, answered INVALID_UTF8.
+	SourceMapNameNotUTF8 = Condition{"source map name not utf-8"}
 	//carry:part agents_conditions.go
 )
 

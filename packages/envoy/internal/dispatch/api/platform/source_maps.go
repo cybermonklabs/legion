@@ -53,7 +53,12 @@ func SourceMapRoute(s *core.Server) core.ApiRoute {
 				Status: http.StatusOK,
 				Opaque: "a source map is the JSON the web build wrote (Source Map Revision 3), stored and written as it stands",
 			},
-			Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, sourceMapMissingRefusal, sourceMapsBusyRefusal},
+			Refusals: []apicode.Refusal{
+				core.UndeclaredKeyRefusal,
+				{Condition: apicode.SourceMapNameHoldsNUL, Code: apicode.NULCharacter},
+				{Condition: apicode.SourceMapNameNotUTF8, Code: apicode.InvalidUTF8},
+				sourceMapMissingRefusal, sourceMapsBusyRefusal,
+			},
 		},
 		Version: core.ApiV2, Columns: true,
 	}
