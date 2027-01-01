@@ -260,6 +260,7 @@ func (l *threadFollowLoad) finish(t *testing.T) {
 	t.Helper()
 	l.stop()
 	l.running.Wait()
+	l.report(t, "the last commands")
 	if len(l.failures) > 0 {
 		t.Fatalf("%d commands of the load failed:\n%s", len(l.failures), strings.Join(l.failures[:min(len(l.failures), 10)], "\n"))
 	}
