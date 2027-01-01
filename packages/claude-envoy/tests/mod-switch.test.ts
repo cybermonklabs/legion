@@ -1807,16 +1807,14 @@ test.each([
   [
     "a first terminal that resumes the older session while the second one has its socket keeps its server where it is, and shows its mail there",
     false,
-    {},
   ],
   [
     "a first terminal whose mod misses two looks after it resumes the older session, while the second one has its socket, keeps its server where it is, says so once, and shows its mail there",
     true,
-    { holdMs: 50 },
   ],
-] as const)("%s", async (_, isAway, rig) => {
+] as const)("%s", async (_, isAway) => {
   useRowGuard(30_000)
-  const { first, second, socketOf, warned } = await startTwoTerminals(rig)
+  const { first, second, socketOf, warned } = await startTwoTerminals()
   const { engine, passes, run, server, submits, switches } = first
   const next = await second.startServer()
   await switches("clear")
@@ -1841,6 +1839,7 @@ test.each([
     if (isAway) {
       passes(LOOK_MS)
       await until("the occupied socket warning", () => stays().length > 0)
+      passes(LOOK_MS)
       poll.goesOn()
     } else {
       poll.goesOn()
