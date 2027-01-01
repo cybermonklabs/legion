@@ -24,9 +24,9 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What one compile gives.
 #[derive(Clone, Debug, Default)]
@@ -265,19 +265,21 @@ impl<'a> Ready<'a> {
     }
 
     /// From its second try on ([`Compiled::again`]), shared holds of the locks of the modules that it imports from packages
-    /// outside the project, so that no other build writes one while `lean` reads it. Else why it has to be decided once more.
+    /// outside the project, and of those that another build wrote in this run, so that nobody writes one while `lean` reads it.
+    /// It waits for them a while ([`crate::lock::READS_AFTER`]). Else why it has to be decided once more.
     fn reading(&self) -> Result<std::result::Result<Option<crate::lock::Reading>, String>> {
         if self.setup.shared.tries(self.node) == 0 {
             return Ok(Ok(None));
         }
         let (project, graph) = (self.project, self.graph);
-        let outside = self.setup.entries.iter().filter_map(|entry| {
+        let shared = self.setup.entries.iter().filter_map(|entry| {
             let module = &project.modules[graph.nodes[graph.node(&entry.name)?].module?];
             let lib = project.lib(module);
-            (!lib.project).then(|| crate::lock::of_module(lib, &module.name))
+            let is_shared = !lib.project || entry.is_shared.load(Ordering::Relaxed);
+            is_shared.then(|| crate::lock::of_module(lib, &module.name))
         });
-        let files: Vec<PathBuf> = outside.collect::<BTreeSet<_>>().into_iter().collect();
-        Ok(match crate::lock::Reading::try_take(&project.locks, &files)? {
+        let files: Vec<PathBuf> = shared.collect::<BTreeSet<_>>().into_iter().collect();
+        Ok(match crate::lock::Reading::take(&project.locks, &files, crate::lock::READS_AFTER)? {
             Ok(reading) => Ok(Some(reading)),
             Err(lock) => {
                 Err(format!("another build writes an import of it (its lock: {})", project.name(&lock).display()))
@@ -318,11 +320,25 @@ impl<'a> Ready<'a> {
         let shared = &self.setup.shared;
         let tries = shared.tried(self.node);
         self.setup.entries.iter().for_each(|entry| entry.forget());
-        for path in self.setup.paths() {
-            if let Ok(meta) = std::fs::symlink_metadata(&path)
-                && shared.is_foreign(&look_of(&meta), meta.nlink())
-            {
-                shared.accept(self.node, path, look_of(&meta));
+        let foreign = |path: &str| {
+            let meta = std::fs::symlink_metadata(path).ok()?;
+            shared.is_foreign(&look_of(&meta), meta.nlink()).then(|| look_of(&meta))
+        };
+        for entry in &self.setup.entries {
+            for path in entry.paths() {
+                let look = foreign(path);
+                // One that is not there is between two files of another build.
+                if look.is_some() || !Path::new(path).exists() {
+                    entry.is_shared.store(true, Ordering::Relaxed);
+                }
+                if let Some(look) = look {
+                    shared.accept(self.node, path.clone(), look);
+                }
+            }
+        }
+        for path in self.setup.libs.iter().map(|load| load.file.display().to_string()) {
+            if let Some(look) = foreign(&path) {
+                shared.accept(self.node, path, look);
             }
         }
         if tries >= TRIES {
@@ -438,11 +454,23 @@ impl<'a> Ready<'a> {
 /// what it asked, with the answers, which is for a check alone ([`crate::check`]). When it returns, the files are in their
 /// places and the clock of their file system has moved past them.
 pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> Result<Compiled> {
-    let compiled = compile_once(project, graph, node, is_full)?;
+    let (compiled, entries) = (compile_once(project, graph, node, is_full)?, Entries::of(graph));
     if compiled.again.is_none() {
-        Entries::of(graph).untried(node);
+        entries.untried(node);
+    } else {
+        // It holds no lock any more.
+        std::thread::sleep(pause(entries.tries(node)));
     }
     Ok(compiled)
+}
+
+/// How long a compile waits before it is decided once more: up to 0.1 s for each try so far, by chance. Two builds that hold other
+/// versions of one import put it back in turns, each before the other's importer started, and in the same rhythm they would do so
+/// until both are at their last try.
+fn pause(tries: u32) -> Duration {
+    use std::hash::{BuildHasher as _, Hasher as _};
+    let chance = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    Duration::from_millis(chance % (100 * u64::from(tries) + 1))
 }
 
 /// How many times a compile here is decided once more because another build wrote its imports ([`Compiled::again`]), before it
@@ -1331,6 +1359,8 @@ struct Entry {
     last: String,
     /// See [`Entry::stamps`].
     stamps: Mutex<Option<Arc<Stamped>>>,
+    /// Whether another build wrote one of its files in this run, or took it away ([`Ready::reading`]).
+    is_shared: AtomicBool,
     there: There,
 }
 
@@ -1559,6 +1589,7 @@ impl Entry {
             last: pretty_in(&doc, 2, "},"),
             json,
             stamps: Mutex::default(),
+            is_shared: AtomicBool::new(false),
             there,
         }
     }

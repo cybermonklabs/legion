@@ -11,7 +11,8 @@
 //! takes one: a compile or a step that puts its files in their places, a put-back, and what brings or takes files. This
 //! process holds a lock until the engine lets the unit go ([`incremental::plugin::Plugin::let_go`]): what the store reads of the
 //! files comes before that. The engine's thread only tries a lock, and a thread that waits for one holds none that is waited
-//! for, so no two builds wait for each other.
+//! for, so no two builds wait for each other. A compile that another build disturbed once holds the locks of its imports too, for
+//! reading ([`Reading`]), and gives them back where it has to wait too long for one.
 
 use crate::project::{Lib, Project};
 use incremental::{Error, Result};
@@ -23,6 +24,10 @@ use std::time::{Duration, Instant};
 
 /// How long a build waits for a lock before it says so, once for each lock.
 const SAYS_AFTER: Duration = Duration::from_secs(5);
+
+/// How long a compile waits for the locks of its imports before that counts as a try that failed ([`Reading::take`]). Who puts
+/// files there holds one for moments.
+pub(crate) const READS_AFTER: Duration = Duration::from_secs(5);
 
 /// How often a wait tries the lock once more.
 const TRIES_EVERY: Duration = Duration::from_millis(20);
@@ -166,23 +171,32 @@ pub(crate) struct Reading {
 }
 
 impl Reading {
-    /// Tries a shared hold of each of these locks: none where one is busy, and then it holds none, and it names that one. A lock
-    /// that this process holds is not taken once more: nobody else writes there while it does.
-    pub(crate) fn try_take(locks: &Locks, files: &[PathBuf]) -> Result<std::result::Result<Self, PathBuf>> {
-        let mut held = Vec::with_capacity(files.len());
+    /// Takes a shared hold of each of these locks, and waits up to `limit` in all while others write there. Where one is still
+    /// busy then, it holds none, and names that one. A lock that this process holds is not taken once more: nobody else writes
+    /// there while it does.
+    pub(crate) fn take(
+        locks: &Locks,
+        files: &[PathBuf],
+        limit: Duration,
+    ) -> Result<std::result::Result<Self, PathBuf>> {
+        let (start, mut held) = (Instant::now(), Self { held: Vec::with_capacity(files.len()) });
         for file in files.iter().filter(|file| !locks.holds(file)) {
             let handle = match open(file) {
                 Ok(handle) => handle,
                 Err(error) if error.raw_os_error() == Some(libc::EMFILE) => return Ok(Err(file.clone())),
                 Err(error) => return Err(failed(file, error)),
             };
-            match handle.try_lock_shared() {
-                Ok(()) => held.push(handle),
-                Err(TryLockError::WouldBlock) => return Ok(Err(file.clone())),
-                Err(TryLockError::Error(error)) => return Err(failed(file, error)),
+            loop {
+                match handle.try_lock_shared() {
+                    Ok(()) => break,
+                    Err(TryLockError::WouldBlock) if start.elapsed() < limit => std::thread::sleep(TRIES_EVERY),
+                    Err(TryLockError::WouldBlock) => return Ok(Err(file.clone())),
+                    Err(TryLockError::Error(error)) => return Err(failed(file, error)),
+                }
             }
+            held.held.push(handle);
         }
-        Ok(Ok(Self { held }))
+        Ok(Ok(held))
     }
 }
 
@@ -215,13 +229,13 @@ mod tests {
         assert!(one.try_take(&file).unwrap(), "its holder has it");
         assert!(!two.try_take(&file).unwrap());
         let files = std::slice::from_ref(&file);
-        assert_eq!(Reading::try_take(&two, files).unwrap().err(), Some(file.clone()));
-        assert!(Reading::try_take(&one, files).unwrap().is_ok(), "its holder reads");
+        assert_eq!(Reading::take(&two, files, Duration::ZERO).unwrap().err(), Some(file.clone()));
+        assert!(Reading::take(&one, files, Duration::ZERO).unwrap().is_ok(), "its holder reads");
         one.free(&file);
         assert!(two.try_take(&file).unwrap());
         two.free(&file);
-        let reading = Reading::try_take(&two, files).unwrap().unwrap();
-        assert!(Reading::try_take(&two, files).unwrap().is_ok(), "shared holds go together");
+        let reading = Reading::take(&two, files, Duration::ZERO).unwrap().unwrap();
+        assert!(Reading::take(&two, files, Duration::ZERO).unwrap().is_ok(), "shared holds go together");
         assert!(!one.try_take(&file).unwrap());
         drop(reading);
         assert!(one.try_take(&file).unwrap());
@@ -240,11 +254,20 @@ mod tests {
             let (two, file) = (two.clone(), file.clone());
             std::thread::spawn(move || two.wait(&file).unwrap())
         };
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(100));
         assert!(!waits.is_finished());
         one.free(&file);
         waits.join().unwrap();
         assert!(two.holds(&file));
+        // So does one that reads, where the lock is free before its time is over.
+        let reads = {
+            let file = file.clone();
+            std::thread::spawn(move || Reading::take(&Locks::default(), &[file], READS_AFTER).unwrap().is_ok())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!reads.is_finished());
+        two.free(&file);
+        assert!(reads.join().unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
