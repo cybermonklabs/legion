@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -94,7 +95,7 @@ func TestAwaitSettlementWaitsInBoundedTransactionsUntilItsContextEnds(t *testing
 		service.unlockState(room, state)
 	})
 
-	holder := holdBackgroundPGLock(t, database, documentRoomLockSQL, room)
+	holder := holdBackgroundRoomLock(t, database, room)
 	holderPID := holder.Conn().PgConn().PID()
 	first := len(sent.Statements())
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
@@ -148,7 +149,7 @@ func roomLockTransactions(statements []storetest.SentStatement) [][]storetest.Se
 			open = []storetest.SentStatement{statement}
 			continue
 		case "commit", "rollback", "end":
-			if slices.ContainsFunc(open, func(s storetest.SentStatement) bool { return s.SQL == documentRoomLockSQL }) {
+			if slices.ContainsFunc(open, func(s storetest.SentStatement) bool { return s.SQL == backgroundRoomLockSQL }) {
 				locking = append(locking, open)
 			}
 			open = nil
@@ -159,6 +160,14 @@ func roomLockTransactions(statements []storetest.SentStatement) [][]storetest.Se
 		}
 	}
 	return locking
+}
+
+var backgroundRoomLockSQL = sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))
+
+func holdBackgroundRoomLock(t *testing.T, database *store.Store, room string) pgx.Tx {
+	t.Helper()
+	sql, args := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).SQL()
+	return holdBackgroundPGLock(t, database, sql, args...)
 }
 
 type settlementFixtureWait struct {

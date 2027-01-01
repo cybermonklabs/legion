@@ -32,7 +32,7 @@ func TestAnIssueWakeClosesTheRoomWhenTheSettlementWaitFails(t *testing.T) {
 		state.settling--
 		service.unlockState(room, state)
 	})
-	holder := holdBackgroundPGLock(t, database, documentRoomLockSQL, room)
+	holder := holdBackgroundRoomLock(t, database, room)
 	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
 	waiter := settlementFixtureWithin(t, 4*time.Second)
 	storetest.WaitForLockWaiters(waiter, holder, 1)

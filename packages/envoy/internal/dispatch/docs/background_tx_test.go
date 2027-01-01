@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -13,8 +15,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -24,12 +28,8 @@ func TestEveryBackgroundRoomStatementIsBounded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	cases := backgroundCensusCases()
-	inventory := newRoomSync(newTestServiceOn(t, database)).handlers()
-	for _, handler := range inventory {
-		if len(handler.channels) == 0 {
-			t.Error("room sync supplied a lane with no channel to identify it")
-			continue
-		}
+	for _, lane := range backgroundLanes(newRoomSync(newTestServiceOn(t, database)).handlers()) {
+		handler := lane.handler
 		for _, channel := range handler.channels {
 			if channel.notified == nil {
 				t.Errorf("%s: missing notification callback", channel.name)
@@ -37,20 +37,46 @@ func TestEveryBackgroundRoomStatementIsBounded(t *testing.T) {
 			}
 			runBackgroundCase(t, database, cases, channel.name)
 		}
-		key := handler.channels[0].name
 		if handler.overflowed != nil {
-			runBackgroundCase(t, database, cases, key+"/overflowed")
+			runBackgroundCase(t, database, cases, lane.name+"/overflowed")
 		}
 		if (handler.nextWake == nil) != (handler.woke == nil) {
-			t.Errorf("%s: nextWake and woke must be supplied together", key)
+			t.Errorf("%s: nextWake and woke must be supplied together", lane.name)
 		}
 		if handler.woke != nil {
-			runBackgroundCase(t, database, cases, key+"/woke")
+			runBackgroundCase(t, database, cases, lane.name+"/woke")
 		}
+	}
+	for _, name := range backgroundBusCallbacks {
+		runBackgroundCase(t, database, cases, name)
 	}
 	for name := range cases {
 		t.Errorf("%s: fixture did not match a background callback", name)
 	}
+}
+
+type backgroundLane struct {
+	name    string
+	handler roomSyncHandler
+}
+
+func backgroundLanes(handlers struct{ catchUps, awareness roomSyncHandler }) []backgroundLane {
+	return []backgroundLane{{name: "catch-ups", handler: handlers.catchUps}, {name: "awareness", handler: handlers.awareness}}
+}
+
+const (
+	backgroundHeadSignal     = "Signalled/" + string(roombus.ChangeHead)
+	backgroundReplacedSignal = "Signalled/" + string(roombus.ChangeHead) + "/replaced"
+	backgroundIssueSignal    = "Signalled/" + string(roombus.ChangeIssue)
+	backgroundRemovedSignal  = "Signalled/" + string(roombus.ChangeRemoved)
+	backgroundIssueReread    = "Reread/issue"
+	backgroundRemovedReread  = "Reread/removed"
+	backgroundShareQuery     = "Queried/" + string(roombus.QueryShare)
+)
+
+var backgroundBusCallbacks = []string{
+	backgroundHeadSignal, backgroundReplacedSignal, backgroundIssueSignal, backgroundRemovedSignal,
+	backgroundIssueReread, backgroundRemovedReread, backgroundShareQuery,
 }
 
 type backgroundCensusCase func(*backgroundCensusFixture) (run func(), wantSQL []string)
@@ -61,7 +87,9 @@ type backgroundCensusFixture struct {
 	database *store.Store
 	service  *Service
 	lane     *roomSyncLane
-	invoke   func(string)
+	invoke   func(payload any)
+	answer   roombus.Answer
+	answered bool
 	room     string
 	issue    string
 	waited   backgroundLockWait
@@ -106,7 +134,7 @@ func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]bac
 			t.Errorf("PostgreSQL wire recording lost coverage: %q", gaps)
 		}
 		connections := trace.connections(t, statements, first)
-		checkBackgroundStatements(t, statements[first:], connections, first, roomSyncSenderApplicationPrefix+service.processID)
+		checkBackgroundStatements(t, statements[first:], connections, first)
 		succeeded := func(sql string, pid uint32) bool {
 			for i := first; i < len(statements); i++ {
 				if stmt := statements[i]; stmt.Failed || stmt.SQL != sql {
@@ -131,28 +159,59 @@ func runBackgroundCase(t *testing.T, database *store.Store, cases map[string]bac
 
 func (f *backgroundCensusFixture) bind(name string) {
 	f.t.Helper()
-	subject, callback, _ := strings.Cut(name, "/")
-	for _, handler := range newRoomSync(f.service).handlers() {
+	handlers := newRoomSync(f.service).handlers()
+	for _, lane := range backgroundLanes(handlers) {
+		handler := lane.handler
 		for _, channel := range handler.channels {
-			if channel.name != subject {
-				continue
+			if channel.name == name {
+				f.attach(handler)
+				f.invoke = func(payload any) { channel.notified(f.ctx, payload.(string)) }
+				return
 			}
-			f.lane = newRoomSyncLane(handler)
-			if handler.attach != nil {
-				handler.attach(f.lane)
-			}
-			switch callback {
-			case "":
-				f.invoke = func(payload string) { channel.notified(f.ctx, payload) }
-			case "overflowed":
-				f.invoke = func(string) { handler.overflowed() }
-			case "woke":
-				f.invoke = func(string) { handler.woke(f.ctx) }
-			}
+		}
+		switch name {
+		case lane.name + "/overflowed":
+			f.attach(handler)
+			f.invoke = func(any) { handler.overflowed() }
+			return
+		case lane.name + "/woke":
+			f.attach(handler)
+			f.invoke = func(any) { handler.woke(f.ctx) }
 			return
 		}
 	}
-	f.t.Fatalf("no callback in the real room-sync registry for %s", name)
+	callback, detail, _ := strings.Cut(name, "/")
+	switch callback {
+	case "Signalled":
+		change, _, _ := strings.Cut(detail, "/")
+		if roombus.Change(change) == roombus.ChangeHead {
+			f.attach(handlers.catchUps)
+		}
+		f.invoke = func(payload any) {
+			signal := payload.(roombus.Signal)
+			signal.Sender, signal.Change = "other-process", roombus.Change(change)
+			f.service.Signalled(f.ctx, signal)
+		}
+		return
+	case "Reread":
+		f.invoke = func(any) { f.service.Reread() }
+		return
+	case "Queried":
+		f.invoke = func(payload any) {
+			query := payload.(roombus.Query)
+			query.Sender, query.Kind = "other-process", roombus.QueryKind(detail)
+			f.answer, f.answered = f.service.Queried(f.ctx, query)
+		}
+		return
+	}
+	f.t.Fatalf("no callback in the real room-sync registry or room bus receiver for %s", name)
+}
+
+func (f *backgroundCensusFixture) attach(handler roomSyncHandler) {
+	f.lane = newRoomSyncLane(handler)
+	if handler.attach != nil {
+		handler.attach(f.lane)
+	}
 }
 
 func (f *backgroundCensusFixture) document() *proofHistory {

@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -23,9 +26,13 @@ func TestRoomTeardownEndsWithItsContext(t *testing.T) {
 		defer server.releaseGate("room", gate)
 		defer gate.Release(1)
 
-		waiting := make(chan struct{})
-		var observed sync.Once
-		server.awaitingCloseGate = func(string) { observed.Do(func() { close(waiting) }) }
+		waiting := func() bool {
+			if !gate.TryAcquire(1) {
+				return true
+			}
+			gate.Release(1)
+			return false
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		returned := make(chan error, 1)
@@ -34,7 +41,7 @@ func TestRoomTeardownEndsWithItsContext(t *testing.T) {
 				return errors.New("closing a room while its gate is held")
 			})
 		}()
-		testwait.Receive(t, "teardown to reach the held close gate", waiting)
+		testwait.Eventually(t, "teardown to reach the held close gate", waiting)
 		cancel()
 		requireCancelledRoomTeardown(t, returned)
 	})
