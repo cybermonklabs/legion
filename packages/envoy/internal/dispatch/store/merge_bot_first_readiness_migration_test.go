@@ -242,6 +242,9 @@ func TestMergeBotFirstReadinessFillLetsReadsAndSavesRunAndRepairsADisplacedPropo
 		`insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
 		 values ('acme/widgets','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000001',
 			'base','[{"number":9}]','[]','2026-10-03 UTC')`,
+		// A repository holds one staging in flight at a time, so ...0003 ends before the next starts.
+		`update merge_bot_stagings set ended_at='2026-10-03 UTC'
+		 where repo='acme/widgets' and id='00000000-0000-0000-0000-000000000003'`,
 		// A later staging of #10 writes its row first; the fill keeps the earlier time of the history.
 		`insert into merge_bot_stagings (repo,id,group_id,base_sha,members,commits,started_at)
 		 values ('acme/widgets','00000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000005',
