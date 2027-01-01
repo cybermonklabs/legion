@@ -362,8 +362,11 @@ Such an owner keeps its old block IDs until ordinary indexing writes its windows
 
 A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
 The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
+Such a document is still refused when a live block has no ID, when its stored text does not parse or when its live text cannot be read.
 An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
-While an open room in the repair's own process gives the text, nothing proves the document unchanged, so the owner stays listed until the room closes, with no reason or with the one that the earlier release stored.
+While an open room in the worker's own process gives the text, nothing proves the document unchanged.
+Where the stored text then does not give every block, the window pass leaves the windows and their marker as they are and tries again in a later round.
+The repair leaves such an owner listed until the room closes, with no reason or with the one that the earlier release stored.
 Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
 
 `20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
