@@ -4559,7 +4559,7 @@ function RetitleThenStart({ issue: details }: { issue: IssueDetails }): ReactNod
       >
         Retitle it from the header
       </button>
-      <button onClick={() => writes.pickStatus("in_progress")} type="button">
+      <button onClick={() => writes.requestStatus("in_progress")} type="button">
         Start it from the header
       </button>
     </>

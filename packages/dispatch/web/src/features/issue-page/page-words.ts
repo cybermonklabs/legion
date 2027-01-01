@@ -431,6 +431,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   add_label: "Add a label",
   add_priority: "Add a priority",
   advances_inherited: "inherited",
+  agents_following: "Agents following",
   also_under: "Also under",
   answer: "Answer",
   approval_document_criteria: "the verification",
