@@ -34,8 +34,6 @@ import {
   type ChangeRun,
   followChangeRun,
   planMovedOn,
-  readChangeRun,
-  reopenDelay,
   reviewChangePlan,
   runEnded,
   runGone,
@@ -46,7 +44,7 @@ import {
   unanswered,
   undoChangeRun,
 } from "./run-api";
-import { RUN_READS } from "./run-reads";
+import { RUN_READS, runQuery } from "./run-reads";
 import { keepChoices, keptChoices, subscribeKeptRuns } from "./run-store";
 import { type RunStep, stepKind } from "./step-words";
 
@@ -128,6 +126,8 @@ function freshLocal(id: string | undefined): RunLocal {
 }
 
 export const PLAN_READ_MS = 600;
+
+const EARLY_SHOWN_MS = 4_000;
 
 export const LANDING_READ_MS = 1000;
 
@@ -344,6 +344,7 @@ export interface Run extends Phase {
   readonly notKept: readonly NotKept[];
   readonly patch: (change: (current: RunLocal) => Partial<RunLocal>) => void;
   readonly plan: ChangePlan | undefined;
+  readonly pressedEarly: boolean;
   readonly readable: boolean;
   readonly reject: () => void;
   readonly reply: string | undefined;
@@ -383,18 +384,14 @@ export interface RunRead {
 
 export function useRunRead(id: string | undefined): RunRead {
   const read = useQuery({
+    ...runQuery(id ?? ""),
     enabled: id !== undefined,
-    gcTime: 0,
-    queryFn: ({ signal }) => readChangeRun(id ?? "", signal),
-    queryKey: [RUN_READS, id ?? ""],
     refetchInterval: (query) => {
       const seen = query.state.data;
       return seen !== undefined && !runEnded(seen.state) && seen.plan?.state === "approved"
         ? LANDING_READ_MS
         : false;
     },
-    retry: (_count, error) => !runGone(error),
-    retryDelay: reopenDelay,
   });
   const online = useSyncExternalStore(
     id === undefined ? subscribeNothing : subscribeOnline,
@@ -518,13 +515,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       controller.signal,
       async () => {
         try {
-          const answer = await queryClient.fetchQuery({
-            queryFn: () => readChangeRun(id),
-            queryKey: key,
-            retry: (_count, error) => !runGone(error),
-            retryDelay: reopenDelay,
-            staleTime: 0,
-          });
+          const answer = await queryClient.fetchQuery({ ...runQuery(id), staleTime: 0 });
           return runEnded(answer.state);
         } catch (error) {
           return runGone(error);
@@ -612,6 +603,12 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
     return () => clearTimeout(timer);
   }, [planKey, readFrom]);
   const readable = planKey !== undefined && readKey === planKey;
+  const [early, setEarly] = useState<{ readonly key: string } | undefined>(undefined);
+  useEffect(() => {
+    if (early === undefined) return;
+    const timer = setTimeout(() => setEarly(undefined), EARLY_SHOWN_MS);
+    return () => clearTimeout(timer);
+  }, [early]);
 
   const failedWith = (forId: string, refusal: Refusal) => (error: unknown) => {
     if (signInLost(error)) {
@@ -643,29 +640,25 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
             : (refusal.signIn?.words ?? refusalWords(error, refusal)),
         stuck: moved ? undefined : (refusal.signIn?.way ?? "leave"),
       }));
-    queryClient
-      .fetchQuery({
-        queryFn: () => readChangeRun(forId),
-        queryKey: [RUN_READS, forId],
-        retry: (_count, failure) => !runGone(failure),
-        retryDelay: reopenDelay,
-        staleTime: 0,
-      })
-      .then(
-        (fresh) =>
-          told(
-            fresh.plan?.plan !== sent.plan ||
-              fresh.plan.version !== sent.version ||
-              fresh.plan.state !== "waiting"
-          ),
-        () => told(false)
-      );
+    queryClient.fetchQuery({ ...runQuery(forId), staleTime: 0 }).then(
+      (fresh) =>
+        told(
+          fresh.plan?.plan !== sent.plan ||
+            fresh.plan.version !== sent.version ||
+            fresh.plan.state !== "waiting"
+        ),
+      () => told(false)
+    );
   };
 
   const approve = () => {
     if (id === undefined || plan?.state !== "waiting" || local.busy !== undefined) return;
     if (approveHeld(rows, ticks, edits, values) !== undefined) return;
-    if (!readable) return;
+    if (!readable) {
+      if (planKey !== undefined) setEarly({ key: planKey });
+      return;
+    }
+    setEarly(undefined);
     const shownPlan = plan;
     pressed(id);
     patchOf(id, () => ({
@@ -790,6 +783,7 @@ export function useRun(id: string | undefined, login: string | undefined): Run {
       if (id !== undefined) patchOf(id, change);
     },
     plan,
+    pressedEarly: early !== undefined && early.key === planKey,
     readable,
     reading,
     reject,

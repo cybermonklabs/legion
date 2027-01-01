@@ -275,9 +275,9 @@ func TestEveryFurtherChangeUpToTheFourthIsAskedInOneSecondCall(t *testing.T) {
 	if err != nil || !slices.Equal(chosen, []string{changeIssue, createIssue, resolveAsk, retractAsk}) || len(calls) != 2 {
 		t.Fatalf("chosen = %v, %v after %d calls; want the writes of the first four changes after two calls", chosen, err, len(calls))
 	}
-	chosen, _, err = choose(t, answering(picked(changeIssue, 0.8), true, noRoute, resolveAsk), Request{Words: "close DEMO-1"})
-	if err != nil || !slices.Equal(chosen, []string{changeIssue}) {
-		t.Fatalf("chosen = %v, %v; want the changes to end at the first that is none", chosen, err)
+	chosen, _, err = choose(t, answering(picked(changeIssue, 0.8), true, noRoute, resolveAsk), Request{Words: "close DEMO-1 and resolve its ask"})
+	if err != nil || !slices.Equal(chosen, []string{changeIssue, resolveAsk}) {
+		t.Fatalf("chosen = %v, %v; want a later change that beats its own none kept after an earlier one that answered none", chosen, err)
 	}
 }
 

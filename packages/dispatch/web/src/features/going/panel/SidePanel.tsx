@@ -160,7 +160,7 @@ function PanelBody({
     }
     if (login === undefined) return;
     setLevel?.(taking.level);
-    if (taking.mode !== undefined) setMode?.(taking.mode);
+    setMode?.(taking.mode);
     const ask = (key: string) => {
       startChangeRun(
         {
@@ -208,7 +208,13 @@ function PanelBody({
     const words = firstDraft.trim();
     if (words === "") return;
     setFirstDraft("");
-    askInPanel({ level: changeBar.controls?.level, line: "do", place: scope.place, words });
+    askInPanel({
+      level: changeBar.controls?.level,
+      line: "do",
+      mode: changeBar.controls?.mode.sent,
+      place: scope.place,
+      words,
+    });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (inputMethodKey(event)) return;

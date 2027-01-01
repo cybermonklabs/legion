@@ -229,9 +229,15 @@ func TestAnIssueNamedByItsTitleTakesItsRole(t *testing.T) {
 		},
 		"a parent without the label of the issues it takes": {
 			words:   "put all open bug issues under the Navigation light test issue",
-			yes:     []string{"op:parent", "described", "titled", "titled:DEMO-7", "label:bug", "others", "DEMO-8", "DEMO-9"},
-			choices: map[string]string{"parent:*": "DEMO-7"},
+			yes:     []string{"op:parent", "described", "titled", "titled:DEMO-7", "others", "DEMO-8", "DEMO-9"},
+			choices: map[string]string{"parent:*": "DEMO-7", "label:bug": picksByLabel},
 			want:    []string{`PATCH DEMO-8 {"parent":"DEMO-7"}`, `PATCH DEMO-9 {"parent":"DEMO-7"}`},
+		},
+		"issues of the kind a label names, which the words call by that kind": {
+			words:   "every open bug goes to ben",
+			yes:     []string{"op:assignee", "described", "others", "DEMO-2", "DEMO-8", "DEMO-9"},
+			choices: map[string]string{"assignee:*": "ben@example.com", "label:bug": picksByLabel},
+			want:    []string{`PATCH DEMO-8 {"assignee":"ben@example.com"}`, `PATCH DEMO-9 {"assignee":"ben@example.com"}`},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

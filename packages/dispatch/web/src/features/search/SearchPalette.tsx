@@ -64,7 +64,7 @@ import { issueStatuses, statusText } from "../project/board-model";
 import { RefKindIcon } from "../refs/kind-icons";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, issueKeyPattern } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -133,7 +133,7 @@ const SECOND_ROW_NAMES: Readonly<Record<string, string>> = {
   [ASK_OPTION_ID]: "Ask",
   [NEW_ISSUE_OPTION_ID]: "New issue",
 };
-const ISSUE_KEY_LEAD = /^([A-Z][A-Z0-9]*-[1-9][0-9]*) (.+)$/u;
+const ISSUE_KEY_LEAD = new RegExp(`^(${issueKeyPattern}) (.+)$`, "u");
 const BAND = `flex min-w-0 items-center border-y px-3 py-1 text-xs font-semibold first:border-t-0 ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`;
 
 interface ActionRow {
@@ -1046,7 +1046,7 @@ function PaletteDialog({
     askInPanel({
       level: changeBar.controls?.level,
       line: "ask",
-      mode: changeBar.controls?.mode,
+      mode: changeBar.controls?.mode.sent,
       place: scope.place,
       words,
     });

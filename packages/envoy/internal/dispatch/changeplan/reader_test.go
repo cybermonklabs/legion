@@ -113,3 +113,37 @@ func TestAMessageThatTheWordsSendToSeveralSessionsAsksWhichOne(t *testing.T) {
 		}
 	}
 }
+
+func TestTheOnlyCommentIsNotDeletedWhenTheWordsMeanAnother(t *testing.T) {
+	t.Parallel()
+	catalogue := realCatalogue(t)
+	operation, held := catalogue.Named("DELETE /api/v2/comments/{id}")
+	if !held {
+		t.Fatal("the catalogue holds no DELETE /api/v2/comments/{id}")
+	}
+	reads := map[string]string{"/api/v2/issues/DEMO-9/comments": `{"items":[{"id":"c1","author":"ben@example.com","created_at":"2026-12-30T10:02:00Z",` +
+		`"body":"The spec is ready for review. I moved the limits into their own section."}],"total":1}`}
+	for _, tc := range []struct {
+		words         string
+		chosen        map[string]float64
+		said, fits    float64
+		deletesTheOne bool
+	}{
+		{"remove the comment about the login timeout", map[string]float64{"unnamed": 0.64, "none": 0.35, "c1": 0.01}, 0.95, 0.10, false},
+		{"delete ana's comment", map[string]float64{"none": 0.56, "unnamed": 0.40, "c1": 0.04}, 0.95, 0.06, false},
+		{"delete the reviewer's comment", map[string]float64{"none": 0.79, "c1": 0.21}, 0.68, 0.62, false},
+		{"delete the comment", map[string]float64{"none": 0.87, "c1": 0.13}, 0.13, 0.88, true},
+		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.95, 0.77, true},
+		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.96, 0.89, true},
+	} {
+		request := changeplan.Request{Words: tc.words, Issue: "DEMO-9", Project: "DEMO", Path: "/issues/DEMO-9"}
+		got := changeplan.FilledAnsweredForTest(t, catalogue, operation, request, reads, map[string]map[string]float64{"path:id": tc.chosen},
+			map[string]float64{"said:path:id": tc.said, "fits:path:id": tc.fits})
+		switch {
+		case tc.deletesTheOne && !slices.Equal(got, []string{"DELETE comments/c1"}):
+			t.Errorf("%q: plan = %s, want the only comment, DELETE comments/c1", tc.words, got)
+		case !tc.deletesTheOne && (len(got) != 1 || strings.HasPrefix(got[0], "DELETE") || !strings.Contains(got[0], "?")):
+			t.Errorf("%q describes another comment than the only one: plan = %s, want a question and no row", tc.words, got)
+		}
+	}
+}

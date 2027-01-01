@@ -2,6 +2,7 @@ package changeplan
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/question"
@@ -112,7 +113,7 @@ func (p *planner) readIntent(found answers) (intent, error) {
 		asked.described = false
 	}
 	for _, operation := range operations[1:] {
-		if found.yes("op:" + operation.id) {
+		if found.yes("op:"+operation.id) || p.routes(operation) {
 			asked.fields[operation.id] = true
 		}
 		asked.strongly[operation.id] = found["op:"+operation.id].Noul > firmly
@@ -135,4 +136,11 @@ func (p *planner) readIntent(found answers) (intent, error) {
 		delete(asked.fields, "parent")
 	}
 	return asked, nil
+}
+
+func (p *planner) routes(operation operation) bool {
+	return slices.ContainsFunc(operation.rows, func(member string) bool {
+		_, routed := p.request.Routed[member]
+		return routed
+	})
 }

@@ -8,15 +8,10 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import type { ValueEdits } from "../plan-card/call-values";
 import type { RunPhase } from "../plan-card/PlanCard";
-import { Spinner } from "../plan-card/plan-parts";
-import {
-  approveHeld,
-  approveWords,
-  inReview,
-  isTicked,
-  type Ticks,
-} from "../plan-card/plan-review";
+import { ApproveControls, Spinner } from "../plan-card/plan-parts";
+import { inReview, isTicked, type Ticks } from "../plan-card/plan-review";
 import { planCount, type RowEdits } from "../plan-card/plan-rows";
 import { resultWords, undoneWords } from "../plan-card/result-words";
 import type { ChangePlan, UndoAnswer } from "../plan-card/run-api";
@@ -30,17 +25,18 @@ export interface PageBarModel {
   readonly onOpen: () => void;
   readonly phase: RunPhase;
   readonly plan: ChangePlan;
+  readonly pressedEarly: boolean;
   readonly readable: boolean;
   readonly reject: () => void;
   readonly undo: (() => void) | undefined;
   readonly undone: UndoAnswer | undefined;
   readonly ticks: Ticks;
+  readonly values: ValueEdits;
 }
 
 function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
   const rows = (model.plan.rows ?? []).filter(inReview);
   const ticked = rows.filter((row) => isTicked(model.ticks, row.row));
-  const busy = model.busy !== undefined;
   return (
     <>
       <span className="flex min-w-0 flex-col">
@@ -51,27 +47,7 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
           {drawnWords(model.drawn, ticked.length)}
         </span>
       </span>
-      <Button
-        onClick={model.approve}
-        pending={busy && model.busy === "approve"}
-        refused={
-          busy && model.busy !== "approve"
-            ? "Dispatch is answering."
-            : (approveHeld(rows, model.ticks, model.edits) ??
-              (model.readable ? undefined : "Read the plan first."))
-        }
-        variant="primary"
-      >
-        {approveWords(rows, model.ticks)}
-      </Button>
-      <Button
-        onClick={model.reject}
-        pending={model.busy === "reject"}
-        refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
-        variant="secondary"
-      >
-        Discard
-      </Button>
+      <ApproveControls model={model} rows={model.plan.rows ?? []} />
     </>
   );
 }

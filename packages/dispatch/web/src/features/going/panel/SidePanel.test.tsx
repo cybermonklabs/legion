@@ -81,8 +81,27 @@ function storedTab(): ReadonlyMap<string, string> {
 async function askAtTheSide(words = ASKED, level?: RunLevel): Promise<void> {
   await flush();
   act(() =>
-    askInPanel({ level, line: "ask", place: { context: CONTEXT, scope: undefined }, words })
+    askInPanel({
+      level,
+      line: "ask",
+      mode: undefined,
+      place: { context: CONTEXT, scope: undefined },
+      words,
+    })
   );
+  await flush();
+}
+
+function panelApprovals(): string {
+  return (
+    within(panel()).getByTestId("run-controls").querySelector("[data-run-mode]")?.textContent ?? ""
+  );
+}
+
+async function firstWordsInPanel(shell: Shell, words: string): Promise<void> {
+  await shell.user.click(panelBox());
+  await shell.user.paste(words);
+  await shell.user.keyboard("{Enter}");
   await flush();
 }
 
@@ -404,6 +423,45 @@ test("a new conversation takes a first question typed in the panel's box", async
     ]);
     expect(within(panel()).getByTestId("plan-run").textContent).toContain("what waits on DEMO-3");
     expect(panelBox().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a first question typed in the panel goes in the saved mode that its control shows", async () => {
+  const shell = openShell({ savedMode: "auto_review" });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await flush();
+    expect(panelApprovals()).toBe("Approvals: Auto-review");
+    await firstWordsInPanel(shell, "what waits on DEMO-3");
+    expect(runsStarted(shell).at(-1)).toEqual(
+      expect.objectContaining({ mode: "auto_review", words: "what waits on DEMO-3" })
+    );
+    expect(panelApprovals()).toBe("Approvals: Auto-review");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Ask chosen in the panel before its first question goes with it", async () => {
+  const shell = openShell({ savedMode: "auto_review" });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: /Approvals/u }));
+    await shell.user.click(screen.getByRole("radio", { name: /^Ask/u }));
+    await flush();
+    expect(panelApprovals()).toBe("Approvals: Ask");
+    await firstWordsInPanel(shell, "what waits on DEMO-3");
+    expect(runsStarted(shell).at(-1)).toEqual(
+      expect.objectContaining({ mode: "ask", words: "what waits on DEMO-3" })
+    );
+    expect(panelApprovals()).toBe("Approvals: Ask");
   } finally {
     shell.restore();
   }
@@ -1176,7 +1234,14 @@ test("Continue after a Stop goes on with the question as a question, not as a ch
     await flush();
     expect(runsStarted(shell)).toEqual([
       { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
-      { context: CONTEXT, continues: "run-1", level: "standard", line: "ask", words: ASKED },
+      {
+        context: CONTEXT,
+        continues: "run-1",
+        level: "standard",
+        line: "ask",
+        mode: "ask",
+        words: ASKED,
+      },
     ]);
   } finally {
     shell.restore();

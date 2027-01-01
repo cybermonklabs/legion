@@ -1,0 +1,5 @@
+kind: Changed
+body: "When the words of a change mean another record than the only one there, such as \"delete the comment about exports\" on an issue whose one comment is about logins, the command bar asks which one instead of taking the only record. Words that name no record in particular, such as \"delete the comment\", still take the only one."
+time: 2027-01-01T02:38:10Z
+custom:
+  Issue: INFRA-1588

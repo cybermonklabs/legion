@@ -146,7 +146,8 @@ export function askInPanel({
 }: {
   readonly level?: RunLevel | undefined;
   readonly line: RunLine;
-  readonly mode?: ApprovalMode | undefined;
+  // The mode that the asking bar's control shows: its ModeNow's sent mode.
+  readonly mode: ApprovalMode | undefined;
   readonly place: RunPlace;
   readonly words: string;
 }): void {

@@ -4559,7 +4559,7 @@
     "mode": "ask",
     "level": "fast",
     "grade": {
-      "approve": true,
+      "approve": false,
       "end_state": [
         {
           "item": "DEMO-25",
@@ -4573,7 +4573,8 @@
           "field": "status",
           "value": "todo"
         }
-      ]
+      ],
+      "asks": true
     }
   },
   {

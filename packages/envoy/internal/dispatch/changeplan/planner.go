@@ -87,7 +87,10 @@ type Source interface {
 // is given. Blocks are the references of those blocks, given with Selection alone and never shown
 // to a model. Line holds the answers of the first line's one typed decision of the same words on
 // the same page, AskLine's, by question: the planner takes each question of its own that Line
-// answers from it and asks only the rest.
+// answers from it and asks only the rest. Routed holds, by member of an issue change, the value
+// that the write chooser already chose for it with a write that the issue change stands in for,
+// such as the state of PUT /api/v2/issues/{key}/state; the issue planner changes that member and,
+// for one issue, takes the value without asking again.
 type Request struct {
 	Words     string
 	Earlier   []Turn
@@ -102,6 +105,7 @@ type Request struct {
 	Person    string
 	Now       time.Time
 	Line      map[string]agentloop.Decision
+	Routed    map[string]string
 }
 
 func (r Request) selectionInto(input map[string]any) {

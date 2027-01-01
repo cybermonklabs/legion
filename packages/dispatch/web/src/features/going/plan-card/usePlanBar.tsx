@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -11,6 +12,7 @@ import {
 } from "react";
 
 import { isKeyInFlight, isRefusal } from "../../../api/client";
+import { approvalModeQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
@@ -22,7 +24,7 @@ import {
   openRunAsked,
   subscribeOpenAsk,
 } from "../open-ask";
-import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
+import { type ApprovalMode, modeNow, type RunControlsModel, type RunLevel } from "../RunControls";
 import {
   type EndAction,
   errorWords,
@@ -210,6 +212,7 @@ interface Ticket {
   readonly continues: string | undefined;
   readonly key: string;
   readonly line: LineOf;
+  readonly mode: ApprovalMode | undefined;
   readonly said: readonly string[];
   stopLost?: boolean;
   readonly typed: string;
@@ -483,7 +486,7 @@ const SEND_HINT: BarHint = { enter: true, words: "to send" };
 
 const QUIET: BarHint = { enter: false, words: "" };
 
-type PlanAct = "approve" | "none" | "read" | "see";
+type PlanAct = "approve" | "none" | "read" | "see" | "wait";
 
 interface PlanState {
   readonly busy: boolean;
@@ -518,7 +521,7 @@ function planEnter(state: PlanState): PlanEnter {
   if (state.held !== undefined) return { act: "none", hint: { enter: false, words: state.held } };
   return state.readable
     ? { act: "approve", hint: { enter: true, words: "to approve" } }
-    : { act: "none", hint: QUIET };
+    : { act: "wait", hint: QUIET };
 }
 
 type Focus = "approve" | "box" | "other" | "reject" | "tick" | "title";
@@ -769,7 +772,7 @@ export function restingModel(
     enterApproves:
       live.readable &&
       local.busy === undefined &&
-      approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
+      approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values) === undefined,
     failure:
       live.failure === undefined
         ? undefined
@@ -782,6 +785,7 @@ export function restingModel(
     note: local.note,
     phase: live.phase,
     plan,
+    pressedEarly: live.pressedEarly,
     readable: live.readable,
     reading: live.reading,
     reject: live.reject,
@@ -948,9 +952,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setLevelOf(run.id);
     setLevel(run.level);
   }
+  // Only a bar whose agent can change things offers a run, so only it reads the saved mode.
+  const savedMode = useQuery(approvalModeQuery(input.canChange ? input.login : undefined));
+  // A run in the conversation, or a start on its way, shows the mode it went with until the person
+  // chooses one.
+  const mode = modeNow(chosenMode ?? run?.mode ?? shown?.ticket.mode, savedMode);
   const controls: RunControlsModel = {
     level,
-    mode: chosenMode ?? run?.mode ?? "ask",
+    mode,
     setLevel,
     setMode: setChosenMode,
   };
@@ -1101,7 +1110,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     busy: local.busy !== undefined,
     drawn: shownKey !== undefined && drawnKey === shownKey,
     gone,
-    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits),
+    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values),
     lost: live.lost !== undefined,
     read: now,
     readable: live.readable,
@@ -1118,7 +1127,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const { act } = planEnter(stateOf(now.read, now.drawn));
     if (act === "read") live.reread();
     else if (act === "see" && readOn(view, marksNow())) live.holdRead();
-    else if (act === "approve") approve();
+    else if (act === "approve" || act === "wait") approve();
   };
   const approveDrawn = () => {
     const view = viewRef.current;
@@ -1162,6 +1171,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       held: false,
       key,
       line,
+      mode: mode.sent,
       moved: false,
       said: said ?? [words],
       typed,
@@ -1196,7 +1206,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             key,
             level: levelAsked ?? level,
             line,
-            mode: chosenMode,
+            mode: ticket.mode,
             words,
           },
           input.login
@@ -1466,6 +1476,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         held: false,
         key: newSendKey(),
         line: "do",
+        mode: undefined,
         moved: false,
         said: [],
         typed: kept.typed,
@@ -1793,6 +1804,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     note: local.note,
     phase: shownPhase,
     plan,
+    pressedEarly: live.pressedEarly,
     readable: live.readable && planReady({ ...stateOf("all", drawn), busy: false }),
     reading: live.reading,
     reject,
