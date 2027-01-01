@@ -40,11 +40,15 @@ func (h *Routes) verdict(r *http.Request, owner Owner, input CreateAskInput, sta
 	if !valid {
 		id = uuid.NewString()
 	}
-	return h.Asks.Compare(r.Context(), h.Kit.PostContext(), id, started, ask, actor, func(ctx context.Context) (model.Viewer, error) {
-		caller, err := h.Kit.Caller(r)
-		if err != nil {
-			return model.Viewer{}, err
-		}
-		return h.Kit.Viewer(ctx, caller.Actor)
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return compare.Verdict{}, err
+	}
+	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
+	if err != nil {
+		return compare.Verdict{}, err
+	}
+	return h.Asks.Compare(r.Context(), h.Kit.PostContext(), id, started, ask, actor, viewer, func(ctx context.Context) (now model.Viewer, refusal, err error) {
+		return h.Kit.ViewerNow(r.WithContext(ctx))
 	})
 }

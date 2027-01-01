@@ -77,6 +77,22 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 	return next
 }
 
+// ViewerNow reads afresh what the caller may see, past the view that the request keeps. refusal is what
+// the route answers where the caller no longer sees what its path names.
+func (s *Server) ViewerNow(r *http.Request) (now model.Viewer, refusal, err error) {
+	caller, human, admitted := core.AdmittedCallerOf(r)
+	route, mounted := core.MountedRoute(r.Context())
+	if !admitted || !mounted {
+		return model.Viewer{}, nil, core.ErrNoAdmittedCaller
+	}
+	now, err = s.ViewerOf(r.Context(), caller)
+	if err != nil || s.SightPassesUnread(*route, r.PathValue("key"), caller, human, now, true) {
+		return now, nil, err
+	}
+	refusal, err = SightRowRefusal(r.Context(), s.Deps.Store.Pool, *route, r, caller, now)
+	return now, refusal, err
+}
+
 func BrowserRefusedLater(route core.ApiRoute, human bool) bool {
 	return human && core.CallerKindFactsOf(route.Caller.Kind).BrowserLate
 }

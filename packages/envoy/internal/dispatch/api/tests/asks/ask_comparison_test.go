@@ -20,10 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -112,10 +114,10 @@ func (w *comparisonWorld) keyed(token, target, key string, body map[string]any, 
 	return response
 }
 
-func (w *comparisonWorld) tokenInDemo(person string) string {
+func (w *comparisonWorld) tokenInDemo(person string, also ...string) string {
 	w.Helper()
 	minted := apitest.DispatchRequest(w.T, w.handler, http.MethodPost, "/api/v1/me/agent-tokens",
-		map[string]any{"name": "helper", "projects": []string{"DEMO"}}, person)
+		map[string]any{"name": "helper", "projects": append([]string{"DEMO"}, also...)}, person)
 	if minted.Code != http.StatusCreated {
 		w.Fatalf("mint %s's token: %d %s", person, minted.Code, minted.Body.String())
 	}
@@ -349,6 +351,75 @@ func TestAskComparisonNamesNothingHiddenFromTheAsker(t *testing.T) {
 	}
 	if verdict := w.try(nil); verdict.Outcome != "refused" {
 		t.Errorf("the verdict of a caller who reads both projects is %+v, want a refusal", verdict)
+	}
+}
+
+func TestAskComparisonNamesNothingThatTheAskerLostWhileTheModelRead(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, loses string
+		onDocument  bool
+		refusal     string
+	}{
+		{name: "the project of the earlier question", loses: "ELDER"},
+		{name: "the project of the new question's issue", loses: "DEMO", refusal: "ISSUE_NOT_FOUND"},
+		{name: "the project of the new question's document", loses: "DEMO", onDocument: true, refusal: "ARTIFACT_NOT_FOUND"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			held := make(chan struct{})
+			release := sync.OnceFunc(func() { close(held) })
+			defer release()
+			w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst, Hold: held})
+			apitest.CreateSuggestionProject(t, w.handler, "ELDER")
+			owner := "issues/" + w.next
+			if test.onDocument {
+				document := testserver.CreateProjectDocument(t, w.handler, "DEMO", "Handbook", "# Handbook\n\nHow the tools are kept.\n")
+				owner = "artifacts/" + document.ID
+				w.answered(w.earlier, "May I push the branch?", "Push it.")
+			} else {
+				parent := apitest.CreateSearchIssue(t, w.handler, "ELDER", "Release the tool", "How the tool is released.")
+				apitest.SeedExec(t, w.database, "the parent in another project", `update issues set parent_key = $2 where key = $1`, w.next, parent)
+				w.answered(parent, "May I push the branch?", "Push it.")
+			}
+			const member = "robin@example.com"
+			for _, project := range []string{"DEMO", "ELDER"} {
+				testserver.SeedMember(t, w.database, w.deps, member, "restricted", project)
+			}
+			token, id := w.tokenInDemo(member, "ELDER"), uuid.NewString()
+			ask := func(query string) *httptest.ResponseRecorder {
+				return apitest.AgentRequest(t, w.handler, http.MethodPost, "/api/v2/"+owner+"/asks"+query, w.body(map[string]any{"comparison": id}), token)
+			}
+
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() { answered <- ask("?dry_run=true") }()
+			testwait.Until(t, "the model holds the comparison", func() (int, bool) {
+				requests := len(w.stand.Requests())
+				return requests, requests == 1
+			})
+			apitest.AccessWrite(t, w.database, "take "+member+" off "+test.loses, func(tx pgx.Tx) error {
+				_, _, err := access.RemovePrincipal(t.Context(), tx, w.deps.Events, test.loses, access.PrincipalPerson, member, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			})
+			release()
+			tried := testwait.Receive(t, "the dry run", answered)
+			created := ask("")
+			if test.refusal == "" {
+				if verdict := w.verdict(tried, id); verdict.Outcome != "passed" || verdict.WouldGoTo != "" || len(verdict.Matches) != 0 {
+					t.Errorf("the verdict is %+v, want passed and nothing named", verdict)
+				}
+				if row := w.row(id); row.outcome != "passed" || len(row.named) != 0 || created.Code != http.StatusCreated {
+					t.Errorf("the row is %+v and the create answers %d %s, want passed, nothing named and the question", row, created.Code, created.Body.String())
+				}
+				return
+			}
+			if tried.Code != http.StatusNotFound || tried.Body.String() != created.Body.String() || !strings.Contains(tried.Body.String(), test.refusal) {
+				t.Errorf("the dry run answers %d %s and the create %s, want 404 %s from both", tried.Code, tried.Body.String(), created.Body.String(), test.refusal)
+			}
+			if rows := w.count("near_copy_checks where id = $1", id); rows != 0 {
+				t.Errorf("the refused dry run left %d rows, want none", rows)
+			}
+		})
 	}
 }
 

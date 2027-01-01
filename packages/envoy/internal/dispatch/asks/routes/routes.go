@@ -60,6 +60,9 @@ type Kit interface {
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
 	// Viewer is what the caller may see.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
+	// ViewerNow reads afresh what the caller may see, past the view that the request keeps. refusal is
+	// what the route answers where the caller no longer sees what its path names.
+	ViewerNow(r *http.Request) (now model.Viewer, refusal, err error)
 
 	MayOpen(r *http.Request, input CreateAskInput) error
 	PostContext() context.Context

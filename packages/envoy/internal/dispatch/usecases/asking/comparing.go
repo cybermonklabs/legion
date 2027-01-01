@@ -17,9 +17,10 @@ type Compared struct {
 }
 
 // Compare compares, under id, an ask that who is about to open, and opens nothing. Its time runs from
-// started. viewer reads what who may see at the moment of its call, and lifetime is the server's.
+// started. viewer is what who may see then, viewerNow is compare.New's, and lifetime is the server's.
 func (a *Asks) Compare(
-	ctx, lifetime context.Context, id string, started time.Time, ask NewAsk, who model.Actor, viewer func(ctx context.Context) (model.Viewer, error),
+	ctx, lifetime context.Context, id string, started time.Time, ask NewAsk, who model.Actor,
+	viewer model.Viewer, viewerNow func(ctx context.Context) (now model.Viewer, refusal, err error),
 ) (compare.Verdict, error) {
 	project, err := a.Reads.OwnerProject(ctx, ask.Owner.IssueKey, ask.Owner.ArtifactID)
 	if err != nil {
@@ -38,7 +39,8 @@ func (a *Asks) Compare(
 	}
 	return comparisons.Compare(ctx, lifetime, compare.New{
 		ID: id, Started: started, Who: who, Project: project, IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, Parent: parent,
-		Question: ask.Question, Options: ask.Options, AskedOf: ask.AskedOf, Viewer: viewer,
+		Question: ask.Question, Options: ask.Options, AskedOf: ask.AskedOf,
+		Viewer: viewer, ViewerNow: viewerNow,
 	})
 }
 

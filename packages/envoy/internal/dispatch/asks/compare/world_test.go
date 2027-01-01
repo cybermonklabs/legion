@@ -200,14 +200,14 @@ func (w *world) agents() string {
 	return w.answered(earlierAsk{question: "May I push the tag?", text: "Yes.", act: byAgent})
 }
 
-func sees(viewer model.Viewer) func(context.Context) (model.Viewer, error) {
-	return func(context.Context) (model.Viewer, error) { return viewer, nil }
+func sees(viewer model.Viewer) func(context.Context) (now model.Viewer, refusal, err error) {
+	return func(context.Context) (model.Viewer, error, error) { return viewer, nil, nil }
 }
 
 func (w *world) question() New {
 	return New{
 		ID: uuid.NewString(), Started: w.clock.Now(), Who: asker, Project: "DEMO", IssueKey: new("DEMO-41"),
-		Question: "May I push it with password: hunter2hunter2?", Viewer: sees(everyone),
+		Question: "May I push it with password: hunter2hunter2?", Viewer: everyone, ViewerNow: sees(everyone),
 	}
 }
 

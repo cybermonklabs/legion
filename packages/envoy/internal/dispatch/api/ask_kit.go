@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
@@ -50,6 +51,10 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		worker.Go(func() { k.server.runAskRewrite(k.PostContext(), started) })
 	}
 	k.server.recordRewriteRequest(person, requested.Project, route)
+}
+
+func (k askKit) ViewerNow(r *http.Request) (now model.Viewer, refusal, err error) {
+	return (&apiaccess.Server{Server: k.Server}).ViewerNow(r)
 }
 
 func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {

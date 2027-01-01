@@ -15,8 +15,9 @@ import (
 
 // New is a question that Who is about to ask. ID is a UUID that they made for the comparison. The
 // question would stand on the issue, or else on the document. AskedOf is whom it names, and Parent the
-// parent of its issue. Viewer reads what Who may see at the moment of its call. The time of the
-// comparison runs from Started.
+// parent of its issue. The time of the comparison runs from Started. Viewer is what Who may see then.
+// ViewerNow reads afresh what they may see at its call, and gives the refusal of the question where
+// they no longer see its issue or document.
 type New struct {
 	ID, Project                  string
 	Started                      time.Time
@@ -25,23 +26,24 @@ type New struct {
 	Question                     string
 	Options                      []model.AskOption
 	AskedOf                      *string
-	Viewer                       func(ctx context.Context) (model.Viewer, error)
+	Viewer                       model.Viewer
+	ViewerNow                    func(ctx context.Context) (now model.Viewer, refusal, err error)
 }
 
 // Compare compares q with the questions that a person already answered, writes its row and gives the
 // verdict. It reads the questions that the Judge names again, since the Judge can take seconds: one that
 // is open again, or that Who may no longer see, settles nothing. A verdict stands only once its row is
-// written. It writes none where ctx ends, and none where lifetime does, which is the server's: the error
-// is then ErrStopped.
+// written. It writes none where ViewerNow refuses the question, which is then the error, none where ctx
+// ends, and none where lifetime does, which is the server's: the error is then ErrStopped.
 func (c *Comparisons) Compare(ctx, lifetime context.Context, q New) (Verdict, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(lifetime, func() { cancel(ErrStopped) })()
 	found, err := c.find(ctx, q)
-	if err != nil {
-		return Verdict{}, err
-	}
 	verdict := Verdict{ID: q.ID, Outcome: found.outcome, Reason: found.reason, Waited: found.detail.Waited}
+	if err != nil {
+		return verdict, err
+	}
 	if ctx.Err() != nil {
 		return verdict, fmt.Errorf("compare a new ask: %w", context.Cause(ctx))
 	}
@@ -89,18 +91,17 @@ func (c *Comparisons) find(ctx context.Context, q New) (finding, error) {
 	deadline := q.Started.Add(contracts.AskComparisonLimit)
 	ctx, cancel := c.Clock.WithDeadline(ctx, deadline)
 	defer cancel()
-	found := c.compare(ctx, q)
+	found, refusal := c.compare(ctx, q)
 	if !c.Clock.Now().Before(deadline) {
 		found.ending, found.detail.Question = notMade(reasonTime), nil
 	}
-	return found, nil
+	return found, refusal
 }
 
-func (c *Comparisons) compare(ctx context.Context, q New) finding {
-	var found finding
-	failed := func(ctx context.Context, reason string, err error) finding {
+func (c *Comparisons) compare(ctx context.Context, q New) (found finding, refusal error) {
+	failed := func(ctx context.Context, reason string, err error) (finding, error) {
 		found.ending = c.failed(ctx, q.ID, reason, err)
-		return found
+		return found, nil
 	}
 	earlier, err := c.nearest(ctx, q, &found.detail.Waited)
 	if errors.Is(err, ErrBusy) {
@@ -111,7 +112,7 @@ func (c *Comparisons) compare(ctx context.Context, q New) finding {
 	}
 	if len(earlier) == 0 {
 		found.outcome = outcomePassed
-		return found
+		return found, nil
 	}
 	judged := make([]Earlier, len(earlier))
 	for index, a := range earlier {
@@ -134,7 +135,14 @@ func (c *Comparisons) compare(ctx context.Context, q New) finding {
 		return failed(judging, reasonModel, err)
 	}
 
-	named, goesTo, err := c.stillStanding(ctx, q, earlier, judgment.Named)
+	viewer, refusal, err := q.ViewerNow(ctx)
+	if err != nil {
+		return failed(ctx, reasonSearch, err)
+	}
+	if refusal != nil {
+		return found, refusal
+	}
+	named, goesTo, err := c.stillStanding(ctx, q, viewer, earlier, judgment.Named)
 	if err != nil {
 		return failed(ctx, reasonSearch, err)
 	}
@@ -150,17 +158,13 @@ func (c *Comparisons) compare(ctx context.Context, q New) finding {
 	default:
 		found.detail.ByAgent = true
 	}
-	return found
+	return found, nil
 }
 
 func (c *Comparisons) nearest(ctx context.Context, q New, waited *Waited) ([]answered, error) {
-	viewer, err := q.Viewer(ctx)
-	if err != nil {
-		return nil, err
-	}
 	sought := Sought{
 		Question: q.Question, Options: q.Options, Project: q.Project, Issue: q.IssueKey, Parent: q.Parent,
-		Viewer: viewer, AnsweredBefore: q.Started, Limit: mostEarlier,
+		Viewer: q.Viewer, AnsweredBefore: q.Started, Limit: mostEarlier,
 	}
 	from := c.Clock.Now()
 	vectors, err := c.Finder.Vectors(ctx, sought)
@@ -174,20 +178,16 @@ func (c *Comparisons) nearest(ctx context.Context, q New, waited *Waited) ([]ans
 	if err != nil {
 		return nil, err
 	}
-	return readAnswered(ctx, c.Pool, viewer, ids)
+	return readAnswered(ctx, c.Pool, q.Viewer, ids)
 }
 
-func (c *Comparisons) stillStanding(ctx context.Context, q New, earlier []answered, indexes []int) ([]answered, string, error) {
+func (c *Comparisons) stillStanding(ctx context.Context, q New, viewer model.Viewer, earlier []answered, indexes []int) ([]answered, string, error) {
 	if len(indexes) == 0 {
 		return nil, "", nil
 	}
 	ids := make([]string, len(indexes))
 	for position, index := range indexes {
 		ids[position] = earlier[index].id
-	}
-	viewer, err := q.Viewer(ctx)
-	if err != nil {
-		return nil, "", err
 	}
 	named, err := readAnswered(ctx, c.Pool, viewer, ids)
 	if err != nil {

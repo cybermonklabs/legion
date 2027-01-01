@@ -3,6 +3,7 @@ package compare
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 
@@ -135,15 +136,20 @@ func TestAQuestionThatStoppedSettlingTheNewOneWhileTheJudgeReadIsLeftOut(t *test
 			w.exec(`update projects set owner = 'dana@example.com', visibility = 'private' where key = 'DEMO'`)
 		}, want: "passed"},
 		{name: "the asker may no longer see them", then: func(_ *world, q *New, _, _ string) {
-			q.Viewer = sees(model.Viewer{Restricted: true, Sees: []string{"OTHER"}})
+			q.ViewerNow = sees(model.Viewer{Restricted: true, Sees: []string{"OTHER"}})
 		}, want: "passed"},
+		{name: "what the asker may see cannot be read", then: func(_ *world, q *New, _, _ string) {
+			q.ViewerNow = func(context.Context) (model.Viewer, error, error) {
+				return model.Viewer{}, nil, errors.New("no answer")
+			}
+		}, want: "not_made"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			w := newWorld(t)
 			own, agents := w.own(), w.agents()
 			q := w.question()
 			seen := q
-			q.Viewer = func(ctx context.Context) (model.Viewer, error) { return seen.Viewer(ctx) }
+			q.ViewerNow = func(ctx context.Context) (model.Viewer, error, error) { return seen.ViewerNow(ctx) }
 			w.Finder = finds(agents, own)
 			w.Judge = judgeFunc(func(ctx context.Context, question Question, earlier []Earlier) (Judgment, error) {
 				test.then(w, &seen, own, agents)
