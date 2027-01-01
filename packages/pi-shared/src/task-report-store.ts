@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts";
 import type {
   WorkflowRunReportInput,
   WorkflowRunReportReceipt,
@@ -91,6 +92,16 @@ interface Unconfirmed {
   readonly hasPullRequest: boolean;
 }
 
+interface RefusedReport {
+  readonly input: string;
+  readonly savedKey?: string;
+}
+
+interface ReportRequestKeys {
+  readonly savedKey: string;
+  readonly sentKey: string;
+}
+
 type Sent =
   | { readonly receipt: WorkflowRunReportReceipt | undefined }
   | { readonly unconfirmed: Unconfirmed }
@@ -164,10 +175,49 @@ function withStore<T>(file: string, use: (store: Database) => T): T {
     store.run(`CREATE TABLE IF NOT EXISTS report_wait_notices (
       request_key TEXT PRIMARY KEY, last_attempt INTEGER NOT NULL, told INTEGER NOT NULL DEFAULT 0
     )`);
+    store.run(`CREATE TABLE IF NOT EXISTS refused_request_keys (
+      request_key TEXT PRIMARY KEY, sent_key TEXT NOT NULL, awaiting_answer INTEGER NOT NULL
+    )`);
     return use(store);
   } finally {
     store.close();
   }
+}
+
+function isPending(store: Database, { identity, submission }: SavedReport): boolean {
+  return (
+    store
+      .query("SELECT 1 FROM pending_reports WHERE identity = ? AND submission = ?")
+      .get(identity, submission) !== null
+  );
+}
+
+function replayableReports(store: Database) {
+  return store.query<SavedReport, []>(
+    `SELECT identity, submission, 0 AS settled, rowid AS position FROM pending_reports
+     UNION ALL
+     SELECT refused.identity, refused.submission, 1, refused.rowid
+       FROM refused_reports AS refused
+       JOIN refused_request_keys AS keys ON keys.request_key = json_extract(
+         CASE WHEN json_valid(refused.submission) THEN refused.submission END, '$.request_key'
+       )
+       WHERE keys.awaiting_answer = 1 AND NOT EXISTS (
+         SELECT 1 FROM pending_reports
+          WHERE identity = refused.identity AND submission = refused.submission
+       )
+     ORDER BY settled, position`
+  );
+}
+
+function finishSend(store: Database, { savedKey, sentKey }: ReportRequestKeys): boolean {
+  if (sentKey === savedKey) return false;
+  return (
+    store.run(
+      `UPDATE refused_request_keys SET awaiting_answer = 0
+        WHERE request_key = ? AND sent_key = ? AND awaiting_answer = 1`,
+      [savedKey, sentKey]
+    ).changes > 0
+  );
 }
 
 function parseSavedReport(saved: string): z.output<typeof pendingSubmission> {
@@ -224,10 +274,7 @@ export class TaskReportStore {
   hasReplayablePending(): boolean {
     if (statSync(this.#file, { throwIfNoEntry: false }) === undefined) return false;
     return withStore(this.#file, (store) => {
-      const pending = store.query<{ submission: string }, []>(
-        "SELECT submission FROM pending_reports"
-      );
-      for (const { submission } of pending.iterate()) {
+      for (const { submission } of replayableReports(store).iterate()) {
         try {
           parseSavedReport(submission);
           return true;
@@ -318,7 +365,7 @@ export class TaskReportStore {
         alone: alone.promise,
         agentKnows: false,
         waitState,
-        pending: () => report.settled === 0 && this.#isPending(report),
+        pending: () => this.#isAwaitingAnswer(report),
         sent: this.#deliver(report, caller, options, waitState, (unconfirmed) =>
           alone.resolve({ unconfirmed })
         ).finally(() => senders.delete(key)),
@@ -342,7 +389,7 @@ export class TaskReportStore {
     const [session, issue, run, launch, binding, afterReceipt] = reportIdentity.parse(
       JSON.parse(identity)
     );
-    const { submission, request_key: key } = savedReport;
+    const { submission, request_key: savedKey } = savedReport;
     if (
       session !== this.#session ||
       submission.launch !== launch ||
@@ -370,31 +417,46 @@ export class TaskReportStore {
     for (;;) {
       signal?.throwIfAborted();
       let receipt: WorkflowRunReportReceipt;
+      let sentKey: string | undefined;
       try {
         const dispatch = await options.dispatch?.();
-        if (settled === 0 && !this.#isPending(report)) return REPORT_REPLACED;
-        if (dispatch === undefined) return { receipt: undefined };
-        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, key);
+        if (dispatch === undefined) {
+          return settled === 0 && !this.#isPending(report)
+            ? REPORT_REPLACED
+            : { receipt: undefined };
+        }
+        sentKey = this.#startSend(report, savedKey, caller === "replay");
+        if (sentKey === undefined) return REPORT_REPLACED;
+        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, sentKey);
       } catch (error) {
-        signal?.throwIfAborted();
         const answer =
           error instanceof DispatchServiceError && error.fromDispatch ? error : undefined;
+        const keyInFlight = answer?.status === 409 && answer.code === IDEMPOTENCY_KEY_IN_FLIGHT;
+        const differentReport =
+          answer?.status === 409 &&
+          answer.code === "RUN_REPORT_CONFLICT" &&
+          answer.message ===
+            "RUN_REPORT_CONFLICT: this submission already holds different report facts";
+        const renew = answer?.status === 409 && !keyInFlight && !differentReport;
+        const request = sentKey === undefined ? undefined : { savedKey, sentKey };
+        const renewalFailed = renew && request !== undefined && !this.#renewKey(request);
+        signal?.throwIfAborted();
         const pullUnavailable =
           answer?.status === 503 && answer.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE;
         if (answer !== undefined) {
           waitState.pullUnavailable = pullUnavailable;
         }
-        if (
-          answer?.status === 409 &&
-          answer.code === "RUN_REPORT_CONFLICT" &&
-          answer.message ===
-            "RUN_REPORT_CONFLICT: this submission already holds different report facts"
-        ) {
+        if (differentReport) {
           withStore(this.#file, (store) =>
-            store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
-              identity,
-              saved,
-            ])
+            store
+              .transaction(() => {
+                if (request !== undefined) finishSend(store, request);
+                store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
+                  identity,
+                  saved,
+                ]);
+              })
+              .immediate()
           );
           this.#notifyPendingChange();
           if (!agentWaits) await tellAgent?.(REPORT_CONFLICT.error);
@@ -404,17 +466,36 @@ export class TaskReportStore {
         const refusal =
           answer !== undefined &&
           answer.status < 500 &&
+          !keyInFlight &&
           (agentWaits || (answer.status !== 401 && answer.status !== 429))
             ? answer
             : undefined;
         if (refusal !== undefined) {
-          const refusedInput = savedReport.caller_input ?? "";
+          if (
+            !renew &&
+            request !== undefined &&
+            request.sentKey !== savedKey &&
+            refusal.status !== 401 &&
+            refusal.status !== 429
+          ) {
+            const finished = withStore(this.#file, (store) => finishSend(store, request));
+            if (finished) this.#notifyPendingChange();
+          }
+          const refused = {
+            input: savedReport.caller_input ?? "",
+            ...(renew && request !== undefined ? { savedKey } : {}),
+          };
           if (!agentWaits && tellAgent !== undefined) {
             const message =
               `Dispatch refused your task report for ${issue}, run ${run}. Dispatch says: ${messageFor(refusal)}\n` +
               "If the task is still yours, correct what Dispatch names and call handoff_complete again with the same task_report.";
             retryDelay = 1_000;
-            void this.#tellRefusal(report, refusedInput, () => tellAgent(message), pause);
+            void this.#tellRefusal(
+              report,
+              renewalFailed ? undefined : refused,
+              () => tellAgent(message),
+              pause
+            );
           } else if (
             settled === 0 &&
             refusal.status === 400 &&
@@ -422,11 +503,11 @@ export class TaskReportStore {
               refusal.code === "DECISION_BLOCK_IN_BODY" ||
               refusal.code === "CAP_EXCEEDED")
           ) {
-            this.#settle(report, refusedInput);
+            this.#settle(report, refused);
           }
           throw error;
         }
-        goesOn ||= pullUnavailable;
+        goesOn ||= pullUnavailable || keyInFlight;
         if (!goesOn) throw error;
         if (agentWaits && now() + retryDelay > answerBy) {
           agentWaits = false;
@@ -463,14 +544,14 @@ export class TaskReportStore {
                    )
                    ON CONFLICT(request_key) DO UPDATE SET last_attempt = excluded.last_attempt
                    WHERE told = 0 AND last_attempt <= excluded.last_attempt - ?`,
-                  [key, now(), identity, saved, REPORT_WAIT_NOTICE_RETRY_MS]
+                  [savedKey, now(), identity, saved, REPORT_WAIT_NOTICE_RETRY_MS]
                 )
               );
               if (reserved.changes === 0) return;
               const result = await publishWait({
                 issue,
                 message,
-                idempotencyKey: `pull-wait/${key}`,
+                idempotencyKey: `pull-wait/${savedKey}`,
                 sourceSessionID: session,
               });
               if (
@@ -481,7 +562,9 @@ export class TaskReportStore {
                 return;
               }
               withStore(this.#file, (store) =>
-                store.run("UPDATE report_wait_notices SET told = 1 WHERE request_key = ?", [key])
+                store.run("UPDATE report_wait_notices SET told = 1 WHERE request_key = ?", [
+                  savedKey,
+                ])
               );
             })
             .catch(() => {})
@@ -507,8 +590,49 @@ export class TaskReportStore {
       ) {
         throw new Error("Dispatch did not return a receipt for this task report.");
       }
-      if (settled === 0) this.#settle(report);
+      if (settled === 0 || sentKey !== savedKey) this.#settle(report, { savedKey, sentKey });
       return { receipt };
+    }
+  }
+
+  #startSend(report: SavedReport, savedKey: string, replay: boolean): string | undefined {
+    const archivedReplay = replay && report.settled === 1;
+    const sentKey = withStore(this.#file, (store) =>
+      store
+        .transaction(() => {
+          if (report.settled === 0 && !isPending(store, report)) return undefined;
+          const [renewed] = store
+            .query<{ sent_key: string }, [string, number]>(
+              `UPDATE refused_request_keys SET awaiting_answer = 1
+               WHERE request_key = ? AND (? = 0 OR awaiting_answer = 1) RETURNING sent_key`
+            )
+            .all(savedKey, archivedReplay ? 1 : 0);
+          return renewed?.sent_key ?? (archivedReplay ? undefined : savedKey);
+        })
+        .immediate()
+    );
+    if (report.settled === 1 && sentKey !== undefined && sentKey !== savedKey) {
+      this.#notifyPendingChange();
+    }
+    return sentKey;
+  }
+
+  #renewKey({ savedKey, sentKey }: ReportRequestKeys): boolean {
+    try {
+      const renewed = withStore(this.#file, (store) =>
+        store.run(
+          `INSERT INTO refused_request_keys (request_key, sent_key, awaiting_answer)
+           SELECT ?1, ?2, 0
+           WHERE COALESCE((SELECT sent_key FROM refused_request_keys WHERE request_key = ?1), ?1) = ?3
+           ON CONFLICT(request_key) DO UPDATE SET sent_key = excluded.sent_key, awaiting_answer = 0`,
+          [savedKey, randomUUID(), sentKey]
+        )
+      );
+      if (renewed.changes > 0) this.#notifyPendingChange();
+      return true;
+    } catch (error) {
+      console.warn(`Could not renew a refused task report's request key: ${messageFor(error)}`);
+      return false;
     }
   }
 
@@ -516,19 +640,25 @@ export class TaskReportStore {
     return [this.#file, report.identity, report.submission].join("\n");
   }
 
-  #isPending({ identity, submission }: SavedReport): boolean {
+  #isPending(report: SavedReport): boolean {
+    return withStore(this.#file, (store) => isPending(store, report));
+  }
+
+  #isAwaitingAnswer(report: SavedReport): boolean {
+    if (report.settled === 0) return this.#isPending(report);
+    const { request_key: savedKey } = parseSavedReport(report.submission);
     return withStore(
       this.#file,
       (store) =>
         store
-          .query("SELECT 1 FROM pending_reports WHERE identity = ? AND submission = ?")
-          .get(identity, submission) !== null
+          .query("SELECT 1 FROM refused_request_keys WHERE request_key = ? AND awaiting_answer = 1")
+          .get(savedKey) !== null
     );
   }
 
   async #tellRefusal(
     report: SavedReport,
-    refusedInput: string,
+    refused: RefusedReport | undefined,
     tell: () => void | Promise<void>,
     pause: () => Promise<void>
   ): Promise<void> {
@@ -543,7 +673,7 @@ export class TaskReportStore {
           await pause();
           continue;
         }
-        if (report.settled === 0) this.#settle(report, refusedInput);
+        if (report.settled === 0 && refused !== undefined) this.#settle(report, refused);
         return;
       }
     } catch {
@@ -553,42 +683,49 @@ export class TaskReportStore {
     }
   }
 
-  #settle(report: SavedReport, refusedInput?: string): void {
-    withStore(this.#file, (store) => {
+  #settle(report: SavedReport, decision: RefusedReport | ReportRequestKeys): void {
+    const changed = withStore(this.#file, (store) => {
       const settle = store.transaction(() => {
-        if (refusedInput === undefined) {
+        let finished = false;
+        if (!("input" in decision)) {
           store.run("INSERT OR IGNORE INTO settled_reports VALUES (?, ?)", [
             report.identity,
             report.submission,
           ]);
+          finished = finishSend(store, decision);
         } else {
+          const pending = store
+            .query(
+              `SELECT 1 FROM pending_reports
+               WHERE identity = ? AND submission = ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM refused_request_keys WHERE request_key = ? AND awaiting_answer = 1
+               )`
+            )
+            .get(report.identity, report.submission, decision.savedKey ?? null);
+          if (pending === null) return false;
           store.run("INSERT OR IGNORE INTO refused_reports VALUES (?, ?, ?)", [
             report.identity,
-            refusedInput,
+            decision.input,
             report.submission,
           ]);
         }
-        store.run("DELETE FROM pending_reports WHERE identity = ? AND submission = ?", [
-          report.identity,
-          report.submission,
-        ]);
+        const removed = store.run(
+          "DELETE FROM pending_reports WHERE identity = ? AND submission = ?",
+          [report.identity, report.submission]
+        );
+        return removed.changes > 0 || finished;
       });
-      settle.immediate();
+      return settle.immediate();
     });
-    this.#notifyPendingChange();
+    if (changed) this.#notifyPendingChange();
   }
 
   async replay(options: SendOptions & { readonly warn: (message: string) => void }): Promise<void> {
     if (options.signal?.aborted || statSync(this.#file, { throwIfNoEntry: false }) === undefined) {
       return;
     }
-    const pending = withStore(this.#file, (store) =>
-      store
-        .query<SavedReport, []>(
-          "SELECT identity, submission, 0 AS settled FROM pending_reports ORDER BY rowid"
-        )
-        .all()
-    );
+    const pending = withStore(this.#file, (store) => replayableReports(store).all());
     await Promise.all(
       pending.map(async (report) => {
         try {
