@@ -301,8 +301,17 @@ const (
 // If this test fails because it is brittle, delete it.
 func TestTheWritersOfManyBusyIssuesHoldAtMostEightConnections(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	last := began
+	mark := func(phase string) {
+		now := time.Now()
+		t.Logf("busy-writer-phase %s elapsed=%s from_start=%s", phase, now.Sub(last), now.Sub(began))
+		last = now
+	}
+	t.Cleanup(func() { mark("cleanup") })
 	database := storetest.Open(t)
 	process := newTurnProcess(t, database, "turn-one", turnPoolSize)
+	mark("fixture")
 	turnProject(t, process.handler, "TEST")
 	turnProject(t, process.handler, "FREE")
 	free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n")
@@ -310,23 +319,47 @@ func TestTheWritersOfManyBusyIssuesHoldAtMostEightConnections(t *testing.T) {
 	for index := range keys {
 		keys[index] = turnIssue(t, process.handler, "TEST", fmt.Sprintf("Busy %d", index), "alpha\n").Key
 	}
+	mark("issue-creates")
 	other := apitest.HoldIssueElsewhere(t, database, keys...)
+	mark("hold-locks")
 
 	requests := turnRequests(2*turnBusyIssues, func(i int) turnRequest {
 		return turnComment(keys[i%turnBusyIssues], fmt.Sprintf("comment %d", i))
 	})
 	waiting := process.sendAll(t, requests)
-	process.awaitPlaces(t, "each write to a busy issue to wait somewhere", waiting...)
+	mark("dispatch-writers")
+	runningSamples := make([]int, len(waiting)+1)
+	var placeReads time.Duration
+	count := testwait.Until(t, "each write to a busy issue to wait somewhere", func() (turnCount, bool) {
+		started := time.Now()
+		count := process.count(t, waiting)
+		placeReads += time.Since(started)
+		runningSamples[len(count.Running)]++
+		return count, len(count.Running) == 0
+	})
+	mark("classify-writers")
+	t.Logf("busy-writer-samples running=%v read_elapsed=%s final=%s", runningSamples, placeReads, count)
+	var lockSamples, maxStanding int
+	var lockReads time.Duration
 	standing := testwait.Until(t, "the process to stand at the busy issues' locks", func() (int, bool) {
+		started := time.Now()
 		standing := lockWaitersOf(t, other, process)
+		lockReads += time.Since(started)
+		lockSamples++
+		maxStanding = max(maxStanding, standing)
 		return standing, standing >= turnPlaces
 	})
+	mark("observe-eight-lock-waiters")
+	t.Logf("busy-writer-lock-samples count=%d max=%d read_elapsed=%s", lockSamples, maxStanding, lockReads)
 	if standing != turnPlaces {
 		t.Errorf("%d connections of the process wait at a lock for %d busy issues, want %d", standing, turnBusyIssues, turnPlaces)
 	}
 	process.requireAnswered(t, process.send(t, turnComment(free.Key, "the comment on a free issue")), fmt.Sprintf("while %d issues are busy", turnBusyIssues))
+	mark("free-writer")
 	other.Release()
+	mark("release-busy-locks")
 	requireTurnsSucceed(t, waiting...)
+	mark("busy-writers-returned")
 }
 
 // If this test fails because it is brittle, delete it.
