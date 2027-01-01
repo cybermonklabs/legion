@@ -168,7 +168,7 @@ func (e *Engine) endDueWait(ctx context.Context, tx pgx.Tx, issue *record.Issue,
 // endDueWaitBeforeStart ends a wait that a stop of its claim kept past its time, once a start that ends the stop is queued.
 // The wait's own row of the outbox would look again only after its next delay, and the start can wait for that.
 func (e *Engine) endDueWaitBeforeStart(ctx context.Context, tx pgx.Tx, issue *record.Issue, run record.Run) (bool, error) {
-	if e.now().Before(run.Wait.WakeAt) {
+	if run.Wait != nil {
 		return false, nil
 	}
 	if stopped, err := store.ClaimStopHolds(ctx, tx, run.Claim); err != nil || !stopped {
