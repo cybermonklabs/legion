@@ -461,21 +461,19 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 	// a restart of the failed claim, which is itself a failed launch of the hour. The state hides such a hold
 	// (api.PacedWakes), so at each look the rig passes the hold's end on its clock, which also fires a hold armed
 	// after an earlier look. The hold ends an hour after the oldest of the failed launches that fill the limit, as
-	// the claim stores them, or an hour after the last refused launch where the claim stores fewer. The workflow
+	// the claim stores them, or an hour after the last refused launch where the claim stores fewer. A counted start
+	// records its failed launch before it launches, so its refusal comes later, and the hold's timer is due before an
+	// hour after the refusal: the rig passes the stored end, not the later of the two. The workflow
 	// stamps the start it queues with the daemon's clock, while the outbox sends a row once the database's clock
 	// reaches it; where the rig's clock is ahead, the rig makes each supervise row of the root that is due on its
 	// clock due on the database's too.
 	holdEnd := func() time.Time {
-		end := rt.lastRefusal().Add(launchFailureHour)
 		var times []time.Time
 		if err := pool.QueryRow(context.Background(), "select launch_failure_times from claims where token = $1",
 			string(architect)).Scan(&times); err != nil || len(times) < rootFailureLimit {
-			return end
+			return rt.lastRefusal().Add(launchFailureHour)
 		}
-		if filled := times[len(times)-rootFailureLimit].Add(launchFailureHour); filled.After(end) {
-			return filled
-		}
-		return end
+		return times[len(times)-rootFailureLimit].Add(launchFailureHour)
 	}
 	makeStartsDue := func() {
 		if _, err := pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at > now() and next_at <= $3`,
