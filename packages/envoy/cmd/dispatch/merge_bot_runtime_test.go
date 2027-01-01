@@ -188,12 +188,8 @@ var runtimeControls = map[string]runtimeControl{
 					}
 					check := &checks[0]
 					head := delivery.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: reader.at}
-					words, err := s.ReadLineWords(ctx, s.Deps.Store.Pool)
-					if err != nil {
-						return nil, err
-					}
 					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{Id: job.CheckRunID, Name: job.Name, Status: job.Status,
-						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false, words)
+						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false)
 					if result != nil {
 						check.CI = ci
 						check.Results = append(check.Results, *result)

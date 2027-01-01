@@ -1,6 +1,7 @@
 package mergebotstore_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -16,7 +17,7 @@ func TestBuildCauseTakesANULInATestLog(t *testing.T) {
 	ctx := t.Context()
 	const repo = "acme/widgets"
 	staging := newID(t)
-	if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true}); err != nil {
+	if err := s.AppendBuildEvent(ctx, mergebot.BuildEvent{Repo: repo, Staging: staging, Push: 1, Kind: mergebot.BuildResult, Result: "failed"}); err != nil {
 		t.Fatal(err)
 	}
 	for i, log := range []string{"FAIL\x00 here", "a later cause's log"} {
@@ -31,27 +32,40 @@ func TestBuildCauseTakesANULInATestLog(t *testing.T) {
 	}
 }
 
-func TestRecordBuildCauseUsesTheReboundResult(t *testing.T) {
+// TestRecordBuildCauseUsesTheFirstResult: the first result row of a push decides, whatever a later
+// one says, so a cause is recorded only where that first row failed.
+func TestRecordBuildCauseUsesTheFirstResult(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
-	ctx := t.Context()
-	event := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult, Result: "passed"}
-	if err := s.AppendBuildEvent(ctx, event); err != nil {
-		t.Fatal(err)
-	}
-	legacy := mergebot.BuildEvent{Repo: event.Repo, Staging: event.Staging, Push: event.Push, Kind: mergebot.BuildEvidence,
-		Cause: &mergebot.Cause{Unknown: "legacy cause"}}
-	if err := s.AppendBuildEvent(ctx, legacy); err != nil {
-		t.Fatal(err)
-	}
-	event.Result, event.Bound = "failed", true
-	if err := s.AppendBuildEvent(ctx, event); err != nil {
-		t.Fatal(err)
-	}
-	event.Cause = &mergebot.Cause{Unknown: "bound cause"}
-	got, err := s.RecordBuildCause(ctx, event)
-	if err != nil || got.Unknown != event.Cause.Unknown {
-		t.Fatalf("RecordBuildCause = %+v, %v; want %q", got, err, event.Cause.Unknown)
+	for _, tc := range []struct {
+		first, later string
+		refused      bool
+	}{
+		{first: "passed", later: "failed", refused: true},
+		{first: "failed", later: "passed"},
+	} {
+		t.Run(tc.first+"_then_"+tc.later, func(t *testing.T) {
+			ctx := t.Context()
+			event := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult, Result: tc.first}
+			if err := s.AppendBuildEvent(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			event.Result = tc.later
+			if err := s.AppendBuildEvent(ctx, event); err != nil {
+				t.Fatal(err)
+			}
+			event.Cause = &mergebot.Cause{Unknown: "the cause"}
+			got, err := s.RecordBuildCause(ctx, event)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "a cause needs an accepted failed build result") {
+					t.Fatalf("RecordBuildCause after a first pass = %+v, %v; want the refusal for no failed result", got, err)
+				}
+				return
+			}
+			if err != nil || got.Unknown != event.Cause.Unknown {
+				t.Fatalf("RecordBuildCause after a first failure = %+v, %v; want %q", got, err, event.Cause.Unknown)
+			}
+		})
 	}
 }
 
@@ -70,35 +84,43 @@ func journaledKind(t *testing.T, s *mergebotstore.Store, run mergebot.BuildEvent
 	return out
 }
 
-// TestRecordBuildResultKeepsTheRunsFirstResult: a run's result is recorded once. The first
-// replayable result is recorded and answered true; a later one is not, whatever it says, so each
-// step acts on the first. A legacy unbound pass is no replayable result, so a bound one after it is
-// recorded, and a result no step can replay is refused.
+// TestRecordBuildResultKeepsTheRunsFirstResult: a run's result is recorded once. The first result
+// is recorded and answered true; a later one is not, whatever it says, so each step acts on the
+// first. A result that a process from before the lock appended is the first result too, and an
+// event that is no result is refused.
 func TestRecordBuildResultKeepsTheRunsFirstResult(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
 	ctx := t.Context()
 	run := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult}
-	legacy := run
-	legacy.Result = "passed"
-	if err := s.AppendBuildEvent(ctx, legacy); err != nil {
-		t.Fatal(err)
-	}
-	if recorded, err := s.RecordBuildResult(ctx, legacy); err == nil || recorded {
-		t.Fatalf("an unbound pass: recorded %t, %v; want a refusal", recorded, err)
+	evidence := run
+	evidence.Kind = mergebot.BuildEvidence
+	if recorded, err := s.RecordBuildResult(ctx, evidence); err == nil || recorded {
+		t.Fatalf("an event that is no result: recorded %t, %v; want a refusal", recorded, err)
 	}
 	none, failed := run, run
 	none.Result, none.Reason = "none", "the run ended without a result"
-	failed.Result, failed.Bound = "failed", true
+	failed.Result = "failed"
 	if recorded, err := s.RecordBuildResult(ctx, none); err != nil || !recorded {
-		t.Fatalf("the run's first replayable result: recorded %t, %v; want it recorded", recorded, err)
+		t.Fatalf("the run's first result: recorded %t, %v; want it recorded", recorded, err)
 	}
 	if recorded, err := s.RecordBuildResult(ctx, failed); err != nil || recorded {
 		t.Fatalf("a second result: recorded %t, %v; want it left out", recorded, err)
 	}
-	results := journaledKind(t, s, run, mergebot.BuildResult)
-	if len(results) != 2 || results[0].Result != "passed" || results[1].Result != "none" || results[1].Reason != none.Reason {
-		t.Fatalf("results journaled %+v; want the legacy pass and the first replayable result alone", results)
+	if results := journaledKind(t, s, run, mergebot.BuildResult); len(results) != 1 || results[0].Result != "none" || results[0].Reason != none.Reason {
+		t.Fatalf("results journaled %+v; want the first result alone", results)
+	}
+	appended := run
+	appended.Staging, appended.Result = newID(t), "passed"
+	if err := s.AppendBuildEvent(ctx, appended); err != nil {
+		t.Fatal(err)
+	}
+	failed.Staging = appended.Staging
+	if recorded, err := s.RecordBuildResult(ctx, failed); err != nil || recorded {
+		t.Fatalf("a result after an appended one: recorded %t, %v; want it left out", recorded, err)
+	}
+	if results := journaledKind(t, s, appended, mergebot.BuildResult); len(results) != 1 || results[0].Result != "passed" {
+		t.Fatalf("results journaled %+v; want the appended pass alone", results)
 	}
 }
 
@@ -109,7 +131,7 @@ func TestRecordBuildCauseKeepsTheFirstCauseAfterTheFirstResult(t *testing.T) {
 	t.Parallel()
 	s, _ := openStore(t)
 	ctx := t.Context()
-	result := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult, Result: "failed", Bound: true}
+	result := mergebot.BuildEvent{Repo: "acme/widgets", Staging: newID(t), Push: 1, Kind: mergebot.BuildResult, Result: "failed"}
 	for range 2 {
 		if err := s.AppendBuildEvent(ctx, result); err != nil {
 			t.Fatal(err)
@@ -138,7 +160,7 @@ func TestAGroupMainFailureIsOwedOnceForTheFirstCauseAfterTheFirstResult(t *testi
 	ctx := t.Context()
 	g := pushedBuildStaging(t, s, "acme/widgets", true)
 	ref := mergebot.BuildRunRef{Staging: g.ID, Push: 2}
-	result := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult, Result: "failed", Bound: true}
+	result := mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildResult, Result: "failed"}
 	causeOf := func(label string) mergebot.BuildEvent {
 		return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: ref.Push, Kind: mergebot.BuildEvidence,
 			Cause: &mergebot.Cause{Complete: true, Targets: []mergebot.CauseTarget{{Label: label}}}}

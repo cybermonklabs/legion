@@ -101,7 +101,7 @@ func splitStaging(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Sta
 // same write of the later holder goes through.
 func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 	t.Parallel()
-	failed := mergebot.BuildEvent{Kind: mergebot.BuildResult, Push: 1, Result: "failed", Bound: true}
+	failed := mergebot.BuildEvent{Kind: mergebot.BuildResult, Push: 1, Result: "failed"}
 	for _, tc := range []struct {
 		write   string
 		fixture func(*testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging)

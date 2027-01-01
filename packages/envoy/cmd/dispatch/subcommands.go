@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,13 +54,10 @@ var subcommands = []subcommand{
 		return rebuildRefs(ctx, env.get("DATABASE_URL"), serverURL, origins, stdout)
 	}},
 	{name: "redeliver-webhooks", writesLines: true, run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
-		return redeliverWebhooks(ctx, args, env, stdout, nil)
+		return redeliverWebhooks(ctx, args, env, stdout, slog.Default())
 	}},
 	{name: "census", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return census(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
-	}},
-	{name: "graph-copies", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return graphCopies(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "versions", run: func(ctx context.Context, _ []string, env settingValues, stdout, stderr io.Writer) int {
 		return versions(ctx, env.get("DATABASE_URL"), stdout, stderr)

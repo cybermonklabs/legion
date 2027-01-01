@@ -128,13 +128,9 @@ const mainBuildIntentFrom = `from merge_bot_build_journal i
 
 const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and ` + allStagingMembersConfirmed
 
-const replayableBuildResultSQL = `(coalesce(payload->>'Result', '') not in ('passed','failed')
-	or payload->'bound' is not distinct from 'true'::jsonb)`
-
 const acceptedMainBuildResult = `join lateral (
 	select r.id,r.job,r.payload from merge_bot_build_journal r
 	where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result'
-		and ` + replayableBuildResultSQL + `
 	order by r.id limit 1
 ) r on r.id>i.id and r.job='' and r.payload->>'Result' in ('passed','failed')
 	and r.payload->>'main_commit'=i.payload->>'main_commit' and r.payload->>'main_base'=i.payload->>'main_base'
@@ -186,18 +182,17 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
 var errEarlierBuildResult = errors.New("an earlier result of the run stands")
 
 // RecordBuildResult records e, a result of its run, where the run has no accepted result yet, and
-// reports whether it did. A run's accepted result is its first replayable result row
-// (BuildEvent.ReplayableResult). A step whose result was not recorded continues with the accepted
-// one (BuildEvents), so two steps of one run never act on two results. It writes under the lock
-// that RecordBuildCause and the start of a staging take, and under a staging step's lease only
-// while that lease's generation stands. A process from before this lock appends its result
-// without it; where that result comes in between the check and the insert, the read of the first
-// result after the insert finds it, and this call records nothing and answers false. That read
-// makes the gap smaller but does not close it: a result of such a process that commits after the
-// read, at an earlier id, is still the accepted one.
+// reports whether it did. A run's accepted result is its first result row. A step whose result was
+// not recorded continues with the accepted one (BuildEvents), so two steps of one run never act on
+// two results. It writes under the lock that RecordBuildCause and the start of a staging take, and
+// under a staging step's lease only while that lease's generation stands. A process from before
+// this lock appends its result without it; where that result comes in between the check and the
+// insert, the read of the first result after the insert finds it, and this call records nothing
+// and answers false. That read makes the gap smaller but does not close it: a result of such a
+// process that commits after the read, at an earlier id, is still the accepted one.
 func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (bool, error) {
-	if !e.ReplayableResult() || e.Staging == uuid.Nil {
-		return false, fmt.Errorf("the build result %q of %s staging %s push %d is not one a later step can replay", e.Result, e.Repo, e.Staging, e.Push)
+	if e.Kind != mergebot.BuildResult || e.Staging == uuid.Nil {
+		return false, fmt.Errorf("the event %q of %s staging %s push %d is not a build result of a staging", e.Kind, e.Repo, e.Staging, e.Push)
 	}
 	payload, err := json.Marshal(e)
 	if err != nil {
@@ -209,7 +204,7 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 			return err
 		}
 		const first = `select id from merge_bot_build_journal
-			where repo=$1 and staging=$2 and push=$3 and kind='result' and ` + replayableBuildResultSQL + ` order by id limit 1`
+			where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`
 		var accepted int64
 		if err := tx.QueryRow(ctx, first, e.Repo, e.Staging, e.Push).Scan(&accepted); !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -248,7 +243,7 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	var result string
 	var resultID int64
 	if err := tx.QueryRow(ctx, `select id,payload->>'Result' from merge_bot_build_journal
-		where repo=$1 and staging=$2 and push=$3 and kind='result' and `+replayableBuildResultSQL+` order by id limit 1`,
+		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`,
 		e.Repo, e.Staging, e.Push).Scan(&resultID, &result); err != nil {
 		return mergebot.Cause{}, err
 	}

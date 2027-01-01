@@ -19,7 +19,7 @@ type resultAnswer struct {
 }
 
 func buildResult(g mergebot.Staging, result string) mergebot.BuildEvent {
-	return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: result, Bound: true}
+	return mergebot.BuildEvent{Repo: g.Repo, Staging: g.ID, Push: 1, Kind: mergebot.BuildResult, Result: result}
 }
 
 func recordResultAsync(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging, result string, answers chan<- resultAnswer) {
