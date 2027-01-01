@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The merge window no longer frees a pull request that conflicts with a member of a group the
+  merge bot tests or merges where the member was last read as a draft and GitHub's state of it is
+  not read now (the last read failed, or a read it owes is past 15 minutes): that pull request is
+  Not judged and its check names the member's state. The merge bot reads such a member's draft
+  flag as its state not read, not as a draft, so a staging or landing waits for the state instead
+  of ending as `draft`. A queued entry with an overdue read is treated the same way. The
+  `merge-window:held` label of a pull request that waits for another pull request's read now
+  changes in the same pass as its check, also where that read is owed past 15 minutes.
+time: 2027-01-01T19:49:25Z
+custom:
+    Issue: INFRA-7964

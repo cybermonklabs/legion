@@ -110,7 +110,7 @@ finish() {
 
 # The head runs every case, its case c waiting for an hour boundary of the database's clock; the
 # wrong builds that fail case c wait for it beside it. The other wrong builds run one after
-# another meanwhile, so at most fourteen servers share the scratch server.
+# another meanwhile, so at most thirteen servers share the scratch server.
 arm head dispatch-head write-counts-test all
 waiting=()
 while IFS=$'\t' read -r name which _ _ _ _; do
