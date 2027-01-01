@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -99,7 +100,12 @@ func TestTwoWritersOfOneSlotWaitForEachOther(t *testing.T) {
 					if slot == "control" {
 						open = openBeforeSlotsOnFirstUse
 					}
+					fixtureStarted := time.Now()
 					database := open(t)
+					if slot == "control" {
+						t.Logf("slot-writer-control case=%q phase=open-historical-fixture ns=%d", t.Name(), time.Since(fixtureStarted).Nanoseconds())
+					}
+					firstStarted := time.Now()
 					execFixture(t, ctx, database, "empty the slots", `truncate search_upkeep_window_slots`)
 					if slot == "slot with a row" {
 						execFixture(t, ctx, database, "take the slot once", `select search_upkeep_touch_slots(array[7])`)
@@ -108,7 +114,10 @@ func TestTwoWritersOfOneSlotWaitForEachOther(t *testing.T) {
 					holder := beginWithSnapshot(t, database, pgx.ReadCommitted)
 					mustTouchSlots(t, holder, 7, 9)
 					if slot == "control" {
+						t.Logf("slot-writer-control case=%q phase=reset-and-first-write ns=%d", t.Name(), time.Since(firstStarted).Nanoseconds())
+						secondStarted := time.Now()
 						mustTouchSlots(t, second, 7)
+						t.Logf("slot-writer-control case=%q phase=second-write ns=%d", t.Name(), time.Since(secondStarted).Nanoseconds())
 						return
 					}
 					taken := started(func() error { return touchSlots(second, 3, 7) })
