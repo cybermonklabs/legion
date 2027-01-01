@@ -35,7 +35,7 @@ import (
 )
 
 func (s *Server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	input := core.PlanBodyOf(r)
+	input := core.V2Body[core.PlanRecordInput](r)
 	if input.PreviousVersion == nil {
 		return true
 	}
@@ -74,10 +74,10 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.ErrNoAdmittedCaller)
 		return
 	}
-	s.putIssuePlanFrom(w, r, r.PathValue("id"), input, nil)
+	s.putIssuePlanFrom(w, r, input, nil)
 }
 
-func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, planID string, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
+func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
 	gitHub := planGitHubReads{
 		archives: sync.OnceValues(func() (map[string]workflowstore.TaskArchive, error) {
 			return s.verifyTaskArchives(r.Context(), input.Archives)
@@ -85,7 +85,7 @@ func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, planID
 		pulls: originalTaskPulls{},
 	}
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.putIssuePlanUnderSchema(w, r, planID, input, unchanged, gitHub)
+		s.putIssuePlanUnderSchema(w, r, input, unchanged, gitHub)
 	})
 }
 
@@ -94,8 +94,8 @@ type planGitHubReads struct {
 	pulls    originalTaskPulls
 }
 
-func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, planID string, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
-	key := r.PathValue("key")
+func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
+	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
 	issuekit.MarkDependencyWrite(ctx)
