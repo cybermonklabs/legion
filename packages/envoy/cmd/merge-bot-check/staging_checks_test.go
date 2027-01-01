@@ -568,9 +568,9 @@ func windowActionsRun(id int, branch, sha string) map[string]any {
 // TestStagingWindowComparesTheJournalVerdictWithTheListedChecks: in a window, the verdict the bot's
 // journal records for a staging that a run gives is compared with spec R21's reading at the commit
 // of the run the staging ended on, not with the run's ci job: the checks as they stood at the
-// journal's time of the verdict (tested_at for a pass, else ended_at), by each check run's start
-// and end and each status's time, where the checks were read after that time. S1 passed at 01:40
-// on run 9001, whose ci ran from 01:01:07 to 01:35.
+// journal's time of the verdict (tested_at for passed or lands, else ended_at), by each check run's
+// start and end and each status's time, where the checks were read after that time. S1 passed at
+// 01:40 on run 9001, whose ci ran from 01:01:07 to 01:35.
 func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T) {
 	t.Parallel()
 	red := strings.Repeat("a2", 20)
@@ -638,10 +638,11 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 }
 
 // TestStagingWindowJudgesAPassAtItsTestedAt: the bot stores a passed or lands verdict at tested_at,
-// and the staging ends later (ended_at), so the window compares such a verdict with the checks as
-// they stood at tested_at; a passing staging whose recording has no tested_at is UNKNOWN. Other
-// verdicts keep ended_at. S1 passed at 01:40 on run 9001, whose ci ran from 01:01:07 to 01:35; S2
-// ended at 02:50 on run 9003, whose ci ran from 02:10:07 to 02:40 and failed.
+// and in land mode the staging ends only after the landing (ended_at), so the window compares such
+// a verdict with the checks as they stood at tested_at; a passed or lands staging whose recording
+// has no tested_at is UNKNOWN. Other verdicts keep ended_at. S1 passed at 01:40 on run 9001, whose
+// ci ran from 01:01:07 to 01:35; S2 ended at 02:50 on run 9003, whose ci ran from 02:10:07 to 02:40
+// and failed.
 func TestStagingWindowJudgesAPassAtItsTestedAt(t *testing.T) {
 	t.Parallel()
 	// staging sets the fields of staging id's journal row; a nil value deletes the field.

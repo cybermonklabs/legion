@@ -962,8 +962,9 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 // timed_out, and the bot takes that for the failure where no listed check still runs and not each
 // passed (mergebot judgeStagingChecksRun's stored timeout). Checks that were not read, or that the
 // reading cannot tell, leave the comparison unread. The time of the verdict is tested_at for a
-// passed or lands verdict, the time the bot stored it (the staging ends later), and ended_at for
-// any other; a passed or lands verdict whose recording has no tested_at is unread.
+// passed or lands verdict, the time the bot stored it (in land mode the staging ends only after the
+// landing, mergebotstore EndStaging), and ended_at for any other; a passed or lands verdict whose
+// recording has no tested_at is unread.
 func checkWindowVerdict(out *result, w *stagingWindowRecord, s *stagingRead, push stagingPushRead, id int64, checks *stagingChecks, sha string, timedOut bool) {
 	unread := func(reasons ...string) {
 		for _, reason := range reasons {
