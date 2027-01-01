@@ -82,10 +82,12 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 	if err != nil {
 		return topicReady, nil, err
 	}
+	// The evaluator owns the checkpoint after seeding. The Google provider also
+	// diffs the generation and checksums when the live content changes.
 	checkpoint, err := storage.NewBucketObject(ctx, name+"-checkpoint", &storage.BucketObjectArgs{
 		Bucket: bucket.Name, Name: pulumi.String(webhookIntakeCheckpointObject),
 		Content: pulumi.String(`{"version":1}`), ContentType: pulumi.String("application/json"),
-	}, child, pulumi.Protect(true), pulumi.IgnoreChanges([]string{"content", "detectMd5hash"}))
+	}, child, pulumi.Protect(true), pulumi.IgnoreChanges([]string{"content", "detectMd5hash", "crc32c", "generation", "md5hash"}))
 	if err != nil {
 		return topicReady, nil, err
 	}
