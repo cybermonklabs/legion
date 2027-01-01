@@ -52,20 +52,14 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 		name string
 		run  func(t *testing.T)
 	}{
-		{"ancestry.go/storedAncestry/cat-file -e", func(t *testing.T) {
+		{"ancestry.go/storedAncestry/merge-base --is-ancestor", func(t *testing.T) {
 			git.refusedBeforeGit(t,
 				refusal{path: "/v1/ancestry", body: AncestryRequest{Repo: planted + "/r", Ancestor: sha, Commit: sha}},
 				refusal{path: "/v1/ancestry", body: AncestryRequest{Repo: "o/r", Ancestor: planted, Commit: sha}},
 				refusal{path: "/v1/ancestry", body: AncestryRequest{Repo: "o/r", Ancestor: sha, Commit: planted}},
 			)
 			r := argvClone(t)
-			git.plant(t, plantedAnswer{pattern: "cat-file\x1f-e"})
-			_ = r.storedAncestry(t.Context(), planted, planted2)
-			afterMarker(t, git.calls(t), "cat-file", planted, planted2)
-		}},
-		{"ancestry.go/storedAncestry/merge-base --is-ancestor", func(t *testing.T) {
-			r := argvClone(t)
-			git.plant(t, plantedAnswer{pattern: "cat-file\x1f-e"})
+			git.plant(t)
 			_ = r.storedAncestry(t.Context(), planted, planted2)
 			afterMarker(t, git.calls(t), "merge-base", planted, planted2)
 		}},

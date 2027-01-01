@@ -84,7 +84,9 @@ func (h *handler) ancestry(w http.ResponseWriter, r *http.Request) {
 }
 
 // storedAncestry answers whether commit's history holds ancestor from the objects the store holds,
-// with git reads that replace no object and fetch no missing one (fileListGraph).
+// with git reads that replace no object and fetch no missing one (fileListGraph). merge-base exits
+// 1 only for a whole walk that does not reach ancestor; a commit or an object of the walk that the
+// store lacks exits 128, which answers missing.
 func (r *repository) storedAncestry(ctx context.Context, ancestor, commit string) AncestryStatus {
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err != nil {
 		return AncestryMissing
@@ -92,11 +94,6 @@ func (r *repository) storedAncestry(ctx context.Context, ancestor, commit string
 	git := gitRunner{repo: r, dir: r.dir}
 	if shallow, err := git.fileListGraph(ctx, "rev-parse", "--is-shallow-repository"); err != nil || strings.TrimSpace(string(shallow)) != "false" {
 		return AncestryMissing
-	}
-	for _, sha := range []string{ancestor, commit} {
-		if _, err := git.fileListGraph(ctx, "cat-file", "-e", "--", sha+"^{commit}"); err != nil {
-			return AncestryMissing
-		}
 	}
 	_, err := git.fileListGraph(ctx, "merge-base", "--is-ancestor", "--", ancestor, commit)
 	switch {
