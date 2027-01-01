@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -40,11 +41,11 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 		t.Helper()
 		rig.handOver(t, key, "in_progress")
 		apitest.WantStatus(t, "publish the architect of "+key, rig.Serve(rig.daemonWrite(t, http.MethodPut, "/api/v2/issues/"+key+"/role-holder-session-set", 2,
-			map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}, "actor": daemon})), http.StatusOK)
+			map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}, "actor": daemon})), http.StatusOK)
 	}
-	workflow := func(t *testing.T, key string) core.IssueWorkflowSnapshotForTest {
+	workflow := func(t *testing.T, key string) legionkit.IssueWorkflowSnapshotForTest {
 		t.Helper()
-		return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow of "+key,
+		return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow of "+key,
 			rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil), http.StatusOK))
 	}
 	slot := func(t *testing.T, key string) workflowstore.TaskSlot {
@@ -112,13 +113,14 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 			rig.Broker.Says(architect, writer)
 			path := "/api/v1/issues/" + issue + "/artifacts"
 			uploaded := rig.Serve(rig.caller.Presenting(t, http.MethodPost, path, architect, map[string]any{
-				"name": "plan.md", "content": ":::plan_task{#implementer}\nBuild the work.\n:::\n",
+				"name": "plan.md", "content": ":::plan_task{#implementer}\nBuild the work.\n:::\n\n:::plan_task{#replacement}\nCheck the work.\n:::\n",
 				"precondition": apitest.UploadBaseNamed(t, rig.Handler, path, "plan.md"),
 			}))
 			document = apitest.DecodeBody[apitest.UploadedArtifact](t, apitest.WantStatus(t, "the architect writes the plan", uploaded, http.StatusCreated)).Artifact.ID
 		}, request: func(t *testing.T) *http.Request {
-			return putPlan(t, map[string]any{"source": "owner", "artifact_id": document, "version": 1, "tasks": []any{implementer},
-				"cancellations": []map[string]string{{"task": "tester", "reason": "The implementer's own checks cover the work."}}})
+			return putPlan(t, map[string]any{"source": "owner", "artifact_id": document, "version": 1,
+				"tasks":         []any{implementer, apitest.GraphTester("replacement", "implementer")},
+				"cancellations": []map[string]string{{"task": "tester", "reason": "The replacement checker covers the work."}}})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if !apitest.TaskSlotIn(t, *workflow(t, issue).TaskWorkflow, "tester").Cancelled {
 				t.Fatalf("the admitted owner's plan did not cancel the tester: %s", response.Body.String())

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -215,6 +216,7 @@ type callerWorld struct {
 	appKey                         string
 	armed                          []string
 	note                           func(state sidebyside.State)
+	socketServed                   func(t *testing.T)
 }
 
 type callerFakes struct {
@@ -302,7 +304,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		Logger:                   callerQuiet,
 		DocumentLogger:           callerQuiet,
 		AgentStream:              agentStream,
-		RewriteDefine:            api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
+		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.TourSourceMap),
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
 		CiStamps:                 testserver.StampedCIStamps{},
@@ -453,7 +455,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	}
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range testserver.ServedRoutes(served) {
-		if core.ApiRouteV2BoundForTest(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
+		if testserver.Toured(route) || strings.HasPrefix(route.Pattern, "/api/v2/_test/") {
 			routes[route.Method+" "+route.Pattern] = route
 		}
 	}

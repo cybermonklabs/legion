@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -259,7 +260,7 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 		apitest.BrokerTestPerson: personNodesOf(t, rig, apitest.BrokerTestPerson, apitest.BrokerTestPerson),
 		identityTwin:             personNodesOf(t, rig, identityTwin, identityTwin),
 	}
-	if !slices.ContainsFunc(after[apitest.BrokerTestPerson].Items, func(row core.PersonNodeForTest) bool {
+	if !slices.ContainsFunc(after[apitest.BrokerTestPerson].Items, func(row graph.PersonNodeForTest) bool {
 		return row.ID == mention.ID && slices.Contains(row.Relations, graphstore.TupleDeliveredTo)
 	}) {
 		t.Errorf("her page after the delivery to her proved session is %+v, want the comment as delivered", after[apitest.BrokerTestPerson].Items)
@@ -276,11 +277,11 @@ func TestAPersonAndTheirProvedSessionAreOneNodeAndSeeOnlyTheirOwn(t *testing.T) 
 }
 
 type personNodesPage struct {
-	core.PageForTest[core.PersonNodeForTest]
+	core.PageForTest[graph.PersonNodeForTest]
 }
 
 func (page personNodesPage) lists(id string) bool {
-	return slices.ContainsFunc(page.Items, func(row core.PersonNodeForTest) bool { return row.ID == id })
+	return slices.ContainsFunc(page.Items, func(row graph.PersonNodeForTest) bool { return row.ID == id })
 }
 
 func personNodesOf(t *testing.T, rig *testserver.IdentityRig, person, reader string) personNodesPage {

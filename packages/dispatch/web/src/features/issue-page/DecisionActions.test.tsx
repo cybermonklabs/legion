@@ -6,9 +6,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock, settle } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { ReplacingError } from "../../__tests__/replacing-error";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -19,7 +21,8 @@ import {
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ApiError, api, NetworkError } from "../../api/client";
 import type {
   Artifact,
   ArtifactText,
@@ -41,6 +44,8 @@ import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
 import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 const KEY = "CORE-1";
 const REFERENCE = `dispatch://${KEY}/spec#b-d1`;
@@ -1716,6 +1721,41 @@ test("nothing went out: a kept Change's Retry holds while the form's Send reads 
   }
 });
 
+test("nothing went out: a kept Change whose own Retry got no answer, and then a refusal before its key was read, says on its controls that it may have been posted", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf({ held: true });
+    jest.useFakeTimers();
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const page = render(changePage(client));
+    try {
+      await tick(0);
+      const line = screen.getByText(ANSWER_LINES.change_interrupted).parentElement as HTMLElement;
+      posted
+        .mockRejectedValueOnce(new NetworkError("/comments", new TypeError("Failed to fetch")))
+        .mockRejectedValueOnce(refusedBeforeKey());
+      await userOnFakeClock().click(
+        within(line).getByRole("button", { name: CONTROL_LABELS.retry })
+      );
+      await tick(2_000);
+      expect(posted).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("alert").textContent).toStartWith(
+        'Dispatch has not confirmed your change: it may have been posted. Dispatch\'s last answer: "This attempt was forbidden".'
+      );
+    } finally {
+      page.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+    realClock();
+  }
+});
+
 test("nothing went out: a kept Change's refused own Retry is the controls' one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
@@ -1771,3 +1811,41 @@ test("nothing went out: a kept Change's refused own Retry is the controls' one a
     documentText.mockRestore();
   }
 });
+
+test.each([...PENDING_ORDERS])(
+  "a Change kept over a reload says on the issue page what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+    const documentText = spyDocumentText(DOCUMENT_TEXT);
+    try {
+      const { key, kept } = await keptChangeOf();
+      const { client, writes } = reloadWith(key, kept);
+      client.setQueryData(["decisions", KEY], read);
+      const view = render(<main>{changePage(client)}</main>);
+      try {
+        await screen.findByText(ANSWER_LINES.change_not_confirmed);
+        await onFakeClock(() =>
+          walkKeptRefusals({
+            client,
+            doubt: "Dispatch has not confirmed your change: it may have been posted.",
+            place: () =>
+              screen.queryByRole("button", { name: CONTROL_LABELS.send_change })?.parentElement ??
+              null,
+            retriesOnPage: false,
+            sent,
+            steps,
+            stopped: ANSWER_LINES.change_not_confirmed,
+            toldAloud: false,
+          })
+        );
+      } finally {
+        view.unmount();
+        writes.clear();
+      }
+    } finally {
+      decisions.mockRestore();
+      documentText.mockRestore();
+    }
+  }
+);

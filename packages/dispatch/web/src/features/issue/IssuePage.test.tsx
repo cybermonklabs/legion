@@ -3588,7 +3588,7 @@ test("IssuePage reports an ambiguous historical quote as changed text", async ()
   }
 });
 
-test("an upload stopped while Dispatch refuses every read keeps the page, the file, its summary and its key", async () => {
+test("an upload stopped while Dispatch refuses the reads that follow it keeps the page, the file, its summary and its key", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const restore = stubIssuePage(issue);
@@ -3632,9 +3632,9 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
       "role",
       "alert"
     );
-    expect(
-      screen.getByText("Could not refresh the artifacts. Showing what was last loaded.")
-    ).toBeInTheDocument();
+    const line = "Could not refresh the artifacts. Showing what was last loaded.";
+    const unread = screen.getByText(line).closest<HTMLElement>("[role=alert]");
+    if (unread === null) throw new Error("the failed read of the list is no alert");
 
     const attempts = uploadArtifact.mock.calls.length;
     await user.click(upload());
@@ -3643,6 +3643,12 @@ test("an upload stopped while Dispatch refuses every read keeps the page, the fi
     const again = uploadArtifact.mock.calls.at(-1);
     expect(again?.[2].key).toBe(first?.[2].key);
     expect(again?.[1].summary).toBe("First draft");
+
+    listArtifacts.mockResolvedValue([]);
+    await user.click(within(unread).getByRole("button", { name: "Retry" }));
+    await tick(0);
+    expect(screen.queryByText(line)).not.toBeInTheDocument();
+    expect(screen.getByText("data.bin")).toBeInTheDocument();
   } finally {
     view.unmount();
     writesOf(queryClient).clear();

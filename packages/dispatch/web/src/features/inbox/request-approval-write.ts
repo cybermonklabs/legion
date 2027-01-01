@@ -3,6 +3,7 @@ import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import { readState } from "../../api/page-error";
 import { inboxKey } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
+import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { approvalDocuments } from "../doc/approval-documents";
 import {
   isVersionText,
@@ -26,9 +27,11 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
   documents: "Documents of this request",
   edited:
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
+  edited_next:
+    "A document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   failed: "Could not send your approval.",
   late: stillSendingText("approval", "recorded"),
-  made: "recorded",
+  made: ASK_APPROVAL_WORDS.approval_done,
   newer:
     "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
   newer_loading:
@@ -42,7 +45,7 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
   unreadable: "This document can no longer be read. You can approve it once it can be read again.",
   unreadable_other:
     "A document of this request can no longer be read. You can approve the request once it can be read again.",
-  what: "your approval",
+  what: ASK_APPROVAL_WORDS.approval,
 } as const);
 
 const APPROVAL_SUBJECT = "approval:";
