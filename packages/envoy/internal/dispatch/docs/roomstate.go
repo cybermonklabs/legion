@@ -655,3 +655,13 @@ func (s *Service) reserveConnection() bool {
 func (s *Service) releaseConnection() {
 	s.connections.Add(-1)
 }
+
+// ProbeQueuedEdits counts the edits of every room that are not stored yet.
+func (s *Service) ProbeQueuedEdits() int64 {
+	var queued int64
+	s.rooms.Range(func(_, value any) bool {
+		queued += value.(*roomState).durableAppends.Load()
+		return true
+	})
+	return queued
+}
