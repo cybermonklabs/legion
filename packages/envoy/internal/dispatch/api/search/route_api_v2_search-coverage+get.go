@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
 			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
-		Handler:  (&Server{Server: s}).searchCoverage,
+		Handler:  (&Server{Server: s}).getSearchCoverage,
 		Resource: "search-coverage", Kind: core.KindReportForAPI,
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.SearchCoverage{},

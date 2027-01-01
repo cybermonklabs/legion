@@ -47,6 +47,7 @@ var cspReportsPath = routing.Mount(platformModule, routing.RouterMux, http.Metho
 		"Other methods receive the unknown /api path's JSON 404.",
 		maxCSPReportPageBytes, float64(cspReportsPerSecond), cspReportBurst, maxCSPReportBytes>>10, cspReportBurst))
 var rumForwardRoute = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/v2/rum/forward", "Forwards a signed-in browser's RUM batch to the configured RUM intake.")
+var internalRUMForwardRoute = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/internal/rum/forward", "Forwards a signed-in browser's RUM batch to the configured RUM intake.")
 var githubRESTPath = routing.Mount(githubModule, routing.RouterMux, "", "/api/github/rest/", "Proxies GitHub REST reads.")
 var dashboardPath = routing.Mount(platformModule, routing.RouterMux, "", "/", "Serves the dashboard shell and its assets.")
 var devSignInPath = routing.Mount(platformModule, routing.RouterMux, http.MethodGet, "/auth/_dev/signin", "Sets a session cookie without an issuer when local dev sign-in is enabled.")

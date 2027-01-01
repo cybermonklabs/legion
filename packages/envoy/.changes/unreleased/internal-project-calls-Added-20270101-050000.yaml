@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `/api/internal` also serves the calls of the Legion daemon for a project, of the stores that hold a
+  copy, of the web page and of the operators' scripts. Six are second addresses of calls under
+  `/api/v2`, with the same rules and answers: `PUT /api/internal/projects/{key}/controller`,
+  `POST /api/internal/projects/{key}/outages` (`.../legion-outages`),
+  `GET /api/internal/repositories/{owner}/{repo}` (`.../app-installation`),
+  `PUT /api/internal/projects/{key}/privacy/acks/{store}` (`.../privacy-state/acks/{store}`),
+  `PATCH /api/internal/search-records/{id}` (`POST .../opened-hits`) and
+  `POST /api/internal/rum/forward`. `GET /api/internal/search-records` answers the list of search
+  records, and with `include=coverage` also what `GET /api/v2/search-coverage` answers.
+  `GET /api/internal/server-processes` names, for each live server, the entry chunk of the page that
+  it serves. Each address under `/api/v2` still answers.
+time: 2027-01-01T05:00:00Z
+custom:
+    Issue: INFRA-10463
