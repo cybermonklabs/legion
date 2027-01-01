@@ -3,16 +3,10 @@ package refs
 func issueCommentBlockArm(target backlinkTarget, exclude string) string {
 	return `select r.to_id from (
 		with links as materialized (
-			select r.to_id, r.comment_id, r.block_id, r.from_node from comment_block_refs r
+			select r.to_id, r.from_node from comment_block_refs r
 			where r.to_kind = 'issue' and r.to_id` + target.addressed() + exclude + `
-		), current_blocks as materialized (
-			select b.comment_id, b.block_id from comment_blocks b
-			where b.position is not null and b.comment_id = any(array(select comment_id from links))
-			and b.block_id = any(array(select distinct block_id from links))
-			and ((b.comment_id, b.block_id) in (select comment_id, block_id from links)) is true
 		)
-		select r.to_id from links r join current_blocks b
-			on b.comment_id = r.comment_id and b.block_id = r.block_id
+		select r.to_id from links r
 		where ` + issueCommentBlockVisibility() + `
 	) r`
 }

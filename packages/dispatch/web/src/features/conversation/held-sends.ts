@@ -1,7 +1,4 @@
 import type { MessageWithTrees } from "@legion/contracts";
-import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
-import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
 import {
   hashKey,
   type MutationKey,
@@ -20,18 +17,16 @@ import {
   useState,
 } from "react";
 
-import { api, isRefusal, type WriteRequest } from "../../api/client";
+import { api, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxKey } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough, pressThroughReads } from "../../api/read-bound";
-import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
-import { partyMention } from "../refs/party-mention";
 import { commentQuery, messageQuery } from "../refs/reference-target";
 import {
   endedWithoutVerdict,
@@ -39,9 +34,8 @@ import {
   refusedByDispatch,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
-  SendStoppedError,
+  type Unseen,
 } from "../writes/keyed-write";
-import { type Shape, shape } from "../writes/tab-storage";
 import {
   defineWriteKind,
   ofKind,
@@ -51,8 +45,14 @@ import {
   writesOf,
 } from "../writes/write-store";
 import { SEND_KIND_WORDS } from "../writes/write-words";
-import type { CarriedBlock } from "./block-spans";
-import { type ComposerAnchor, commentListKey, type ReplyTarget } from "./composer-model";
+import { commentListKey, type ReplyTarget } from "./composer-model";
+import {
+  type KeptComposerSend,
+  keptComposerSend,
+  keptRequestOf,
+  restoredDraft,
+  restoredRequest,
+} from "./kept-sends";
 import {
   type Address,
   type CarriedAddress,
@@ -62,12 +62,11 @@ import {
   heldSeeds,
   isSessionSend,
   requestFor,
+  resentUnseen,
   SendMovedError,
   type SentDraft,
-  type SentEdit,
   type SentRequest,
   sameAddress,
-  saveCommentEdit,
   sendAttempt,
   sendKind,
   sendMethod,
@@ -89,28 +88,6 @@ export interface ComposerSend {
   readonly rowKey: string;
   readonly restored?: true;
   readonly stoppedSend?: SentRequest;
-}
-
-type KeptEdit = string | { readonly base?: string; readonly id: string };
-
-interface KeptEditSave {
-  readonly blocks?: CarriedBlock[];
-  readonly ifMatch: string;
-}
-
-type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "trimsBody"> & {
-  readonly asWritten?: true;
-  readonly draft: KeptDraft;
-  readonly edit: KeptEdit | null;
-  readonly editSave?: KeptEditSave;
-};
-
-interface KeptComposerSend {
-  readonly draft: { readonly ask: SentRequest["ask"]; readonly draft: KeptDraft };
-  readonly mutationKey: readonly string[];
-  readonly request: KeptSentRequest;
-  readonly rowKey?: string;
-  readonly stoppedSend?: KeptSentRequest;
 }
 
 export type HeldSend = {
@@ -199,166 +176,6 @@ function rereadAfter(
   );
 }
 
-export const keptAsk = shape.record({
-  multiple: shape.boolean,
-  options: shape.array(
-    shape.record({ description: shape.optional(shape.string), label: shape.string })
-  ),
-  urgency: shape.oneOf(...ASK_URGENCIES),
-});
-
-interface KeptMention {
-  readonly end: number;
-  readonly start: number;
-  readonly target: string;
-  readonly text: string;
-}
-
-export interface KeptDraft extends SentDraft {
-  readonly mentions?: readonly KeptMention[];
-}
-
-export const keptDraft = shape.record({
-  body: shape.string,
-  mentions: shape.optional(
-    shape.array(
-      shape.record({
-        end: shape.number,
-        start: shape.number,
-        target: shape.string,
-        text: shape.string,
-      })
-    )
-  ),
-  replacement: shape.string,
-}) satisfies Shape<KeptDraft>;
-
-const keptDelivery = shape.oneOf(...DELIVERY_CAPABILITIES);
-
-const keptActor = shape.either(
-  shape.record({ id: shape.string, kind: shape.oneOf("user") }),
-  shape.record({
-    id: shape.string,
-    kind: shape.oneOf("session"),
-    origin: shape.optional(
-      shape.record({
-        cwd: shape.optional(shape.string),
-        host: shape.optional(shape.string),
-        machine: shape.optional(shape.string),
-        pane: shape.optional(shape.string),
-        session_title: shape.optional(shape.string),
-        tmux: shape.optional(shape.string),
-      })
-    ),
-    owner: shape.optional(shape.string),
-    service: shape.optional(shape.string),
-  }),
-  shape.record({ id: shape.string, kind: shape.oneOf("system") })
-) satisfies Shape<Actor>;
-
-const keptEdit = shape.either(
-  shape.string,
-  shape.record({ base: shape.optional(shape.string), id: shape.string })
-) satisfies Shape<KeptEdit>;
-
-const keptEditSave = shape.record({
-  blocks: shape.optional(shape.array(shape.record({ from: shape.number, id: shape.string }))),
-  ifMatch: shape.string,
-}) satisfies Shape<KeptEditSave>;
-
-export const keptAnchor = shape.either(
-  shape.record({
-    apart: shape.oneOf(true),
-    artifact: shape.string,
-    mark_id: shape.string,
-    quote: shape.string,
-  }),
-  shape.record({
-    artifact: shape.string,
-    mark_id: shape.string,
-    placement: shape.optional(
-      shape.record({
-        blockId: shape.nullable(shape.string),
-        prefix: shape.string,
-        readings: shape.number,
-        suffix: shape.string,
-      })
-    ),
-    quote: shape.string,
-  }),
-  shape.record({ artifact: shape.string, occurrence: shape.number, quote: shape.string }),
-  shape.record({
-    artifact: shape.string,
-    block_range: shape.record({
-      block_id: shape.string,
-      from: shape.number,
-      quote: shape.string,
-      to: shape.number,
-    }),
-    quote: shape.string,
-  }),
-  shape.record({ artifact: shape.string, quote: shape.string, source_snapshot: shape.string })
-) satisfies Shape<ComposerAnchor>;
-
-export const keptKind = shape.oneOf("ask", "comment", "suggestion");
-
-export const keptOwner = shape.either(
-  shape.record({ issueKey: shape.string, kind: shape.oneOf("issue") }),
-  shape.record({
-    artifactId: shape.string,
-    kind: shape.oneOf("artifact"),
-    project: shape.string,
-  }),
-  shape.record({ kind: shape.oneOf("session"), sessionId: shape.string })
-);
-
-export const keptReplyTo = shape.record({
-  actor: keptActor,
-  excerpt: shape.string,
-  id: shape.string,
-  mentions: shape.optional(
-    shape.array(shape.record({ target: shape.string, title: shape.string }))
-  ),
-  parentKind: shape.oneOf("ask", "comment", "message"),
-  questionDocument: shape.optional(shape.nullable(shape.string)),
-  thread: shape.optional(shape.record({ delivery: keptDelivery, target: shape.string })),
-  to: shape.optional(shape.string),
-});
-
-export const keptSeeds = shape.array(shape.record({ target: shape.string, text: shape.string }));
-
-export const keptStatement = shape.record({
-  artifact: shape.string,
-  quote: shape.string,
-  row: shape.string,
-});
-
-const keptRequest = shape.record({
-  anchor: shape.optional(keptAnchor),
-  asWritten: shape.optional(shape.oneOf(true)),
-  ask: keptAsk,
-  draft: keptDraft,
-  edit: shape.nullable(keptEdit),
-  editSave: shape.optional(keptEditSave),
-  kind: keptKind,
-  messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
-  owner: keptOwner,
-  pickedDelivery: shape.optional(keptDelivery),
-  plainDelivery: keptDelivery,
-  replyTo: shape.nullable(keptReplyTo),
-  seeds: shape.optional(keptSeeds),
-  sendKey: shape.string,
-  statement: shape.optional(keptStatement),
-}) satisfies Shape<KeptSentRequest>;
-
-const keptComposerSend = shape.record({
-  draft: shape.record({ ask: keptAsk, draft: keptDraft }),
-  mutationKey: shape.array(shape.string),
-  request: keptRequest,
-  rowKey: shape.optional(shape.string),
-  stoppedSend: shape.optional(keptRequest),
-}) satisfies Shape<KeptComposerSend>;
-
 function sendName(mutationKey: MutationKey): readonly string[] {
   return mutationKey.map((part) => (typeof part === "string" ? part : JSON.stringify(part)));
 }
@@ -371,62 +188,7 @@ function hold(client: QueryClient, mutationKey: MutationKey, answer: () => Promi
     .catch(() => {});
 }
 
-function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit {
-  const { base, id } = typeof edit === "string" ? { base: undefined, id: edit } : edit;
-  return kept === undefined
-    ? { base, id, olderBuild: true, save: saveCommentEdit }
-    : { base, blocks: kept.blocks, id, ifMatch: kept.ifMatch, save: saveCommentEdit };
-}
-
-function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
-  const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
-  if (edit === undefined) return { ...request, edit: null };
-  const { base, blocks, id, ifMatch } = edit;
-  const kept = { ...request, edit: { base, id } };
-  if (ifMatch === undefined) return kept;
-  return {
-    ...kept,
-    editSave: blocks === undefined ? { ifMatch } : { blocks: [...blocks], ifMatch },
-  };
-}
-
 const HELD_EDIT_NAME = "comment-body-save";
-
-function restoredRequest({
-  asWritten,
-  draft,
-  edit,
-  editSave,
-  ...request
-}: KeptSentRequest): SentRequest {
-  return {
-    ...request,
-    ...(asWritten === true ? {} : { trimsBody: true as const }),
-    draft: restoredDraft(draft),
-    edit: edit === null ? undefined : restoredEdit(edit, editSave),
-  };
-}
-
-export function restoredDraft({ body, mentions, replacement }: KeptDraft): SentDraft {
-  if (mentions === undefined) {
-    return { body, replacement };
-  }
-  const written = [...mentions]
-    .sort((one, other) => other.start - one.start)
-    .reduce((text, mention) => {
-      const { end, start } = mention;
-      const words = `@${mention.text}`;
-      if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > text.length) {
-        return text;
-      }
-      if (text.slice(start, end) !== words) {
-        return text;
-      }
-      const link = partyMention(mention.target, mention.text) ?? words;
-      return `${text.slice(0, start)}${link}${text.slice(end)}`;
-    }, body);
-  return { body: written, replacement };
-}
 
 export const INBOX_COMPOSE_COMMENT_KEY = ["inbox-compose-comment"] as const;
 
@@ -480,10 +242,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   named: (send) => send.mutationKey,
   recoverInIndicator: isInboxComposeIssueComment,
   refusalOfAnotherBuild: (send, refusal) =>
-    savesHeldEdit(send) &&
-    refusal.kind === "api" &&
-    refusal.status === 400 &&
-    refusal.code === "PRECONDITION_REQUIRED",
+    savesHeldEdit(send) && refusal.kind === "api" && refusal.code === "PRECONDITION_REQUIRED",
   restore: ({ draft, mutationKey: kept, request, rowKey, stoppedSend }) => {
     const mutationKey = kept[0] === HELD_EDIT_NAME ? kept.slice(1) : kept;
     return {
@@ -587,7 +346,6 @@ function heldUnder(
   additional?: RefusedSend[]
 ): HeldSend | undefined {
   const name = hashKey(sendName(mutationKey));
-  const compose = address !== undefined && isComposeSend(mutationKey);
   let primary: HeldSend | undefined;
   let movedPrimary: HeldSend | undefined;
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -602,11 +360,7 @@ function heldUnder(
     if (here && primary === undefined) {
       if (additional === undefined) return held;
       primary = held;
-    } else if (
-      held.status === "refused" &&
-      endedWithoutVerdict(held.refusal) &&
-      (!compose || !isRefusal(held.refusal))
-    ) {
+    } else if (held.status === "refused" && endedWithoutVerdict(held.refusal)) {
       if (!here) movedPrimary ??= held;
       additional?.push(held);
     }
@@ -620,7 +374,7 @@ function addressedAs(
   refusal: Error,
   request: SentRequest
 ): ComposerSend {
-  const stopped = stoppedSend ?? (refusal instanceof SendStoppedError ? detail.request : undefined);
+  const stopped = stoppedSend ?? (endedWithoutVerdict(refusal) ? detail.request : undefined);
   if (stopped === undefined) return { ...detail, request };
   if (sameAddress(stopped, request)) return { ...detail, request: stopped };
   return {
@@ -720,7 +474,7 @@ export class HeldSends {
       if (write?.status !== "refused" || hashKey(write.detail.mutationKey) !== name) continue;
       const { draft, request } = write.detail;
       if (!sameAddress(request, next)) continue;
-      if (isRefusal(write.refusal) || refusedByDispatch(write.refusal)) {
+      if (refusedByDispatch(write.refusal)) {
         definitive ??= write;
         this.#writes.supersede(write.id);
         continue;
@@ -769,6 +523,7 @@ export class HeldSends {
     if (request.edit?.olderBuild === true) return false;
     let wire: WriteRequest | undefined;
     let takesPlaceOf: number | undefined;
+    let unseen: Unseen | undefined;
     let retry: Pick<ComposerSend, "restored" | "rowKey"> | undefined;
     if (isComposeSend(mutationKey)) {
       const prior = this.#replaceComposeRefusals(mutationKey, request, visibleDraft);
@@ -777,6 +532,7 @@ export class HeldSends {
         if (retriesUnderItsKey(prior.refusal)) {
           request = prior.detail.request;
           wire = this.#writes.requestOf(prior.id);
+          unseen = prior.unseen;
           this.#writes.supersede(prior.id);
         } else {
           request = requestFor(prior.detail.request, prior.refusal, request);
@@ -786,6 +542,10 @@ export class HeldSends {
       if (!sameAddress(held.request, request)) return false;
       retry = held;
       takesPlaceOf = held.id;
+      unseen = resentUnseen(
+        { ...held, unseen: this.#writes.picked({ id: held.id })[0]?.unseen },
+        request
+      );
       if (sendKind(request) === "comment") {
         wire = this.#writes.requestUnderKey(held.id, request.sendKey);
       }
@@ -815,6 +575,7 @@ export class HeldSends {
         press: focus,
         refused,
         takesPlaceOf,
+        unseen,
         target:
           owner.kind === "session" && request.edit === undefined
             ? `session:${owner.sessionId}`

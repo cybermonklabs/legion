@@ -71,6 +71,7 @@ _CONTRACTS_DATA = [
     "//packages/contracts:fixtures/live/event.json",
     "//packages/contracts:fixtures/priority-ids.json",
     "//packages/contracts:fixtures/references-sections.json",
+    "//packages/contracts:fixtures/session-delivery-modes.json",
     "//packages/contracts:srcs",
 ]
 
@@ -217,6 +218,7 @@ _PARTS = {
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
         "one_list_long_texts",
+        "one_list_lookup",
         "one_list_main_asks",
         "one_list_main_comments",
         "one_list_main_documents",
@@ -271,21 +273,6 @@ _PARTS = {
         ["board_visibility"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
-    ),
-    "capability_checks_test": _part(
-        ["capability_checks"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
-    ),
-    "capability_matrix_issues_test": _part(
-        ["capability_matrix_issues"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
-    ),
-    "capability_matrix_posts_test": _part(
-        ["capability_matrix_posts"],
-        check = _SKIPS_CHECK,
-        tags = ["resources:memory:9600"],
     ),
     "ci_failures_test": _part(
         ["ci_failures"],
@@ -807,6 +794,16 @@ _PARTS = {
         pattern = "^TestXidWindow.*$$",
         plain = True,
         tags = _ALONE,
+    ),
+    "write_matrix_test": _part(
+        ["write_matrix"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "write_rows_test": _part(
+        ["write_rows"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
     ),
 } | {
     group + "_test": _part(
