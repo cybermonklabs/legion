@@ -46,11 +46,14 @@ type heldDelivery struct {
 	clock    *clocktest.Fake
 	acked    chan struct{}
 
-	mu        sync.Mutex
-	ackFails  int
-	failedAck int
-	progress  []time.Time
-	acks      []time.Time
+	mu         sync.Mutex
+	ackFails   int
+	failedAck  int
+	termFails  int
+	failedTerm int
+	progress   []time.Time
+	acks       []time.Time
+	terms      []time.Time
 }
 
 func (d *heldDelivery) Metadata() (*jetstream.MsgMetadata, error) {
@@ -90,6 +93,24 @@ func (d *heldDelivery) asked() (progress, acks []time.Time) {
 	return slices.Clone(d.progress), slices.Clone(d.acks)
 }
 
+func (d *heldDelivery) Term() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.termFails > 0 {
+		d.termFails--
+		d.failedTerm++
+		return errors.New("the test's NATS connection is closed")
+	}
+	d.terms = append(d.terms, d.clock.Now())
+	return nil
+}
+
+func (d *heldDelivery) terminations() (terms []time.Time, failed int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.terms), d.failedTerm
+}
+
 func (d *heldDelivery) again() *heldDelivery {
 	again := &heldDelivery{unexpectedMessage: d.unexpectedMessage, clock: d.clock, acked: make(chan struct{}, 1), metadata: d.metadata}
 	again.metadata.NumDelivered++
@@ -120,10 +141,10 @@ func newHoldRigWithHeartbeat(t *testing.T, file string, ackWait, heartbeat time.
 	if specErr != nil {
 		t.Fatal(specErr)
 	}
-	spec.holds = newWakeHolds(spec)
+	spec.holds = newWakeHolds(spec, nil)
 	t.Cleanup(spec.holds.close)
 	return &holdRig{t: t, file: file, clock: clock, start: start, heartbeat: heartbeat,
-		run: consumerRun{spec: spec, remade: &remadeFailures{}}}
+		run: consumerRun{spec: spec, remade: &remadeFailures{}, progress: newConsumerProgress(heldConsumer)}}
 }
 
 func faultsFile(t *testing.T, faults string) string {
@@ -204,6 +225,37 @@ func (r *holdRig) acknowledgedAtOnce(d *heldDelivery, what string) {
 	if progress, acks := d.asked(); !slices.Equal(acks, []time.Time{before}) || len(progress) != 0 {
 		r.t.Fatalf("%s: acknowledgements %v and reports in progress %v, want one acknowledgement at %v and no report", what, acks, progress, before)
 	}
+	if terms, failed := d.terminations(); len(terms) != 0 || failed != 0 {
+		r.t.Fatalf("%s: terminations %v and %d failed ones, want none", what, terms, failed)
+	}
+}
+
+func (r *holdRig) terminated(d *heldDelivery, what string) {
+	r.t.Helper()
+	at := r.clock.Now()
+	r.run.progress = newConsumerProgress(heldConsumer)
+	r.run.progress.hold(&d.metadata)
+	if !r.acknowledge(d) {
+		r.t.Fatalf("%s: the acknowledgement path did not report the message settled", what)
+	}
+	progress, acks := d.asked()
+	if terms, failed := d.terminations(); !slices.Equal(terms, []time.Time{at}) || failed != 0 || len(acks) != 0 || len(progress) != 0 {
+		r.t.Fatalf("%s: terminations %v (%d failed), acknowledgements %v and reports in progress %v; want one termination at %v and nothing else",
+			what, terms, failed, acks, progress, at)
+	}
+	if held, handled := heldSequences(r.run.progress), r.run.progress.lastHandled(); len(held) != 0 || !handled.Equal(at) {
+		r.t.Fatalf("%s: the reader's progress still holds %v and was last handled at %v, want the message settled at %v", what, held, handled, at)
+	}
+}
+
+func (r *holdRig) takesAgain(fault string) {
+	r.t.Helper()
+	holds := r.run.spec.holds
+	testwait.Eventually(r.t, "the "+fault+" line of "+heldConsumer+" to take a wake again", func() bool {
+		holds.mu.Lock()
+		defer holds.mu.Unlock()
+		return !holds.spent[faultLine{fault, heldConsumer}]
+	})
 }
 
 func TestAHoldWakeLineHoldsTheFirstMessageOfItsConsumerUntilTheLineGoes(t *testing.T) {
@@ -357,26 +409,65 @@ func TestAHeldMessageWhoseAcknowledgementFailsIsAcknowledgedAtTheNextHeartbeat(t
 }
 
 // A delivery that found no line acknowledges its message. A delivery again of that message that
-// finds the line just added must not hold it: if the first acknowledgement arrives, it settles it.
-func TestAHoldTakesOnlyAMessageNewerThanEveryMessageTheDaemonChoseToAcknowledge(t *testing.T) {
+// finds a line just added must not take its fault: if the first acknowledgement arrives, it settles it.
+func TestAFaultLineTakesOnlyAMessageNewerThanEveryMessageTheDaemonChoseToAcknowledge(t *testing.T) {
 	t.Parallel()
-	r := newHoldRig(t, faultsFile(t, ""))
-	holds := r.run.spec.holds
-	wake := heldWake{heldConsumer, 7}
-	if held, taken := holds.take(wake, false); held || taken {
-		t.Fatalf("a delivery that found no line: held %t, taken %t; want neither", held, taken)
+	for _, fault := range wakeFaults {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			r := newHoldRig(t, faultsFile(t, ""))
+			holds := r.run.spec.holds
+			lines := map[faultLine]bool{{fault, heldConsumer}: true, {fault, otherConsumer}: true}
+			if took, taken := holds.take(heldWake{heldConsumer, 7}, nil); took != "" || taken {
+				t.Fatalf("a delivery that found no line: fault %q, taken %t; want neither", took, taken)
+			}
+			for _, older := range []uint64{7, 6} {
+				if took, taken := holds.take(heldWake{heldConsumer, older}, lines); took != "" || taken {
+					t.Fatalf("message %d that found the line after the daemon chose to acknowledge message 7: fault %q, taken %t; want neither", older, took, taken)
+				}
+			}
+			if took, taken := holds.take(heldWake{otherConsumer, 7}, lines); took != fault || !taken {
+				t.Fatalf("control: message 7 of another consumer: fault %q, taken %t; want the %s line to take it", took, taken, fault)
+			}
+			if took, taken := holds.take(heldWake{heldConsumer, 8}, lines); took != fault || !taken {
+				t.Fatalf("control: the next message: fault %q, taken %t; want the %s line to take it", took, taken, fault)
+			}
+		})
 	}
-	for _, older := range []uint64{7, 6} {
-		if held, taken := holds.take(heldWake{heldConsumer, older}, true); held || taken {
-			t.Fatalf("message %d that found the line after the daemon chose to acknowledge message 7: held %t, taken %t; want neither", older, held, taken)
-		}
+}
+
+func TestATermWakeLineTerminatesOneMessageOfItsReaderEachTimeTheLineComesBack(t *testing.T) {
+	t.Parallel()
+	line := "term-wake " + heldConsumer + "\n"
+	r := newHoldRig(t, faultsFile(t, line))
+	r.terminated(r.delivery(heldConsumer), "the first message of "+heldConsumer)
+	r.acknowledgedAtOnce(r.delivery(otherConsumer), "a message of "+otherConsumer+", which no line names")
+	r.acknowledgedAtOnce(r.delivery(heldConsumer), "the second message of "+heldConsumer+" while the line stays")
+	r.beat(1)
+	r.acknowledgedAtOnce(r.delivery(heldConsumer), "a message of "+heldConsumer+" an interval later, with the line still there")
+	r.armed(2)
+	writeFaults(t, r.file, "")
+	r.beat(2)
+	r.takesAgain(termWakeFault)
+	r.acknowledgedAtOnce(r.delivery(heldConsumer), "a message of "+heldConsumer+" after the line went")
+	writeFaults(t, r.file, line)
+	r.terminated(r.delivery(heldConsumer), "the first message of "+heldConsumer+" after the line came back")
+}
+
+func TestATermWakeLineWhoseTerminationFailsTerminatesTheMessageWhenItComesBack(t *testing.T) {
+	t.Parallel()
+	r := newHoldRig(t, faultsFile(t, "term-wake "+heldConsumer+"\n"))
+	first := r.delivery(heldConsumer)
+	first.termFails = 1
+	if r.acknowledge(first) {
+		t.Fatal("the acknowledgement path reported settled a message whose termination failed")
 	}
-	if held, taken := holds.take(heldWake{otherConsumer, 7}, true); !held || !taken {
-		t.Fatalf("control: message 7 of another consumer: held %t, taken %t; want the hold to take it", held, taken)
+	progress, acks := first.asked()
+	if terms, failed := first.terminations(); len(terms) != 0 || failed != 1 || len(acks) != 0 || len(progress) != 0 {
+		t.Fatalf("terminations %v (%d failed), acknowledgements %v and reports in progress %v; want one failed termination and nothing else", terms, failed, acks, progress)
 	}
-	if held, taken := holds.take(heldWake{heldConsumer, 8}, true); !held || !taken {
-		t.Fatalf("control: the next message: held %t, taken %t; want the hold to take it", held, taken)
-	}
+	r.terminated(first.again(), "the delivery again of the message whose termination failed")
+	r.acknowledgedAtOnce(r.delivery(heldConsumer), "the next message of "+heldConsumer+" while the line stays")
 }
 
 // After the hold acknowledged its message, a delivery again of that message is not held again
@@ -489,7 +580,7 @@ func TestAHoldWakeLineKeepsAWakeUnacknowledgedOnTheServerUntilTheLineGoes(t *tes
 		t.Run(wake, func(t *testing.T) {
 			t.Parallel()
 			if !strings.HasSuffix(row.Filter, ".wake") {
-				requireBrokerHoldRefused(t, row)
+				requireBrokerFaultRefused(t, row, holdWakeFault)
 				return
 			}
 			subject := row.Filter
@@ -530,11 +621,12 @@ func TestAHoldWakeLineKeepsAWakeUnacknowledgedOnTheServerUntilTheLineGoes(t *tes
 	}
 }
 
-func requireBrokerHoldRefused(t *testing.T, row natsgrant.DaemonConsumer) {
+func requireBrokerFaultRefused(t *testing.T, row natsgrant.DaemonConsumer, fault string) {
 	t.Helper()
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{row.Filter}})
 	ctx := testwait.Context(t)
+	advisories := watchAdvisories(t, js)
 	reader, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: row.Name, FilterSubject: row.Filter, AckPolicy: jetstream.AckExplicitPolicy, AckWait: holdAckWait,
 	})
@@ -543,14 +635,14 @@ func requireBrokerHoldRefused(t *testing.T, row natsgrant.DaemonConsumer) {
 	}
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	spec.OwnerFaultsFile = faultsFile(t, "hold-wake "+row.Name+"\n")
+	spec.OwnerFaultsFile = faultsFile(t, fault+" "+row.Name+"\n")
 	spec.AckWait = holdAckWait
 	normalized, specErr := normalizedSpec(spec)
 	if specErr != nil {
 		t.Fatal(specErr)
 	}
 	spec = normalized
-	spec.holds = newWakeHolds(spec)
+	spec.holds = newWakeHolds(spec, js)
 	t.Cleanup(spec.holds.close)
 	run := consumerRun{spec: spec}
 
@@ -577,6 +669,147 @@ func requireBrokerHoldRefused(t *testing.T, row natsgrant.DaemonConsumer) {
 	if got := strings.Count(logs.String(), "consumer="+row.Name); got != 1 {
 		t.Errorf("want one warning for %s, got %d in %s", row.Name, got, logs.String())
 	}
+	if limit := consumerInfo(t, stream, row.Name).Config.MaxDeliver; limit != unlimitedDeliveries {
+		t.Errorf("a %s line refused for %s left its delivery limit at %d, want %d (no limit)", fault, row.Name, limit, unlimitedDeliveries)
+	}
+	if seen := advisoriesUntilFence(t, stream, advisories); len(seen) != 0 {
+		t.Errorf("a %s line refused for %s: JetStream advised %v, want no advisory", fault, row.Name, seen)
+	}
+}
+
+func TestATermOrMaxDeliverLineOfAReaderOutsideTheWakeReadersIsRefusedOnTheServer(t *testing.T) {
+	t.Parallel()
+	rows, err := natsgrant.DaemonConsumers(captureProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := natsgrant.DaemonConsumers("OTHER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outside []natsgrant.DaemonConsumer
+	for _, row := range rows {
+		if !strings.HasSuffix(row.Filter, ".wake") {
+			outside = append(outside, row)
+		}
+	}
+	for _, row := range foreign {
+		if row.Name == foreignWakeReader {
+			outside = append(outside, row)
+		}
+	}
+	if len(outside) != len(rows)-len(wakeReaderRows(t))+1 {
+		t.Fatalf("the readers outside the daemon's wake readers are %v, want the foreign wake reader and each of the daemon's other readers", outside)
+	}
+	for _, fault := range []string{termWakeFault, maxDeliverOneFault} {
+		for _, row := range outside {
+			t.Run(fault+"/"+row.Name, func(t *testing.T) {
+				t.Parallel()
+				requireBrokerFaultRefused(t, row, fault)
+			})
+		}
+	}
+}
+
+func TestATermWakeLineTerminatesOneWakeOnTheServerAndJetStreamAdvisesItOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range wakeReaderRows(t) {
+		wake := row.Name
+		t.Run(wake, func(t *testing.T) {
+			t.Parallel()
+			js, stream := ownWakeStream(t)
+			advisories := watchAdvisories(t, js)
+			consumers, _, pool := startBrokerHold(t, js, consumerSpec(&lockedBuffer{}), faultsFile(t, "term-wake "+wake+"\n"))
+
+			termed := publish(t, js, row.Filter, nativeWakeEnvelope(t, "termed-wake"))
+			assertAcknowledgedThrough(t, stream, wake, termed)
+			testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the termination to update the reader's last-handled time", func() bool {
+				return !lagNamed(t, consumers.Lag(t.Context()), wake).LastHandledAt.IsZero()
+			})
+			if held := heldSequences(laneNamed(t, consumers, wake).progress); len(held) != 0 {
+				t.Fatalf("after the termination the reader's progress holds %v, want nothing", held)
+			}
+			later := publish(t, js, row.Filter, nativeWakeEnvelope(t, "later-wake"))
+			assertAcknowledgedThrough(t, stream, wake, later)
+
+			want := []advisory{{kind: msgTerminated, consumer: wake, streamSeq: termed.Sequence, deliveries: 1}}
+			if seen := advisoriesUntilFence(t, stream, advisories); !slices.Equal(seen, want) {
+				t.Fatalf("JetStream advised %v, want %v: one termination, of the first wake, while the line stays", seen, want)
+			}
+			if writes := writeHandlers(t, pool); !slices.Equal(writes, []string{"termed-wake", "later-wake"}) {
+				t.Fatalf("handled wakes %q, want each wake once", writes)
+			}
+		})
+	}
+}
+
+func TestAMaxDeliverOneLineFailsOneWakeOnTheServerEachTimeTheLineComesBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range wakeReaderRows(t) {
+		wake := row.Name
+		t.Run(wake, func(t *testing.T) {
+			t.Parallel()
+			js, stream := ownWakeStream(t)
+			advisories := watchAdvisories(t, js)
+			logs := &lockedBuffer{}
+			line := "max-deliver-one " + wake + "\n"
+			file := faultsFile(t, line)
+			consumers, _, pool := startBrokerHold(t, js, consumerSpec(logs), file)
+
+			first := publish(t, js, row.Filter, nativeWakeEnvelope(t, "first-failed-wake"))
+			requireDroppedAtTheLimit(t, stream, wake, first, logs)
+			requireSettledAfter(t, consumers, wake, time.Time{})
+			later := publish(t, js, row.Filter, nativeWakeEnvelope(t, "later-wake"))
+			assertAcknowledgedThrough(t, stream, wake, later)
+			if limit := consumerInfo(t, stream, wake).Config.MaxDeliver; limit != 1 {
+				t.Fatalf("while the line stays the delivery limit of %s is %d, want 1", wake, limit)
+			}
+
+			writeFaults(t, file, "")
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the line's departure to lift the delivery limit", func() bool {
+				return consumerInfo(t, stream, wake).Config.MaxDeliver == unlimitedDeliveries &&
+					strings.Contains(logs.String(), "it takes a wake again when it comes back")
+			})
+			writeFaults(t, file, line)
+			before := laneNamed(t, consumers, wake).progress.lastHandled()
+			second := publish(t, js, row.Filter, nativeWakeEnvelope(t, "second-failed-wake"))
+			requireDroppedAtTheLimit(t, stream, wake, second, logs)
+			requireSettledAfter(t, consumers, wake, before)
+
+			want := []advisory{
+				{kind: maxDeliveries, consumer: wake, streamSeq: first.Sequence, deliveries: 1},
+				{kind: maxDeliveries, consumer: wake, streamSeq: second.Sequence, deliveries: 1},
+			}
+			if seen := advisoriesUntilFence(t, stream, advisories); !slices.Equal(seen, want) {
+				t.Fatalf("JetStream advised %v, want %v: one wake of each appearance of the line failed at its limit, and none terminated", seen, want)
+			}
+			if writes := writeHandlers(t, pool); !slices.Equal(writes, []string{"first-failed-wake", "later-wake", "second-failed-wake"}) {
+				t.Fatalf("handled wakes %q, want each wake once", writes)
+			}
+		})
+	}
+}
+
+func requireDroppedAtTheLimit(t *testing.T, stream jetstream.Stream, wake string, failed *jetstream.PubAck, logs *lockedBuffer) {
+	t.Helper()
+	if testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+		info := consumerInfo(t, stream, wake)
+		return info.Config.MaxDeliver == 1 && info.Delivered.Stream >= failed.Sequence && info.AckFloor.Stream < failed.Sequence &&
+			info.NumAckPending == 0 && info.NumPending == 0
+	}) {
+		return
+	}
+	info := consumerInfo(t, stream, wake)
+	t.Fatalf("JetStream did not drop stream sequence %d of %s at its delivery limit in 10 s: limit %d, delivered %+v, ack floor %+v, %d pending acknowledgement, %d redelivered, %d not delivered; the daemon logged:\n%s",
+		failed.Sequence, wake, info.Config.MaxDeliver, info.Delivered, info.AckFloor, info.NumAckPending, info.NumRedelivered, info.NumPending, logs.String())
+}
+
+func requireSettledAfter(t *testing.T, consumers *Consumers, wake string, before time.Time) {
+	t.Helper()
+	progress := laneNamed(t, consumers, wake).progress
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the failed wake to update the reader's last-handled time and leave its progress", func() bool {
+		return progress.lastHandled().After(before) && len(heldSequences(progress)) == 0
+	})
 }
 
 func TestClosingConsumersLetsJetStreamRedeliverTheHeldWake(t *testing.T) {
