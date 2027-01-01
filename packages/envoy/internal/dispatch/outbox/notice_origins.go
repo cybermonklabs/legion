@@ -29,6 +29,9 @@ func (n *placedNotices) add(event *batchEvent) error {
 }
 
 func (n *placedNotices) hideOrigins(ctx context.Context, deps Deps) {
+	if len(n.events) == 0 {
+		return
+	}
 	frames, err := access.NoticesWithoutHiddenOrigins(ctx, deps.Store.Pool, n.notices)
 	if err != nil {
 		deps.log().Warn("dispatch outbox: notices leave without the origins of their agents, since it could not be read which of them work in a private project",

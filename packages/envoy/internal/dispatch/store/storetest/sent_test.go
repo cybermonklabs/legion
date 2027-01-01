@@ -84,7 +84,7 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		if len(got) != 2 || got[0].SQL != query || got[0].Failed || got[1].SQL != PoolPing || len(sent.Blind()) != 0 {
 			t.Fatalf("read %d bytes at a time: recorded %+v, blind %v; want the Execute and the ping", width, got, sent.Blind())
 		}
-		event, readEvent := got[0].Int8(0)
+		event, readEvent := got[0].Integer(0)
 		destination, readDestination := got[0].Text(1)
 		if !readEvent || !readDestination || event != 42 || destination != "destination" {
 			t.Fatalf("read %d bytes at a time: the Execute's values read %d %q, want 42 and destination", width, event, destination)
@@ -258,7 +258,7 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 			t.Errorf("the server refused %q (%s), want every statement run", statement.SQL, statement.Code)
 		case statement.SQL == read:
 			reads++
-			if value, readValue := statement.Int8(0); !readValue || value != 42 {
+			if value, readValue := statement.Integer(0); !readValue || value != 42 {
 				t.Errorf("a read was recorded with the value %d (read %v), want 42", value, readValue)
 			}
 		case statement.SQL == PoolPing:
@@ -424,7 +424,7 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 					ran, refused, sent.Blind(), scenario.ran, scenario.refused)
 			}
 			for _, statement := range sent.Statements()[before:] {
-				if value, readValue := statement.Int8(0); statement.SQL == read && !statement.Failed && (!readValue || value != 55) {
+				if value, readValue := statement.Integer(0); statement.SQL == read && !statement.Failed && (!readValue || value != 55) {
 					t.Errorf("the run was recorded with the value %d (read %v), want 55, the portal's value before the refused Bind", value, readValue)
 				}
 			}

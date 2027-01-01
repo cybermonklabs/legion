@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -36,7 +37,7 @@ func TestRepositoryBranchRefreshWaitsForTheHeadFinalization(t *testing.T) {
 	if _, err := upsertPullRequestHeadInTx(ctx, tx, broker, head); err != nil {
 		t.Fatal(err)
 	}
-	pid := int(store.BackendPID(tx))
+	pid := int(storetest.ConnOf(tx).PgConn().PID())
 	observed := time.Now()
 	done := make(chan error, 1)
 	go func() {
@@ -161,6 +162,42 @@ func TestRepositoryBranchRefreshBacksOffARefusedRepository(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNoPassReadsTheDefaultBranchOfARepositoryThatOnlyTheDeliveryRecordTies: a row of the delivery record
+// that ties a pull request to an issue has no pass read its repository's default branch. A stored head
+// with the issue does.
+func TestNoPassReadsTheDefaultBranchOfARepositoryThatOnlyTheDeliveryRecordTies(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/recorded"
+	issue := seedHeadIssue(t, ctx, pool, 91)
+	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key)
+		values ('Acme/Recorded', 191, 'Merged', 'https://github.com/acme/recorded/pull/191', 'octocat', now(), $1)`, issue); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	pass := func(when string, want int32) {
+		t.Helper()
+		if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+			t.Fatal(err)
+		}
+		if got := reads.Load(); got != want {
+			t.Errorf("%s, the passes read %s %d times, want %d", when, repo, got, want)
+		}
+	}
+	pass("with a row of the delivery record alone", 0)
+	if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state, issue_key, attribution_complete)
+		values ($1, 191, repeat('a', 40), 'merged', $2, true)`, repo, issue); err != nil {
+		t.Fatal(err)
+	}
+	pass("once the stored head has the issue", 1)
 }
 
 func TestARepositoryThatTheAppGainsIsReadByTheNextPass(t *testing.T) {

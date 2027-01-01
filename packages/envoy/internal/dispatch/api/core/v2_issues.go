@@ -7,6 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -15,7 +17,7 @@ func MissingResultV2(id string) error {
 }
 
 func (s *Server) RequireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.RequireReadV2(w, r, id, MissingResultV2(id), ProjectPathResultForAPI)
+	return s.RequireReadV2(w, r, id, MissingResultV2(id), routing.ProjectPathResult)
 }
 
 func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
@@ -28,9 +30,6 @@ func PlanHeld(sent PlanRecordInput, stored workflowstore.Plan) PlanRecordInput {
 	}
 	if sent.PlanGroup != "" {
 		held.PlanGroup = stored.Group
-	}
-	if sent.ProductionCheckRole != nil {
-		held.ProductionCheckRole = &stored.ProductionCheckRole
 	}
 	var document workflowstore.PlanDocument
 	if stored.Document != nil {

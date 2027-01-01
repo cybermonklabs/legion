@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -52,11 +54,11 @@ func seedMessageClosure(t *testing.T, database *Store, reverse bool) {
 
 func messageClosureRefreshSQL(t *testing.T, classes RowSecurityList) string {
 	t.Helper()
-	targets, err := classes.targetRowsFrom("messages", true, nil)
+	targets, err := classes.targetRowsFrom("messages", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	owners, err := classes.ownerGuardRowsFrom("messages", true, nil)
+	owners, err := classes.ownerGuardRowsFrom("messages", true, inPlace{})
 	if err != nil {
 		t.Fatal(err)
 	}

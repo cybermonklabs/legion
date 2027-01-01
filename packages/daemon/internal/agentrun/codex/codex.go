@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"golang.org/x/sys/unix"
 )
@@ -78,6 +79,7 @@ type Codex struct {
 	settings Settings
 	roleText string
 	jobs     jobs
+	disk     rows.Disk
 }
 
 // Prepare reads the role's text and gives the program for one run.
@@ -91,7 +93,7 @@ func Prepare(settings Settings) (*Codex, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}
-	c := &Codex{settings: settings, roleText: string(text)}
+	c := &Codex{settings: settings, roleText: string(text), disk: rows.Disk{Sync: rows.Sync}}
 	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
@@ -210,11 +212,51 @@ func (c *Codex) Update(update acpclient.Update) agentrun.Signal {
 // was told of yet, also the ones that had ended, so its length is no count of the jobs that run.
 func (c *Codex) Background() []agentrun.Job { return c.jobs.background() }
 
+// Keeps is false: Codex forgets what a stop left unread.
+func (c *Codex) Keeps() bool { return false }
+
+// Busy is false: Background gives each job of Codex that runs.
+func (c *Codex) Busy() bool { return false }
+
 // Extension has nothing to say: codex-acp sends no notification of its own that starts or ends a turn.
 func (c *Codex) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
 // Nested says whether the update is one of a subagent's own session.
 func (c *Codex) Nested(update acpclient.Update) bool { return nested(update) }
+
+// Call gives the tool of a call, and for a tool server's tool the name of the server too. Codex gives the
+// model an answer to each command after 30 seconds at the most, also while the command runs on, so no command
+// holds a turn up. A call that names other threads of Codex waits for a subagent. codex-acp shows no time limit
+// of a call.
+func (c *Codex) Call(update acpclient.Update) agentrun.ToolCall {
+	var params struct {
+		Update struct {
+			Name  string `json:"name"`
+			Title string `json:"title"`
+			Input struct {
+				Server  string          `json:"server"`
+				Tool    string          `json:"tool"`
+				Threads json.RawMessage `json:"receiverThreadIds"`
+				Thread  string          `json:"agentThreadId"`
+			} `json:"rawInput"`
+			Meta struct {
+				Terminal json.RawMessage `json:"terminal_info"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	_ = json.Unmarshal(update.Raw, &params)
+	read := params.Update
+	waits := len(read.Input.Threads) > 0 || read.Input.Thread != ""
+	name := read.Name
+	switch {
+	case name != "":
+	case read.Input.Server != "":
+		name = read.Input.Server + "." + read.Input.Tool
+	case waits:
+		name = "subagent"
+	}
+	return agentrun.ToolCall{Name: name, Waits: waits, Beside: read.Name == "exec_command" || read.Meta.Terminal != nil}
+}
 
 const codexUnavailable = 1001
 

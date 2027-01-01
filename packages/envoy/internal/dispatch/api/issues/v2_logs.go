@@ -55,7 +55,6 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	generation := s.ListAnswerGeneration()
 	basis, err := s.IssueEventBasis(r.Context(), selection, arguments)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -74,7 +73,8 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	_, limited := core.RestrictedPersonViewer(r.Context())
 	var kept core.ListAnswerKey
 	if !limited {
-		kept = s.ListAnswerKeyFor(r, generation, eventFeedV2Route, key, "")
+		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
+		kept.Begun = basis.begun
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
 			return
@@ -91,15 +91,11 @@ func (s *Server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), trees)
 	core.AttachEventTrees(events.Items, reader)
 	reader.Resolve()
+	page := core.ScopedEventPage(events)
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		core.WriteJSON(w, http.StatusOK, core.ScopedEventPage(events))
+		core.WriteTreesJSON(w, r, page)
 		return
 	}
-	encoded, err := core.EncodeListAnswer(core.ScopedEventPage(events))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, true)
+	s.WriteListAnswer(w, r, kept, page, true)
 }

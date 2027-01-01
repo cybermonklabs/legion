@@ -546,6 +546,9 @@ case_seed_reuse() (
   [[ -z $(build_migration_versions "$ROOT/migrations") ]] || fail 'migration reader accepted a directory or an unmatched glob'
   : >"$ROOT/migrations/0114_old.up.sql"
   [[ $(build_migration_versions "$ROOT/migrations") == 114 ]] || fail 'migration reader did not read the real migration file'
+  printf -- '-- pgmigrate:covers 0113_older.up.sql sha256:00 applied sha256:00\n' >"$ROOT/migrations/20261225000000_baseline.up.sql"
+  [[ $(build_migration_versions "$ROOT/migrations") == $'113\n114\n20261225000000' ]] || fail 'migration reader left out the version that a baseline covers'
+  rm -- "$ROOT/migrations/20261225000000_baseline.up.sql"
   local record=$fixtures/build-record-migrate-step.json versions creator answer command
   versions='[114,20261101182501,20261109120100,20261117100016,20261124011834,20261201082431,20261203101734,20261204124952,20261205103102,20261206010102,20261206095644,20261225111033]'
   jq --argjson versions "$versions" '.migrations = $versions | .newest_migration = 20261225111033' "$record" >"$BIN/envoy-dispatch.json"
@@ -735,19 +738,33 @@ case_postgres_locks() (
   rig postgres-locks
   # shellcheck source=loadtest/stack.sh
   source "$here/stack.sh"
-  running() { [ "$1" = postgres ]; }
-  local limit=64 command
+  local limit command up=false
+  running() { [ "$1" = postgres ] && "$up"; }
+  spawn() {
+    local word
+    up=true limit=64
+    for word in "$@"; do [[ $word != max_locks_per_transaction=* ]] || limit=${word#*=}; done
+  }
+  check_port() { :; }
+  check_cluster_locale() { :; }
+  pid_of() { echo 123; }
   sql() {
     case "$2" in
       'show shared_preload_libraries') echo pg_textsearch ;;
       'show pg_textsearch.compress_segments') echo off ;;
       'show log_parameter_max_length') echo 0 ;;
       'show max_locks_per_transaction') echo "$limit" ;;
+      'select 1') ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
+  mkdir -p -- "$PGDATA"
+  touch -- "$PGDATA/postgresql.conf"
   start_postgres 0
-  limit=256
+  [ "$limit" = 64 ] || fail "Postgres started at $limit locks with no lock limit given, not at 64"
+  start_postgres 0
+  up=false
+  start_postgres 0 256
   if (start_postgres 0) 2>"$ROOT/notes"; then fail 'start took a Postgres that still ran with the lock limit of a seed'; fi
   grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail 'the refusal did not name both lock limits'
   start_postgres 0 256
@@ -755,11 +772,10 @@ case_postgres_locks() (
   printf '#!/usr/bin/env bash\n' >"$BIN/loadgen"
   chmod +x -- "$BIN/loadgen"
   stack_set ".dispatch_log = \"$LOGS/dispatch.log\""
-  pid_of() { echo 123; }
   export LOADTEST_REPLAY_ISSUE=LT-1
   for command in cmd_seed cmd_reset 'cmd_reset --replay' cmd_start_dispatch cmd_restart_dispatch \
     'cmd_restart_dispatch cold-restart' 'cmd_pg_statements table' cmd_replay_prepare "cmd_replay_get --manifest $ROOT/replay.json" \
-    "cmd_replay_seed --bundle $ROOT"; do
+    "cmd_replay_seed --bundle $ROOT" 'cmd_loadgen run'; do
     # shellcheck disable=SC2086 # One word for each argument of the command.
     if ($command) 2>"$ROOT/notes"; then fail "$command took a Postgres that still ran with the lock limit of a seed"; fi
     grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail "$command did not refuse a Postgres at 256 locks: $(<"$ROOT/notes")"
@@ -794,7 +810,14 @@ case_seed_record() (
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
-  stop_one() { [ "$1" != postgres ] || printf 'stop postgres\n' >>"$trace"; }
+  stop_one() {
+    [ "$1" != postgres ] || printf 'stop postgres\n' >>"$trace"
+    set_pid "$1" 0
+  }
+  jq() {
+    if [ -f "$ROOT/disk-full" ] && [ -f /dev/stdout ]; then return 2; fi
+    command jq "$@"
+  }
   local checkpoints=taken refused_starts=0
   start_postgres() {
     printf 'postgres at %s locks\n' "${2:-the default}" >>"$trace"
@@ -807,6 +830,10 @@ case_seed_record() (
   loadgen() {
     [ "${2:-}" != -h ] || return 0
     printf 'loadgen %s\n' "$1" >>"$trace"
+    if [ "$broken:$1" = disk:seed-refs ]; then
+      : >"$ROOT/disk-full"
+      return 1
+    fi
     [ "$1" != "$broken" ]
   }
   sql() {
@@ -841,7 +868,7 @@ case_seed_record() (
   failed_seed() {
     : >"$trace"
     set +e
-    (set -e; cmd_seed --corpus issue-lists) 2>"$ROOT/notes"
+    (set -e; cmd_seed --corpus issue-lists) 2>"${2:-$ROOT/notes}"
     status=$?
     set -e
     [ "$status" -ne 0 ] || fail "seed passed although $1 failed"
@@ -851,7 +878,15 @@ case_seed_record() (
     failed_seed "loadgen seed-refs, with its checkpoints $checkpoints,"
     expect_trace "$raised$lowered"
   done
-  broken=none checkpoints=taken refused_starts=1
+  failed_seed 'loadgen seed-refs, with a standard error that takes nothing,' /dev/full
+  expect_trace "$raised$lowered"
+  broken=disk checkpoints=taken
+  failed_seed 'loadgen seed-refs, on a disk that it filled,'
+  expect_trace "$raised"$'\ncheckpoint\nstop postgres'
+  grep -qF 'Dispatch did not stop cleanly' "$ROOT/notes" || fail 'a seed on a full disk did not say that it could not record the stop of Dispatch'
+  command jq -e '.ports.postgres == 10001' "$STACK" >/dev/null || fail 'a full disk cost the stack its record of the ports'
+  rm -- "$ROOT/disk-full"
+  broken=none refused_starts=1
   failed_seed 'the last start of Postgres'
   expect_trace "$raised$written$lowered$lowered"
   refused_starts=0

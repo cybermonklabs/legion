@@ -1,82 +1,35 @@
 package route
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
-	"hash"
-
+	"github.com/sjawhar/envoy/internal/copyform"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	messageIDTag = "envoy-message-id-v1"
-	markerIDTag  = "envoy-marker-id-v1"
-)
-
-func messageID(m Message, eventID string) (string, native.PublicationDigest, error) {
-	var msgID string
-	if ids := m.Header[native.HeaderNatsMsgID]; len(ids) > 0 {
-		msgID = ids[0]
-	}
-	sender := native.StatedSender(m.Data)
-	publication, _ := native.SourcePublicationID(msgID, m.LogID, m.Seq)
-	digest, err := native.ComputePublicationDigest(sender, publication, m.Subject)
-	if err != nil {
-		return "", digest, err
-	}
-	if sender != "" && publication.Kind == native.PublicationIDKindMsgID {
-		return digest.String(), digest, nil
-	}
-	w := newIDWriter(messageIDTag)
-	w.text(m.Subject)
-	w.text(eventID)
-	return w.sum(), digest, nil
-}
+const markerIDTag = "envoy-marker-id-v1"
 
 func gapID(session string, gap native.FanoutGap, logID string, change uint64) string {
-	w := newIDWriter(markerIDTag)
-	w.text(KindGap)
-	w.text(session)
-	w.text(gap.Reason)
-	w.seq(gap.Since)
-	w.text(logID)
-	w.seq(change)
+	w := copyform.NewIDWriter(markerIDTag)
+	w.Text(KindGap)
+	w.Text(session)
+	w.Text(gap.Reason)
+	w.Number(gap.Since)
+	w.Text(logID)
+	w.Number(change)
 	if gap.LastLostLogSeq != 0 {
-		w.seq(gap.LastLostLogSeq)
+		w.Number(gap.LastLostLogSeq)
 	}
-	return w.sum()
+	if gap.LogSeq != 0 {
+		w.Number(gap.LogSeq)
+		w.Number(uint64(gap.LogTime))
+	}
+	return w.Sum()
 }
 
 func projectRemovedID(session, project, writeID string) string {
-	w := newIDWriter(markerIDTag)
-	w.text(KindProjectRemoved)
-	w.text(session)
-	w.text(project)
-	w.text(writeID)
-	return w.sum()
-}
-
-type idWriter struct{ hash hash.Hash }
-
-func newIDWriter(tag string) idWriter {
-	w := idWriter{hash: sha256.New()}
-	w.text(tag)
-	return w
-}
-
-func (w idWriter) text(s string) {
-	w.seq(uint64(len(s)))
-	w.hash.Write([]byte(s))
-}
-
-func (w idWriter) seq(n uint64) {
-	var encoded [8]byte
-	binary.BigEndian.PutUint64(encoded[:], n)
-	w.hash.Write(encoded[:])
-}
-
-func (w idWriter) sum() string {
-	var out [sha256.Size]byte
-	return hex.EncodeToString(w.hash.Sum(out[:0]))
+	w := copyform.NewIDWriter(markerIDTag)
+	w.Text(KindProjectRemoved)
+	w.Text(session)
+	w.Text(project)
+	w.Text(writeID)
+	return w.Sum()
 }

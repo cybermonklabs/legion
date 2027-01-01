@@ -9,6 +9,7 @@ import {
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
+  WRITE_CONFLICT,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -800,7 +801,7 @@ describe("DispatchClient", () => {
   test("maps dispatch operations to authenticated JSON and multipart API requests", async () => {
     const read = () => jsonResponse({ ok: true });
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(routeAnswer("POST /api/v1/issues", { key: "DSP-1", title: "Issue" }, 200)),
+      jsonResponse(routeAnswer("POST /api/v2/issues", { key: "DSP-1", title: "Issue" }, 200)),
       read(),
       read(),
       jsonResponse(
@@ -868,7 +869,7 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/issues",
+      "/api/v2/issues",
       "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v2/issues/DSP-1/asks",
@@ -906,8 +907,8 @@ describe("DispatchClient", () => {
 
     for (const request of requests) {
       const headers = request.init.headers as Record<string, string>;
-      expect(headers.Authorization).toBe("Bearer secret");
-      expect(headers.Accept).toBe("application/json");
+      expect(headers["Authorization"]).toBe("Bearer secret");
+      expect(headers["Accept"]).toBe("application/json");
       if (request.init.method === "GET") expect(headers["Idempotency-Key"]).toBeUndefined();
       else expect(headers["Idempotency-Key"]).toBeString();
     }
@@ -2303,6 +2304,21 @@ test("a follower who leaves between two pages is not listed", async () => {
   expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(before.slice(1));
 });
 
+test("a second page of followers that is an error fails the whole list", async () => {
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    return offset === 0
+      ? jsonResponse({ items: listedRows(200), total: 201, limit: 200, offset })
+      : jsonResponse({ code: "ENVOY_UNAVAILABLE", error: "no listener" }, 503);
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  await expect(client.listIssueSubscribers("DSP-1")).rejects.toMatchObject({
+    code: "ENVOY_UNAVAILABLE",
+    status: 503,
+  });
+});
+
 test.each([
   ["leaves", (rows: ListedRow[]) => rows.slice(1)],
   [
@@ -2962,6 +2978,11 @@ describe("DispatchClient waits out Retry-After", () => {
       says: ["outcome is unknown", "is safe"],
       saysNot: ["may or may not have taken effect"],
     },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped that attempt before it finished", "is safe"],
+      saysNot: ["may or may not have taken effect", "stored"],
+    },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
     "a keyed POST whose every attempt Dispatch answered 503 $code",
@@ -2992,6 +3013,11 @@ describe("DispatchClient waits out Retry-After", () => {
       code: TRANSACTION_OUTCOME_UNKNOWN,
       says: ["outcome is unknown", "sending it again is safe"],
       saysNot: ["may or may not have taken effect", "Idempotency-Key"],
+    },
+    {
+      code: WRITE_CONFLICT,
+      says: ["another write stopped this one before it finished", "sending it again is safe"],
+      saysNot: ["may or may not have taken effect", "stored", "Idempotency-Key"],
     },
     { code: "DATABASE_BUSY", says: ["may or may not have taken effect"], saysNot: ["is safe"] },
   ])(
@@ -3361,7 +3387,7 @@ describe("a broker token Dispatch says is not live", () => {
   }
 
   const presented = (requests: readonly RecordedRequest[]) =>
-    requests.map((request) => (request.init.headers as Record<string, string>).Authorization);
+    requests.map((request) => (request.init.headers as Record<string, string>)["Authorization"]);
 
   test("a read is sent once more with a fresh token", async () => {
     const listed = [{ key: "DSP-1", title: "DSP-1", status: "todo" }];

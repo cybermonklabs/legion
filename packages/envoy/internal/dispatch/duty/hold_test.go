@@ -431,7 +431,7 @@ func TestTheEndOfAPersonsHoldNamesNoPerson(t *testing.T) {
 	unanswered := func() error {
 		stopped, stop := context.WithCancel(ctx)
 		defer stop()
-		if hold, err := take(stopped, stoppedTake{Holds: database.Pool, stop: stop}); err == nil {
+		if hold, err := take(stopped, unansweredTake(t, database, stop)); err == nil {
 			return fmt.Errorf("control: the take without an answer returned %v and no error", hold)
 		}
 		return nil

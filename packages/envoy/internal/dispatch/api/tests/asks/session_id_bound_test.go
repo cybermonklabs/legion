@@ -113,41 +113,26 @@ func TestOnlyTheWriterOfAQuestionsNewWordsOrCloseHasASessionIDOfAtMost1024Bytes(
 		name, method, path string
 		body               map[string]any
 		event              string
-		command            string
-		policy             map[string]any
 	}{
 		{"a v1 reword", http.MethodPatch, "/api/v1/asks/%s", map[string]any{"question": "Ship it today?"},
-			"ask.edited", "dispatch_edit_ask", map[string]any{"question": "Ship it today?"}},
+			"ask.edited"},
 		{"a v2 reword", http.MethodPatch, "/api/v2/asks/%s", map[string]any{"question": "Ship it today?"},
-			"ask.edited", "dispatch_edit_ask", map[string]any{"question": "Ship it today?"}},
+			"ask.edited"},
 		{"a v1 resolve", http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "resolved", "reason": "Shipped."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "resolved", "reason": "Shipped."}},
+			"ask.resolved"},
 		{"a v2 resolve", http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "resolved", "reason": "Shipped."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "resolved", "reason": "Shipped."}},
+			"ask.resolved"},
 		{"a v1 retract", http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "retracted", "reason": "Asked in error."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "retracted", "reason": "Asked in error."}},
+			"ask.resolved"},
 		{"a v2 retract", http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "retracted", "reason": "Asked in error."},
-			"ask.resolved", "dispatch_resolve_ask", map[string]any{"kind": "retracted", "reason": "Asked in error."}},
+			"ask.resolved"},
 	} {
-		write.body["actor"], write.policy["actor"] = named, named
+		write.body["actor"] = named
 		send := func(ask string) *httptest.ResponseRecorder {
 			return apitest.AgentRequest(t, handler, write.method, fmt.Sprintf(write.path, ask), write.body, person)
 		}
-		check := func(ask string) apitest.CapabilityStepForTest {
-			t.Helper()
-			response := apitest.AgentRequest(t, handler, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
-				"command": write.command, "targets": map[string]string{"ask": ask}, "policy": write.policy,
-			}, person)
-			if response.Code != http.StatusOK {
-				t.Fatalf("the check of %s: status=%d body=%.400s, want 200", write.name, response.Code, response.Body.String())
-			}
-			return apitest.OneStep(t, "the check of "+write.name, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response))
-		}
 
 		another := testserver.OpenAskAs(t, handler, issue.Key, "session-asker", "Ship it?")
-		if step := check(another); step.Verdict != "allowed" {
-			t.Errorf("the check of %s of another session's question: %.400s, want allowed", write.name, fmt.Sprintf("%+v", step))
-		}
 		if written := send(another); written.Code != http.StatusOK {
 			t.Errorf("%s of another session's question by a person through 1025 bytes: status=%d body=%.400s, want 200", write.name, written.Code, written.Body.String())
 		} else if actor := apitest.LatestAskEventActor(t, database, another, write.event); actor.Kind != "user" || actor.ID != "alice" || actor.Act == nil || actor.Act.Session != past {
@@ -157,9 +142,6 @@ func TestOnlyTheWriterOfAQuestionsNewWordsOrCloseHasASessionIDOfAtMost1024Bytes(
 
 		own := testserver.OpenAskAs(t, handler, issue.Key, "session-asker", "Ship it?")
 		facts.SetAuthor(t, database.Pool, "ask", own, named)
-		if step := check(own); step.Verdict != "denied" || step.Code != "ACTOR_KIND" {
-			t.Errorf("the check of %s of the session's own question: %.400s, want denied with ACTOR_KIND", write.name, fmt.Sprintf("%+v", step))
-		}
 		refusedFor1025Bytes(t, write.name+" of the session's own question", send(own), "ACTOR_KIND")
 	}
 }

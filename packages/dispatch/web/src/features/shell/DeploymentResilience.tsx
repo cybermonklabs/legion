@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { runningBuild } from "../../api/build";
 import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { subscribeEndedRoute, subscribeReload } from "../../api/event-compatibility";
+import { backgroundRead, waitForStart } from "../../api/read-purpose";
 import { webRequestHeaders } from "../../api/request-context";
 import { focusOwnStop } from "../../components/focus-place";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -33,7 +34,23 @@ interface Navigation {
   removeEventListener(type: "navigate", listener: (event: NavigateEvent) => void): void;
 }
 
-export async function readDeployment(): Promise<"changed" | "rolling" | "same" | "unknown"> {
+type Deployment = "changed" | "rolling" | "same" | "unknown";
+
+let deploymentWaits: Promise<Deployment> | undefined;
+
+export function readDeployment(): Promise<Deployment> {
+  if (deploymentWaits !== undefined) return deploymentWaits;
+  const start = waitForStart(backgroundRead());
+  if (start === undefined) return askDeployment();
+  deploymentWaits = start
+    .finally(() => {
+      deploymentWaits = undefined;
+    })
+    .then(askDeployment);
+  return deploymentWaits;
+}
+
+async function askDeployment(): Promise<Deployment> {
   const running = runningBuild();
   const read = beginRead(DASHBOARD_BUILDS_PATH);
   let body = "";
@@ -254,7 +271,7 @@ const TEXT_INPUT_TYPES: Readonly<Record<string, true>> = {
 
 const EDITABLE_REGION = '[contenteditable]:not([contenteditable="false"])';
 
-const OPEN_DIALOG = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+const OPEN_DIALOG = '[role="dialog"], [role="alertdialog"], [aria-modal="true"]';
 
 function holdsUnkeptInput(): boolean {
   if (document.querySelector(OPEN_DIALOG) !== null) {

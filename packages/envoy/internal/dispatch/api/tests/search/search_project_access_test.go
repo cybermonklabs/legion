@@ -546,8 +546,22 @@ func requireNoReadAnswersVault(t *testing.T, held, absent testserver.ProjectAcce
 // If this test fails because it is brittle, delete it.
 func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Parallel()
-	held := testserver.SeedProjectAccess(t, true)
-	absent := testserver.SeedProjectAccess(t, false)
+	noSearchAnswersAnItemOfVault(t, kindLists)
+}
+
+// TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotReadOnTheOneKeywordList reads the same searches
+// with DISPATCH_SEARCH_KEYWORD_LIST=one, and with DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED=one, without
+// which carol's would read a list for each kind.
+func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotReadOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	noSearchAnswersAnItemOfVault(t, oneList)
+}
+
+func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordListsForTest) {
+	t.Helper()
+	searching := serverOnLists(lists).SearchTestOptions
+	held := testserver.SeedProjectAccessOn(t, true, searching)
+	absent := testserver.SeedProjectAccessOn(t, false, searching)
 	vault := held.Items["VAULT"]
 	requireVaultWalkCrowd(t, held.Database)
 
@@ -615,21 +629,20 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 
 	t.Run("search coverage", func(t *testing.T) {
-		for _, target := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-			if refused := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
-				!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
-				t.Errorf("bob reads %s: status=%d body=%s, want 404 NOT_FOUND", target, refused.Code, refused.Body.String())
-			}
-			if answered := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "alice"); answered.Code != http.StatusOK {
-				t.Errorf("alice reads %s: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
-			}
-			if answered := apitest.DispatchRequest(t, absent.Handler, http.MethodGet, target, nil, "bob"); answered.Code != http.StatusOK {
-				t.Errorf("bob reads %s where no project is private: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
-			}
+		const target = "/api/v2/search-coverage"
+		if refused := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
+			!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
+			t.Errorf("bob reads %s: status=%d body=%s, want 404 NOT_FOUND", target, refused.Code, refused.Body.String())
+		}
+		if answered := apitest.DispatchRequest(t, held.Handler, http.MethodGet, target, nil, "alice"); answered.Code != http.StatusOK {
+			t.Errorf("alice reads %s: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
+		}
+		if answered := apitest.DispatchRequest(t, absent.Handler, http.MethodGet, target, nil, "bob"); answered.Code != http.StatusOK {
+			t.Errorf("bob reads %s where no project is private: status=%d body=%s, want 200", target, answered.Code, answered.Body.String())
 		}
 	})
 
-	for _, route := range []string{"GET v1", "POST v1", "POST v2"} {
+	for _, route := range []string{"POST v2, one project", "POST v1", "POST v2"} {
 		t.Run("related "+route, func(t *testing.T) {
 			refused, nobody := held.Related(t, route, "VAULT", "bob"), held.Related(t, route, "NOSUCH", "bob")
 			if refused.Code != http.StatusNotFound || refused.Code != nobody.Code || refused.Body.String() != nobody.Body.String() {
@@ -654,7 +667,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 				t.Errorf("bob's check of OPEN offers %v by %s; where VAULT was never written %v by %s",
 					suggestionItems(offered), offered.Search, suggestionItems(never), never.Search)
 			}
-			if route == "GET v1" {
+			if route == "POST v2, one project" {
 				return
 			}
 			alice := apitest.DecodeBody[displaymodel.Suggestions](t, held.Related(t, route, "OPEN", "alice"))
@@ -723,6 +736,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			}
 		}
 	})
+	requireOnlyTheOneKeywordListRead(t, lists, held, absent)
 }
 
 // TestASearchReadsARowOfNoProjectByItsOwnersRule: a comment on an agent conversation's file belongs
@@ -812,7 +826,7 @@ func TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: graphstore.KindAsk, ID: reserved, Supertag: graphstore.KindAsk, State: graphstore.StateLive,
+		Type: graphstore.TypeAsk, ID: reserved, State: graphstore.StateLive,
 		MadeAt: time.Now(), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("keep alice's question to herself: %v", err)

@@ -149,6 +149,30 @@ func (a *agents) withheld(place int) []string {
 
 const dropBandC = `{"drop_first_task": [{"issue": "STAGE-41", "plan_task": "t-drop"}, {"issue": "STAGE-41", "plan_task": "t-old"}]}`
 
+type launchedWorker struct {
+	runtime.Conn
+	generation uint64
+}
+
+func (c launchedWorker) Generation() uint64 { return c.generation }
+
+func TestFaultWrappedConnectionKeepsItsWorkerGeneration(t *testing.T) {
+	t.Parallel()
+	agents := newAgents(t)
+	token := implementerToken(t, 0)
+	agents.conns.Register(token, launchedWorker{Conn: fake.NewConn(), generation: 7})
+	conns := stagefault.New(faultsFile(t, dropBandC), (&logged{}).logger()).Conns(agents.conns, agents.lookup)
+	wrapped, found := conns.Conn(token)
+	worker, authenticated := wrapped.(interface{ Generation() uint64 })
+	if !found || !authenticated || worker.Generation() != 7 {
+		t.Fatalf("fault-wrapped connection %T lost the worker's generation 7", wrapped)
+	}
+	plain, found := conns.Conn(implementerToken(t, 1))
+	if _, authenticated := plain.(interface{ Generation() uint64 }); !found || authenticated {
+		t.Fatalf("fault-wrapped connection %T acquired a generation it did not have", plain)
+	}
+}
+
 func TestTwoTargetsEachLoseTheirOwnFirstTaskAlone(t *testing.T) {
 	t.Parallel()
 	log := &logged{}

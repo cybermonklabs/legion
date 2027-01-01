@@ -516,6 +516,71 @@ func TestALaterRootRefersToWhatAnEarlierRootDeclared(t *testing.T) {
 	})
 }
 
+// A push's base_runs names a GitHub run and attempt, both required since the cause reader shipped.
+// A client built against that schema refuses an item without the two numbers, so the build
+// tester's staging and push pair, which is another fact, rides in build.result.base_runs instead.
+func TestTheV2PushBaseRunsStayRunAndAttemptAndBuildBasesRideInTheBuildResult(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	root, _ := tree.(map[string]any)
+	resolve := func(schema map[string]any) map[string]any {
+		for {
+			reference, names := schema["$ref"].(string)
+			if !names {
+				return schema
+			}
+			schema = apitest.OpenAPIAt(root, "components", "schemas", strings.TrimPrefix(reference, "#/components/schemas/"))
+		}
+	}
+	members := func(schema map[string]any) []string {
+		properties, _ := schema["properties"].(map[string]any)
+		return slices.Sorted(maps.Keys(properties))
+	}
+	push := apitest.OpenAPIAt(root, "components", "schemas", "MergeBotStagingPushV2")
+	if len(members(push)) == 0 {
+		t.Fatal("the /api/v2 document declares no members of MergeBotStagingPushV2, so this test reads nothing")
+	}
+	base := resolve(apitest.OpenAPIAt(push, "properties", "base_runs", "items"))
+	if got := members(base); !slices.Equal(got, []string{"attempt", "run"}) {
+		t.Errorf("an item of a push's base_runs holds %v, want run and attempt alone", got)
+	}
+	if got := openAPIRequiredOf(t, "an item of a push's base_runs", base); !slices.Equal(got, []string{"attempt", "run"}) {
+		t.Errorf("an item of a push's base_runs requires %v, want run and attempt", got)
+	}
+	result := apitest.OpenAPIAt(resolve(apitest.OpenAPIAt(push, "properties", "build")), "properties", "result")
+	if refs := openAPIAnyOfRefs(result); len(refs) > 0 {
+		result = map[string]any{"$ref": refs[0]}
+	}
+	result = resolve(result)
+	if len(members(result)) == 0 {
+		t.Fatal("the /api/v2 document declares no members of a push's build.result, so this test reads nothing")
+	}
+	if got := members(resolve(apitest.OpenAPIAt(result, "properties", "base_runs", "items"))); !slices.Equal(got, []string{"push", "staging"}) {
+		t.Errorf("an item of build.result.base_runs holds %v, want the staging and push pair of the build tester's journal", got)
+	}
+	if required := openAPIRequiredOf(t, "build.result", result); slices.Contains(required, "base_runs") {
+		t.Errorf("build.result requires base_runs (%v), want a member an older client need not get", required)
+	}
+}
+
+func TestTheV2StagingSchemaAllowsAnAbsentOrEmptyMainRunsList(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	schemas := apitest.OpenAPIAt(tree.(map[string]any), "components", "schemas")
+	staging := apitest.OpenAPIAt(schemas, "MergeBotStagingV2")
+	runs := apitest.OpenAPIAt(staging, "properties", "main_runs")
+	minItems, _ := runs["minItems"].(float64)
+	if runs["type"] != "array" || minItems > 0 ||
+		apitest.OpenAPIAt(runs, "items")["$ref"] != "#/components/schemas/MergeBotMainRunV2" ||
+		slices.Contains(openAPIRequiredOf(t, "staging", staging), "main_runs") {
+		t.Fatalf("main_runs schema = %v, want an optional array that can be empty", runs)
+	}
+	run := apitest.OpenAPIAt(schemas, "MergeBotMainRunV2")
+	if got := apitest.OpenAPIAt(run, "properties", "build")["$ref"]; got != "#/components/schemas/MergeBotBuildRunV2" {
+		t.Errorf("main run build schema = %v, want the staged batch's build run schema", got)
+	}
+}
+
 func TestInvocationRefusalSchemasAcceptStepsOnlyOnV2KeyedWrites(t *testing.T) {
 	t.Parallel()
 	for _, version := range testserver.OpenAPIVersions {
@@ -626,8 +691,6 @@ func TestTheHooksDocumentDeclaresInvocationHeadersOnV2KeyedWritesAlone(t *testin
 	}
 }
 
-// requireInvocationHeaders holds that each keyed write at /api/v2 declares the three invocation
-// headers and no other route declares one. It returns how many keyed writes it read.
 func requireInvocationHeaders(t *testing.T, document map[string]any, routes []core.ApiRouteForTest) int {
 	t.Helper()
 	keyed := 0
@@ -838,4 +901,40 @@ func openAPIRequiredOf(t *testing.T, name string, schema map[string]any) []strin
 	}
 	sort.Strings(required)
 	return required
+}
+
+type openAPIPointerMembers struct {
+	Carried int `json:"carried"`
+}
+
+type openAPIPointerHolder struct {
+	Own int `json:"own"`
+	*openAPIPointerMembers
+}
+
+func TestNoDocumentRequiresAMemberThatAnEmbeddedPointerCarries(t *testing.T) {
+	t.Parallel()
+	written, err := json.Marshal(openAPIPointerHolder{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(written) != `{"own":0}` {
+		t.Fatalf("a holder whose embedded pointer is nil marshals to %s, want its own member alone", written)
+	}
+	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
+		emitter, _ := api.NewOpenAPIEmitterForTest(version, nil)
+		root, err := api.OpenAPIEmitterSchemaForTest(emitter, openAPIPointerHolder{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := strings.TrimPrefix(fmt.Sprint(root["$ref"]), api.SchemaPrefix)
+		holder := api.OpenAPIEmitterReflectorForTest(emitter).SpecEns().ComponentsEns().Schemas[name]
+		properties, _ := holder["properties"].(map[string]any)
+		if properties["own"] == nil || properties["carried"] == nil {
+			t.Fatalf("the schema %q of the holder is %v, want the members own and carried", name, holder)
+		}
+		if required := openAPIRequiredOf(t, name, holder); !slices.Equal(required, []string{"own"}) {
+			t.Errorf("%s requires %v, want own alone", name, required)
+		}
+	})
 }

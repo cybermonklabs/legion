@@ -1,7 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  type Agent,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
@@ -9,6 +8,7 @@ import {
   type SessionAnswer,
   type WhoamiAgent,
 } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -81,10 +81,11 @@ const ANSWERS_ROUTES = [
 
 const NO_HISTORY_ROUTES = [
   "/api/v1/references",
+  "/api/v2/references",
   "/api/v1/issues/{key}/references",
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
-  "/api/v1/agents",
+  "/api/v2/agents/states",
   "/api/v2/credential-requests",
 ];
 
@@ -229,14 +230,12 @@ const EVENTS = [
   },
 ];
 
-const HOLDER_AGENT: Agent = {
+const HOLDER_AGENT: AgentStateRow = {
   capabilities: [],
   dir: "/workspace",
   host: "omp",
-  last_activity: null,
-  last_seen: Date.parse(AT),
+  last_seen: null,
   machine_id: "machine-1",
-  open_asks: 0,
   roles: ["implementer"],
   session_id: HOLDER,
   state: "live",
@@ -642,7 +641,7 @@ function answerFor(
     case "GET /api/v1/issues":
       return issueListing(when);
     case "GET /api/v1/issues/{key}":
-      return params.key === ISSUE ? issueRead(when) : undefined;
+      return params["key"] === ISSUE ? issueRead(when) : undefined;
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       return { body: EVENTS.filter((event) => event.seq > after) };
@@ -650,9 +649,9 @@ function answerFor(
     case "GET /api/v1/issues/{key}/comments":
       return { body: [] };
     case "GET /api/v1/comments/{id}":
-      return params.id === COMMENT ? commentRead(when) : undefined;
+      return params["id"] === COMMENT ? commentRead(when) : undefined;
     case "GET /api/v1/asks/{id}":
-      return params.id === ASK ? askRead(when) : undefined;
+      return params["id"] === ASK ? askRead(when) : undefined;
     case "GET /api/v1/artifacts/{id}/text":
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v1/issues/{key}/results":
@@ -673,6 +672,10 @@ function answerFor(
           edges: [],
         },
       };
+    case "GET /api/v2/references":
+      return {
+        body: { node: { kind: "issue", id: query.get("to") ?? "" }, items: [], total: 0 },
+      };
     case "GET /api/v1/issues/{key}/references":
       return { body: { members: [], truncated: false } };
     case "GET /api/v2/issues/{key}/reference-summary": {
@@ -681,8 +684,8 @@ function answerFor(
     }
     case "GET /api/v1/issues/{key}/coverage":
       return { body: coverageBody() };
-    case "GET /api/v1/agents":
-      return { body: [HOLDER_AGENT] };
+    case "GET /api/v2/agents/states":
+      return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
     case "GET /api/v2/credential-requests":
       return { body: { items: [], total: 0, limit: 200, offset: 0 } };
   }

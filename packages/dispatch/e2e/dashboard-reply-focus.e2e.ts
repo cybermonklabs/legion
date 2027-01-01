@@ -168,7 +168,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       const heading = header.getByRole("heading", { level: 1 });
       const priority = priorityTrigger(dashboard, issue.key);
       const status = header.getByRole("combobox", { name: "Status" });
-      const priorityText = initial.priority === null ? "Priority" : "P1";
+      const priorityText = initial.priority === null ? "No priority" : "P1";
       await expect(heading).toHaveText(title);
       await expect(priority).toHaveText(priorityText);
       await expect(status).toHaveText("Triage");

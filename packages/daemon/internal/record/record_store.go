@@ -25,6 +25,7 @@ type Store interface {
 	MarkProcessed(ctx context.Context, tx pgx.Tx, source, eventID string) (fresh bool, err error)
 
 	Processed(ctx context.Context, tx pgx.Tx, source, eventID string) (bool, error)
+	PreparedTaskBrief(ctx context.Context, tx pgx.Tx, binding string) (string, error)
 	Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error)
 	GoalCheckOf(ctx context.Context, tx pgx.Tx, issue string) (*GoalCheck, error)
 	GoalChecks(ctx context.Context, tx pgx.Tx, project string) (map[string]GoalCheck, error)
@@ -431,6 +432,9 @@ type Store interface {
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
 
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error
+	KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error
+	KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error
+	LatestModelEndBoundary(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (time.Time, error)
 	KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error
 
 	AgentLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, since uint64) (AgentLaunches, error)
@@ -442,8 +446,9 @@ type Store interface {
 	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
 
 	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
+	LateCountOfRun(ctx context.Context, tx pgx.Tx, project string, ref StepRef, id string, agent claim.Token) (LateCount, bool, error)
 
-	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
+	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string, keepLegacy bool) ([]LateCount, error)
 
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
@@ -674,7 +679,7 @@ type Store interface {
 
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
 
-	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error)
+	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, check *TaskCheckFailure, id int64, session string) (bool, error)
 
 	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
 

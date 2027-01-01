@@ -3,12 +3,13 @@
 # must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_at_the_same_moment
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -24,7 +24,7 @@
- 	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
+@@ -30,8 +30,7 @@
+ const keepThatItExistsSQL = `insert into project_standing (person, project, visibility, visible, asked_at) values ('', $1, $2, false, $3)
+ 	on conflict (person, project) do update set visibility = excluded.visibility,
+ 		visible = project_standing.visible and excluded.visibility = 'public', asked_at = excluded.asked_at
+-	where project_standing.asked_at < excluded.asked_at
+-		or (project_standing.visibility is null and project_standing.asked_at = excluded.asked_at)`
++	where project_standing.asked_at < excluded.asked_at`
  
- const endMissingProjectSQL = `delete from project_standing
--	where person = '' and project = $1 and visibility is null and asked_at <= $2`
-+	where person = '' and project = $1 and visibility is null and asked_at < $2`
- 
- // KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
- // counts were counts. An answer that shows the project it keeps only while they still are those: a loss
+ // endOldestMissingSQL ends the oldest answers that there is no such project, past the $1 newest. It skips one
+ // that is locked, which the next such answer ends: whoever holds it can wait for the rows of the project

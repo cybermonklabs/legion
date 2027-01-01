@@ -47,7 +47,7 @@ func TestEndSearchIndexStepEndsTheRunningStep(t *testing.T) {
 	pid := int64(tx.Conn().PgConn().PID())
 	ended := make(chan error, 1)
 	go func() {
-		_, err := tx.Exec(ctx, `select pg_sleep(600)`)
+		_, err := tx.Exec(ctx, `select pg_sleep(600) /* bm25_compact_step */`)
 		_ = tx.Rollback(ctx)
 		ended <- err
 	}()

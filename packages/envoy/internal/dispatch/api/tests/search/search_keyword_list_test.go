@@ -37,24 +37,24 @@ const (
 	pathOneNarrow    = "one-narrow"
 	pathOneAuthor    = "one-author"
 
-	kindLists = core.SearchKindListsForTest
-	oneList   = core.SearchOneKeywordListForTest
+	kindLists = searchkit.SearchKindListsForTest
+	oneList   = searchkit.SearchOneKeywordListForTest
 )
 
 var keywordListKinds = []string{"issue", "document", "ask", "comment", "message"}
 
-func pathOf(lists core.SearchKeywordListsForTest, path string) string {
+func pathOf(lists searchkit.SearchKeywordListsForTest, path string) string {
 	if lists == oneList && path != "" {
 		return "one-" + path
 	}
 	return path
 }
 
-func serverOnLists(lists core.SearchKeywordListsForTest) testserver.TestServerOptions {
+func serverOnLists(lists searchkit.SearchKeywordListsForTest) testserver.TestServerOptions {
 	return testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{SearchOneKeywordList: lists == oneList, SearchOneListRestricted: lists == oneList}}
 }
 
-func onLists(t testing.TB, database *store.Store, parameters searchkit.SearchParametersForTest, lists core.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
+func onLists(t testing.TB, database *store.Store, parameters searchkit.SearchParametersForTest, lists searchkit.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
 	t.Helper()
 	engine, err := searchkit.ReadSearchEngineForTest(context.Background(), database.Pool, *searchkit.SearchParametersTextForTest(&parameters))
 	if err != nil {
@@ -175,7 +175,7 @@ func spillSearchIndexes(t testing.TB, database *store.Store) {
 	testwait.Eventually(t, "the notes of search_items_unwritten to be cleared", func() bool {
 		unwritten, err := database.SearchItemsUnwritten(t.Context())
 		if err == nil {
-			err = database.WriteOutSearchIndexes(t.Context(), unwritten)
+			_, err = database.WriteOutSearchIndexes(t.Context(), unwritten, false)
 		}
 		if err != nil {
 			t.Fatalf("write the bm25 indexes out: %v", err)
@@ -269,7 +269,7 @@ func bestItems(all []scoredItem, kinds []string, narrow bool) []scoredItem {
 	}
 	slices.SortFunc(kept, byScore(exactOf))
 	if len(kinds) == 0 {
-		kept = kept[:min(len(kept), core.SearchKeywordListRows)]
+		kept = kept[:min(len(kept), searchkit.SearchKeywordListRows)]
 	}
 	return kept
 }
@@ -338,7 +338,7 @@ type keywordListSearch struct {
 	conditions bool
 }
 
-func (wanted keywordListSearch) parameters(t testing.TB, lists core.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
+func (wanted keywordListSearch) parameters(t testing.TB, lists searchkit.SearchKeywordListsForTest) searchkit.SearchParametersForTest {
 	t.Helper()
 	fields := wanted.fields
 	if len(wanted.kinds) > 0 {
@@ -400,18 +400,18 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 		return searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Text: text}
 	}
 	for _, search := range []keywordListSearch{
-		{name: "every project, wide", fields: all, projects: every, path: pathOneWide, matches: core.SearchKeywordListRows},
-		{name: "one project, wide", fields: homeWide, projects: home, path: pathOneWide, matches: core.SearchKeywordListRows},
-		{name: "every project of a restricted reader, narrow", fields: restricted, projects: home, path: pathOneNarrow, matches: core.SearchKeywordListRows},
-		{name: "one project, narrow", fields: homeNarrow, projects: home, path: pathOneNarrow, matches: core.SearchKeywordListRows},
-		{name: "two projects, narrow", fields: bothNarrow, projects: every, path: pathOneNarrow, matches: core.SearchKeywordListRows},
+		{name: "every project, wide", fields: all, projects: every, path: pathOneWide, matches: searchkit.SearchKeywordListRows},
+		{name: "one project, wide", fields: homeWide, projects: home, path: pathOneWide, matches: searchkit.SearchKeywordListRows},
+		{name: "every project of a restricted reader, narrow", fields: restricted, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows},
+		{name: "one project, narrow", fields: homeNarrow, projects: home, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows},
+		{name: "two projects, narrow", fields: bothNarrow, projects: every, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows},
 		{name: "comments, wide", fields: all, kinds: []string{"comment"}, projects: every, path: pathOneWide, matches: contracts.SearchKindDepth},
 		{name: "issues and documents, wide", fields: all, kinds: []string{"issue", "document"}, projects: every, path: pathOneWide, matches: 2 * contracts.SearchKindDepth},
 		{name: "every kind but issues, wide", fields: all, kinds: []string{"document", "ask", "comment", "message"}, projects: every, path: pathOneWide, matches: 4 * contracts.SearchKindDepth},
 		{name: "comments, narrow", fields: homeNarrow, kinds: []string{"comment"}, projects: home, path: pathOneNarrow, matches: contracts.SearchKindDepth},
 		{name: "asks and messages, narrow", fields: homeNarrow, kinds: []string{"ask", "message"}, projects: home, path: pathOneNarrow, matches: 2 * contracts.SearchKindDepth},
-		{name: "a phrase many rows hold", fields: conditioned(`"aurora tidewater"`), projects: every, path: pathOneNarrow, matches: core.SearchKeywordListRows, conditions: true},
-		{name: "the word that the probe of the score pads its text with", fields: conditioned("aurora tidewater zzqxzz"), projects: every, path: pathOneWide, matches: core.SearchKeywordListRows},
+		{name: "a phrase many rows hold", fields: conditioned(`"aurora tidewater"`), projects: every, path: pathOneNarrow, matches: searchkit.SearchKeywordListRows, conditions: true},
+		{name: "the word that the probe of the score pads its text with", fields: conditioned("aurora tidewater zzqxzz"), projects: every, path: pathOneWide, matches: searchkit.SearchKeywordListRows},
 		{name: "a word few rows hold beside an exclusion", fields: conditioned(`aurora tidewater "padaa" -padbb`), projects: every, path: pathOneNarrow, conditions: true},
 	} {
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
@@ -460,7 +460,7 @@ func TestTheKeywordListIsTheBestOfEveryMatchingRowByItsExactScore(t *testing.T) 
 			if counted := *searchkit.SearchBM25ReadMatchedForTest(&read) != nil; !search.conditions && counted != (search.path == pathOneWide && len(search.kinds) == 0) {
 				t.Errorf("%s: the read's own scan counted the rows: %t, want it of the wide read of every kind alone among the searches without a condition", search.name, counted)
 			}
-			for _, lists := range []core.SearchKeywordListsForTest{oneList, kindLists} {
+			for _, lists := range []searchkit.SearchKeywordListsForTest{oneList, kindLists} {
 				*searchkit.SearchParametersListsForTest(&parameters) = lists
 				counted, err := searchkit.CountBM25ForTest(ctx, tx, parameters, read)
 				*searchkit.SearchBM25ReadMatchedForTest(&read) = nil
@@ -492,10 +492,10 @@ func TestASearchOfConditionsAloneListsTheNewestRowsUpToTheListsCut(t *testing.T)
 	database := newKeywordListWorld(t, rows, "HOME")
 	for _, search := range []struct {
 		keywordListSearch
-		lists core.SearchKeywordListsForTest
+		lists searchkit.SearchKeywordListsForTest
 		rows  int
 	}{
-		{keywordListSearch{name: "every kind"}, oneList, core.SearchKeywordListRows},
+		{keywordListSearch{name: "every kind"}, oneList, searchkit.SearchKeywordListRows},
 		{keywordListSearch{name: "four kinds", kinds: keywordListKinds[:4]}, oneList, 4 * contracts.SearchKindDepth},
 		{keywordListSearch{name: "every kind, a list for each"}, kindLists, len(keywordListKinds) * contracts.SearchKindDepth},
 	} {
@@ -634,8 +634,8 @@ func TestThePagesReachTheWholeKeywordList(t *testing.T) {
 				}
 				return hits, body.Reachable
 			})
-			if len(paged) != core.SearchKeywordListRows {
-				t.Errorf("the pages reach %d hits, want the keyword list's %d", len(paged), core.SearchKeywordListRows)
+			if len(paged) != searchkit.SearchKeywordListRows {
+				t.Errorf("the pages reach %d hits, want the keyword list's %d", len(paged), searchkit.SearchKeywordListRows)
 			}
 			parameters := keywordListSearch{fields: searchkit.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}}.parameters(t, oneList)
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
@@ -652,7 +652,7 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(9, 9))
 	var rows []keywordRow
-	for at := range core.SearchKeywordListRows + 50 {
+	for at := range searchkit.SearchKeywordListRows + 50 {
 		rows = append(rows, keywordRow{kind: "comment", project: "HOME", text: keywordText(4, 4, at%10, draw), at: keywordRowsEpoch.Add(time.Duration(at) * time.Minute)})
 	}
 	rows = append(rows, keywordRow{kind: "issue", project: "HOME", text: keywordText(1, 1, 60, draw), at: keywordRowsEpoch})
@@ -667,8 +667,8 @@ func TestATitleThatHoldsEveryWordStandsInTheFirstPageBesideAFullKeywordList(t *t
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 			read := readKeywordList(t, ctx, tx, search.parameters(t, oneList))
 			list := bm25BodyList(read)
-			if better := slices.Index(list, issue); search.name == "wide" && (len(list) != core.SearchKeywordListRows || better >= 0) {
-				t.Fatalf("%s: the keyword list holds %d rows and %s at %d, want %d better rows and not the issue", search.name, len(list), issue, better, core.SearchKeywordListRows)
+			if better := slices.Index(list, issue); search.name == "wide" && (len(list) != searchkit.SearchKeywordListRows || better >= 0) {
+				t.Fatalf("%s: the keyword list holds %d rows and %s at %d, want %d better rows and not the issue", search.name, len(list), issue, better, searchkit.SearchKeywordListRows)
 			}
 			if _, title := bm25ReadLists(read, "HOME-1001"); !title {
 				t.Errorf("%s: the title list lacks %s, whose title holds every word", search.name, issue)
@@ -748,6 +748,7 @@ func TestARowPastTheHundredthPlaceOfItsKindTakesItsPlaceByItsOwnWindow(t *testin
 // TestAStatusCommentStandsInTheKeywordListByTheScoreOfItsReadersText gives a reader who may not read
 // every project a generated status comment that names an issue of a private one, first behind half a
 // list of better comments and before worse ones, then behind more better comments than the list holds.
+// The narrow list holds no more comments with the status comment than without it.
 func TestAStatusCommentStandsInTheKeywordListByTheScoreOfItsReadersText(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, serverOnLists(oneList))
@@ -761,13 +762,13 @@ func TestAStatusCommentStandsInTheKeywordListByTheScoreOfItsReadersText(t *testi
 		apitest.DrainSearchItems(t, t.Context(), rig.Database)
 		spillSearchIndexes(t, rig.Database)
 	}
-	const better = core.SearchKeywordListRows / 2
-	crowd("moved "+keywordFiller(60, rand.New(rand.NewPCG(3, 3)))+" note ", core.SearchKeywordListRows)
+	const better = searchkit.SearchKeywordListRows / 2
+	crowd("moved "+keywordFiller(60, rand.New(rand.NewPCG(3, 3)))+" note ", searchkit.SearchKeywordListRows)
 	fields := searchkit.SearchParametersFieldsForTest{Text: "moved", Project: apitest.BrokerTestProject, WideRows: 1 << 20,
 		Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}}}
 	inTransaction(t, rig.Database, func(ctx context.Context, tx pgx.Tx) {
-		if list := bm25BodyList(readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList))); len(list) != 1+contracts.SearchKindDepth || list[0] != status {
-			t.Errorf("the narrow list holds %d rows and the status comment at %d, want it first of %d", len(list), slices.Index(list, status), 1+contracts.SearchKindDepth)
+		if list := bm25BodyList(readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList))); len(list) != contracts.SearchKindDepth || list[0] != status {
+			t.Errorf("the narrow list holds %d rows and the status comment at %d, want it first of %d", len(list), slices.Index(list, status), contracts.SearchKindDepth)
 		}
 	})
 	crowd("moved moved moved note ", better)
@@ -775,18 +776,42 @@ func TestAStatusCommentStandsInTheKeywordListByTheScoreOfItsReadersText(t *testi
 	parameters := keywordListSearch{fields: fields}.parameters(t, oneList)
 	for _, step := range []struct {
 		better, place int
-	}{{better, better}, {core.SearchKeywordListRows, -1}} {
+	}{{better, better}, {searchkit.SearchKeywordListRows, -1}} {
 		if step.better > better {
 			crowd("moved moved moved further note ", step.better-better)
 		}
 		inTransaction(t, rig.Database, func(ctx context.Context, tx pgx.Tx) {
 			list := bm25BodyList(readKeywordList(t, ctx, tx, parameters))
-			if at := slices.Index(list, status); len(list) != core.SearchKeywordListRows || at != step.place {
+			if at := slices.Index(list, status); len(list) != searchkit.SearchKeywordListRows || at != step.place {
 				t.Errorf("behind %d better comments the keyword list holds %d rows and the status comment at %d, want %d rows and %d",
-					step.better, len(list), at, core.SearchKeywordListRows, step.place)
+					step.better, len(list), at, searchkit.SearchKeywordListRows, step.place)
 			}
 		})
 	}
+}
+
+// TestStatusCommentsTakeNoPlaceOfAnotherKindInTheNarrowList gives a reader who may not read every
+// project as many status comments as the one list holds rows, all better than the one message that holds
+// the word. The narrow list keeps the comments of one kind and the message behind them.
+func TestStatusCommentsTakeNoPlaceOfAnotherKindInTheNarrowList(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, serverOnLists(oneList))
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of a status change", nil)
+	hidden := rig.Issue(t, apitest.PrivateTestProject, "Child in another project", nil)
+	for range searchkit.SearchKeywordListRows {
+		testserver.StoreLegacyStatusComment(t, rig, parent, "- "+hidden+" moved from `triage` to `done` (`include_children`)")
+	}
+	message := "message " + searchIssueMessage(t, rig.Handler, parent, "alice", "moved "+keywordFiller(60, rand.New(rand.NewPCG(5, 5))))
+	rig.MakePrivate(t)
+	apitest.DrainSearchItems(t, t.Context(), rig.Database)
+	fields := searchkit.SearchParametersFieldsForTest{Text: "moved", Project: apitest.BrokerTestProject, WideRows: 1 << 20,
+		Viewer: model.Viewer{Open: true, AnyPrivate: true, Sees: []string{apitest.BrokerTestProject}}}
+	inTransaction(t, rig.Database, func(ctx context.Context, tx pgx.Tx) {
+		list := bm25BodyList(readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList)))
+		if at := slices.Index(list, message); len(list) != contracts.SearchKindDepth+1 || at != contracts.SearchKindDepth {
+			t.Errorf("the narrow list holds %d rows and the message at %d, want %d comments and the message behind them", len(list), at, contracts.SearchKindDepth)
+		}
+	})
 }
 
 // Each kind of a search is read through its own index on the narrow way and through the shared index
@@ -890,7 +915,7 @@ func TestASearchForANumberLeadsWithTheIssuesOfThatNumber(t *testing.T) {
 		rows  []string
 		total int
 	}
-	read := func(search totalSearch, lists core.SearchKeywordListsForTest, change func(*searchkit.SearchParametersFieldsForTest)) answer {
+	read := func(search totalSearch, lists searchkit.SearchKeywordListsForTest, change func(*searchkit.SearchParametersFieldsForTest)) answer {
 		t.Helper()
 		response := search.answer(t, lists, change)
 		rows := make([]string, len(response.Results))

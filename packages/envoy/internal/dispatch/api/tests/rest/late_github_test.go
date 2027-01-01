@@ -3,15 +3,21 @@
 package rest_test
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,7 +58,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 				})
 				target = "/api/v2/issues/" + rig.Issue.Key + "/results"
-				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""})
+				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
 				written = `select count(*) from check_results`
 			}
 			caller, end, code := pair.Cookie, pair.A.SignOut, "NO_IDENTITY"
@@ -153,7 +159,7 @@ func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) 
 				core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 			})
 			write := func() *http.Request {
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""}), "")
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "")
 				request.Header = pair.Cookie.Clone()
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set(contracts.IdempotencyKeyHeader, "second-github-wait")
@@ -331,6 +337,87 @@ func TestACloseWhoseSignInEndsWhileItsChecksAreReadClosesNothing(t *testing.T) {
 			}
 			if after := apitest.CountRows(t, rig.Database, `select count(*) from request_keys`); after != keys {
 				t.Errorf("the refused close left %d keys, want none", after-keys)
+			}
+		})
+	}
+}
+
+// TestAVerifiedCloseWhoseSignInEndsAfterItsNoticeKeepsNoAnswer: a verified close first tells the
+// issue's architect of a check that failed after the merge, in a transaction of its own. The close
+// itself then asks whether its sign-in still stands, however short the time since that notice. The
+// close of a live sign-in is refused, since the notice moved the issue's revision, and that answer
+// is kept.
+//
+// Control: with the request's steps left on the notice's transaction, the signed-out close keeps an
+// answer too.
+func TestAVerifiedCloseWhoseSignInEndsAfterItsNoticeKeepsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const architect = "session-architect"
+	for _, row := range []struct {
+		name    string
+		signOut bool
+	}{
+		{name: "a live sign-in"},
+		{name: "signed out after the notice", signOut: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, "LATE")
+			rig.ApproveVerification(t, ":::check{#late when=\"after_merge\"}\nThe merged build passes the end-to-end run.\n:::\n")
+			rig.ProtectedMerge(t, 70)
+			apitest.WantStatus(t, "register the task whose change merged", rig.PutPlan(t, uuid.NewString(),
+				map[string]any{"tasks": []any{apitest.CloseTask("work", nil)}}), http.StatusOK)
+			rig.SeedAttempt(t, "work", uuid.NewString(), uuid.NewString(), `{"repository":"`+apitest.CloseRepo+`","number":70}`)
+			rig.Record(t, "late", "fail", apitest.MergeCommit)
+			issue := "/api/v2/issues/" + rig.Issue
+			apitest.WantStatus(t, "register the issue's architect", rig.Serve(rig.Daemon.Broker.Presenting(t, http.MethodPut, issue+"/role-holder-session-set", rig.Daemon.Token,
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}})), http.StatusOK)
+			notices := func() int64 {
+				t.Helper()
+				return apitest.CountRows(t, rig.Database, `select count(*) from messages where issue_key = $1 and target = $2`, rig.Issue, "session:"+architect)
+			}
+			if told := notices(); told != 0 {
+				t.Fatalf("the architect has %d notices before the close, want none", told)
+			}
+			pair := testserver.NewCheckPairOn(t, rig.Database, rig.Database, 0)
+			api.ServerDepsForTest(pair.B.Served).GitHub = api.ServerDepsForTest(rig.Served).GitHub
+			reached := make(chan struct{})
+			released, release := apitest.HeldUntilReleased(t)
+			var hold sync.Once
+			(*api.ServerAfterIssueLoadForTest(pair.B.Served)) = func(context.Context, string) {
+				hold.Do(func() {
+					close(reached)
+					<-released
+				})
+			}
+			body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)}
+			write := func() *http.Request {
+				request := apitest.NewDispatchRequest(t, http.MethodPost, issue+"/close", body, "")
+				request.Header = pair.Cookie.Clone()
+				request.Header.Set("Content-Type", "application/json")
+				return request
+			}
+			answer := apitest.StartResultRequest(pair.B.Handler, write())
+			testwait.Receive(t, "the close to load its issue", reached)
+			if told := notices(); told != 1 {
+				t.Fatalf("the architect has %d notices once the close loaded its issue, want one", told)
+			}
+			if row.signOut {
+				pair.A.SignOut(t)
+			}
+			pair.B.Clock.Advance(apitest.RevokedWithin)
+			release()
+			response := testwait.Receive(t, "the close to be answered", answer)
+			if !row.signOut {
+				testserver.WantCloseRefused(t, response, apicode.CloseRevisionStale)
+				if records := rig.CloseRecords(t); records != 1 {
+					t.Errorf("the live sign-in's close kept %d answers, want its one", records)
+				}
+				return
+			}
+			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
+			if records := rig.CloseRecords(t); records != 0 {
+				t.Errorf("the signed-out close kept %d answers, want none", records)
 			}
 		})
 	}

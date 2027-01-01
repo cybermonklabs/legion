@@ -114,7 +114,7 @@ func (p *presenceWriter) noteFailed(sessionID string, err error) {
 	if !p.mayWarn(true) {
 		return
 	}
-	p.logger.Warn("listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it",
+	p.logger.Warn("listener does not know that a session's presence record is written; if this lasts, check that the bucket exists and that this user may write it",
 		slog.String("bucket", "KV_"+native.PresenceBucket),
 		slog.String("session_id", sessionID),
 		slog.String("error", err.Error()))
@@ -156,7 +156,7 @@ func (p *presenceWriter) stopped(ctx context.Context, sessionID, clientInstanceI
 		return struct{}{}, p.deleteRecord(bounded, sessionID, clientInstanceID, endedAt)
 	})
 	if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) && p.mayWarn(false) {
-		p.logger.Warn("listener could not delete a stopped process's presence record; the process reads as live until the record ages",
+		p.logger.Warn("listener does not know that a stopped process's presence record is deleted; while the record stands, the process reads as live until the record ages",
 			slog.String("session_id", sessionID), slog.String("client_instance_id", clientInstanceID), slog.String("error", err.Error()))
 	}
 }

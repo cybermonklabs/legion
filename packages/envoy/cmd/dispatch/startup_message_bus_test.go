@@ -147,7 +147,7 @@ func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (st
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
-		natsTries:   envoybustest.StartTries{Clock: startClock},
+		natsTries: envoybustest.StartTries{Clock: startClock}, natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeNATS := state.connectMessageBus()
 	exit = sync.OnceFunc(func() {

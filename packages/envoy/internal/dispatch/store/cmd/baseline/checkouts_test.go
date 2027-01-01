@@ -62,6 +62,25 @@ func (r *scratchRepo) hold(name, text string) {
 
 func newCutCheckout(t *testing.T, more crafted) *cutCheckout {
 	t.Helper()
+	c, ran, _ := newFirstCut(t)
+	ran = ran.with(more)
+	c.ranInFull = c.commit(ran)
+	c.set = ran.with(crafted{nextLate: "create table next_late (id integer primary key);\n"})
+	c.commit(c.set)
+	c.git("tag", "legion-envoy-v1.1.0")
+	c.setMain("HEAD")
+	c.deploys(ran)
+	return c
+}
+
+func (c *cutCheckout) deploys(ran crafted) {
+	c.t.Helper()
+	deployed := migrated(c.t, c.server, ran)
+	c.deployed, c.recorded = deployed.URL(), copyOfVersions(c.t, deployed)
+}
+
+func newFirstCut(t *testing.T) (c *cutCheckout, ran crafted, source string) {
+	t.Helper()
 	server := testServer(t)
 	repo := newScratchRepo(t)
 	repo.hold(pinsPath, "{}\n")
@@ -72,21 +91,15 @@ func newCutCheckout(t *testing.T, more crafted) *cutCheckout {
 		nextA: "create table next_a (id integer primary key, made_at timestamptz not null default now());\ninsert into next_a (id) values (2), (1);\n",
 		nextB: "create table next_b (id integer primary key);\n",
 	}
-	source := repo.commit(first)
+	source = repo.commit(first)
 	repo.git("tag", "legion-envoy-v1.0.0")
 	repo.setMain(source)
 	older, err := cutBaseline(context.Background(), &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: source, release: source, cut: 2, version: 20261201000000})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ran := first.with(crafted{nextOlder: older, nextC: "create index next_a_made_at on next_a (made_at);\n"}).with(more)
-	ranInFull := repo.commit(ran)
-	tip := ran.with(crafted{nextLate: "create table next_late (id integer primary key);\n"})
-	repo.commit(tip)
-	repo.git("tag", "legion-envoy-v1.1.0")
-	repo.setMain("HEAD")
-	deployed := migrated(t, server, ran)
-	return &cutCheckout{scratchRepo: repo, server: server, set: tip, ranInFull: ranInFull, deployed: deployed.URL(), recorded: copyOfVersions(t, deployed)}
+	ran = first.with(crafted{nextOlder: older, nextC: "create index next_a_made_at on next_a (made_at);\n"})
+	return &cutCheckout{scratchRepo: repo, server: server}, ran, source
 }
 
 func copyOfVersions(t *testing.T, database testdb.Scratch) string {
@@ -228,8 +241,13 @@ func (c *baselinedCheckout) baseline() string {
 }
 
 func (c *baselinedCheckout) baselineFrom(source string, set crafted) string {
-	text := baselineOver(c.t, set, slices.Collect(maps.Keys(set))...)
-	return strings.NewReplacer(strings.Repeat("a", 40), source, strings.Repeat("b", 40), c.git("rev-list", "--max-parents=0", "HEAD")).Replace(text)
+	return baselineBetween(c.t, c.git("rev-list", "--max-parents=0", "HEAD"), source, set)
+}
+
+func baselineBetween(t *testing.T, release, source string, set crafted) string {
+	t.Helper()
+	text := baselineOver(t, set, slices.Collect(maps.Keys(set))...)
+	return strings.NewReplacer(strings.Repeat("a", 40), source, strings.Repeat("b", 40), release).Replace(text)
 }
 
 func (c *baselinedCheckout) rightPins() string {

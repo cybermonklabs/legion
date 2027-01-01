@@ -31,6 +31,7 @@ import (
 const (
 	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
 	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
+	internalWaitDeclarationRoute     = "PUT /api/internal/issues/{key}/waits/{id}"
 )
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
@@ -121,7 +122,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 
 	owned := seedTwoProjects(t, broker)
 	reasoning := reasoningCrossProject(owned)
-	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true}
+	waitProbes := map[string]bool{workflowWaitDeclarationRoute: true, workflowWaitAcknowledgementRoute: true, internalWaitDeclarationRoute: true}
 	var probed []string
 	for _, route := range table {
 		name := route.Method + " " + route.Pattern
@@ -131,7 +132,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 			probeAcrossProjects(t, handler, name, request, owned)
 			continue
 		}
-		waitRoute := name == workflowWaitDeclarationRoute || name == workflowWaitAcknowledgementRoute
+		waitRoute := waitProbes[name]
 		if waitRoute && owned.wait.id == "" {
 			owned.wait = seedCrossProjectWait(t, broker, owned)
 		}
@@ -158,7 +159,7 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 				t.Errorf("%s answers %d, want 200, an attestation of the issue it names: %s",
 					route.Method+" "+target, response.Code, apitest.FirstLine(response.Body.String()))
 			}
-			if after := apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", owned.issue)); after != owned.attestations {
+			if after := apitest.AsJSON(t, apitest.ListedAttestations(t, handler, owned.issue)); after != owned.attestations {
 				t.Errorf("%s changed %s's attestations:\nbefore %s\nafter  %s", route.Method+" "+target, owned.issue, owned.attestations, after)
 			}
 			continue
@@ -412,15 +413,15 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		values ('TEST', $1, 'main', '{"kind":"system","id":"test"}')`, owned.specSource); err != nil {
 		t.Fatalf("seed a spec source: %v", err)
 	}
-	attested := apitest.NamedAttestationPath("/api/v1", issue.Key, "acme/widgets/7")
+	attested := apitest.NamedAttestationPath("/api/v2", issue.Key, "acme/widgets/7")
 	apitest.RequireAttestationResponse(t, apitest.SessionRequest(t, handler, http.MethodPut, attested, apitest.AttestationBody(apitest.DaemonSessionOf("TEST"), owned.step, "pass")))
-	owned.attestationKey = strings.TrimPrefix(attested, "/api/v1/issues/"+issue.Key+"/pull-request-attestations/")
-	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, "/api/v1", issue.Key))
-	reasoned := func(path string, body map[string]any) lensOrConstraint {
+	owned.attestationKey = strings.TrimPrefix(attested, "/api/v2/issues/"+issue.Key+"/pull-request-attestations/")
+	owned.attestations = apitest.AsJSON(t, apitest.ListedAttestations(t, handler, issue.Key))
+	reasoned := func(target string, body map[string]any) lensOrConstraint {
 		t.Helper()
-		written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, "alice")
+		written := apitest.DispatchRequest(t, handler, http.MethodPost, target, body, "alice")
 		if written.Code != http.StatusCreated {
-			t.Fatalf("seed %s: status=%d body=%s", path, written.Code, written.Body.String())
+			t.Fatalf("seed %s: status=%d body=%s", target, written.Code, written.Body.String())
 		}
 		node := apitest.DecodeBody[struct {
 			Address string `json:"address"`
@@ -429,9 +430,9 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		return lensOrConstraint{address: node.Address, id: node.ID}
 	}
 	spec := "dispatch://" + issue.Key + "/spec"
-	owned.tradeoff = reasoned("/lenses", map[string]any{"on": spec, "kind": "trade-off"})
-	owned.premortem = reasoned("/lenses", map[string]any{"on": spec, "kind": graphstore.LensKindPreMortem})
-	owned.constraint = reasoned("/constraints", map[string]any{"standard": "A standard of this project", "reference": "Its own notes"})
+	owned.tradeoff = reasoned(apitest.NodeRoutes{}.Lenses(issue.Key), map[string]any{"on": spec, "kind": "trade-off"})
+	owned.premortem = reasoned(apitest.NodeRoutes{}.Lenses(issue.Key), map[string]any{"on": spec, "kind": graphstore.LensKindPreMortem})
+	owned.constraint = reasoned("/api/v1/issues/"+issue.Key+"/constraints", map[string]any{"standard": "A standard of this project", "reference": "Its own notes"})
 	if proposed := apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+issue.Key+apitest.NodePath(owned.tradeoff.storeAddress(), "state"),
 		map[string]any{"state": graphstore.StateProposed}, "alice"); proposed.Code != http.StatusOK {
@@ -464,6 +465,7 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
 		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
+		{"/issues/{key}/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
 		{"/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
@@ -509,7 +511,7 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 	pointer := map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}
 	constraint := map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}
 	return map[string]reasoningProbe{
-		"POST /api/v1/issues/{key}/lenses": {target: under + "/lenses", refused: "NOT_FOUND",
+		"POST /api/v2/issues/{key}/lenses": {target: underV2 + "/lenses", refused: "NOT_FOUND",
 			body: map[string]any{"on": "dispatch://" + owned.issue + "/spec", "kind": "trade-off"}},
 		"POST /api/v1/issues/{key}/risks":               {target: under + "/risks", refused: "NOT_FOUND", body: risk},
 		"POST /api/v2/issues/{key}/risks":               {target: underV2 + "/risks", refused: "NOT_FOUND", body: risk},

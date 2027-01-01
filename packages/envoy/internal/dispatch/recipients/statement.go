@@ -20,6 +20,11 @@ import (
 // so, since an earlier arm can credit the same session, and where neither the route's arm nor the
 // claimant's names it. Only the statement of an event with such an arm asks.
 //
+// A session that no arm names but one that answers it undecided is recorded at the negative of its place, which says
+// that a mention that has not reached it alone brings it the edit. The outbox decides that copy at its turn, by every
+// attempt of the mention: it skips the copy where one reached the session, holds it while one can still reach it, and
+// sends it where none did. A build that does not read the sign sends the copy either way.
+//
 // Each arm's session rows are held to native.NativeSessionIDMaxBytes, Envoy's bound on a session
 // id, and so is every other writer's row of a session, the outbox's lookup path's and the catch-up
 // pass's: event_recipients_session keys a session's addressee, a btree entry holds at most 2,704
@@ -33,8 +38,8 @@ import (
 // The statement answers a row for each recipient it leaves out, for the caller to name: the event's
 // id, its issue ("" for an event of none), the reason, the addressee's length in bytes, and the
 // route. A session past the bound is one, with the reason of the first arm that names it and the
-// route "". An issue's route that does not parse, which the route's check at its write lets
-// through, is the other, with the reason route, the length 0 and the route itself. Every event's
+// route "". An issue's route that does not parse is the other, with the reason route, the length 0
+// and the route itself: the API refuses to store one, and only a write in SQL can. Every event's
 // statement has this one shape, since its insert is a data-modifying CTE, which runs whether or
 // not the outer select reads it. It refuses rules that leave a rule out, as Arms does.
 func Statement(event Event, rules Rules, latestEventID string, bind func(value any) string) (sql string, ok bool, err error) {
@@ -45,12 +50,19 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 	sessionBound := strconv.Itoa(native.NativeSessionIDMaxBytes)
 	personWords := rules.PersonWords("e")
 	armColumns, recordedColumns, recordedValues := "", "", ""
+	place := "row_number() over (order by kept.arm, kept.rank)"
 	threaded := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Follows })
 	if threaded {
 		armColumns = ", follows"
 		recordedColumns = ", follows_thread"
 		recordedValues = ", kept.arm > " + strconv.Itoa(claimantOrder) +
 			" and (kept.kind, kept.addressee) in (select kind, addressee from arms where follows)"
+	}
+	undecided := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Undecided })
+	if undecided {
+		armColumns += ", undecided"
+		place += ` * case when exists (select from arms decided
+		           where decided.kind = kept.kind and decided.addressee = kept.addressee and not decided.undecided) then 1 else -1 end`
 	}
 	var statement strings.Builder
 	statement.WriteString(`
@@ -78,6 +90,12 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 		case threaded:
 			statement.WriteString(", false")
 		}
+		switch {
+		case arm.Undecided:
+			statement.WriteString(", chosen.undecided")
+		case undecided:
+			statement.WriteString(", false")
+		}
 		statement.WriteString(" from (" + arm.Select + "\n\t) as chosen")
 	}
 	routed := slices.ContainsFunc(arms, func(arm Arm) bool { return arm.Order == routeOrder })
@@ -90,9 +108,9 @@ func Statement(event Event, rules Rules, latestEventID string, bind func(value a
 		select distinct on (addressee) reason, octet_length(addressee) as bytes from arms where not fits order by addressee, arm, rank
 	),
 	recorded as (
-		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at` + recordedColumns + `)
-		select e.id, kept.kind, kept.addressee, kept.reason, row_number() over (order by kept.arm, kept.rank),
-		       ` + personWords + `, true, e.created_at` + recordedValues + `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, first_try_unknown` + recordedColumns + `)
+		select e.id, kept.kind, kept.addressee, kept.reason, ` + place + `,
+		       ` + personWords + `, true, e.created_at, false` + recordedValues + `
 		from kept, e
 		order by e.id, kept.kind, kept.addressee
 	)

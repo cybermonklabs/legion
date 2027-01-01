@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -323,7 +324,7 @@ func (s *Server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
-	core.WriteJSON(w, http.StatusOK, response)
+	routing.WriteJSON(w, http.StatusOK, response)
 }
 
 func noteInboxRead(ctx context.Context, state string, past bool, rows []displaymodel.MyReplyRow) {
@@ -796,8 +797,8 @@ func (s *Server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	var project string
 	var issueKey, artifactID *string
 	err := tx.QueryRow(ctx, `
-		select project_key, issue_key, artifact_id::text from user_threads where login = $1 and thread_id = $2
-	`, login, threadID).Scan(&project, &issueKey, &artifactID)
+		select project_key, issue_key, artifact_id::text from user_threads
+		where login = $1 and thread_id = $2 and `+store.ProjectThreadPartSQL("user_threads"), login, threadID).Scan(&project, &issueKey, &artifactID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -820,9 +821,15 @@ func (s *Server) moveThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Ac
 	if err := store.LockOwner(ctx, tx, store.ProjectOwner(project)); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `
+	return writeThreadReadIn(ctx, tx, actor, threadID, project, readThrough)
+}
+
+func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {
+	login := model.CanonicalLogin(actor.ID)
+	moved, err := tx.Exec(ctx, `
 		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves, login, threadID, readThrough); err != nil {
+		where `+threadReadMoves+` and project_key = $4`, login, threadID, readThrough, project)
+	if err != nil || moved.RowsAffected() == 0 {
 		return nil, err
 	}
 	event := model.UserThreadStateUpdated.New(

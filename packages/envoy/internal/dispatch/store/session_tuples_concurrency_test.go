@@ -226,6 +226,7 @@ func TestSessionTuplesProof05StepWaitsForChange(t *testing.T) {
 	requireSessionTupleProject(t, database, "step-waits", "BETA")
 }
 
+// A step waits for a lock for a quarter of deadlock_timeout, so 8 s give the graph write 2 s to queue behind the step.
 func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 	database := openSessionTuplesStoreWithDeadlockTimeout(t, "8s")
 	ctx := testwait.Context(t)
@@ -262,8 +263,8 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 		t.Fatalf("step did not hold tuple before its source read: %+v", result)
 	}
 	written := startRowSecurityStatement(t, ctx, writer, `update graph_tuples set source_event=source_event where seq=$1`, seq)
-	if err, early := awaitBlockedBy(t, database, stepPID, writerPID, written); early {
-		t.Fatalf("graph write did not wait for step's tuple: %v", err)
+	if result, early := awaitBlockedBy(t, database, stepPID, writerPID, step); early {
+		t.Fatalf("step gave way before the graph write waited for its tuple: %+v", result)
 	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)

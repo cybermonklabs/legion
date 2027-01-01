@@ -62,6 +62,7 @@ const tables = [
   "ci_lane_controls",
   "ci_receipt_debts",
   "ci_repair_outbox",
+  "ci_repair_looks",
   "ci_repair_passes",
   "ci_repair_turns",
   "ci_loss_recovery",
@@ -117,6 +118,9 @@ const tables = [
   "delivery_rank_project_revisions",
   "delivery_rank_order_wakes",
   "people",
+  "person_nodes",
+  "person_node_hours",
+  "person_node_notes",
   "priority_tuples",
   "priority_nodes",
   "workflow_tuples",
@@ -129,13 +133,12 @@ const tables = [
   "search_items",
   "search_items_queue",
   "search_items_unwritten",
+  "search_item_lengths",
   "file_text_search_owed",
   "search_term_queue",
-  "search_coverage_issues",
   "document_search",
   "search_records",
   "embeddings",
-  "embedding_issue_sources",
   "embedding_window_states",
   "embedding_window_membership_owed",
   "embeddings_write_counts",
@@ -182,6 +185,7 @@ const tables = [
   "delivery_run_warnings",
   "github_rate_limits",
   "github_read_attempts",
+  "github_send_allowances",
   "github_connections",
   "github_pending_links",
   "github_repository_generations",
@@ -190,11 +194,9 @@ const tables = [
   "github_snippet_files",
   "github_snippet_refs",
   "github_read_claims",
-  "pull_request_attribution_moves",
   "pull_request_commit_read_heads",
   "pull_request_link_reads",
   "pull_request_moves_owed",
-  "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",
   "pull_request_window_facts",
@@ -236,6 +238,9 @@ const tables = [
   "event_recipients",
   "event_recipients_written",
   "event_recipients_catch_up",
+  "event_delivery_state",
+  "event_delivery_queue",
+  "event_delivery_publications",
   "delivery_intents",
   "outbox_role_undelivered_notes",
   "event_horizon",
@@ -243,6 +248,8 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "search_coverage_issues",
+  "embedding_issue_sources",
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
@@ -269,6 +276,7 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
+  "merge_bot_build_journal",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
@@ -280,6 +288,7 @@ const tablesIfPresent = [
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
+  "merge_bot_target_report_chunks",
   "merge_bot_tells",
   "merge_bot_staging_claims",
   "merge_bot_tree_claims",
@@ -289,6 +298,7 @@ const tablesIfPresent = [
   "merge_bot_runner_events_parked",
   "merge_bot_runner_events",
   "merge_bot_runner_event_positions",
+  "pull_request_commit_read_heads",
 ];
 
 let migrationCreators: ReadonlyMap<string, bigint> | undefined;
@@ -360,7 +370,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
+  "the search coverage counts (migration 20261124011834): until the database switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -390,9 +400,19 @@ interface Kept {
 }
 
 const kept: Readonly<Record<string, Kept>> = {
+  row_security_switch: {
+    class: "server",
+    reason:
+      "whether an operator has turned the row policies on (migration 20261229080402), one row that its migration inserts and a trigger keeps: without it every request would run under the policies (dispatch_role_for_build)",
+  },
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
+  event_delivery_rollout: {
+    class: "restored",
+    reason:
+      "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
+  },
   server_processes: {
     class: "server",
     reason:
@@ -461,7 +481,7 @@ const kept: Readonly<Record<string, Kept>> = {
   duty_holds: {
     class: "server",
     reason:
-      "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+      "a live process's leases: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go), and the claim on a read of GitHub, which the read deletes when it ends, and which lapses after 35 seconds if its process dies first",
   },
   duty_lease_generations: {
     class: "server",
@@ -511,11 +531,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "the singleton that migration inserts to track the attempt key fill. Readiness requires this row to say the fill is done",
   },
-  search_builtin_ranking: {
-    class: "server",
-    reason:
-      "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
-  },
   anchor_artifact_spelling_fill: {
     class: "server",
     reason:
@@ -550,7 +565,7 @@ const kept: Readonly<Record<string, Kept>> = {
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:
-      "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
+      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
   },
   text_tree_rebuild: {
     class: "server",
@@ -568,10 +583,8 @@ const kept: Readonly<Record<string, Kept>> = {
   release_pass_receipts: {
     class: "server",
     reason:
-      "written only by release passes, at a step-off boot or by `migrate`, and by the startup announcer's one requeue of the search items named with a '/' once every live server process serves its build (internal/dispatch/store/search_items_slash_requeue.go), never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness), and would have the announcer queue every slash-named item again",
+      "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
   },
-  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
-  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
   search_word_counts: { class: "restored", reason: keptWordCounts },
   search_word_projects: { class: "restored", reason: keptWordCounts },
   text_trees: {
@@ -615,11 +628,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "keeps this build's cursor row across resets. Without that row, cursor initialization starts at a proven horizon and can skip events written after the reset (internal/dispatch/docs/block_index_roll.go)",
   },
-  word_records_cursor: {
-    class: "server",
-    reason:
-      "the reader's words job's cursor (migration 20261119050003_word_questions): its one row is the migration's own, and no server of this harness runs the job",
-  },
   // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor: {
     class: "server",
@@ -638,6 +646,8 @@ const kept: Readonly<Record<string, Kept>> = {
 };
 
 const keptIfPresent: Readonly<Record<string, Kept>> = {
+  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
+  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
   index_build_declarations: {
     class: "server",
     reason:
@@ -648,7 +658,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
   },
   key_fills: {
     class: "server",
@@ -709,11 +719,6 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the sessions that the census, a use, a broker batch or the waiting job entered, with their seals: session_use_census keeps that it is complete, so an emptied list reads as every session sealed",
-  },
-  row_security_switch: {
-    class: "server",
-    reason:
-      "the row policies' one switch row, which its migration inserts: a trigger raises on any delete or truncate, so a reset that empties it fails",
   },
   github_repository_identity_cursor: {
     class: "server",

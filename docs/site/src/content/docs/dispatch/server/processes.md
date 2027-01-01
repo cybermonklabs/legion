@@ -15,17 +15,17 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v64.4.0` or a later release, which holds the room bus bridge, to every serving Dispatch process.
-The bridge supports the room bus, the room state row and the owner fence while still serving beside its predecessor.
-Check each process's commit through `/healthz` to confirm that every process runs the bridge.
-This version removes PostgreSQL room state, query and issue notifications, so rollback requires a release that holds the bridge.
-An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `restore-answered-asks`, `convert-decisions`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
+Before deploying this version, deploy `legion-envoy-v65.6.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+An earlier release can lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
+An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the deployment's rollback floor; fix forward instead.
+A build without cybermonklabs/legion#19070 reads and writes the tables and columns of the older search upkeep also after the switch, and this version removes them then ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
 Such a build also leaves the block IDs of a stored window as they were when its text stays the same, and the repair of those block IDs runs only once ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)).
 A build without cybermonklabs/legion#16141 reads from `embeddings` alone whether a block has its vector, so it can call a block current whose new text still waits.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else.
+A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for a PostgreSQL notification of each event write, which this version no longer sends: deploy this version only where every serving process holds that change, and for a rollback to a build without it, restore the triggers first ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -53,7 +53,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conve
 
 When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
 Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
-A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`:
+A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`, except on the graph writes, whose key keeps no 4xx ([the keyed-write layer](/legion/dispatch/server/keyed-writes/)), so that the same key runs the request again:
 
 - A search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
   A search at the present time, or at a time that the fill has reached, is not refused.
@@ -61,7 +61,7 @@ A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a
 - A request that needs the block index of a document whose newest version is not indexed yet, as after a write of more than 2,000 blocks, answers `409 BLOCK_INDEX_OWED`.
 
 While Dispatch cannot tell that a killed process no longer holds a document, a request that must rebuild the document's history answers `409 DOCUMENT_LIVE` and writes nothing.
-A rebuild is refused in the same way while a process of another build is live, as during a rolling release.
+The rebuild that a person starts is refused in the same way while a process of another build is live, as during a rolling release.
 
 What several processes share, and what each keeps of its own:
 
@@ -76,13 +76,17 @@ What several processes share, and what each keeps of its own:
   A stalled topic send therefore delays that owner's session copies too, and an owner with an unanswered send is left out of every other batch, but for a project's controller feed, which has a lane of its own.
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a message's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
-  An intent that a process first tried within `model.IntentMaxRetryAge` of its commit ends then; one that nobody tried by then, unless it is a message meant only for a running session, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`), because a send of a later build can wait that long beside this build or after a rollback to it.
-  Neither bound may pass the duplicate window, after which the stream stores a repeat as a new message.
+  A tried intent for a role ends 72 hours after its first try, and no try starts in the last 30 seconds of them (`model.RoleMaxTryAge`).
+  For other intents, a first try within `model.IntentMaxRetryAge` of the commit keeps the end of that first day or the window bound, whichever comes first.
+  One that nobody tried by then, including a post to a role, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`).
+  A message meant only for a running session still ends after its first day.
+  A send of a later build can wait untried beside this build or after a rollback to it, so these bounds must agree.
+  No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.
   The log line that ends a publisher's turn carries `stopped` and `stopped_by`, which bound the moment that it stopped; the one that begins a turn (`took the publisher hold`) carries `started`, read before it published.
   Keep batch statements off the connection reserved for hold renewal, because a long statement must not make a live publisher lose its hold.
+  The listener's shorter waits stay: one hour for a role that nobody holds (`roleHolderWait`), and 12 seconds for no live session (`listenerTakeoverWindow`).
 
 - One `worker` process at a time joins segments of a keyword index (`search index compaction`), under the lease `search-index-compaction`, which each step takes for its own transaction.
-  The same job writes the keyword indexes out of their memory under that lease, and then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
   A process that finds the lease held waits for its next poll, so no process has to stop for another to take over.
   A process that stops, in order or not, before it has sent the join to PostgreSQL leaves nothing joined.
   If it stops after that, PostgreSQL goes on with the join, and the step keeps the lease meanwhile.
@@ -91,6 +95,20 @@ What several processes share, and what each keeps of its own:
   After the step's 16th minute no process ends it any more: PostgreSQL does at its `statement_timeout`, after 20 minutes, and the build gives up if its own limit comes first.
   To end a step by hand, run `envoy-dispatch end-search-index-step`, never `pg_cancel_backend`; `packages/envoy/internal/dispatch/store/README.md` says why.
   A step that still runs after 30 minutes hangs, and each `worker` process logs one WARN line that says how to end it.
+
+- With `DISPATCH_SEARCH_INDEX_JOINS=steps` one `worker` process at a time writes the keyword indexes out of their memory (`search index write-out`), under the lease `search-index-write-out`, which each index's write-out takes for its own transaction.
+  With `writes`, the default, this job ends at its start, and `search index compaction` writes them out between its steps.
+  It then clears `search_items_unwritten`, the notes of the rows that were only there ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
+  It runs beside a step of `search index compaction` and does not wait for it.
+  A write-out that is cut off clears no note, and a later one writes the index out again.
+  With `steps`, the step after a large join gives the old pages back in many steps of a second each, also in a process that started after that join.
+  Where they do not end after 256 such steps, the process logs the warning `dispatch: a search index still has old pages of a large join after many short steps that give them back; its next step gives them back in one go, and searches and saves wait for it`.
+
+- With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads the pages of `search_items` into the memory of the database's machine after each start of the database (`search pages warm-up`), under the lease `search-pages-warm`.
+  It holds one connection of the shared pool while it reads.
+  `duty_passes` records the pass by the time at which the database started, so a process that starts later does not repeat it.
+  A process that stops before its pass has ended records nothing, and the next one begins again.
+  A pass in which a read fails is not recorded either, and a process tries three times at most for one start of the database.
 
 - GitHub budgets the App and each installation, not each Dispatch process, so the shared holds in `github_rate_limits` must apply across the fleet.
   GitHub may ban an integration that keeps sending requests while limited.
@@ -125,7 +143,6 @@ What several processes share, and what each keeps of its own:
   No step or plan record names the build that wrote it; a build's `announced_at`, and its latest start in `text_tree_builds`, place its window.
   Neither time identifies every writer: a process with an expired heartbeat can still serve, and a build can write during a roll before the registry agrees on its announcement.
   An announcement does not show that the roll finished, and a build that is never announced can have written too: look for it in `text_tree_builds`; a build from before that table can have no row.
-  With `DISPATCH_MIGRATE_STEP=on`, start the announcer only after readiness opens, because its agreeing pass can change `project_rank_orders`.
 
 - If NATS confirms at the start's own read that `ENVOY_NOTIFICATIONS` is missing, Dispatch logs the stream's name and exits `1` before binding a port.
   Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
@@ -150,7 +167,9 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
 - **Lost messages.**
   Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the oldest row, the generation, the owner, whether the document still stands and whether its issue is open.
   It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
-  So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails waits for the next interval.
+  So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails runs again after 250 ms, and then after pauses that double up to 2 seconds.
+  Where NATS refuses a process's subscription to the room bus, the process hears no message of that kind until its next connection: its rooms follow stored changes through the reread, and the cursors of other processes are missing on its pages.
+  The process then logs `envoy nats async error` at error level, with the name `dispatch-rooms` and the refused subject.
   The signal and the reread apply an issue's current state through the same admission rule; neither writes the document's editor.
   Awareness is not stored, so no reread repairs it.
   No message announces a fold of a document's rows: a fold deletes the oldest row, so a reread that finds another oldest row reads that document's charge against the limit on open documents anew.
@@ -171,26 +190,31 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A process that is the owner itself, or that finds no owner, asks nobody.
   An edit whose question fails is judged by the stored history and the answers that came.
   A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  The requesting process looks for such a browser again once it has taken the document, since one can come meanwhile.
   The rebuild that a person starts is also refused while a process of another build serves, because that process can take no notice of the replaced history.
   An outage mark counts as such a browser for 25 seconds, in the document that it names alone.
   A browser that announced no awareness is not heard.
   The question names the ownership fence the asker read, so a late copy gives up no later ownership.
 
 - **The Postgres channels.**
-  Room state and query traffic uses the room bus alone: Dispatch neither sends nor listens on `dispatch_doc_head`, `dispatch_doc_changed`, `dispatch_doc_removed`, `dispatch_doc_query`, `dispatch_doc_answer` or `dispatch_issue_open_changed`.
-  Room coordination reads no membership from `pg_stat_activity` and opens no dedicated PostgreSQL sender connection.
-  The migrated schema has neither the `issues_open_notify` trigger nor its function.
-  A close or reopen written by SQL alone reaches the rooms through their stored-state reread.
+  State changes and document queries use only the room bus, and awareness is all that a room sends over Postgres, on `dispatch_doc_awareness` as described below.
+  A close or reopen written by SQL alone sends no signal and reaches the rooms through their stored-state reread.
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
 A process with no bus connection sends only on `dispatch_doc_awareness` through the shared pool and marks each message with `o`.
 Every login that can connect to the database can listen and send on that channel, so each message there is sealed under the room bus's keys.
 A process drops one that none of its keys opens, or that was sealed more than a minute ahead of its own clock or behind it.
 While a release from before this seal runs beside a later one, neither shows the other's cursors while the bus is down.
+A planned renewal of the process's NATS login cuts the connection too, for a moment, and is no outage until it has lasted 500 ms (`RoomRenewalLimit`).
+Until then the process holds the states and questions it has to send, and sends them on the bus once the connection is back.
+A renewal that lasts longer is an outage.
 During the outage it asks again for each open room every 15 seconds, including rooms whose pages send no awareness, to renew the mark before a connected process's 25-second answer window ends.
 A connected process that hears a mark sends the states and awareness queries of every room on both paths, without `o`, for 25 seconds after the last marked message.
 Those replies include subsequent local cursor and presence changes and do not extend the outage window.
-A page that leaves a connected process between another process's disconnection and its first mark can stay visible on the disconnected process for up to 30 seconds, until its cursor expires.
+A page that leaves a connected process between another process's disconnection and its first mark, or shortly before or during another process's renewal of its login, can stay visible on that other process for up to 30 seconds, until its cursor expires, because that process does not hear the leave.
+A page that leaves just before its own process starts such a renewal can stay visible on every other process in the same way, because the bus refuses the leave and the process does not send it again.
+A receiver gives its browsers each removal in an update of its own.
+ygo encodes an update again when its room does not take every entry as sent, and writes clock 0 for a browser that the room has already forgotten, which the other browsers ignore.
 Each process sends its Postgres awareness one message at a time, using at most one shared-pool connection for it.
 Browsers renew their states every 15 seconds, and Postgres awareness falls silent within 30 seconds after recovery.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
@@ -199,6 +223,7 @@ The others then ignore a removal from the process that such a browser left, unle
 Only one message carries the browser-move mark; where that message goes on both paths, both copies carry it.
 Where every copy is lost, the removal can hide the browser's cursor until its next state.
 A process whose bus connection changed asks again for the readers of each room that a browser has open there.
+Once it is connected again it also sends the states of its own readers, because one sent as the connection went can be lost.
 
 The awareness relay observes each room directly because ygo's outbound lane keeps only its latest awareness blob, which can replace another client's change before it crosses processes.
 Each `api` process needs its own live-view notifications and recomputation because it serves its own browser connections; sharing that work would require a cross-process cache.
@@ -227,7 +252,7 @@ The maintenance sweep needs a timer because neither a deadline passing nor a pro
 
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
-A process with the `api` role also refuses to start where `DISPATCH_MEANING_SLOTS` gives it more [meaning slots](/legion/dispatch/server/search/#meaning-slots) than its shared pool has connections for; with that setting unset, such a process starts and logs a warning.
+A process with the `api` role also refuses to start where `DISPATCH_MEANING_SLOTS` gives it more [meaning slots](/legion/dispatch/server/search/#meaning-slots) than its system pool, the larger part of its shared pool, has connections for; with that setting unset, such a process starts and logs a warning.
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
 When clients leave while their requests' statements run, a process can hold more sessions than that until those statements end ([Dropped requests](/legion/dispatch/server/dropped-requests/)).
 
@@ -241,6 +266,10 @@ A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advis
 
 A document's prune (`PruneAfter`) holds one connection outside every pool (`application_name=dispatch-prune <process id>`), because its two transactions share one session-level advisory lock.
 The maximum connections of a process leave it out: no production path prunes, and a process runs one prune at a time.
+
+Each process has its own queue of the writes that wait for an issue, a document or a project, and takes its turn in Postgres's line beside the other processes, so the writes of several processes on one issue do not run in the order in which they all came.
+A write that has waited for 10 s keeps its place only at what is busy, in its process and in Postgres, because a place that it kept elsewhere would hold up the writes of every process.
+Where it needs alone a lock that is none of an issue, a document, a project or a board, it keeps no place in Postgres at all, and tries again until nobody has that lock.
 
 `maxConnAge` retires reused HTTP connections so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
@@ -260,27 +289,30 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Request bodies.**
   By default Dispatch ignores a JSON body member that the route does not declare, because a newer build's page or command can reach an older build during a roll.
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
-  A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
-  A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
+  A new member needs no new route.
+  But an older build ignores a member that it doesn't know, and then the write does something else than its caller asked for.
+  So the server takes the member first, and a client sends it only after every replica of production takes it.
+  From then on, production can't go back behind that build.
+  A task attestation naming a pull request uses `PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}`, so a build without that route refuses it instead of storing it under no pull request.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
 
-- An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
-  The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
+- A client may send such a member before that when it requests no other change and a server that ignores the member changes nothing.
+  The client must then require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   Deploy Dispatch before the daemon when introducing attestation block identities, and enable the verification check only after both sides and the gated plans use them.
   Keep a retired request member declared and refuse it by name, so an older caller is not silently served without it.
   The status change's `include_parent` is one exception: it stays declared, and no route moves a parent for it.
-  The `expected_revision` of an issue's role-holder set is another: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
-  A Rewrite must refuse undeclared instructions rather than apply the person's request without them;
-  extending either Rewrite request therefore needs a new route.
+  The `expected_revision` of an issue's role-holder set follows the rule on a new member: an earlier build ignores it and stores the set whatever its revision, so a client sends it only once no such build serves.
+  A Rewrite must refuse undeclared instructions rather than apply the person's request without them.
+  An older build therefore refuses a new instruction, so a client sends one only after every replica of production takes it.
   Deploy Dispatch before enabling clients that send plan `cancellations` or `fixes_defect`.
   A previous build can accept the write after discarding those fields.
   Retrying on a compatible process cannot recover a cancellation reason for a task the previous write removed.
   Before rolling back, disable writes that depend on these fields and keep the expanded database schema so forward redeployment can read the recorded reasons and replay answers.
 
 - **Routes.**
-  Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
-  An `/api/v1` route is the exception: it may go in the release that moves its last caller.
-  A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  Remove a route of `/api/v1` or `/api/v2` only when nothing calls it, in the code and in what runs: [the architecture of `packages/envoy`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/ARCHITECTURE.md) says how to find out.
+  An open page of the web app does not hold a route.
+  A page loaded before the release that removes an `/api/v1` route gets `410 API_V1_ENDED` for it: it does not show what it reads there, and a write there is refused.
   A page so old that it still calls an `/api/v2` route that went gets `410 API_ROUTE_ENDED`, and does the same.
   Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
   While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
@@ -314,6 +346,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
   Only its top-level members are checked: an older build drops a new member of `revs` and resumes from the rest.
   An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects only if the frame names a subscription that it holds: make the page keep that subscription and send it again after the reconnect.
+  A build that no longer serves a view kind answers it `UNKNOWN_VIEW` by its name (`subscribeLive`, `internal/dispatch/api/access/live_subscriptions.go`), so that a page of an older build that still asks for it keeps its socket, and with it its events.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
@@ -350,9 +383,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     `TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen` runs the previous release with an open document beside this build's migrations.
     A migration that writes a block type also runs without announcing it to the servers that still run (`quietTypeMigrations` in `store/quiet_types.go`): the release in production can be older than the previous one, and one announcement makes its servers read what every migration since has written.
     `TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType` is red for a new one that is not named there.
-
-  - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
-    Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
 
   - This build serves manifest version 26 and creates the link around a picture, an image's `link` and `linkTitle`, from that version.
     `schema_creatable`, the number that a page sends and a server registers, counts every other element that the build creates and leaves these two out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`), so it is 18.
@@ -409,9 +439,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Both builds in a roll must read and write the document's room state row (`doc_room_state`) and enforce its `owner` and `owner_fence` when compacting, pruning or rebuilding.
   Each transaction that moves the head or replaces the history writes the row, and publishes on the room bus after commit.
   A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
-  Readers also keep the stored-history bounds check and read the history wherever its head differs from the recorded head (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+  Readers take the head from the stored history, never from the row, and keep the bounds check of the stored versions beside the generation.
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
-  Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 
 - Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
@@ -447,15 +476,16 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **SQL.**
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
 
-- `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
-  Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
-  Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
-
 - **An event's static recipients.**
   This build's outbox sends an event with a mark to the recipients recorded for it, and the build before ignores marks: while it holds the publisher hold, it chooses the recipients of every event by its lookups as it publishes.
-  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and both builds choose an event's recipients by their lookups.
+  So a server writes no mark unless `DISPATCH_RECIPIENTS_AT_COMMIT` is `on`, and while it is `off`, both builds choose an event's recipients by their lookups.
   Leave it off until the release that turns it on: before that, a server of an earlier release can still take the publisher hold, during a roll or after a rollback.
   [The recipients' catch-up pass](/legion/dispatch/server/backfills/#the-recipients-catch-up-pass) records what the build before published.
+  A role's row holds when the event's copy was first tried and why its last try failed.
+  `outbox_role_copy_expiries` keeps those facts after the first kept copy expires.
+  Dispatch stops retrying a role's copy 72 hours after its first try, except for the controller feed.
+  A build before these columns ignores them and retries the copy without this limit.
+  The comment about a copy that an older build may have tried says that the first try's time is not known.
   Each build refuses the other's answers cursor: this one with `409 ANSWERS_CURSOR_STALE`, the build before with `400 INVALID_QUERY`.
   A consumer then reads the whole list and replaces its items and its cursor, so requests that alternate between the builds can read the whole list again and again.
   An `after` read misses a delivery that the build before changed with no receipt or event, until the next read of the whole list.
@@ -477,25 +507,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
-
-- **Retiring the owner lock gate.**
-  Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and those of each build that it names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
-  A stop can start a new window, so a second refusal can give a later time.
-  The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
-  Once the migration has applied, a protocol-0 server that publishes its web files is refused at that publish, before such writes; one that does not (no web files, or a build before `0136`) can still write before its registration is refused.
-  The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
-  A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, a process with no retained dashboard row, or a build whose dashboard row a protocol-1 build stored first.
-  Migration `20261229070052_owner_lock_gate_contract` removes `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark`.
-  It first waits for transactions that could still execute the pre-retirement body of `owner_lock`; an absent registry row or expired heartbeat does not prove that a call ended.
-  The wait counts transactions whose start PostgreSQL hides, but not a visible transaction that began after the recorded upper bound on retirement's commit.
-  It takes no lock on `server_processes` or `dashboard_builds`.
-  After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
-  Let the transactions its error lists finish, then retry the same migrate or boot command.
-  A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
-  Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
-  An isolated fresh copy needs no newer tool.
-
 
 - **Operator commands.**
   Run subcommands from an image at or above the rollback floor because they do not register and fleet admission cannot exclude an unsafe operator binary.

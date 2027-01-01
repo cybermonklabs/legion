@@ -60,7 +60,6 @@ type SessionLoss string
 const (
 	SessionLossGone                   SessionLoss = "gone"
 	SessionLossNotResumedByID         SessionLoss = "not-resumed-by-id"
-	SessionLossClaudeNoFile           SessionLoss = "claude-no-file"
 	SessionLossProfileChanged         SessionLoss = "profile-changed"
 	SessionLossTaskModelChanged       SessionLoss = "task-model-changed"
 	SessionLossResumeDirectoryUnknown SessionLoss = "resume-directory-unknown"
@@ -601,6 +600,8 @@ type Machine struct {
 	refusal               *claimRefusal
 	rereadOwed            string
 	rereadDropped         map[eventKind]int
+	registerOwed          uint64
+	readyOwed             uint64
 	writesWaitUntil       time.Time
 	askDelivered          string
 	awaitingRecord        afterRecord
@@ -669,7 +670,7 @@ type Machine struct {
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
 	podRoundWakeOwed      bool
-	podRoundWakeIssue     string
+	podRoundWakeDue       bool
 	awaitsPod             *podRoundWait
 	credentialWaits       int
 	credentialSince       time.Time
@@ -969,6 +970,24 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	defer m.unlock()
+	switch request := ev.(type) {
+	case RequestRegister:
+		if request.Launcher {
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, m.keepUnopened(ctx, "register", &m.registerOwed, request.Generation, request.Session, err))
+				}
+			}()
+		}
+	case RequestReady:
+		if request.Launcher {
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, m.keepUnopened(ctx, "make ready", &m.readyOwed, request.Generation, request.Session, err))
+				}
+			}()
+		}
+	}
 	if read != nil {
 		defer read()
 	}
@@ -1100,10 +1119,48 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	err = errors.Join(err, m.outsideRow(r, from))
 	m.reparkWake(ctx, dropped)
-	if ready, ok := ev.(RequestReady); ok && err == nil && ready.Accepted != nil {
-		ready.Accepted(ctx, m.claim)
+	if err != nil {
+		return err
 	}
-	return err
+	switch request := ev.(type) {
+	case RequestRegister:
+		m.registerOwed = 0
+		if request.Accepted != nil {
+			request.Accepted(ctx, m.claim)
+		}
+	case RequestReady:
+		m.readyOwed = 0
+		if request.Accepted != nil {
+			request.Accepted(ctx, m.claim)
+		}
+	}
+	return nil
+}
+
+// keepUnopened keeps why a request ended that the daemon made for the session of an agent's launcher. Where the claim
+// has taken the session and only what follows is missing, as after a write the store did not answer, the launch is kept
+// in owed, and the request that comes with the launcher's next state is no repeat. Else the refusal becomes the claim's
+// last start failure, which the daemon's state shows until the session is ready. The same refusal is written once, and
+// none is written over a row that the machine has to read again first.
+func (m *Machine) keepUnopened(ctx context.Context, what string, owed *uint64, generation uint64, session string, refused error) error {
+	if m.opened(generation, session) && (owed == &m.registerOwed || SaidReady(m.claim.State)) {
+		*owed = generation
+		return nil
+	}
+	if generation != m.claim.Generation || !slices.Contains(live, m.claim.State) || m.rereadOwed != "" {
+		return nil
+	}
+	why := storetext.FarSideError(fmt.Sprintf("the daemon did not %s the session %s that the agent's launcher opened: %v", what, session, refused))
+	if m.claim.LastStartFailure == why {
+		return nil
+	}
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = why, m.deps.Clock.Now()
+	return m.persist(ctx)
+}
+
+// opened says that the launch of that generation runs and the claim has registered its session.
+func (m *Machine) opened(generation uint64, session string) bool {
+	return generation == m.claim.Generation && m.claim.HoldsSession(session) && HoldsCapability(m.claim.State)
 }
 
 func (m *Machine) outsideRow(r rule, from ClaimState) error {
@@ -1316,9 +1373,13 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		m.recordCutStartWithoutProcess(starting, err)
 		return err
 	}
+	if errors.Is(err, runtime.ErrPodFailed) {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+	}
 	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
-	// is, and charges no launch, or an issue with several new task agents runs out of launches.
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
+	// is, and charges no launch, or an issue with several new task agents runs out of launches. A failure of
+	// the pod is counted for the pod.
+	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) {
 		m.claim.State = StateQueued
 		if freshPodWait {
@@ -2021,10 +2082,10 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) unlockAndWakePodRound() {
-	issue := m.podRoundWakeIssue
-	m.podRoundWakeIssue = ""
+	due, issue := m.podRoundWakeDue, m.claim.Issue
+	m.podRoundWakeDue = false
 	m.mu.Unlock()
-	if issue != "" {
+	if due {
 		m.deps.PodRoundWanted(issue)
 	}
 }
@@ -2198,6 +2259,13 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case StreamTurnStart:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StreamTurnStart", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
+			return false, nil
+		}
+		if ev.Again && m.claim.State != StateReady {
+			return false, nil
+		}
 		if ev.DeliveryID != "" && (pending == nil || pending.ID != ev.DeliveryID || m.replaced == ev.DeliveryID) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
@@ -2348,7 +2416,14 @@ func (m *Machine) fenceRequest(request string, generation uint64, session string
 
 func (m *Machine) fenceAgentRequest(ev Event) (bool, error) {
 	switch request := ev.(type) {
+	case RequestRegister:
+		repeated := m.opened(request.Generation, request.Session) && m.registerOwed != request.Generation
+		return !request.Launcher || !repeated, nil
 	case RequestReady:
+		repeated := SaidReady(m.claim.State) && m.readyOwed != request.Generation
+		if request.Launcher && (repeated || !m.opened(request.Generation, request.Session)) {
+			return false, nil
+		}
 		return m.fenceRequest("ready", request.Generation, request.Session)
 	case RequestExit:
 		return m.fenceRequest("exit", request.Generation, request.Session)
@@ -2648,6 +2723,8 @@ func (e *AssignedHeadMoved) Error() string { return e.Refusal }
 
 const launchWaitsLine = "supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging nothing"
 
+const podFailedLine = "supervise: the pod of the issue failed this launch; the failure counts for the pod and is charged to no agent, and the launch is tried again after retryAfter"
+
 type podGrant struct {
 	token string
 	hold  *podHold
@@ -2796,6 +2873,15 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
 		}
+		if errors.Is(err, runtime.ErrPodFailed) {
+			m.recordStartFailure(starting, err)
+			m.stopLetGo(starting, "the next try of its issue's pod")
+			m.endCauseFailedStart(m.claim.LastStartFailure)
+			m.credentialSince = time.Time{}
+			m.logFarSideError(ctx, slog.LevelWarn, podFailedLine, err, "generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
+		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
 		}
@@ -2921,8 +3007,17 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	return errors.Join(err, m.fail(ctx, m.launchFailureCause(err), detail))
 }
 
+// ErrLaunchesRanOut marks the error of a start whose failure spent the claim's last launch.
+var ErrLaunchesRanOut = errors.New("launch failures ran out")
+
+type launchesRanOut struct{ error }
+
+func (e launchesRanOut) Unwrap() error { return e.error }
+
+func (launchesRanOut) Is(target error) bool { return target == ErrLaunchesRanOut }
+
 func (m *Machine) exhaustLaunch(ctx context.Context, err error, detail string) error {
-	return errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))
+	return launchesRanOut{errors.Join(err, m.exhaust(ctx, m.launchFailureCause(err), detail))}
 }
 
 func (m *Machine) launchFailureCause(err error) FailureCause {
@@ -3063,7 +3158,7 @@ func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
-		m.podRoundWakeIssue = m.claim.Issue
+		m.podRoundWakeDue = true
 	}
 }
 
@@ -3242,19 +3337,15 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
-	switch {
-	case backend == runtime.BackendCodex && m.claim.SessionFile == "":
+	if backend == runtime.BackendCodex && m.claim.SessionFile == "" {
 		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
-	case m.claim.SessionFile == "" && spec.AgentProgram != "":
-		return m.resumeByID(ctx, token, spec)
-	case m.claim.SessionFile == "" && claude:
-		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
-	case m.claim.SessionFile == "":
-		return m.resumeByID(ctx, token, spec)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
 			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
+	}
+	if m.claim.SessionFile == "" {
+		return m.resumeByID(ctx, token, spec)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
@@ -3442,8 +3533,6 @@ func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
-	case SessionLossClaudeNoFile:
-		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossProfileChanged:
 		return "supervise: this Claude Code claim's recorded session ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
 	case SessionLossResumeDirectoryUnknown:
@@ -3459,9 +3548,6 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossNotResumedByID:
 		return fmt.Sprintf("the pod's launcher, which is older than this release, could not look the session %s up by its id, and Oh My Pi did not resume it by that id", session),
 			fmt.Sprintf("the pod's launcher, which is older than this release, could not look the session %s this claim recorded up by its id, and Oh My Pi did not resume it by that id, so it runs a fresh agent that has read none of its own earlier work", session)
-	case SessionLossClaudeNoFile:
-		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
-			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
 	case SessionLossProfileChanged:
 		return "Legion's role instructions changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
 			fmt.Sprintf("Legion's role instructions changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
@@ -3598,7 +3684,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 	if ended, err := m.endWhileChildrenWait(ctx); ended {
 		return err
 	}
-	o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+	o := m.deathOutcome(observation.Cause.Kind)
 	if m.claim.DeathCharged {
 		return m.relaunchDeath(func() error { return m.relaunchAfterFailure(ctx, o, ended, nil) })
 	}
@@ -3624,9 +3710,14 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	}
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
-		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		o := m.deathOutcome(cause)
+		if Charges(o) && slices.Contains(unready, m.claim.State) {
+			// Its start failed, so it counts, and the next one waits, as after each other failed start.
+			m.claim.PendingCause = ""
+			return m.finishTaskLaunchFailure(ctx, o)
+		}
 		spent := m.chargeDeath(o)
-		m.taskProcessEnded(o)
+		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}
@@ -3675,8 +3766,15 @@ func relaunchRecordedDeath(m *Machine, ctx context.Context, ev Event) error {
 		return m.launchAfter(ctx, false, false, false, recorded.Place, endFromOutside)
 	}
 	return m.relaunchDeath(func() error {
-		return m.relaunchAfterFailure(ctx, m.endOutcome(runtime.OutcomeProcessDied, "died"), noEnd, recorded.Place)
+		return m.relaunchAfterFailure(ctx, m.deathOutcome(m.claim.EndedWork.Death), noEnd, recorded.Place)
 	})
+}
+
+func (m *Machine) deathOutcome(cause runtime.DeathCauseKind) runtime.Outcome {
+	if cause == runtime.DeathPodFroze {
+		return runtime.OutcomePodFailed
+	}
+	return m.endOutcome(runtime.OutcomeProcessDied, "died")
 }
 
 func (m *Machine) endOutcome(named runtime.Outcome, ended string) runtime.Outcome {
@@ -3802,6 +3900,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{
+		TurnFinishedAt:       c.SessionRun.TurnFinishedAt,
 		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
 		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,
 	}

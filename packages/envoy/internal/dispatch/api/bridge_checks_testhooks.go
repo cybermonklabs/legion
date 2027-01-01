@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	apiMoveContext "context"
 	"net/http"
 	"time"
 
@@ -13,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	apiMoveDuty "github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -22,12 +21,12 @@ import (
 // What the tests of checks alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var NewComparisonReaderForTest = func(apiMoveServer *server, arg0 string, arg1 bool, arg2 map[string]core.RepositoryAnswer) *checkkit.ComparisonReader {
+var NewComparisonReaderForTest = func(s *server, arg0 string, arg1 bool, arg2 map[string]core.RepositoryAnswer) *checkkit.ComparisonReader {
 	return checkkit.NewComparisonReader(func() *core.Server {
-		if apiMoveServer == nil {
+		if s == nil {
 			return nil
 		}
-		return apiMoveServer.Server
+		return s.Server
 	}(), arg0, arg1, arg2)
 }
 
@@ -81,8 +80,8 @@ func ServerResultsStoredForTest(v *server) *func(ctx context.Context, repo strin
 	return &v.Hooks.ResultsStored
 }
 
-var ServerRunCheckStatesForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveDuty.Leases, arg2 <-chan struct{}) {
-	(&apidelivery.Server{Server: apiMoveServer.Server}).RunCheckStates(arg0, arg1, arg2)
+var ServerRunCheckStatesForTest = func(s *server, arg0 context.Context, arg1 duty.Leases, arg2 <-chan struct{}) {
+	(&apidelivery.Server{Server: s.Server}).RunCheckStates(arg0, arg1, arg2)
 }
 
 func ServerStoredHeadsReadContextForTest(v *server) *func(ctx context.Context, repo string, sha string) context.Context {

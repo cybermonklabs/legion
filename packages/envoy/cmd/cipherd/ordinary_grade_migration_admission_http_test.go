@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 // A migration, pod_migration and owner_migration,
@@ -102,7 +103,7 @@ func TestOrdinaryGradeMigrationAdmissionTakesTheConfiguredInstallerCheck(t *test
 		}
 	}
 	var providerCalls atomic.Int64
-	transport := ordinaryGradeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		providerCalls.Add(1)
 		if r.URL.Scheme != "https" || r.URL.Host != "api.github.com" {
 			return nil, fmt.Errorf("unexpected provider %s://%s", r.URL.Scheme, r.URL.Host)

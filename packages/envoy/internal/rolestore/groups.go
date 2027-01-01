@@ -35,12 +35,13 @@ type groupStore struct {
 	seen   *Seen
 	open   func(ctx context.Context) (*Bucket, error)
 	bucket atomic.Pointer[Bucket]
+	gone   atomic.Bool
 }
 
 type storedGroup struct {
 	roles.GroupAnswer
 	why     error
-	covered bool
+	covered error
 }
 
 type groupsRead struct {
@@ -54,7 +55,6 @@ var sides = map[roles.GroupSide]roleservice.Side{
 
 var (
 	errNewestFailed = errors.New("the store that gave the newest record failed then")
-	errHigherNumber = errors.New("the same read gave a record with a higher number before this one")
 )
 
 func looksAt(conn *nats.Conn, seen *Seen, signals *roleservice.Signals, logger *slog.Logger) groups {
@@ -143,7 +143,7 @@ func unread(key string, first, second storedGroup) error {
 }
 
 func groupOf(record roles.Group) roleservice.Group {
-	return roleservice.Group{Side: sides[record.Side], From: sides[record.From], LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt}
+	return roleservice.Group{Side: sides[record.Side], From: sides[record.From], Number: record.Number, LeasesLostAt: record.LeasesLostAt, RestoredAt: record.RestoredAt}
 }
 
 func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
@@ -180,19 +180,43 @@ func (g groups) both(ctx context.Context, keys []string) (read [len(groupBuckets
 
 func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 	read := groupsRead{records: map[string]storedGroup{}}
+	found := false
+	finds := func() {
+		if !found {
+			found = true
+			s.seen.unjudged.Add(1)
+		}
+	}
+	defer func() {
+		if found {
+			s.seen.unjudged.Add(-1)
+		}
+	}()
 	bucket, err := s.opened(ctx)
+	heard := false
 	for _, key := range keys {
 		if err != nil {
 			break
 		}
-		read.records[key], err = s.record(ctx, bucket, key)
+		read.records[key], err = s.record(ctx, bucket, key, finds)
+		if err == nil {
+			heard = true
+			s.gone.Store(false)
+		}
 		if read.records[key].found() {
-			s.seen.unjudged.Add(1)
-			defer s.seen.unjudged.Add(-1)
+			finds()
 		}
 	}
 	if err == nil {
 		read.at, err = s.clock(ctx, bucket)
+	}
+	switch {
+	case err == nil || bucket == nil:
+	case bus.BucketMissing(err):
+		s.gone.Store(true)
+	case heard || !s.gone.Load() || !Silent(err):
+		s.gone.Store(false)
+		err = afterAnAnswer(err)
 	}
 	if errors.Is(err, ErrGroupsUnwritten) {
 		clear(read.records)
@@ -203,7 +227,7 @@ func (s *groupStore) read(ctx context.Context, keys []string) groupsRead {
 			s.seen.found.Store(true)
 		}
 		if err != nil && stored.Said != roles.GroupNewer {
-			stored.Said, stored.why = roles.GroupUnread, err
+			stored = storedGroup{GroupAnswer: roles.GroupAnswer{Said: roles.GroupUnread, Read: stored.Read}, why: err}
 		}
 		read.records[key] = stored
 	}
@@ -221,35 +245,51 @@ func (s *groupStore) clock(ctx context.Context, bucket *Bucket) (time.Time, erro
 	return info.TimeStamp, nil
 }
 
-func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (storedGroup, error) {
-	var newest uint64
+// record calls finds at the first value of key that a client wrote, before the store has said whether its records count.
+func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string, finds func()) (storedGroup, error) {
+	var newest, readAt, refusedAt uint64
 	var read roles.Group
+	var refused error
 	var newer bool
 	last, err := atLeader(ctx, func(ctx context.Context) (last bus.LeaderEntry, err error) {
-		last, newest, err = bucket.kv.LastGood(ctx, key, func(value []byte) bool {
-			group, err := roles.DecodeGroup(key, value)
-			if group.Number > 0 && group.Number >= read.Number {
-				read = group
-			}
+		last, newest, err = bucket.kv.LastGood(ctx, key, func(e bus.LeaderEntry) bool {
+			finds()
+			group, err := roles.DecodeGroup(key, e.Value)
 			later := errors.Is(err, roles.ErrNewerGroup)
-			newer = newer || later
+			switch {
+			case later:
+				newer = true
+			case err != nil && e.Revision > refusedAt:
+				refused, refusedAt = err, e.Revision
+			case group.Number > read.Number || group.Number > 0 && group.Number == read.Number && e.Revision > readAt:
+				read, readAt = group, e.Revision
+			}
 			return err == nil || later
 		})
 		return last, err
 	})
-	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Group: read}}
+	spoiled := func(why error) error {
+		if refused == nil {
+			return why
+		}
+		return fmt.Errorf("%w: %w", why, refused)
+	}
+	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Read: read}}
 	group, undecoded := roles.DecodeGroup(key, last.Value)
 	switch {
 	case err != nil && newer || err == nil && errors.Is(undecoded, roles.ErrNewerGroup):
 		stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup
-	case errors.Is(err, bus.ErrNoGoodValue) || err == nil && read.Number == 0 && newest > 0:
-		stored.Said, stored.why = roles.GroupSpoiled, cmp.Or(err, bus.ErrNoGoodValue)
+	case errors.Is(err, bus.ErrNoGoodValue) || err == nil && last.Kind != bus.LeaderPut && newest > 0:
+		stored.Said, stored.why = roles.GroupSpoiled, spoiled(cmp.Or(err, bus.ErrNoGoodValue))
 	case err != nil:
 		stored.Said, stored.why = roles.GroupUnread, err
 	case group.Number < read.Number:
-		stored.Said, stored.why = roles.GroupUnread, errHigherNumber
+		stored.Said, stored.Group = roles.GroupOlder, group
 	case last.Kind == bus.LeaderPut:
-		stored.Said, stored.Group, stored.covered = roles.GroupGood, group, newest != last.Revision
+		stored.Said, stored.Group = roles.GroupGood, group
+		if newest != last.Revision {
+			stored.covered = spoiled(ErrGroupCovered)
+		}
 	}
 	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrNoGoodValue) {
 		return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
@@ -261,7 +301,7 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (st
 }
 
 func (s storedGroup) found() bool {
-	return s.Group.Number > 0 || s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread
+	return s.Read.Number > 0 || s.Said != roles.GroupAbsent && s.Said != roles.GroupUnread
 }
 
 func (g groups) compare(ctx context.Context, read [len(groupBuckets)]groupsRead, joined map[string]roles.JoinedGroup) {
@@ -295,8 +335,8 @@ func (s storedGroup) differs(counts roles.JoinedGroup) string {
 		return "its record does not count now"
 	case !s.Group.Equal(counts.Group):
 		return "its record is not the one that counts"
-	case s.covered:
-		return "a spoiled value lies over its record"
+	case s.covered != nil:
+		return s.covered.Error()
 	}
 	return ""
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -29,14 +28,16 @@ import (
 
 type IssueWorkflowRead struct {
 	legionkit.IssueWorkflowSnapshot `dispatch:"private"`
-	Attempts                        []workflowAttemptRead  `json:"attempts" nullable:"false"`
-	People                          workflowPeopleRead     `json:"people"`
-	Asks                            []workflowIssueAskRead `json:"asks" nullable:"false"`
+	Plan                            *legionkit.PlanRecordRead `json:"plan"`
+	Attempts                        []workflowAttemptRead     `json:"attempts" nullable:"false"`
+	People                          workflowPeopleRead        `json:"people"`
+	Asks                            []workflowIssueAskRead    `json:"asks" nullable:"false"`
 }
 
 type workflowAttemptRead struct {
 	report.TaskAttempt
-	Report *core.RunReportRead `json:"report,omitempty"`
+	Definition legionkit.AttemptPlanTaskRead `json:"definition"`
+	Report     *core.RunReportRead           `json:"report,omitempty"`
 }
 
 func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
@@ -82,22 +83,24 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		answer.TaskWorkflow.FilterTaskTeamIdentity(visibleTeam)
 	}
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
-	s.holdProductionTasks(r.Context(), answer.TaskWorkflow)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
 		trees := texttrees.Built(true)
 		read := IssueWorkflowRead{
 			IssueWorkflowSnapshot: answer,
+			Plan:                  legionkit.NewPlanRecordRead(answer.Plan, trees),
 			Attempts:              make([]workflowAttemptRead, len(answer.Attempts)),
 			People:                newWorkflowPeopleRead(answer.People, trees),
 			Asks:                  make([]workflowIssueAskRead, len(answer.Asks)),
 		}
 		for index, attempt := range answer.Attempts {
-			read.Attempts[index].TaskAttempt = attempt
+			line := &read.Attempts[index]
+			line.TaskAttempt = attempt
+			line.Definition.AttemptPlanTask = attempt.Definition
+			line.Definition.ReadTrees(trees)
 			if attempt.Report != nil {
-				shaped := &core.RunReportRead{Receipt: *attempt.Report}
-				documentkit.ShapeHandoffBody(trees, shaped.Body, &shaped.FieldTrees)
-				read.Attempts[index].Report = shaped
+				line.Report = &core.RunReportRead{Receipt: *attempt.Report}
+				documentkit.ShapeHandoffBody(trees, line.Report.Body, &line.Report.FieldTrees)
 			}
 		}
 		for index, ask := range answer.Asks {
@@ -113,7 +116,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 		for index := range read.Asks {
 			read.Asks[index].workflowAskRead = read.People.Asks[index]
 		}
-		core.WriteJSON(w, http.StatusOK, read)
+		core.WriteTreesJSON(w, r, read)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
@@ -161,9 +164,6 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	if access.HidesIssue(ctx, key) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
-	}
-	if lock != nil {
-		issuekit.MarkDependencyWrite(ctx)
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -312,10 +312,6 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 			}
 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)
 		})
-		if err == nil && changed && workflowstore.IsGeneratedProductionTask(slot.Key) {
-			// A new grant needs a check to run. An exact retry (changed false) returns its saved grant.
-			err = s.confirmProductionTake(ctx, tx, workflow.Issue, slot.Key)
-		}
 		if err == nil && tookNativePlan {
 			if !changed {
 				return nil, false, workflowstore.ErrTaskStale
@@ -444,25 +440,32 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, false, err
 		}
+		var slot *workflowstore.TaskSlot
 		if team == "" {
 			if input.VerifiedTeamStop {
 				return nil, false, core.Errorf(apicode.RunReportInput, "verified_team_stop requires a held task")
 			}
-			slot, err := untakenTaskRelease(writer, workflow, task)
-			if err != nil {
+			if slot, err = untakenTaskRelease(writer, workflow, task); err != nil {
 				return nil, false, err
 			}
-			return workflow.OpenTask(ctx, tx, slot, release, input.Ended, false)
+		} else {
+			if slot, err = heldTaskRelease(writer, workflow, task, team); err != nil {
+				return nil, false, err
+			}
+			person := writer.Credential.IsPerson()
+			if input.VerifiedTeamStop && !person ||
+				slot.ClosedAt != nil && person && !input.VerifiedTeamStop {
+				return nil, false, core.Errorf(apicode.RunReportConflict, "a person must verify the executing daemon and the task processes have stopped before attesting a release")
+			}
 		}
-		slot, err := heldTaskRelease(writer, workflow, task, team)
+		opened, changed, err := workflow.OpenTask(ctx, tx, slot, release, input.Ended, input.VerifiedTeamStop)
+		if err != nil || !changed {
+			return opened, changed, err
+		}
+		events, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor, slot.ID)
 		if err != nil {
 			return nil, false, err
 		}
-		person := writer.Credential.IsPerson()
-		if input.VerifiedTeamStop && !person ||
-			slot.ClosedAt != nil && person && !input.VerifiedTeamStop {
-			return nil, false, core.Errorf(apicode.RunReportConflict, "a person must verify the executing daemon and the task processes have stopped before attesting a release")
-		}
-		return workflow.OpenTask(ctx, tx, slot, release, input.Ended, input.VerifiedTeamStop)
+		return taskAnswerWithEvents{answer: opened, Events: events}, true, nil
 	})
 }

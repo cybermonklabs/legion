@@ -42,6 +42,7 @@ A frozen process or a cut link still holds up a write for about 15 seconds for e
 A batch of the search items worker that froze holds the lock of the search items for about 30 seconds, which the fills of the search counts and a search's own drain wait for.
 A step of the search index compaction keeps the lease `search-index-compaction` for about 15 seconds after its process froze, or after its statement ended where one still ran, up to about 20 minutes and 15 seconds in all, and longer by the clean-up of a step that its `statement_timeout` ended.
 No other step runs until then.
+The write-out of a keyword index keeps its lease, `search-index-write-out` or that of the steps, in the same way, and until it is free searches of the one keyword list score more rows one by one.
 A lock that a session holds outside a transaction, such as a document room's, has no limit.
 
 Another `worker` process can release some of these locks sooner when it takes the events outbox from a frozen publisher.
@@ -49,7 +50,7 @@ The frozen publisher's hold lapses within 6 seconds, and the new process first e
 It looks again for at most 2 seconds, because a freed lock can pass to another transaction of the frozen process.
 Work in progress, such as an index build or a VACUUM, goes on.
 The times above still apply to a frozen process that does not publish the outbox, to a replaced publisher whose sessions the new one could not end, and to a statement that was still at work at the last look and then left its transaction idle.
-The take-over cannot find a session that shows no process ID: a step of the search index compaction, a session that builds indexes, or a reading transaction of the meaning vector prewarm pass.
+The take-over cannot find a session that shows no process ID: a step of the search index compaction, the write-out of a keyword index, a session that builds indexes, or a reading transaction of the meaning vector prewarm pass.
 If one of these freezes inside a transaction, the idle limit of 15 seconds ends it.
 None of them locks a row that the new publisher needs, so its first events go out all the same.
 If the publisher froze just before the commit of a write that had locked the hold's own row, the new publisher waits up to 15 seconds for the hold itself.
@@ -60,10 +61,11 @@ If the publisher froze just before the commit of a write that had locked the hol
 On a healthy server three things can add to it: the task progress worker, whose limit is half a second, an edit with one step that computes for longer than its limit, and a client whose request is refused and which then stops sending the rest of it, or stops reading a long refusal.
 
 A process that goes on logs `dispatch: Postgres ended a session that sat idle in a transaction past its limit` with the pool, the backend's process id and the place in the code.
-The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/metrics` (`store.Pool.Stats`) is another one for these pools:
+The log takes the pool's name from `store.PoolTable`, or `request` for the request pool, and the `pool` label of `/metrics` (`store.Pool.Stats`) is another one for these pools:
 
 | Log | `/metrics` |
 | --- | --- |
+| `request` | `request-role` |
 | `shared` | `requests` |
 | `lease` | `leases` |
 | `listener` | `listen` |

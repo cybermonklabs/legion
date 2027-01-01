@@ -19,13 +19,14 @@ import (
 // names has a package of its own.
 
 var ServerAskRewriteSideQuestionForTest = func(s *server, ctx apicontext.Context, waiting apicontext.Context, run apiasks.AskRewriteRun, subject apireviewer.Subject, deadline time.Time) <-chan apiasks.SideAnswer {
-	return apiasks.Of(s.Server).AskRewriteSideQuestion(ctx, waiting, run, subject, deadline)
+	answers, _ := apiasks.Of(s.Server).AskRewriteSideQuestion(ctx, waiting, run, subject, deadline)
+	return answers
 }
 
 func ServerGithubSnippetsForTest(v *server) *core.GitHubSnippetFiles { return &v.GithubSnippets }
 
-var ServerRunGitHubSnippetEvictionsForTest = func(apiMoveServer *server, arg0 context.Context, arg1 <-chan struct{}) {
-	(&github.Server{Server: apiMoveServer.Server}).RunGitHubSnippetEvictions(arg0, arg1)
+var ServerRunGitHubSnippetEvictionsForTest = func(s *server, arg0 context.Context, arg1 <-chan struct{}) {
+	(&github.Server{Server: s.Server}).RunGitHubSnippetEvictions(arg0, arg1)
 }
 
 func ServerGitHubSnippetEvictionsForTest(v *server, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {

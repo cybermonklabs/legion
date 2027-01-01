@@ -114,14 +114,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	process.Terminate(t)
 	process.WaitExit(t, "the barrier test stopped its own server")
 
-	step := docs.NewDecisionStep(database, "c0ffee", slog.New(slog.DiscardHandler))
-	if err := step.Boot(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := step.Tick(ctx); err != nil {
-		t.Fatal(err)
-	}
-	p := freezeWarmProcess(t, database, step)
+	p := freezeWarmProcess(t, database)
 	if err := h.Warm(ctx, p, "handler-baseline"); err != nil {
 		t.Fatalf("warm against the real health handler: %v", err)
 	}
@@ -302,14 +295,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
 			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
 		},
-		{
-			name:      "coverage_deltas_after_the_switch",
-			id:        issue,
-			probe:     "refs_and_search_queues_empty",
-			owe:       oweCoverageDelta,
-			clear:     clearCoverageDelta,
-			wantReady: true,
-		},
 	} {
 		if !t.Run(row.name, func(t *testing.T) { requireFreezeWarmDebt(t, ctx, h, p, row) }) {
 			return
@@ -338,10 +323,6 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			if sample[key] != want {
 				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 			}
-		}
-		decisions, ok := sample["decisions_step_owed"].(*int64)
-		if !ok || decisions == nil || *decisions != 0 {
-			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
 		}
 		built, err := database.BuildSearchIndexes(ctx)
 		if err != nil {
@@ -454,10 +435,6 @@ func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harne
 			t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
 		}
 	}
-	decisions, ok := sample["decisions_step_owed"].(*int64)
-	if !ok || decisions == nil || *decisions != 0 {
-		t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
-	}
 	changed, err = h.DB.Pool.Exec(ctx, row.clear, row.id)
 	if err != nil || changed.RowsAffected() != 1 {
 		t.Fatalf("clear only the fixture's debt: changed %d rows: %v", changed.RowsAffected(), err)
@@ -467,8 +444,8 @@ func requireFreezeWarmDebt(t *testing.T, ctx context.Context, h freezetest.Harne
 	}
 }
 
-func freezeWarmProcess(t *testing.T, database *store.Store, step *docs.DecisionStep) freezetest.Process {
+func freezeWarmProcess(t *testing.T, database *store.Store) freezetest.Process {
 	t.Helper()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, step, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, issuers{}, nil)
 	return freezetest.Process{URL: serviceDescServer(t, handler)}
 }

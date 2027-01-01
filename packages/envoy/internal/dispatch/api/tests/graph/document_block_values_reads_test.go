@@ -3,7 +3,6 @@
 package graph_test
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -16,11 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,10 +71,10 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 			w.blocks = apitest.AsOfUpload(t, rig.Handler, "/api/v1/issues/"+issue.Key, "blocks.md", content).ID
 		}
 		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "See " + w.target + "."}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "trade-off", "findings": []string{"A finding for each reader."},
 		}, "alice")
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", map[string]any{
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/lenses", map[string]any{
 			"on": w.target, "kind": "botec", "findings": []string{"A finding its author keeps."}, "visibility": graphstore.VisibilityAuthor,
 		}, apitest.BrokerTestPerson)
 		return w
@@ -109,6 +106,11 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 		for _, direction := range []string{"to", "from"} {
 			for _, address := range documents {
 				add("GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{direction: {address}}.Encode())
+			}
+		}
+		for _, w := range []written{public, private} {
+			for _, document := range []string{"/spec", "/artifact/blocks-md"} {
+				add("GET /api/"+version+"/references", "/api/"+version+"/references?"+url.Values{"to": {"dispatch://" + w.issue + document}, "kind": {"part_of"}}.Encode())
 			}
 		}
 	}
@@ -160,7 +162,7 @@ func (w writtenBlocks) answers(t *testing.T, rigs ...*testserver.AsOfRig) []map[
 							t.Errorf("GET %s, %s, answers %d, want 200 for the owner and the member of the private project alone: %s", one.target, one.when, answer.Status, answer.Body)
 						}
 						held.Lock()
-						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer)
+						answers[database][fmt.Sprintf("GET %s as %s, %s", one.target, caller.Name, one.when)] = answerWithoutItsReadTime(answer, one.when)
 						held.Unlock()
 					}
 				})
@@ -187,7 +189,7 @@ func requireTheSameAnswers(t *testing.T, what string, want, got map[string]strin
 
 func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString(), false, docs.ReturnDeclined)
+	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("take the census of %s: %v", what, err)
 	}
@@ -201,8 +203,8 @@ func requireTheCensusAgrees(t *testing.T, what string, database *store.Store) {
 	}
 }
 
+//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
 func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
-	t.Parallel()
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
 	without := written.answers(t, written.rig)[0]
@@ -235,42 +237,57 @@ func TestEveryReadAnswersTheSameWithAndWithoutABlocksOwnValues(t *testing.T) {
 	}
 }
 
-func TestEveryReadAnswersTheSameAfterTheRunThatDeletesABlocksOwnValues(t *testing.T) {
-	// Not parallel: its reads at once hold more connections than one slot of the test connection budget.
+// Every read answers the same, now and in the past, to the owner, a member and one outside the private project, once
+// the rows of a document's blocks lack what another row holds, and a read of blocks does while only some of them do.
+// The block r1 joined its document after the time of its version, as one that a tick indexes does, and r2 came back.
+//
+//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
+func TestEveryReadAnswersTheSameWhileTheRowsOfABlockGetShorter(t *testing.T) {
 	written := writeBlocksToRead(t)
 	database := written.rig.Database
-	stated, err := database.Pool.Exec(t.Context(), statedDocumentBlocks)
-	if err != nil {
-		t.Fatalf("state the visibility and the project of each block of a document: %v", err)
-	}
-	with := written.answers(t, written.rig)[0]
+	apitest.SeedExec(t, database, "a later join of each block r1", `
+		with late as (
+			update document_blocks set created_at = created_at + interval '1 millisecond' where block_id = 'r1' returning node_address
+		)
+		update graph_tuples joined set at = joined.at + interval '1 millisecond' from late
+		where joined.from_kind = 'block' and joined.from_id = late.node_address and joined.kind = 'in_document'`)
+	whole := written.answers(t, written.rig)[0]
 
-	conn, err := store.Connect(t.Context(), database.Pool.Config().ConnString(), "envoy-dispatch graph-copies")
-	if err != nil {
-		t.Fatalf("connect the run that deletes a block's own values: %v", err)
+	var firsts []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select array_agg(first.id) from (
+			select min(id) as id from graph_nodes where kind = 'block' group by split_part(id, '#', 1)
+		) first`).Scan(&firsts); err != nil {
+		t.Fatalf("read the first block of each document: %v", err)
 	}
-	defer conn.Close(context.Background())
-	if _, err := database.Pool.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil {
-		t.Fatalf("pause the key fill: %v", err)
+	storetest.LeaveWritersToEvents(t, database)
+	storetest.ReturnEverySecondWriter(t, database)
+	storetest.LeaveFirstRowsToPlacements(t, database, firsts...)
+	ofBlocks := written
+	ofBlocks.reads = slices.DeleteFunc(slices.Clone(written.reads), func(read blockRead) bool {
+		return !strings.HasSuffix(read.route, "/references") && !strings.Contains(read.route, "/artifacts/")
+	})
+	requireTheSameAnswers(t, "once one document no longer holds whole and shorter rows", ofBlocks.answers(t, written.rig)[0], whole)
+	storetest.LeaveWritersToEvents(t, database)
+	storetest.LeaveFirstRowsToPlacements(t, database)
+	var late, returned, others int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where block = 'r1' and joins = 1), count(*) filter (where block = 'r2' and joins = 1),
+		       count(*) filter (where block in ('r1', 'r2') and joins <> 1)
+		from (
+			select split_part(b.id, '#', 2) as block, count(joined.seq) as joins
+			from graph_nodes b
+			left join graph_tuples joined on joined.from_kind = b.kind and joined.from_id = b.id and joined.kind = 'in_document'
+			where b.kind = 'block' group by b.id
+		) held`).Scan(&late, &returned, &others); err != nil || late < 2 || returned < 2 || others != 0 {
+		t.Fatalf("%d blocks r1 and %d blocks r2 keep one join and %d keep another number (%v), want both of each to keep the join that no part_of states", late, returned, others, err)
 	}
-	report, err := graphcensus.NewCopiesRun(conn, clock.Real(), nil).Delete(t.Context())
-	if err != nil {
-		t.Fatalf("delete each block's own values: %v", err)
-	}
-	if deleted := report.Goes[graphstore.AttributeProject] + report.Goes[graphstore.AttributeVisibility]; deleted == 0 || deleted != stated.RowsAffected() {
-		t.Errorf("the run deleted %d rows and kept %v, want each of the %d stated rows deleted", deleted, report.Stays, stated.RowsAffected())
-	}
-	for reason, kept := range report.Stays {
-		if reason != "no_document" {
-			t.Errorf("the run kept %v of %s for %q, want it to keep only the values of a block that is in no document", kept.Rows, kept.Example, reason)
-		}
-	}
-	requireTheSameAnswers(t, "after the run that deletes a block's own values", with, written.answers(t, written.rig)[0])
-	requireTheCensusAgrees(t, "the database whose copies are deleted", database)
+	requireTheSameAnswers(t, "with each row in its shorter form", whole, written.answers(t, written.rig)[0])
+	requireTheCensusAgrees(t, "the database of the shorter rows", database)
 }
 
+//nolint:paralleltest // beside the package's other tests its rounds of reads could pass the case cap of 60 s.
 func TestEveryReadOfBlocksWithoutTheirOwnValuesAnswersTheSameOnARestoredCopy(t *testing.T) {
-	t.Parallel()
 	written := writeBlocksToRead(t)
 	requireTheCensusAgrees(t, "the database that the server wrote", written.rig.Database)
 	restored := testserver.NewAsOfRigOn(t, storetest.Restore(t, written.rig.Database), testserver.TestServerOptions{})
@@ -296,26 +313,28 @@ func readersOfBlocks(t *testing.T, rig *testserver.AsOfRig) []apitest.AsOfReader
 func makePrivate(t *testing.T, rig *testserver.AsOfRig, project string) {
 	t.Helper()
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+	apitest.AccessWrite(t, rig.Database, "make "+project+" private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.Deps.Events, project, apitest.BrokerTestPerson, by); err != nil {
 			return err
 		}
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, project, model.ProjectPrivate, by)
 		return err
-	}); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
+	})
 	apitest.SeedExec(t, rig.Database, "list a member beside the owner of the private project",
 		`insert into project_access (project_key, principal_kind, principal, added_by) values ($1, $2, $3, $4)`,
 		project, access.PrincipalPerson, apitest.AsOfOtherPerson, by)
 }
 
-func answerWithoutItsReadTime(answer apitest.AsOfAnswer) string {
+func answerWithoutItsReadTime(answer apitest.AsOfAnswer, when string) string {
 	var body any
 	if err := json.Unmarshal(answer.Body, &body); err != nil {
 		return fmt.Sprintf("%d %s", answer.Status, answer.Body)
 	}
-	for _, member := range []string{"took_ms", "search_id", "as_of", "asks.*.age_seconds", "*.claim_liveness.takeable_at"} {
+	members := []string{"took_ms", "search_id", "as_of", "asks.*.age_seconds", "*.claim_liveness.takeable_at"}
+	if when == "now" {
+		members = append(members, "items.*.claim_liveness.takeable_at")
+	}
+	for _, member := range members {
 		apitest.DropMember(body, strings.Split(member, "."))
 	}
 	held, _ := json.Marshal(body)

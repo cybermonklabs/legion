@@ -416,7 +416,11 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		defer cancelHolder()
 		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 	}
-	resolved, holderErr := resolve()
+	var resolved roles.Resolution
+	var holderErr error
+	if cfg.sides.of(role).listener() {
+		resolved, holderErr = resolve()
+	}
 	for lostConnection(holderErr) != nil {
 		back := s.guard.awaitReconnect(ctx, *cfg, holderErr)
 		if !s.guard.held {
@@ -494,7 +498,14 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		s.waitOut()
 		return false
 	case roleKeepLaneBusy:
-		s.waitOut()
+		if result.deferredFor > 0 {
+			s.pause = min(result.deferredFor, bus.KeptRoleClaimWindow)
+		} else {
+			s.waitOut()
+		}
+		if faults := cfg.takeoverFaults.faults(); faults.laneBusyPause > 0 {
+			s.pause = faults.laneBusyPause
+		}
 		if head.cursor.ClaimOutstanding(head.written, s.now) {
 			return false
 		}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -171,9 +172,9 @@ func TestStagingSetupOnlyFailureRecoversTheSameCommitWithTheCancelBound(t *testi
 	if err != nil || hold.Count != 0 {
 		t.Fatalf("infrastructure failure acquired an unknown hold: %+v %v", hold, err)
 	}
-	cooldown, err := r.s.StagingCooldown(t.Context(), stagingRepo, st.Members)
-	if err != nil || !cooldown.Active {
-		t.Fatalf("third setup cancellation has no cooldown: %+v %v", cooldown, err)
+	cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, st.Members)
+	if err != nil || len(cooldowns) != len(st.Members) || slices.ContainsFunc(st.Members, func(m mergebot.Member) bool { return !cooldowns[m.Number].Active }) {
+		t.Fatalf("third setup cancellation has no cooldown for every member: %+v %v", cooldowns, err)
 	}
 	r.step(t)
 	if len(r.builder.sent) != 3 || len(r.all(t)) != 1 {
@@ -234,7 +235,6 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		{"Write the build graph for this leg's tests that read it", true},
 		{"Read the service's settings back", true},
 		{"Check the service allows the tests' Dispatch processes", true},
-		{"Install the prepush strace recorder", true},
 		{"Stop when the queue no longer holds this run's group", true},
 		{"Run ./.github/actions/install-elan", true},
 		{"Stop containers", true},

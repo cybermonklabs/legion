@@ -71,7 +71,7 @@ func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T
 			http.StatusCreated, `"verdict":"pass"`},
 		{"the commit of a deploy", "dispatch: GitHub could not prove a deploy's commit",
 			nil, failGitHub(commitRoute, http.StatusInternalServerError),
-			http.MethodPost, "/api/v1/deploys", apitest.DeployBody("renderer", apitest.HeadCommit),
+			http.MethodPost, "/api/v2/deploys", apitest.DeployBody("renderer", apitest.HeadCommit),
 			http.StatusCreated, `"commit":"` + apitest.HeadCommit + `"`},
 	} {
 		t.Run(row.name, func(t *testing.T) {

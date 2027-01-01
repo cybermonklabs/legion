@@ -11,7 +11,7 @@ die() {
   exit 1
 }
 
-note() { printf '%s: %s\n' "${0##*/}" "$*" >&2; }
+note() { printf '%s: %s\n' "${0##*/}" "$*" >&2 || :; }
 
 abs_file() {
   [ -f "$2" ] || die "$1 names $2, which is not a file"
@@ -693,14 +693,16 @@ in_tree_go_module() {
   fi
 }
 
+covered_versions() { sed -n 's/^-- pgmigrate:covers 0*\([0-9][0-9]*\)_.*/\1/p'; }
+
 build_migration_versions() {
   local file
   for file in "$1"/[0-9]*.up.sql; do
     [ -f "$file" ] || continue
-    file=${file##*/}
-    [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
+    [[ ${file##*/} =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
     printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
-  done
+    [[ $file != *_baseline.up.sql ]] || covered_versions <"$file"
+  done | sort -nu
 }
 
 commit_migration_versions() {
@@ -710,7 +712,10 @@ commit_migration_versions() {
   while IFS= read -r file; do
     [[ $file =~ ^([0-9]+)_.+\.up\.sql$ ]] || continue
     printf '%s\n' "$((10#${BASH_REMATCH[1]}))"
-  done <<<"$files"
+    [[ $file != *_baseline.up.sql ]] ||
+      git -C "$repo" cat-file -p "$commit:packages/envoy/internal/dispatch/store/migrations/$file" | covered_versions ||
+      die "cannot read the versions that Dispatch $commit's $file covers in $repo"
+  done <<<"$files" | sort -nu
 }
 
 migration_set() {
@@ -961,8 +966,6 @@ dispatch_seed_tree() {
   tree=$(jq -r '.dispatch_src // empty' "$1") || die "$1 cannot be read"
   [ -n "$tree" ] || die "$1 names no dispatch_src, the tree its Dispatch was built from; run stack.sh setup again with this stack.sh"
   [ -d "$tree/cmd/dispatch-seed" ] || die "the tree the Dispatch build was made from, $tree, holds no cmd/dispatch-seed"
-  compgen -G "$tree/internal/dispatch/store/migrations/20261224144057_*.up.sql" >/dev/null ||
-    die "the tree the Dispatch build was made from, $tree, holds no migration 20261224144057, whose task_run_starts the list seed writes; set up with a Dispatch commit that has it"
   printf '%s\n' "$tree"
 }
 

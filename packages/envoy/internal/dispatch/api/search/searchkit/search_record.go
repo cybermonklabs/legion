@@ -33,6 +33,8 @@ const (
 	searchStepEmbed       = "embed"
 	SearchStepEmbedWait   = "embed_wait"
 	searchStepBM25Read    = "bm25_read"
+	SearchStepSecondConn  = "second_connection"
+	SearchStepWordsRead   = "words_read"
 
 	searchStepStatement       = "statement"
 	searchStepCount           = "statement_count"
@@ -45,16 +47,9 @@ const (
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepRerank          = "rerank"
 	searchStepPostMarks       = "post_marks"
-	searchStepAsksAtCut       = "asks_at_cut"
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"
 	searchStepFilteredPass    = "filtered_pass"
-)
-
-const (
-	SearchOutcomeFailed = "failed"
-
-	SearchOutcomeCanceled = "canceled"
 )
 
 const (
@@ -255,7 +250,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
-	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms
+	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms && parameters.Versions == nil
 }
 
 func searchRecordWords(written string) (words string, cut bool) {
@@ -363,11 +358,11 @@ func (t *SearchTrace) noteUncollectedEmbedding(reason string) {
 func embeddingOutcome(reason string) string {
 	switch reason {
 	case SearchFallbackEmbedCancelled:
-		return SearchOutcomeCanceled
+		return core.SearchOutcomeCanceled
 	case SearchFallbackEmbedTimeout:
 		return core.SearchOutcomeTimedOut
 	case SearchFallbackEmbedFailed:
-		return SearchOutcomeFailed
+		return core.SearchOutcomeFailed
 	}
 	return core.SearchOutcomeOK
 }
@@ -485,9 +480,9 @@ func searchOutcome(ctx context.Context, err error) string {
 	case errors.Is(err, ErrSearchDeadlinePassed), errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return core.SearchOutcomeTimedOut
 	case ctx.Err() != nil:
-		return SearchOutcomeCanceled
+		return core.SearchOutcomeCanceled
 	default:
-		return SearchOutcomeFailed
+		return core.SearchOutcomeFailed
 	}
 }
 
@@ -509,11 +504,11 @@ func searchKeywordFallbackOutcome(search, bounded context.Context, err error) st
 	case err == nil:
 		return core.SearchOutcomeOK
 	case search.Err() != nil:
-		return SearchOutcomeCanceled
+		return core.SearchOutcomeCanceled
 	case bounded.Err() != nil || SearchStatementEnded(err):
 		return core.SearchOutcomeTimedOut
 	default:
-		return SearchOutcomeFailed
+		return core.SearchOutcomeFailed
 	}
 }
 
@@ -546,7 +541,7 @@ func (s *Server) StoreSearchRecord(ctx context.Context, trace *SearchTrace) {
 	}
 	storing := poolguard.ForConcurrentWorker(core.DetachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.SearchPipeline
-	record.Go(func() {
+	core.GoReserved(ctx, record, func() {
 		ctx, cancel := context.WithTimeout(storing, SearchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {

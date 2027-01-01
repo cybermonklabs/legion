@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -212,6 +211,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 			return change(rig.PremortemMap())
 		}
 		unheld := "dispatch://" + rig.Issue + "/artifact/verification-md#b-k404"
+		path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
 		for _, refused := range []struct {
 			name        string
 			entries     []documents.PremortemEntry
@@ -244,13 +244,17 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 				return entries
 			}), 1, 0, []string{rig.Check}},
 		} {
-			_, err := rig.Convert(refused.entries, false)
-			t.Logf("%s: %v", refused.name, err)
-			var mapError *documents.PremortemMapError
-			if !errors.As(err, &mapError) || mapError.Entry != refused.entry || mapError.Risk != refused.risk ||
-				!graphstoretest.NamesAsAWord(mapError.Problem, refused.names...) {
-				t.Errorf("%s is refused %v, want entry %d, risk %d, naming %q", refused.name, err, refused.entry, refused.risk, refused.names)
-			}
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": refused.entries}, "alice")
+			t.Run(refused.name, func(t *testing.T) {
+				answer := apitest.RequireRefused(t, response, http.StatusBadRequest, "ARTIFACT_INPUT")
+				opening := fmt.Sprintf("prevented_by entry %d (risk %d): ", refused.entry, refused.risk)
+				if refused.entry == 0 {
+					opening = fmt.Sprintf("risk %d has no entry in prevented_by: ", refused.risk)
+				}
+				if problem, opens := strings.CutPrefix(answer.Error, opening); !opens || !graphstoretest.NamesAsAWord(problem, refused.names...) {
+					t.Errorf("%s is refused %q, want it opening with %q and then naming %q", refused.name, answer.Error, opening, refused.names)
+				}
+			})
 			if after := rig.StoreCounts(); after != before {
 				t.Errorf("%s left %v nodes and tuples, want the %v it found", refused.name, after, before)
 			}
@@ -258,10 +262,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	})
 
 	t.Run("a dry run answers what it would write and writes nothing", func(t *testing.T) {
-		report, err := rig.Convert(rig.PremortemMap(), true)
-		if err != nil {
-			t.Fatalf("the dry run: %v", err)
-		}
+		report := rig.Convert(rig.PremortemMap(), true)
 		t.Logf("the dry run: %s", report.Summary)
 		if !report.DryRun || report.AlreadyConverted || report.Lens.Address != nil || report.Document.MovedTo != nil ||
 			report.Document.Address != rig.Address || report.Lens.Kind != graphstore.LensKindPreMortem ||
@@ -290,10 +291,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	})
 
 	apitest.CreateReferenceAPIComment(t, rig.Handler, rig.OtherIssue, "As "+rig.Address+" warns.")
-	report, err := rig.Convert(rig.PremortemMap(), false)
-	if err != nil {
-		t.Fatalf("convert the pre-mortem: %v", err)
-	}
+	report := rig.Convert(rig.PremortemMap(), false)
 	t.Logf("the conversion: %s", report.Summary)
 	if report.DryRun || report.AlreadyConverted || report.Lens.Address == nil || report.Document.MovedTo == nil ||
 		*report.Document.MovedTo != *report.Lens.Address || len(report.Risks) != 11 {
@@ -370,7 +368,7 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		t.Errorf("the issue's document list is %v, which holds the converted document %s", ids, report.Document.ID)
 	}
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
-	apitest.RequireRefusedNaming(t, "an edit of the converted document", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 		"/api/v1/issues/"+rig.Issue+"/artifacts/"+rig.Slug+"/edits", ops, "alice"), http.StatusConflict, "DOCUMENT_RETIRED", rig.Slug, report.Document.ID)
 	if retirements, want := rig.Retirements(report.Document.ID), "converted into the pre-mortem lens "+*report.Lens.Address; len(retirements) != 1 || retirements[0] != want {
 		t.Errorf("the converted document holds the document.retired events %q, want one whose reason is %q", retirements, want)
@@ -398,16 +396,16 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 	}
 
 	converted := rig.StoreCounts()
-	again, err := rig.Convert(rig.PremortemMap(), false)
-	if err != nil {
-		t.Fatalf("convert the pre-mortem again: %v", err)
-	}
+	again := rig.Convert(rig.PremortemMap(), false)
 	t.Logf("the second call: %s", again.Summary)
 	if !again.AlreadyConverted || again.Lens.Address == nil || *again.Lens.Address != *report.Lens.Address || len(again.Risks) != 0 {
 		t.Errorf("the second call answers %+v, want the document already converted into %s", again, *report.Lens.Address)
 	}
 	if after := rig.StoreCounts(); after != converted {
 		t.Errorf("the second call left %v nodes and tuples, want the %v the conversion left", after, converted)
+	}
+	if retirements := rig.Retirements(report.Document.ID); len(retirements) != 1 {
+		t.Errorf("after the second call the document holds the document.retired events %q, want the one of its conversion", retirements)
 	}
 }
 
@@ -418,14 +416,14 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	before := rig.StoreCounts()
 
 	withRisk11 := append(rig.PremortemMap(), documents.PremortemEntry{Risk: 11, Checks: []string{}, Reason: "A risk the document lacks."})
-	apitest.RequireRefusedNaming(t, "an entry for risk 11", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]any{"prevented_by": withRisk11}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "12", "11")
 	mistyped := []any{map[string]any{"risk": 0, "checks": []string{}, "reason": "None."}, map[string]any{"risk": "x", "checks": []string{}, "reason": "None."}}
-	apitest.RequireRefusedNaming(t, "an entry whose risk is no number", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]any{"prevented_by": mistyped}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "2", "risk")
-	apitest.RequireRefusedNaming(t, "an entry without its checks", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 		map[string]any{"prevented_by": []any{map[string]any{"risk": 3, "reason": "None."}}}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "1", "3", "checks")
 	notJSON := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"prevented_by": [`))
@@ -433,7 +431,7 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	notJSON.Header.Set("X-Dispatch-User", "alice")
 	answered := httptest.NewRecorder()
 	rig.Handler.ServeHTTP(answered, notJSON)
-	apitest.RequireRefusedNaming(t, "a body that is not JSON", answered, http.StatusBadRequest, "INVALID_JSON")
+	apitest.RequireRefused(t, answered, http.StatusBadRequest, "INVALID_JSON")
 	if after := rig.StoreCounts(); after != before {
 		t.Errorf("the refused calls left %v nodes and tuples, want the %v they found", after, before)
 	}
@@ -459,7 +457,7 @@ func TestThePremortemRouteCountsItsRetirementsEventOnceItCommits(t *testing.T) {
 	rig := testserver.NewPremortemRigOn(t, testserver.TestServerOptions{Metrics: registry})
 	testserver.AwaitSettledDocuments(t, rig.Database)
 	path := "/api/v1/issues/" + rig.Issue + "/artifacts/" + rig.Slug + "/premortem-convert"
-	rig.Deps.Events.Count(registry)
+	t.Cleanup(rig.Deps.Events.Count(registry, rig.Database.Pool))
 	beforeRows := apitest.EventTypeRows(t, rig.Database)
 
 	previewed := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": rig.PremortemMap(), "dry_run": true}, "alice")
@@ -528,20 +526,11 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 	}
 
 	for _, dryRun := range []bool{true, false} {
-		name := fmt.Sprintf("the conversion with dry run %t", dryRun)
-		_, err := rig.Convert(entries, dryRun)
-		t.Logf("%s: %v", name, err)
-		var mapError *documents.PremortemMapError
-		if !errors.As(err, &mapError) || !errors.Is(err, graphstore.ErrInvalidPointer) || mapError.Entry != 6 || mapError.Risk != 5 ||
-			!graphstoretest.NamesAsAWord(err.Error(), names...) {
-			t.Errorf("%s is refused %v, want the store's refusal of entry 6, risk 5, naming %q", name, err, names)
-		}
-		unchanged(name)
-
-		name = fmt.Sprintf("the route with dry_run %t", dryRun)
-		apitest.RequireRefusedNaming(t, name, apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
-			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice"), http.StatusBadRequest, "INVALID_POINTER",
-			append([]string{"6", "5"}, names...)...)
+		name := fmt.Sprintf("the conversion with dry_run %t", dryRun)
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
+		t.Run(name, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_POINTER", append([]string{"6", "5"}, names...)...)
+		})
 		unchanged(name)
 	}
 }
@@ -619,7 +608,7 @@ func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
 				} else {
 					answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
 				}
-				refusal := apitest.RequireRefusedNaming(t, write.name, answer, write.refused, write.code, lookup.check)
+				refusal := apitest.RequireRefused(t, answer, write.refused, write.code, lookup.check)
 				words[lookup.name] = strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
 				if words[lookup.name] != words["absent"] {
 					t.Errorf("%s is refused %q, want an absent check's %q", write.name, words[lookup.name], words["absent"])

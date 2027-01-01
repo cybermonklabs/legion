@@ -15,7 +15,7 @@ func TestHangingMailCannotTakeReadinessOrWritePlaces(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		places := stores.NewPlaces()
 		var release []stores.Place
-		for _, kind := range []stores.Kind{stores.HeartbeatMail, stores.List, stores.Mail, stores.Receipt, stores.Refuse, stores.TopicRead, stores.Duties, stores.Tool, stores.Backlog} {
+		for _, kind := range []stores.Kind{stores.HeartbeatMail, stores.SignIn, stores.Change, stores.Mail, stores.Receipt, stores.Refuse, stores.TopicRead, stores.Duties, stores.Tool, stores.Backlog} {
 			for range stores.ReadShares()[kind] {
 				held, err := places.Take(t.Context(), kind)
 				require.NoError(t, err)
@@ -30,13 +30,32 @@ func TestHangingMailCannotTakeReadinessOrWritePlaces(t *testing.T) {
 		done, err := places.Take(t.Context(), stores.Readiness)
 		require.NoError(t, err)
 		done.Release()
-		write, err := places.TakeWrite(t.Context())
+		write, err := places.TakeWrite(t.Context(), stores.Mail)
 		require.NoError(t, err)
 		write.Release()
 		began := time.Now()
 		_, err = places.Take(t.Context(), stores.HeartbeatMail)
 		require.ErrorIs(t, err, stores.ErrNoPlace)
 		require.Equal(t, time.Second, time.Since(began))
+	})
+}
+
+func TestTheWritesOfSignInsKeepNoOtherWriteOut(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		places := stores.NewPlaces()
+		for range 512 {
+			held, err := places.TakeWrite(t.Context(), stores.SignIn)
+			require.NoError(t, err)
+			defer held.Release()
+		}
+		_, err := places.TakeWrite(t.Context(), stores.SignIn)
+		require.ErrorIs(t, err, stores.ErrNoPlace)
+		began := time.Now()
+		other, err := places.TakeWrite(t.Context(), stores.Change)
+		require.NoError(t, err)
+		defer other.Release()
+		require.Zero(t, time.Since(began))
 	})
 }
 

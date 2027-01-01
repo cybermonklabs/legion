@@ -14,11 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -45,19 +43,6 @@ func marksListed(t *testing.T, handler http.Handler, login, query string) (marks
 		marks = append(marks, string(mark))
 	}
 	return marks, page.Total
-}
-
-func rowsOfTableRead(plan apitest.AnalyzedNode, table string) (rows float64) {
-	for _, node := range plan.EveryNode() {
-		switch {
-		case node.RelationName != table:
-		case node.NodeType == "Index Only Scan":
-			rows += node.HeapFetches
-		default:
-			rows += node.Loops * (node.Rows + node.RemovedByFilter + node.RemovedByRecheck)
-		}
-	}
-	return rows
 }
 
 func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
@@ -89,7 +74,7 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 	for _, table := range append(slices.Sorted(maps.Values(tableOf)), "artifacts", "asks") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
 	}
-	require := func(when string, seen int, viewer ...any) {
+	require := func(when string, seen int) {
 		t.Helper()
 		for kind, table := range tableOf {
 			before, reads := sent.StatementCount(), 0
@@ -105,8 +90,8 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 					t.Errorf("%s, a page of %d %s marks takes %d rows from the database", when, limit, kind, statement.Rows)
 					continue
 				}
-				plan, raw := apitest.AnalyzePlan(t, rig.database, statement.SQL, append([]any{seenReader, limit, offset}, viewer...)...)
-				if rows := rowsOfTableRead(plan, table); rows > limit {
+				plan, raw := apitest.AnalyzeSent(t, rig.database, statement)
+				if rows := plan.RowsRead(table); rows > limit {
 					t.Errorf("%s, a page of %d %s marks from %d on reads %.0f rows of %s: %s", when, limit, kind, offset, rows, table, raw)
 				}
 				for _, node := range plan.EveryNode() {
@@ -120,14 +105,14 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 			}
 		}
 	}
-	seeing := func(projects ...string) any {
-		return string(access.VisibilityArgument(model.Viewer{Open: true, Sees: projects, AnyPrivate: true, Person: seenReader}))
-	}
 	require("with no private project", held)
 	rig.makePrivate(t)
-	require("for a member of the private project", held, seeing(countsPrivateProject, countsPublicProject))
+	require("for a member of the private project", held)
 	rig.revoke(t)
-	require("for a person outside the private project", held/2, seeing(countsPublicProject))
+	require("for a person outside the private project", held/2)
+
+	storetest.LetThreadRowsLackAPart(t, rig.database)
+	require("where a row may have no part", held/2)
 }
 
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {

@@ -1,3 +1,4 @@
+import type { Artifact } from "@legion/contracts";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -10,14 +11,12 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-import type { Artifact } from "../../api/types";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   pageFailedText,
   pageFocusedRow,
   pageFoldedHalo,
   pageKindBullet,
-  pageKindTag,
   pageOwnWordsRule,
   pagePathRing,
   pagePathRingFolded,
@@ -57,10 +56,9 @@ import { NodeFacts } from "./NodeFacts";
 import { NodeGlyph } from "./NodeGlyph";
 import { DeletedLine, FirstLine, NodeParentLine } from "./node-line";
 import { chipWords, documentWord } from "./node-row-chip";
-import { shortDay } from "./node-time";
 import { type ThreadMark, ThreadReadMark } from "./outline-thread-read";
 import { type OutlineWriter, replyItemOf, takesAnswer, useOutlineWriter } from "./outline-writer";
-import { authorText, freeze, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
   type AuthorKind,
@@ -74,6 +72,7 @@ import {
   type NodeType,
   nodeStateWord,
 } from "./page-words";
+import { RowLabel, type RowLabelKind, type RowLabelPlace } from "./RowLabel";
 import { RowText, useOutOfTabOrder } from "./RowText";
 import { ROW_STEPS, rowDepthGuides, rowEdges } from "./row-depth-guides";
 import { titleReading } from "./statement-rules";
@@ -534,10 +533,19 @@ function pointRing(current: PointMark | undefined, collapsed: boolean): string {
   return "";
 }
 
-export const NODE_EDITED_MARKS: Readonly<Record<string, string>> = freeze({
-  "data-node-edited": "",
-  ...pageChrome,
-});
+const ROW_LABEL_PLACE: RowLabelPlace = {
+  box: NODE_ROW_LAYOUT.margin,
+  line: NODE_ROW_LAYOUT.marginLine,
+  state: NODE_ROW_LAYOUT.marginState,
+};
+
+function kindOf(node: TreeNode, tone: Tone): RowLabelKind | undefined {
+  if (UNTYPED[node.type] === true) return undefined;
+  if (node.type === "requirement" && !isStatement(node)) {
+    return { name: BLOCK_TYPE_NAMES.requirement, tone };
+  }
+  return { glyph: GLYPH_TOKENS.types[node.type], name: NODE_TYPE_NAMES[node.type], tone };
+}
 
 export function RowMargin({
   author,
@@ -555,107 +563,45 @@ export function RowMargin({
   const stateGlyphs: Readonly<Record<string, Readonly<Record<string, string>>>> =
     GLYPH_TOKENS.states;
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
-  const time = node.at === undefined ? "" : shortDay(node.at);
-  const authored = author.kind !== "unknown";
   const agentText = useAgentText(node, context);
   if (node.child !== undefined) {
     return (
-      <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-        <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
-          {}
-          <span data-node-tag="">
-            <ChildIssueTag child={node.child} tabStops={tabStops} />
-          </span>
-        </div>
-      </div>
+      <RowLabel place={ROW_LABEL_PLACE}>
+        <ChildIssueTag child={node.child} tabStops={tabStops} />
+      </RowLabel>
     );
   }
   return (
-    <div className={`${NODE_ROW_LAYOUT.margin} ${pageQuietText}`} data-node-margin="">
-      <div className={NODE_ROW_LAYOUT.marginLine} data-node-margin-line="">
-        {UNTYPED[node.type] === true ? null : (
-          <span
-            className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap ${pageKindTag[tone]}`}
-            data-node-tag=""
-          >
-            {}
-            {node.type === "requirement" && !isStatement(node) ? (
-              <span {...pageChrome}>{BLOCK_TYPE_NAMES.requirement}</span>
-            ) : (
-              <>
-                <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.types[node.type]} />
-                <span {...pageChrome}>{NODE_TYPE_NAMES[node.type]}</span>
-              </>
-            )}
-          </span>
-        )}
-        {!authored && time === "" ? null : (
-          <span className="min-w-0 [overflow-wrap:anywhere]" data-node-byline="">
-            {}
-            {authored ? (
-              <span
-                className="inline-flex items-center gap-1"
-                data-author-kind={author.kind}
-                data-node-author=""
-              >
-                <NodeGlyph className="size-3 shrink-0" token={GLYPH_TOKENS.authors[author.kind]} />
-                <span
-                  className={author.reader && !context ? `font-semibold ${pageInkText}` : ""}
-                  {...authorText}
-                >
-                  {}
-                  {author.kind === "agent" ? agentRoleWord(author.name) : author.name}
-                </span>
-              </span>
-            ) : null}
-            {time === "" ? null : (
-              <>
-                {authored ? <span {...pageChrome}> · </span> : null}
-                <span className="whitespace-nowrap" data-node-time="" {...authorText}>
-                  {time}
-                </span>
-              </>
-            )}
-            {}
-            <EditedMark
-              at={node.editedAt}
-              className="whitespace-nowrap"
-              marks={NODE_EDITED_MARKS}
-            />
-          </span>
-        )}
-      </div>
-      {node.state === undefined && node.unsure !== true ? null : (
-        <div className={NODE_ROW_LAYOUT.marginState}>
-          {node.state === undefined ? null : (
-            <span
-              className={`inline-flex items-center gap-1 ${context ? "" : pageStateText[stateTone(node)]}`}
-            >
-              {stateGlyph === undefined ? null : (
-                <NodeGlyph className="size-3 shrink-0" token={stateGlyph} />
-              )}
-              <span data-node-state={node.state} {...pageChrome}>
-                {nodeStateWord(node.state)}
-                {}
-                {node.state === "kept" && node.keptBy !== undefined ? (
-                  <>
-                    {" "}
-                    <span data-kept-by="" {...authorText}>
-                      {agentText.author(node.keptBy)}
-                    </span>
-                  </>
-                ) : null}
-              </span>
-            </span>
-          )}
-          {node.unsure === true ? (
-            <span data-node-unsure="" {...pageChrome}>
-              {CONTROL_LABELS.unsure}
-            </span>
-          ) : null}
-        </div>
-      )}
-    </div>
+    <RowLabel
+      at={node.at}
+      author={
+        author.kind === "unknown"
+          ? undefined
+          : {
+              kind: author.kind,
+              name: author.kind === "agent" ? agentRoleWord(author.name) : author.name,
+              strong: author.reader && !context,
+            }
+      }
+      editedAt={node.editedAt}
+      unsure={node.unsure === true}
+      kind={kindOf(node, tone)}
+      place={ROW_LABEL_PLACE}
+      state={
+        node.state === undefined
+          ? undefined
+          : {
+              glyph: stateGlyph,
+              tone: context ? undefined : stateTone(node),
+              value: node.state,
+              word: nodeStateWord(node.state),
+              by:
+                node.state === "kept" && node.keptBy !== undefined
+                  ? agentText.author(node.keptBy)
+                  : undefined,
+            }
+      }
+    />
   );
 }
 
