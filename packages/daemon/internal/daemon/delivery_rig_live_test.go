@@ -69,7 +69,7 @@ type deliveryRig struct {
 	repo                                                 *githubtest.GitRepo
 	project, repository, source, work, evidence, private string
 	home, stateDir, profile, sessionDir, configPath      string
-	legion, omp, tmux, tmuxRoot, gh, bun                 string
+	legion, omp, tmux, tmuxRoot, gh, ghDir, bun          string
 	base, natsURL, listenerURL, dispatchURL              string
 	operatorFile, envoyToken, webhookSecret, accountFile string
 	secretFiles                                          []string
@@ -180,6 +180,15 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 
 	r.tmux = deliveryTool(t, "tmux")
 	r.gh = deliveryGH(t)
+	// The staging runner runs "gh" from PATH, so singleNodeBun puts this directory first on its
+	// PATH. The daemon's PATH, which panes inherit, keeps Legion's gh wrapper first.
+	r.ghDir = filepath.Join(r.work, "gh-bin")
+	if err := os.MkdirAll(r.ghDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(r.gh, filepath.Join(r.ghDir, "gh")); err != nil {
+		t.Fatal(err)
+	}
 	r.bun = deliveryTool(t, "bun")
 	for _, tool := range []string{"git", "jj", "go"} {
 		deliveryTool(t, tool)
@@ -210,7 +219,7 @@ func startDeliveryRig(t *testing.T, opts deliveryRigOptions) *deliveryRig {
 			}
 		}
 	}
-	r.legion = r.buildDeliveryBinary("daemon", "legion", "./cmd/legion")
+	r.legion = r.buildDeliveryBinary("daemon", "legion", "./cmd/legion", r.relayTrustsHub()...)
 	if _, err := os.Stat(filepath.Join(r.source, "packages", "daemon", "cmd", "legiond")); err == nil {
 		r.buildDeliveryBinary("daemon", "legiond", "./cmd/legiond")
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -348,9 +357,54 @@ func (r *deliveryRig) buildDeliveryBinary(pkg, name, target string, flags ...str
 	if revision != r.sourceCommit || modified == "" {
 		r.t.Fatalf("%s was built from revision %q (modified=%q), want %s", name, revision, modified, r.sourceCommit)
 	}
-	r.buildStamps = append(r.buildStamps, fmt.Sprintf("%s: revision %s modified=%s", name, revision, modified))
+	stamp := fmt.Sprintf("%s: revision %s modified=%s", name, revision, modified)
+	if len(flags) != 0 {
+		stamp += " flags=" + strings.Join(flags, " ")
+	}
+	r.buildStamps = append(r.buildStamps, stamp)
 	r.writeEvidence("release-builds.txt", []byte(strings.Join(r.buildStamps, "\n")+"\n"))
 	return binary
+}
+
+// relayTrustsHub returns the build flags that add one file to the rig's legion. `legion gh` sends
+// each call through a relay that trusts the system roots alone (gh_relay_roots_linux.go) and no CA
+// that its caller names, so each pane's gh call refused the Hub's certificate and reached no route.
+// The added file makes the Hub's CA that relay's only root, as the Hub's environment does for Go:
+// a relay call that missed the proxy then fails its handshake with real GitHub. No production build
+// has the file.
+func (r *deliveryRig) relayTrustsHub() []string {
+	r.t.Helper()
+	ca, err := os.ReadFile(r.hub.CAFile())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	file := filepath.Join(r.private, "hub-relay-roots.go")
+	writeProofFile(r.t, file, fmt.Sprintf(`package main
+
+import (
+	"crypto/x509"
+	"sync"
+)
+
+func init() {
+	ghRelayRoots = sync.OnceValue(func() *x509.CertPool {
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(%q)) {
+			panic("the delivery rig's Hub CA holds no certificate")
+		}
+		return pool
+	})
+}
+`, ca))
+	overlay, err := json.Marshal(map[string]map[string]string{"Replace": {
+		filepath.Join(r.source, "packages", "daemon", "cmd", "legion", "zz_delivery_rig_hub_roots.go"): file,
+	}})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	path := filepath.Join(r.private, "legion-overlay.json")
+	writeProofFile(r.t, path, string(overlay))
+	return []string{"-overlay", path}
 }
 
 func (r *deliveryRig) openLog(name string, also io.Writer) io.Writer {
@@ -533,16 +587,7 @@ func (r *deliveryRig) prepareDeliveryDaemon(model deliveryModel) {
 	}
 	r.omp = deliveryTool(t, r.omp)
 	r.tmuxRoot = testtmp.Dir(t, filepath.Join("tmux-"+strconv.Itoa(os.Getuid()), r.tmuxServer()))
-	// The compiled gh goes first on PATH, so the staging runner and the panes, which run "gh",
-	// use it and not a wrapper.
-	ghDir := filepath.Join(r.work, "gh-bin")
-	if err := os.MkdirAll(ghDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(r.gh, filepath.Join(ghDir, "gh")); err != nil {
-		t.Fatal(err)
-	}
-	path := strings.Join([]string{ghDir, workerbin.LauncherDir(r.stateDir), filepath.Dir(r.legion), os.Getenv("PATH")}, string(os.PathListSeparator))
+	path := strings.Join([]string{workerbin.LauncherDir(r.stateDir), filepath.Dir(r.legion), os.Getenv("PATH")}, string(os.PathListSeparator))
 	r.env = append(r.env, "PATH="+path, "LEGION_OMP_PATH="+r.omp, "LEGION_BUN_PATH="+r.bun, "LEGION_GH_PATH="+r.gh,
 		"OMP_PROFILE="+r.profile, "TMUX=", "TMUX_TMPDIR="+r.tmuxRoot, "LEGION_E2E_RUN="+r.work)
 	for _, entry := range []string{"OMP_PROFILE=" + r.profile, rigRunEnv + "=" + r.work,
@@ -654,9 +699,9 @@ func (r *deliveryRig) installDeliveryProfile(model deliveryModel) {
 	if err := os.WriteFile(keyCommand, []byte(body), 0o700); err != nil {
 		r.t.Fatal(err)
 	}
-	if model.route == "key-file" {
-		r.checkDeliveryModelKey(keyCommand, model.base)
-	}
+	// A key the endpoint refuses fails every agent turn; in one live Job the gateway refused each of
+	// 187 turns for the token's audience over four hours. One model list read shows it first.
+	r.checkDeliveryModelKey(keyCommand, model.route, model.base)
 	model.command = "exec " + shellQuote(keyCommand)
 	profile := &rig{home: r.home, profile: r.profile, liveAgentProof: liveAgentProof{liveProof: liveProof{t: r.t}}}
 	profile.writeProfile(model.rigModelInputs)
@@ -667,13 +712,13 @@ func (r *deliveryRig) installDeliveryProfile(model deliveryModel) {
 	}
 }
 
-func (r *deliveryRig) checkDeliveryModelKey(command, base string) {
+func (r *deliveryRig) checkDeliveryModelKey(command, route, base string) {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(r.t.Context(), time.Minute)
 	defer cancel()
 	key, err := r.command(ctx, command).Output()
 	if err != nil || len(bytes.TrimSpace(key)) == 0 {
-		r.t.Fatalf("read the key-file model route's key: %v", err)
+		r.t.Fatalf("read the %s model route's key: %v", route, err)
 	}
 	proxy, err := url.Parse(r.hub.ProxyURL())
 	if err != nil {
@@ -682,28 +727,32 @@ func (r *deliveryRig) checkDeliveryModelKey(command, base string) {
 	transport := &http.Transport{Proxy: http.ProxyURL(proxy)}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Timeout: 30 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	status := func(key string) int {
+	status := func(key string) (int, string) {
 		r.t.Helper()
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
 		if err != nil {
 			r.t.Fatal("invalid model list URL")
 		}
 		request.Header.Set("anthropic-version", "2023-06-01")
+		// omp sends its key as x-api-key on both routes, so the check does too.
 		if key != "" {
 			request.Header.Set("x-api-key", key)
 		}
 		response, err := client.Do(request)
 		if err != nil {
-			r.t.Fatal("key-file model route could not read GET /v1/models through the guard")
+			r.t.Fatalf("the %s model route could not read GET /v1/models through the guard", route)
 		}
-		response.Body.Close()
-		return response.StatusCode
+		defer response.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(response.Body, 300))
+		return response.StatusCode, strings.Join(strings.Fields(string(body)), " ")
 	}
-	if got := status(strings.TrimSpace(string(key))); got != http.StatusOK {
-		r.t.Fatalf("key-file model route answered GET /v1/models with HTTP %d", got)
+	if got, body := status(strings.TrimSpace(string(key))); got != http.StatusOK {
+		r.t.Fatalf("the %s model route answered GET /v1/models with HTTP %d: %s", route, got, body)
 	}
-	if base != "https://api.anthropic.com" && status("") == http.StatusOK {
-		r.t.Fatal("key-file model endpoint answered GET /v1/models with HTTP 200 without a key")
+	if base != "https://api.anthropic.com" {
+		if got, _ := status(""); got == http.StatusOK {
+			r.t.Fatalf("the %s model endpoint answered GET /v1/models with HTTP 200 without a key", route)
+		}
 	}
 }
 
@@ -834,7 +883,7 @@ func (r *deliveryRig) personIssue(title, spec, parent string) (string, error) {
 		payload["parent"] = parent
 	}
 	var issue struct{ Key string }
-	err := r.personRequest(http.MethodPost, "/api/v1/issues", payload, &issue)
+	err := r.personRequest(http.MethodPost, "/api/v2/issues", payload, &issue)
 	if err == nil && issue.Key == "" {
 		err = errors.New("create issue returned no key")
 	}
@@ -842,7 +891,7 @@ func (r *deliveryRig) personIssue(title, spec, parent string) (string, error) {
 }
 
 func (r *deliveryRig) patchIssue(key string, fields map[string]any) error {
-	return r.personRequest(http.MethodPatch, "/api/v1/issues/"+url.PathEscape(key), fields, nil)
+	return r.personRequest(http.MethodPatch, "/api/v2/issues/"+url.PathEscape(key), fields, nil)
 }
 
 func (r *deliveryRig) setStatus(key, status string) error {
@@ -1336,8 +1385,13 @@ func (r *deliveryRig) collectDeliveryEvidence() {
 	r.evidenceJSON("github-guard-other.json", emptyNotNull(r.hub.Other()))
 	r.evidenceJSON("github-guard-refusals.json", emptyNotNull(r.hub.RealGitHub()))
 	r.evidenceJSON("github-deliveries.json", emptyNotNull(r.hub.Deliveries()))
-	r.t.Logf("GitHub Hub recorded %d requests, %d unserved, %d refused real-GitHub attempts and %d non-GitHub proxy attempts",
-		len(r.hub.Requests()), len(r.hub.Unserved()), len(r.hub.RealGitHub()), len(r.hub.Other()))
+	rejected := r.hub.RejectedHandshakes()
+	r.evidenceJSON("github-rejected-handshakes.json", emptyNotNull(rejected))
+	r.t.Logf("GitHub Hub recorded %d requests, %d unserved, %d refused real-GitHub attempts, %d non-GitHub proxy attempts and %d rejected handshakes",
+		len(r.hub.Requests()), len(r.hub.Unserved()), len(r.hub.RealGitHub()), len(r.hub.Other()), len(rejected))
+	if len(rejected) != 0 {
+		r.t.Errorf("a client refused the Hub's certificate %d times, so the Hub saw none of those calls: %+v", len(rejected), rejected)
+	}
 	r.watchMu.Lock()
 	if r.paneViolation != nil {
 		r.writeEvidence("pane-endpoint-violation.txt", []byte(r.paneViolation.Error()+"\n"))

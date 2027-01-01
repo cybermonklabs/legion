@@ -312,7 +312,22 @@ func singleNodeBun(ctx context.Context, r *deliveryRig, script string, args ...s
 	path := filepath.Join(proofCheckoutRoot(r.t), "scripts", "e2e", script)
 	cmd := r.command(ctx, r.bun, append([]string{path}, args...)...)
 	cmd.Env = append(cmd.Env, "GH_TOKEN="+singleNodeGitHubUser, "GH_PROMPT_DISABLED=1")
+	// The compiled gh goes first, so the runner's "gh" is not a wrapper that hands the call on.
+	// The last PATH entry wins.
+	if r.ghDir != "" {
+		cmd.Env = append(cmd.Env, "PATH="+r.ghDir+string(os.PathListSeparator)+singleNodeEnvValue(cmd.Env, "PATH"))
+	}
 	return cmd
+}
+
+func singleNodeEnvValue(env []string, name string) string {
+	value := ""
+	for _, entry := range env {
+		if key, v, ok := strings.Cut(entry, "="); ok && key == name {
+			value = v
+		}
+	}
+	return value
 }
 
 func singleNodeCounterInstall(r *deliveryRig, dsn string) string {

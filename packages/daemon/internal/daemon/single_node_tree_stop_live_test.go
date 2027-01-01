@@ -245,7 +245,7 @@ func singleNodeIssuePatch(ctx context.Context, r *deliveryRig, key string, field
 			return fmt.Errorf("Dispatch issue %s has no last_seq", key)
 		}
 		fields["expected_sequence"] = *current.LastSeq
-		_, err = deliveryHTTP(ctx, pollClient, http.MethodPatch, r.dispatchURL+"/api/v1/issues/"+key, "X-Dispatch-User", "smoke", fields, result)
+		_, err = deliveryHTTP(ctx, pollClient, http.MethodPatch, r.dispatchURL+"/api/v2/issues/"+key, "X-Dispatch-User", "smoke", fields, result)
 		if err == nil || ctx.Err() != nil {
 			return err
 		}
