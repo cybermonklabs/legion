@@ -280,9 +280,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261231110458_graph_tuples_person_nodes_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
-		"20270101051001_key_fill_leaves_two_tables": {
-			"key_fills": {"RowExclusiveLock"},
-		},
 		"20270101051004_drop_repo_projects": {
 			"projects":      {"AccessExclusiveLock"},
 			"repo_projects": {"AccessExclusiveLock"},
