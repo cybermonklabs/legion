@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -112,7 +113,7 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cirepair", PEM: key}, rig.gh.URL(),
 		githubapp.WithHTTPClient(rig.gh.HTTPClient(githubrate.CallerOf)), githubapp.WithRateCounter(counted),
-		githubapp.WithUserAgent(repairUserAgent), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapp.WithUserAgent(repairUserAgent), githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}

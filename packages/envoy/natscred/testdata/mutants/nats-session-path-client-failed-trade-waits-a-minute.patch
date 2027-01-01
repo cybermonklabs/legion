@@ -1,0 +1,15 @@
+# nats-session-path-client-failed-trade-waits-a-minute: after a trade that failed, a token to try again is presented for a minute before the next trade.
+# package: ./natscred/
+# must fail: TestTheRefusalCasesOfBothClients/the_good_token_after_a_failed_trade_is_presented_within_a_minute/redials
+# must fail: TestTheRefusalCasesOfBothClients/the_good_token_after_a_failed_trade_is_presented_within_a_minute/first-connection
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -608,7 +608,7 @@
+ 	case ctx.Err() == nil:
+ 		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+ 			later := *held
+-			if later.renewsAt = c.now().Add(PathAskEvery); later.renewsAt.After(later.Expiry) {
++			if later.renewsAt = c.now().Add(2 * PathAskEvery); later.renewsAt.After(later.Expiry) {
+ 				later.renewsAt = later.Expiry
+ 			}
+ 			c.held.Store(&later)

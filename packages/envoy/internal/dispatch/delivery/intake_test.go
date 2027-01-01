@@ -82,13 +82,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 	}
 	to.callWait.Store(from.callWait.Load())
 	to.drainWait.Store(from.drainWait.Load())
-	to.stopArmed.Store(from.stopArmed.Load())
-	to.beforeRelease.Store(from.beforeRelease.Load())
-	to.attempted.Store(from.attempted.Load())
-	to.retrying.Store(from.retrying.Load())
-	to.checked.Store(from.checked.Load())
-	to.awaitingSettings.Store(from.awaitingSettings.Load())
-	to.settingsWaiting.Store(from.settingsWaiting.Load())
+	copyHooks(to, from)
 	return to
 }
 
@@ -314,15 +308,16 @@ func publishPullRequestEnvelope(t *testing.T, natsClient *envoybustest.Client, o
 	return stored.Sequence
 }
 
-func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) {
+func publishGitHubEnvelope(t *testing.T, natsClient *envoybustest.Client, topic, payload string) (id string) {
 	t.Helper()
-	id := testID(t)
+	id = testID(t)
 	if err := natsClient.Publish(contracts.Envelope{
 		EventID: id, Source: "github", SourceEventID: id, Topic: topic, Payload: payload,
 		TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish %s: %v", topic, err)
 	}
+	return id
 }
 
 var testSerials atomic.Uint64

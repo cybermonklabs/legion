@@ -4,9 +4,13 @@ import {
   DialogPopup,
   DialogTitle,
   DialogTrigger,
+  Menu,
+  MenuItem,
+  MenuPopup,
   Popover,
   PopoverPopup,
   PopoverTrigger,
+  PreviewCard,
 } from "@legion/design/ui";
 import { useRef, useState } from "react";
 
@@ -44,6 +48,24 @@ function Anchored() {
   );
 }
 
+function AnchoredMenu() {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <Button aria-expanded={open} onClick={() => setOpen(!open)} ref={anchor}>
+        Anchored menu
+      </Button>
+      <Menu open={open} onOpenChange={setOpen}>
+        <MenuPopup aria-label="Anchored menu" align="start" anchor={anchor} staysInWindow>
+          <MenuItem>Pin</MenuItem>
+          <MenuItem>Mute</MenuItem>
+        </MenuPopup>
+      </Menu>
+    </div>
+  );
+}
+
 function Usage() {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
@@ -75,6 +97,25 @@ function Marked() {
           <Button>At the mark</Button>
         </PopoverPopup>
       </Popover>
+    </span>
+  );
+}
+
+function Previewed() {
+  const words = useRef<HTMLButtonElement>(null);
+  const [shown, setShown] = useState(false);
+  return (
+    <span className="flex gap-2">
+      <Button onClick={() => setShown(!shown)} ref={words}>
+        Previewed
+      </Button>
+      <Button>After the words</Button>
+      {shown ? (
+        <PreviewCard anchor={words} aria-label="Previewed panel" role="dialog">
+          <p>What the words mean.</p>
+          <Button>In the card</Button>
+        </PreviewCard>
+      ) : null}
     </span>
   );
 }
@@ -131,11 +172,13 @@ export function Page() {
       <Usage />
       <Button>After the usage</Button>
       <Marked />
+      <Previewed />
       <Filters />
       <Button>After the filters</Button>
       <section aria-label="Box" className="h-64 w-full overflow-y-auto border border-border">
         <div className="h-40" />
         <Anchored />
+        <AnchoredMenu />
         <div className="h-[200vh]" />
       </section>
       <div className="h-[200vh]" />

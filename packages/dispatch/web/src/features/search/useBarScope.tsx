@@ -6,15 +6,17 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
-import { useIssuePageChoice } from "../issue-page/choice";
-import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";
-import { KeyHints } from "../shell/ShortcutHelp";
+import { documentRouteOf } from "../refs/page-routes";
+import type { Opening } from "../shell/early-words";
+import { KeyHints } from "../shell/KeyHints";
 import {
   type BarScopeLevel,
   type BarTargets,
   barTargets,
   issueOfPage,
+  projectOfPage,
   readSelectedIssues,
   scopeAtCursor,
   scopeOfPage,
@@ -28,26 +30,25 @@ export interface BarScope {
   readonly context: { path: string; project: string; issue: string; block: string };
 }
 
-export function useBarScope(query: string): BarScope {
+export function useBarScope(query: string, openedAt?: Opening): BarScope {
   const address = usePageAddress();
-  const newPage = useIssuePageChoice()[0] === "outline";
-  const [pageProject] = useState(() =>
-    unknownToShell(address.pathname, newPage) ? undefined : routeProjectOf(address.pathname)
-  );
-  const [cursor] = useState(scopeAtCursor);
+  const [opened] = useState(() => address);
+  const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
+  const pageProject = projectOfPage(opened.pathname, unknownToShell);
+  const [cursor] = useState(() => (openedAt === undefined ? scopeAtCursor() : openedAt.block));
   const blockScope = cursor?.label;
-  const [projectScope] = useState(() => scopeOfProject(address.pathname, newPage));
+  const projectScope = scopeOfProject(opened.pathname, unknownToShell);
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [selectedIssues] = useState(readSelectedIssues);
-  const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
-  const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
+  const [documentRoute] = useState(() => documentRouteOf(opened.pathname, opened.search));
+  const pageIssue = issueOfPage(opened.pathname, opened.search, unknownToShell);
   const documentName = useProjectArtifact(documentRoute).data?.name;
   const pageScope = scopeOfPage(
-    address.pathname,
-    address.search,
+    opened.pathname,
+    opened.search,
     documentName,
     selectedIssues,
-    newPage
+    unknownToShell
   );
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;

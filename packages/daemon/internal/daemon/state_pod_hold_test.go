@@ -85,7 +85,7 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	}
 	view := &source{
 		store: st, records: record.NewStore(), project: cfg.Project, projectToken: project,
-		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(),
+		runtime: "tmux", admissionCap: cfg.AdmissionCap, startedAt: time.Now(), standalone: true,
 		deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:    func() map[claim.Token]capabilities.Report { return nil },
 	}

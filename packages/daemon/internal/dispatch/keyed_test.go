@@ -28,9 +28,6 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 		{name: "a 502", status: 502, echoed: true, want: Unsettled},
 		{name: "a 503 naming no key", status: 503, want: Unsettled},
 		{name: "a 503 of another code naming the key", status: 503, code: "DATABASE_UNAVAILABLE", echoed: true, want: Unsettled},
-		{name: "a 503 CHECK_STATES_UNSETTLED naming the key", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, want: Refused},
-		{name: "a replayed 503 CHECK_STATES_UNSETTLED", status: 503, code: "CHECK_STATES_UNSETTLED", echoed: true, replayed: true, want: Refused},
-		{name: "a 503 CHECK_STATES_UNSETTLED naming no key", status: 503, code: "CHECK_STATES_UNSETTLED", want: Unsettled},
 		{name: "a 408", status: 408, echoed: true, want: Unsettled},
 		{name: "a 429", status: 429, echoed: true, want: Unsettled},
 		{name: "a key in flight", status: 409, code: IdempotencyKeyInFlight, echoed: true, want: Unsettled},
@@ -48,7 +45,17 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	}
 }
 
-func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
+// The agents' client reads a fresh 409 STALE_EPOCH that names its key as Dispatch's verdict. The
+// daemon does not: Dispatch keeps no such answer, and the next leader sends the write again under
+// the same key.
+func TestAFreshStaleEpochNamingItsKeyIsUnsettledForTheDaemon(t *testing.T) {
+	t.Parallel()
+	if got := KeyedVerdict(http.StatusConflict, StaleEpochCode, true, false); got != Unsettled {
+		t.Errorf("KeyedVerdict of a fresh 409 %s naming its key = %d, want %d", StaleEpochCode, got, Unsettled)
+	}
+}
+
+func TestUnlandedIsACodedRefusalThatNoRetryChanges(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -61,8 +68,7 @@ func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
 		{"unauthorized", http.StatusUnauthorized, "UNAUTHORIZED", false},
 		{"timeout", http.StatusRequestTimeout, "TIMEOUT", false},
 		{"rate limit", http.StatusTooManyRequests, "RATE_LIMIT", false},
-		{"stored keyed 503", http.StatusServiceUnavailable, CheckStatesUnsettled, false},
-		{"other 503", http.StatusServiceUnavailable, "UNAVAILABLE", false},
+		{"unavailable", http.StatusServiceUnavailable, "UNAVAILABLE", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Unlanded(&Error{Status: tc.status, Code: tc.code}); got != tc.want {

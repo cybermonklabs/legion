@@ -233,11 +233,11 @@ export function LegionDaemonsSection(): ReactNode {
               ) : (
                 legion.daemons.map((setting) => (
                   <TableRow data-legion-daemon={setting.project} key={setting.project}>
-                    <TableCell mono tone="primary">
-                      {setting.project}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{setting.project}</code>
                     </TableCell>
-                    <TableCell data-legion-daemon-url mono tone="secondary">
-                      {setting.state_url}
+                    <TableCell data-legion-daemon-url tone="secondary">
+                      <code className="font-mono">{setting.state_url}</code>
                     </TableCell>
                     <TableCell tone="secondary">
                       <Timestamp at={setting.updated_at} className={textMutedOnSurface} />

@@ -65,16 +65,16 @@ func TestTheFenceIsAskedBeforeEverySend(t *testing.T) {
 	for _, row := range []struct {
 		name        string
 		want        error
-		open        func(*Client) (w BatchSender, turn func())
+		open        func(*Client) (w Sender, turn func())
 		batchAnswer func(t testing.TB, what string, answer <-chan error) error
 	}{
-		{"a fence that turns shut", ErrReplyPathShut, func(client *Client) (BatchSender, func()) {
+		{"a fence that turns shut", ErrReplyPathShut, func(client *Client) (Sender, func()) {
 			var open atomic.Bool
 			open.Store(true)
 			return client.fencedWindowUntil(nil, open.Load), func() { open.Store(false) }
 		}, testwait.Receive[error]},
-		{"a window that stops", ErrWindowStopped, func(client *Client) (BatchSender, func()) {
-			w := client.WindowUntil(nil).(BatchSender)
+		{"a window that stops", ErrWindowStopped, func(client *Client) (Sender, func()) {
+			w := client.WindowUntil(nil)
 			return w, w.Stop
 		}, answeredAtOnce},
 	} {
@@ -95,7 +95,7 @@ func TestTheFenceIsAskedBeforeEverySend(t *testing.T) {
 				answer <-chan error
 			}{
 				{"a single publish", w.PublishAsync(items[4])},
-				{"a stored publish", w.PublishStoredAsync(items[5].Topic, items[5], StoredMsgID(items[5]))},
+				{"a stored publish", w.PublishStoredAsync(items[5].Topic, items[5], StoredMsgID(items[5]), nil)},
 				{"a request", w.Request(items[6].Topic, items[6], RequestOptions{MsgID: StoredMsgID(items[6])})},
 			} {
 				if err := answeredAtOnce(t, send.kind+" after the turn", send.answer); !errors.Is(err, row.want) {
@@ -179,10 +179,10 @@ func TestASendHeldAtItsFencePastTheDeadlineWritesNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		kind string
-		send func(w BatchSender, item contracts.Envelope) <-chan error
+		send func(w Sender, item contracts.Envelope) <-chan error
 	}{
-		{"a single publish", func(w BatchSender, item contracts.Envelope) <-chan error { return w.PublishAsync(item) }},
-		{"a request", func(w BatchSender, item contracts.Envelope) <-chan error {
+		{"a single publish", func(w Sender, item contracts.Envelope) <-chan error { return w.PublishAsync(item) }},
+		{"a request", func(w Sender, item contracts.Envelope) <-chan error {
 			return w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
 		}},
 	} {
@@ -426,21 +426,21 @@ func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		cause error
-		open  func(t *testing.T) BatchSender
+		open  func(t *testing.T) Sender
 	}{
-		{"its stop", ErrWindowStopped, func(t *testing.T) BatchSender {
-			w := fenceClient(t).WindowUntil(nil).(BatchSender)
+		{"its stop", ErrWindowStopped, func(t *testing.T) Sender {
+			w := fenceClient(t).WindowUntil(nil)
 			w.Stop()
 			return w
 		}},
-		{"its deadline", ErrWindowDeadline, func(t *testing.T) BatchSender {
+		{"its deadline", ErrWindowDeadline, func(t *testing.T) Sender {
 			deadline := time.Now()
-			return fenceClient(t).WindowUntil(func() time.Time { return deadline }).(BatchSender)
+			return fenceClient(t).WindowUntil(func() time.Time { return deadline })
 		}},
-		{"its fence", ErrReplyPathShut, func(t *testing.T) BatchSender {
+		{"its fence", ErrReplyPathShut, func(t *testing.T) Sender {
 			return fenceClient(t).fencedWindowUntil(nil, func() bool { return false })
 		}},
-		{"the loss of the connection it pinned", ErrUnavailable, func(t *testing.T) BatchSender {
+		{"the loss of the connection it pinned", ErrUnavailable, func(t *testing.T) Sender {
 			w, proxy := pinnedThroughProxy(t)
 			loseConnection(t, w, proxy)
 			return w
@@ -455,7 +455,7 @@ func TestASendTheWindowRefusesBeforeItsWriteAnswersErrUnsent(t *testing.T) {
 				answer <-chan error
 			}{
 				{"a single publish", w.PublishAsync(items[0])},
-				{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]))},
+				{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]), nil)},
 				{"a request", w.Request(items[2].Topic, items[2], RequestOptions{MsgID: StoredMsgID(items[2])})},
 			} {
 				if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, row.cause) {
@@ -481,14 +481,14 @@ func TestASendToAServerThatTakesNoHeadersAnswersErrUnsent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	w := client.WindowUntil(nil).(BatchSender)
+	w := client.WindowUntil(nil)
 	items := internalBatchItems()
 	for _, send := range []struct {
 		kind   string
 		answer <-chan error
 	}{
 		{"a single publish", w.PublishAsync(items[0])},
-		{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]))},
+		{"a stored publish", w.PublishStoredAsync(items[1].Topic, items[1], StoredMsgID(items[1]), nil)},
 		{"a request", w.Request(items[2].Topic, items[2], RequestOptions{MsgID: StoredMsgID(items[2])})},
 	} {
 		if err := answeredAtOnce(t, send.kind, send.answer); !errors.Is(err, ErrUnsent) || !errors.Is(err, nats.ErrHeadersNotSupported) {

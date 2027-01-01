@@ -39,7 +39,7 @@ runtime:
     test_postgres: true         # optional, default false: every issue pod's roles container serves its own PostgreSQL for tests (docs/kubernetes/a-test-database-in-the-pod.md)
     test_postgres_disk: 20Gi    # optional, default none: the test database's own disk, a generic ephemeral volume of this size, at least 4Gi, that the pod's ephemeral-storage limit does not count; needs test_postgres: true (docs/kubernetes/a-test-database-in-the-pod.md)
     memory_guard:               # optional: the memory guard in each gVisor issue pod's launcher and in the gVisor controller pod's; a microVM pod's launcher, an issue pod's or the controller's, runs the guest watch instead (docs/kubernetes/the-memory-guard-in-an-issue-pod.md, docs/kubernetes/the-memory-guard-in-the-controllers-pod.md, and docs/kubernetes/memory-in-a-microvm-pod.md)
-      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults
+      issue_pods: { enabled: true, act_percent: 75, floor_percent: 10, wait_seconds: 5, interval_milliseconds: 100 }   # the defaults; far below act_percent the guard waits up to 1 second between two readings, also where interval_milliseconds is less
       controller_pod: { enabled: true, act_percent: 85, floor_percent: 10, wait_seconds: 1, interval_milliseconds: 100 }   # the defaults; read by the gVisor controller's pod under controller: daemon
     volume_trim: { enabled: true, high_percent: 85, low_percent: 70, min_age_minutes: 15, interval_seconds: 60 }   # optional, the defaults: the cache trimmer in each issue pod's launcher (below)
 bind: <the daemon host's own address, or 0.0.0.0 once advertise_host names one>
@@ -419,12 +419,35 @@ the Hawk model gateway, keyed by a projected ServiceAccount token, with a `model
 the operator keeps their own copies of the two files in a directory of their own ([Operator configuration](operator-configuration.md#operator-configuration)), and the Stage 4a proof runs on the example with its own copy of its ConfigMap.
 
 **A Claude Code role's model route is the operator's too.**
-A phase worker `worker_backends` puts on `claude` runs Claude Code in its pod (a role the plan in force of an issue defines runs on Oh My Pi on that issue, whatever `worker_backends` names for its name), and Claude Code reads its route from its own environment:
-`ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` for a gateway.
-Legion adds no key and no settings file for it.
-The credential goes in `provider_keys` (`ANTHROPIC_API_KEY: <the providers Secret's key>`), which the shim exports into the agent's environment and nowhere else;
-the other two, which are not credentials, go in `runtime.kubernetes.pod.env`.
-With the key there, the repository's own Claude Code settings cannot send the role's model calls to another address ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code) says what that leaves open).
+A phase worker that `worker_backends` puts on `claude` runs Claude Code in its pod.
+A role defined by the issue's plan uses Oh My Pi.
+Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
+To use a rotating gateway credential, set `model_key_command` to a command such as `cat /path/to/projected/token`.
+Only Claude Code roles run that helper.
+Use a daemon and worker image from the same release for `model_key_command`.
+Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
+[Contract discipline](contract-discipline.md#contract-discipline)
+`legion config check` names the project's Claude Code roles, and `legion state --json` shows claims and their locators.
+Check the retained pods of issues that can start or resume one of those roles, including issues that have no active Claude claim yet:
+
+```sh
+kubectl -n "$namespace" get pods -l "legion.dev/project=$project,legion.dev/issue" \
+  -o 'custom-columns=POD:.metadata.name,ISSUE:.metadata.labels.legion\.dev/issue,IMAGE:.spec.containers[?(@.name=="roles")].image,IMAGE_ID:.status.containerStatuses[?(@.name=="roles")].imageID'
+kubectl -n "$namespace" exec "$pod" -c roles -- /opt/legion/bin/legion version --contracts
+kubectl -n "$namespace" exec "$pod" -c roles -- jq -er '.legion.daemonApiVersion' /opt/legion/claude-envoy/package.json
+kubectl -n "$namespace" exec "$pod" -c roles -- cat /opt/legion/claude-envoy/dist/build-commit
+```
+
+Compare each `roles` container's actual image digest to the matching worker release for its platform.
+In `legion version --contracts`, look for entry `20261229185957` with slug `claude-model-key-command`.
+The Claude plugin's contract and build commit must match that release.
+Enable the helper after the affected pods pass these checks.
+A Claude role that resumes on an older pod still uses that pod's bridge and plugin.
+A bridge without the entry ignores the helper pointer and uses native Claude Code settings when there is no environment API key.
+The same holds for a role in `acp_roles` whose pod has a launcher older than this release: its agent starts without the credential, and its model calls fail until the pod is replaced.
+
+For an environment key, put `ANTHROPIC_API_KEY: <the providers Secret's key>` in `provider_keys`.
+Legion holds the configured route against repository settings for either form ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code)).
 The split is `pod.env`'s own rule: it refuses a credential-shaped name outright (`entry <n> sets a credential-shaped variable: a credential comes from a
 Secret, …`), which is why the key takes the `provider_keys` route.
 A provider key reaches every role's child under this runtime, Oh My Pi's included
@@ -505,7 +528,7 @@ A `worker_backends` entry that puts a phase worker on `claude` is accepted here 
 the worker image carries the claude-envoy plugin and Claude Code's pin, and such a role's pod installs the pinned Claude Code at launch, verifies it, and runs `legion claude-bridge -- <that
 claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image);
 the refusal that named `runtime: tmux` is gone; the loader still refuses the architect, whom no harness but Oh My Pi runs).
-What an operator supplies for such a role is its model route (`provider_keys` and `pod.env`, above).
+What an operator supplies for such a role is its model route (`model_key_command` or `provider_keys`, and `pod.env`, above).
 Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.
@@ -598,8 +621,8 @@ While the daemon has a seed, `provider_keys` may neither name `NATS_NKEY_SEED` (
 The daemon's own NATS seed is optional too, and no pod ever gets it:
 `nats_daemon_nkey_seed_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_NKEY_SEED_FILE`, else `NATS_DAEMON_NKEY_SEED` in the daemon's environment, is the `legion-daemon` user the daemon's connection authenticates as.
 That user's grants, which `legion-pane` does not hold, cover what the connection uses:
-publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its three durables for unscoped intake, `legion-go-<project>-dispatch`, `legion-go-<project>-wake` and `legion-go-<project>-kept`, use; the trailing `>` reaches every other consumer of the stream too, except that the auth service or a GCP hub denies the create, pull and acknowledgement of each protected consumer that a daemon does not own, and it lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get with which `legion state` reads a consumer's oldest waiting message where the daemon does not hold it;
-without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on a consumer whose oldest waiting message the daemon does not hold, its waiting count still shown), and subscribe `notifications.envoy.exceptions.notifications.role.>` and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
+publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its five durables for unscoped intake, `legion-go-<project>-dispatch`, `-wake`, `-wake-project`, `-private-wake` and `-kept`, use; the trailing `>` reaches every other consumer of the stream too, except that the auth service or a GCP hub denies the create, pull and acknowledgement of each protected consumer that a daemon does not own, and it lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get with which `legion state` reads a consumer's oldest waiting message where the daemon does not hold it;
+without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on a consumer whose oldest waiting message the daemon does not hold, its waiting count still shown), and subscribe `notifications.github.repository_cache` (without it the daemon reads a renamed or changed repository again only on demand, and says so in a warning) and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
 The `legion-go-<project>-kept` durable takes the notices Envoy stores for the project's daemon, filtered on `notifications.envoy.kept.daemon.<project>.>` ([Envoy](https://cybermonklabs.github.io/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they carry), and needs no grant beyond those subjects.
 Since they reach every project's daemon consumers, its filter alone keeps one project's notices from another project's daemon.
 The daemon publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
@@ -608,14 +631,15 @@ without it NATS refuses the delete without an answer, the daemon logs the refusa
 Neither the `daemon: true` set of `gcp:NatsHub` and `gcp:ClusteredNatsHub` nor the auth service's `daemon/-/*` grant holds that delete, so a daemon on any of them logs those lines at every start (a `daemon/-/-` grant holds it for the account's own projects); a user of either hub that should delete sets `permissions` instead, with that set's entries, the delete, and a copy of the publish denies that the hub renders for `daemon: true`.
 A hub adds no protected-consumer deny to a `permissions` user, so without that copy the seed can create, drain and acknowledge every consumer of the stream ([Envoy](../site/src/content/docs/dispatch/envoy.md#the-nats-grant-a-legion-daemon-needs)).
 A release that renames one of the daemon's consumers adds the old name to those deletes (`DaemonEarlierConsumers` in `packages/envoy/natsgrant/daemon.go`), so the grant names its delete before that release reaches the daemon.
-To check the grant, create the three durables, restart onto them, and check that the daemon reads their lag and acknowledges a Dispatch event, a wake report and a stored notice.
+To check the grant, create the five durables, restart onto them, and check that the daemon reads their lag and acknowledges a Dispatch event, a wake report on each of the three wake subjects that it reads and a stored notice.
 See the daemon's permission test (`packages/daemon/internal/daemon/nats_permissions_test.go`) for the grant checks.
 For unscoped Dispatch intake, repository recovery uses a short-lived JetStream consumer to read the last matching sequence from the stream leader.
-If that read fails, recovery uses the stream's last sequence as its target.
+While that read gets no answer, recovery changes nothing and tries again.
 The daemon checks the Dispatch consumer's position against that target before releasing held roots.
-If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm coverage through the sampled stream sequence.
+If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm that no matching message is left before the target.
 A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
 With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
+The daemon never asks for the stream's info, although the grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.
@@ -657,24 +681,35 @@ The two NATS refusals hold for one `nats_urls` entry: with several, nats.go answ
 
 The daemon's own NATS connection can present the daemon's projected ServiceAccount token in place of a seed, to a hub whose connections the secrets broker's NATS auth service admits:
 `nats_daemon_service_token_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_SERVICE_TOKEN_FILE` in the daemon's environment (its path taken as given), names the token's file, and every connect then presents user `service` with that token as its password.
-Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of at most 3600:
+Mount it into the daemon's pod as a projected ServiceAccount token whose `audience` is the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of 3600:
 the auth service refuses a token that lives longer than an hour from its issue (`longestServiceToken`, `packages/envoy/internal/cipher/natscallout/decide.go`: a token login's hour, beside a minute of clock skew).
+The kubelet replaces a token when 80 percent of its life is over, so a token that lives less than 50 minutes is replaced with less than 10 minutes left, and the daemon waits for the later one.
+The shorter a token lives, the longer that wait, and a hub that draws the length of each login can then end one before the later token comes.
 With `daemon/-/*=system:serviceaccount:<namespace>:<name>` in `BROKER_NATS_SERVICES`, the broker gives the daemon its full grant.
 For a project-scoped grant, use `daemon/-/-=system:serviceaccount:<namespace>:<name>` and set `scoped_nats_intake: true` in the daemon's `legion.yaml`.
 The broker takes the projects from the account's token-exchange entry, the same entry that scopes its Dispatch token.
 Only a `daemon/-/-` entry gives the daemon its rights at the role service: for each of those projects, the send to a role, the question who holds one, and the replies.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+Then read the consumers of `ENVOY_NOTIFICATIONS` (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`), and look at each that has a delivery subject:
+the wide grant may create such a consumer under any name, and it goes on delivering after the entry is narrowed.
+Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
+Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
+The broker lets no login delete a consumer that has one of the daemon's own names (`packages/envoy/natsgrant/protected.go`), so such a one stays until a login from outside the broker that may delete it does so.
 Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
 Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
 the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
+`DaemonConsumers` gives `legion-go-<KEY>-github` no filter: only an earlier release opened that consumer, and the scoped grant lets the daemon read none of it.
 The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
 So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
 Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.
+A daemon of a release that opens `legion-go-<project>-github` does not start while the entry is `-`, so upgrade that daemon before the broker.
+With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
+So take `role_service` out before anything else that this section puts back.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
 Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.
 Check that both pending and unacknowledged counts are zero.
-This includes the separate rank and access-change consumers and the three private intake consumers.
+This includes the separate rank and access-change consumers and the two private Dispatch consumers, `-private-dispatch` and `-private-project`.
 If the publishers cannot stop or a consumer has work left, keep scoped intake on.
 
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <first-scoped-release-commit>`.
@@ -682,33 +717,37 @@ It checks the image pin and the image that each pod of the daemon's Deployment r
 Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
 Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
-The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data.
+The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
-The release must include and enable the [per-project wake consumer](https://github.com/cybermonklabs/legion/pull/12670).
+Keep it the only client of its account there: a second one could acknowledge the proof's wake in its place, so the proof then answers `UNKNOWN`.
+The proof checks one of the daemon's two readers of its project's own wakes.
+Without `--private` that is `legion-go-<KEY>-wake-project`, and the candidate must be a release whose daemon opens that reader at each start.
+With `--private` it is `legion-go-<KEY>-private-wake`.
 Use a scratch NATS auth callout configuration that places the daemon in the global account.
 Give the proof's NATS administrator permission to publish fixture wakes and make the stream and consumer reads below, but do not grant it an acknowledgement subject.
 Start `packages/envoy/internal/testnats/cmd/calloutd` with `-keys <scratch-keys>`, `-nats <loopback-url>`, `-services daemon/-/-=<account>`, `-service-tokens <scratch-tokens>` and `-daemon-projects '<account>=<KEY>'`.
 The daemon presents the scratch token from the file named `<account>` in `<scratch-tokens>`.
-Give the scratch notification stream both wake subjects and enable direct reads.
-Start the daemon with a scratch wake boundary so it opens its own project durable.
-Give only that daemon write access to the disposable PostgreSQL database named after the hub with hyphens replaced by underscores.
-Give the proof's reader access to `public.processed_events`.
-The proof verifies the running build and reply inbox, stores one wake for each project, and requires both an acknowledgement and the daemon database's exact applied event.
+Give the scratch notification stream the wake subjects of both projects, public and private, and enable direct reads.
+The proof verifies the running build and reply inbox, stores one wake for each project, and requires that the daemon acknowledges its own project's wake on that reader.
+The wake names a session that no daemon knows, so the acknowledgement shows that the daemon read it and not that an agent woke.
 It also checks the broker refuses foreign consumer creation, stored message reads, and reply subscriptions.
 As the control, run a release without the scoped calls on the same grant in a fresh scratch instance.
 It must fail with exit 1 before the proof reports a pass.
 Run it while the old daemon is connected: a daemon that has left the hub gives `UNKNOWN`, which is not the control's failure.
 
-The narrower grant keeps the shared wake and public role-delivery exceptions.
-It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
+The narrower grant keeps the shared wake and the notices of repository changes, and hears no report of a role message that was not delivered.
+Of GitHub's events it reads only those notices.
+It reads public Dispatch issue and rank events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
-The scoped grant cannot delete either project wake consumer name, `legion-go-<KEY>-wake-project` or `legion-go-<KEY>-wake-project%2`.
+The scoped grant names two readers of a project's own wakes, one for each subject: `legion-go-<KEY>-wake-project` for the public `notifications.legion.<token>.wake`, and `legion-go-<KEY>-private-wake` for the private `private.<KEY>.notifications.legion.wake`.
+It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
+Each daemon opens both at each start, whatever its project's privacy and its grant, beside `legion-go-<KEY>-wake` for the shared subject.
+A new or lost reader of a project's own wakes starts at the beginning of its subject, and a wake that the daemon applied or somebody discarded does nothing when it is read again.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
-The private wake consumer starts at the old shared wake consumer's floor plus one.
 A daemon that has no old consumer starts them at the next message.
-Boot then updates the Dispatch and GitHub filters without changing their positions.
+Boot then updates the Dispatch filter without changing its position.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
-It still reads stream metadata on `ENVOY_NOTIFICATIONS`, which can disclose subject names, and publishes GitHub rate telemetry.
+The grant still allows it to read the info of `ENVOY_NOTIFICATIONS`, which can disclose subject names and which the daemon never asks for, and to publish GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
 A daemon still on `*` can read other clients' replies through `_INBOX.>`.
 The listener family retains that access until its account is separate.
@@ -733,8 +772,15 @@ At boot the `connect Envoy NATS` probe waits out a refusal of the token as it wa
 a refusal of a seed, or of no credential, still refuses the boot at once.
 After the connect, a refused reconnect is tried again at those growing waits and never closes the connection (nats.go's `IgnoreAuthErrorAbort`, which `natscred.Service` sets);
 each refusal reaches the log at warn as `NATS reported an asynchronous error` naming the authorization violation, the first of an outage and then at most one a minute until a reconnect ends that outage, and `NATS has not reconnected` covers the outage as it covers any other.
-The connection moves to a later token 10 minutes before the one it presented lapses (`natscred.ServiceRenewBefore`):
-once the kubelet has written a later token, the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
+The hub ends each login at most 15 minutes after it began (`natscred.LoginLife`), however long the token lives, and NATS renews no login on a live connection.
+A hub that draws the length of each login can end one at seven tenths of that, or of the rest of the token when less is left (`natscred.ShortestCalloutLife`; all of it in the token's last two minutes).
+So the daemon starts to check the token file for its next login at a moment that it draws for each login, 2 minutes before that shortest end at the latest (`natscred.ServiceLoginRenewBefore`): 5 minutes 6 seconds to 8 minutes 30 seconds after a login on a token with 15 minutes or more left.
+The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
+From that start it reads the file again a second after each attempt that finds no token it may take: a read that begins more than 10 minutes before the token it presented expires (`natscred.ServiceRenewBefore`) takes a token that expires no sooner than it, and a later read takes only a later token, one the kubelet has written.
+When the file holds such a token, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
+Only once the auth service admits that dial does the daemon reconnect its own connection, which reads the file again; a reconnect that succeeds logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
+A reconnect that nats.go makes by itself while the daemon dials counts as the new login, so the daemon does not reconnect again after it.
+While its own connection is down, the daemon dials no throwaway connection and waits for the reconnect nats.go makes by itself, so it adds no login to nats.go's tries during an outage.
 At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token scopedIntake=true|false`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;
 `legion config check` reads the token as boot does and adds ` nats-daemon-service-account=<account>` to its OK line, where a daemon seed would add `nats-daemon-nkey-user=`.
 No launch carries the token or its variable, and a tmux pane's environment drops `NATS_DAEMON_SERVICE_TOKEN_FILE` with every other credential-shaped name.
@@ -811,7 +857,7 @@ the server admits `legion-daemon` (its public key applied) with the daemon's gra
 then its seed is stored, every daemon gets it and restarts, and its `legion daemon connects to NATS` line must read `paneUser=false` (#1494).
 Only then is the `legion-pane` seed written.
 A clean boot line proves the user, not every grant:
-the check before the pane seed is written also has each daemon consume a Dispatch and a GitHub event with no error line, and searches each daemon's log for `NATS refused the daemon`, since a missing grant on the exceptions lane (`notifications.envoy.exceptions.notifications.role.>`) still boots healthy and consumes both events, and that error line is its only sign.
+the check before the pane seed is written also has each daemon consume a Dispatch and a GitHub event with no error line, and searches each daemon's log for `NATS refused the daemon`, since a daemon can boot healthy and consume both events with a grant missing, and that error line is then its only sign.
 A line naming `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-server` is the earlier release's delete above: that user's grant lacks it, so add the delete for the project, with the denies, as above.
 `legion-pane` is never granted the daemon's subjects above.
 Reversed, a daemon holding only the `legion-pane` seed connects as `legion-pane`, and each refused subject logs the error line above (a refused consumer or subscription never delivers).

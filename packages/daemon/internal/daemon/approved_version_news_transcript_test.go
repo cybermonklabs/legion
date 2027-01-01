@@ -223,6 +223,7 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 			Message    *struct {
 				Role    string          `json:"role"`
 				Content json.RawMessage `json:"content"`
+				Details json.RawMessage `json:"details"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(line, &entry) != nil {
@@ -249,6 +250,19 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 			}
 		case entry.Type == "message" && entry.Message != nil && entry.Message.Role == "toolResult":
 			read.results = append(read.results, sessionsText(entry.Message.Content))
+			var details struct {
+				ToolCommands []struct {
+					Tool string          `json:"tool"`
+					Mode string          `json:"mode"`
+					Args json.RawMessage `json:"args"`
+				} `json:"toolCommands"`
+			}
+			_ = json.Unmarshal(entry.Message.Details, &details)
+			for _, command := range details.ToolCommands {
+				if command.Mode == "execute" {
+					read.calls = append(read.calls, sessionsToolCall(command.Tool, command.Args))
+				}
+			}
 		}
 	}
 	return read

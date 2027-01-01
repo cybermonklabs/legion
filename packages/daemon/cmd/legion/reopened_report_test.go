@@ -50,17 +50,17 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 		}
 		return issue
 	}
-	mux.HandleFunc("GET /api/v1/issues/{key}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/issues/{key}/artifacts", func(w http.ResponseWriter, r *http.Request) {
 		key := r.PathValue("key")
 		if issueOf(w, key) == nil {
 			return
 		}
-		writeReportJSON(w, []map[string]any{
-			{"id": "cw-" + key, "slug": record.CloseWaitDocumentSlug, "kind": "doc", "role": "", "versions": []map[string]int{{"number": 1}}},
-			{"id": "vr-" + key, "slug": dispatch.VerificationSlug, "kind": "doc", "role": dispatch.ArtifactRoleVerification, "versions": []map[string]int{{"number": 1}}},
-		})
+		writeReportPage(w, []map[string]any{
+			{"id": "cw-" + key, "slug": record.CloseWaitDocumentSlug, "kind": "doc", "role": "", "latest_version": 1, "version_count": 1},
+			{"id": "vr-" + key, "slug": dispatch.VerificationSlug, "kind": "doc", "role": dispatch.ArtifactRoleVerification, "latest_version": 1, "version_count": 1},
+		}, 2, 200)
 	})
-	mux.HandleFunc("GET /api/v1/issues/{key}/events", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/issues/{key}/events", func(w http.ResponseWriter, r *http.Request) {
 		issue := issueOf(w, r.PathValue("key"))
 		if issue == nil {
 			return
@@ -71,19 +71,23 @@ func newReportDispatch(t *testing.T, scheme, token string, issues map[string]*re
 			http.Error(w, `{"code":"INTERNAL","error":"the page could not be read"}`, http.StatusInternalServerError)
 			return
 		}
-		page := []json.RawMessage{}
+		page, total := []json.RawMessage{}, 0
 		for _, raw := range issue.events {
 			var event struct {
 				Seq int64 `json:"seq"`
 			}
 			_ = json.Unmarshal(raw, &event)
-			if event.Seq > after && len(page) < limit {
+			if event.Seq <= after {
+				continue
+			}
+			total++
+			if len(page) < limit {
 				page = append(page, raw)
 			}
 		}
-		writeReportJSON(w, page)
+		writeReportPage(w, page, total, limit)
 	})
-	mux.HandleFunc("GET /api/v1/artifacts/{id}/versions/{number}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/v2/artifacts/{id}/versions/{number}", func(w http.ResponseWriter, r *http.Request) {
 		key, ok := strings.CutPrefix(r.PathValue("id"), "cw-")
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		var markdown string
@@ -139,6 +143,10 @@ func (d *reportDispatch) requests() []string {
 func writeReportJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func writeReportPage(w http.ResponseWriter, items any, total, limit int) {
+	writeReportJSON(w, map[string]any{"items": items, "total": total, "limit": limit, "offset": 0})
 }
 
 type reportLog struct {

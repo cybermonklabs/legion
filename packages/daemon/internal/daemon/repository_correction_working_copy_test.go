@@ -115,7 +115,7 @@ func (r *workingCopyRig) lineOn(repo ghrepo.Repository) string {
 }
 
 func workingCopyTaskOpening(text, line string) string {
-	const command = "Run `legion working-copy --branch legion/LEGION-208 --from <revision>`"
+	const command = "Run `\"$(which legion)\" working-copy --branch legion/LEGION-208 --from <revision>`"
 	const continued = "Continue Workflow. Issue: LEGION-208. Phase: implementing. Task: a. Step 1 of 2: implementer."
 
 	rest, found := strings.CutPrefix(text, line+"\n")

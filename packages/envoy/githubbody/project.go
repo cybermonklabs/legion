@@ -10,11 +10,23 @@ import (
 	"unicode/utf8"
 )
 
-// Project returns the JSON fields the decoder for event reads, or an empty string for an
-// unsupported event. The caller supplies a validated webhook object. Keep JSON values as sent:
-// decoding and re-encoding them could round numbers or change the bytes read as json.RawMessage.
+// Project returns the JSON fields of a delivery's body copy: those the decoder for event reads and
+// those ctx-memory reads beside them (shapes.go), or an empty string for an unsupported event. The
+// caller supplies a validated webhook object. Keep JSON values as sent: decoding and re-encoding
+// them could round numbers or change the bytes read as json.RawMessage.
 func Project(event string, raw []byte) (string, error) {
-	shape, ok := bodyProjections[event]
+	return project(bodyProjections, event, raw)
+}
+
+// ProjectSlim returns the JSON fields of the body a delivery's own envelopes carry: those their
+// remaining readers take (shapes.go), or an empty string for an unsupported event. Its values are
+// as sent, as Project's are.
+func ProjectSlim(event string, raw []byte) (string, error) {
+	return project(slimProjections, event, raw)
+}
+
+func project(shapes map[string]projection, event string, raw []byte) (string, error) {
+	shape, ok := shapes[event]
 	if !ok {
 		return "", nil
 	}
@@ -26,22 +38,67 @@ func Project(event string, raw []byte) (string, error) {
 	return out.String(), nil
 }
 
-var bodyProjections = func() map[string]projection {
-	shapes := map[string]projection{
-		"pull_request":        projectionOf(reflect.TypeFor[PullRequestEvent]()),
-		"pull_request_review": projectionOf(reflect.TypeFor[ReviewEvent]()),
-		"push":                projectionOf(reflect.TypeFor[PushEvent]()),
-	}
+var (
+	bodyProjections = projectionsOf(map[string][]reflect.Type{
+		"pull_request":        {reflect.TypeFor[PullRequestEvent](), reflect.TypeFor[pullRequestCopyFields]()},
+		"pull_request_review": {reflect.TypeFor[ReviewEvent](), reflect.TypeFor[reviewCopyFields]()},
+		"push":                {reflect.TypeFor[PushEvent](), reflect.TypeFor[pushCopyFields]()},
+	})
+	slimProjections = projectionsOf(map[string][]reflect.Type{
+		"pull_request":        {reflect.TypeFor[slimPullRequestEvent]()},
+		"pull_request_review": {reflect.TypeFor[slimReviewEvent]()},
+		"push":                {reflect.TypeFor[slimPushEvent]()},
+	})
+)
+
+// projectionsOf is, for each event, the union of its types' fields and the identity Of reads: the
+// action, and the repository's full_name, name and owner's login.
+func projectionsOf(types map[string][]reflect.Type) map[string]projection {
 	identityFields := projectionOf(reflect.TypeFor[identity]()).fields
-	for _, shape := range shapes {
-		shape.fields["action"] = identityFields["action"]
-		repository := shape.fields["repository"]
-		for name, field := range identityFields["repository"].value.fields {
-			repository.value.fields[name] = field
+	named := projection{fields: map[string]projectionField{"action": identityFields["action"], "repository": identityFields["repository"]}}
+	shapes := make(map[string]projection, len(types))
+	for event, kinds := range types {
+		shape := named
+		for _, kind := range kinds {
+			shape = merged(shape, projectionOf(kind))
 		}
+		shapes[event] = shape
 	}
 	return shapes
-}()
+}
+
+// merged is the projection that keeps each field either of a and b keeps, and the whole value where
+// either keeps it whole.
+func merged(a, b projection) projection {
+	if a.raw || b.raw {
+		return projection{raw: true}
+	}
+	var out projection
+	if a.fields != nil || b.fields != nil {
+		out.fields = make(map[string]projectionField, len(a.fields)+len(b.fields))
+		for name, field := range a.fields {
+			out.fields[name] = field
+		}
+		for name, field := range b.fields {
+			if kept, ok := out.fields[name]; ok {
+				field = projectionField{kept.key, merged(kept.value, field.value)}
+			}
+			out.fields[name] = field
+		}
+	}
+	if a.item != nil || b.item != nil {
+		var left, right projection
+		if a.item != nil {
+			left = *a.item
+		}
+		if b.item != nil {
+			right = *b.item
+		}
+		item := merged(left, right)
+		out.item = &item
+	}
+	return out
+}
 
 type projection struct {
 	fields map[string]projectionField

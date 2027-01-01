@@ -15,9 +15,8 @@ const ForeignDeliveryLine = "nats reader ignored a message that its own consumer
 const foreignDeliveryLogEvery = time.Minute
 
 // OwnDeliveries tells the messages that a reader's own consumer delivered from any other that
-// reaches the inbox of its pull. A server that serves the pull across accounts can, very rarely,
-// hand it a message of another consumer, and an acknowledgement of that one takes it from its right
-// reader. A reader ignores such a message: it applies nothing and answers nothing.
+// reaches it. A reader ignores any other: it applies nothing and answers nothing, so the message
+// stays with its right reader.
 //
 // It is safe for concurrent use. A reader keeps one for as long as it reads, since the WARN line for
 // the messages it ignored comes at most once a minute.

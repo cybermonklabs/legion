@@ -174,7 +174,7 @@ export function ChangeView({ after, before }: ChangeViewProps): ReactNode {
     });
   return (
     <div
-      className={`[overflow-wrap:anywhere] space-y-2 rounded-lg p-4 text-sm leading-6 ${card}`}
+      className={`[overflow-wrap:anywhere] space-y-2 rounded-lg p-4 text-sm leading-prose ${card}`}
       data-testid="change-view"
     >
       {rows.map((row) => {

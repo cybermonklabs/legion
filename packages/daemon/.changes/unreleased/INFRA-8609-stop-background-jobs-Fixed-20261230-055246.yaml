@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A stop of an agent that the launcher runs itself (a role in `acp_roles`) kills it at once. Before,
+    the kill waited for a write to the disk or for the stop grace. It still waits while the disk does
+    not give the program of a command that the launcher starts. A stop that names an older run than the
+    present one leaves the present one alone and is no error.
+    `legion launcher` has the new flag `--reap-orphans` for a launcher outside a container: it then
+    also ends the background jobs that left the agent's process group, and answers that the run has
+    ended only when none is left. Nothing passes the flag yet.
+time: 2026-12-30T05:52:46Z
+custom:
+    Issue: INFRA-8609

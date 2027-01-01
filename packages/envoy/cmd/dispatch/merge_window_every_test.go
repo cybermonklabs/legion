@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -34,7 +34,7 @@ func TestTheBootsEvaluatorLoadsEveryOpenPullRequestOfABotRepository(t *testing.T
 			h.Reconcile()
 			boot := bootConfig{MergeBotModes: mergebot.Modes{mergewindowtest.Repo: row.mode}}
 			repos := []string{mergewindowtest.Repo}
-			bot := newMergeBot(boot, database.Pool, nil, api.Deps{Store: database}, nil, mergeBotWriter{})
+			bot := newMergeBot(boot, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{})
 			evaluator := mergeWindowEvaluator(boot, database.Pool, nil, repos, bot, delivery.NewAttributor(), nil)
 			s, err := evaluator.Load(t.Context(), mergewindowtest.Repo, h.Clock.Now())
 			if err != nil {

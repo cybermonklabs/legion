@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -931,6 +932,309 @@ func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T
 			}
 			if creditedTo(stored) != want {
 				t.Fatalf("after the stored pass the delivery row of (%s, %d) credits %q, want %q", forkRepo, number, creditedTo(stored), want)
+			}
+		})
+	}
+}
+
+func forkRowBesideItsParents(t *testing.T, ctx context.Context, pool *store.Pool, number int, at time.Time) (surviving, dropped string) {
+	t.Helper()
+	for _, repo := range []string{parentRepo, forkRepo} {
+		if _, err := pool.Exec(ctx, `
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, url)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5)
+		`, repo, number, formerH1, at, parentURL(number)); err != nil {
+			t.Fatalf("store %s#%d: %v", repo, number, err)
+		}
+	}
+	return parentRepo, forkRepo
+}
+
+func moveOntoTheParentsRow(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
+	t.Helper()
+	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: number, urlRepo: parentRepo}); err != nil || !moved {
+		t.Fatalf("move %s#%d onto %s#%d = %v, %v; want a move", forkRepo, number, parentRepo, number, moved, err)
+	}
+}
+
+func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
+	t.Parallel()
+	t0, t1, t2, t3 := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30)
+	for _, row := range []struct {
+		name                           string
+		droppedOpened, survivingOpened *time.Time
+		droppedFormer                  []string
+	}{
+		{"the reopen on the dropped row", &t2, nil, nil},
+		{"the reopen on the surviving row", nil, &t2, []string{formerH0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 540
+			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+			for repo, opened := range map[string]*time.Time{dropped: row.droppedOpened, surviving: row.survivingOpened} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set opened_at = $3 where repo = $1 and number = $2`, repo, number, opened); err != nil {
+					t.Fatalf("reopen %s#%d: %v", repo, number, err)
+				}
+			}
+			for _, former := range row.droppedFormer {
+				if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+					dropped, number, former, t1); err != nil {
+					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
+				}
+			}
+			moveOntoTheParentsRow(t, ctx, pool, number)
+			lifetime := lifetimeOf(t, ctx, pool, surviving, number)
+			if lifetime.repo != surviving || !sameMoment(lifetime.openedAt, &t2) {
+				t.Fatalf("#%d after the rekey = %+v, want one row under %s reopened at %s", number, lifetime, surviving, t2.Format(time.TimeOnly))
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want none: each is from before the reopen", number, got)
+			}
+			delayed := foldHead(surviving, number, formerH1)
+			delayed.EventAt, delayed.FromEvent, delayed.Before = &t1, true, formerH0
+			if err := UpsertPullRequestHead(ctx, pool, nil, delayed); err != nil {
+				t.Fatalf("deliver the delayed push of #%d: %v", number, err)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); len(got) != 0 {
+				t.Fatalf("#%d keeps the former heads %v after a push from before the reopen, want none", number, got)
+			}
+			after := foldHead(surviving, number, formerH2)
+			after.EventAt, after.FromEvent, after.Before = &t3, true, formerH1
+			if err := UpsertPullRequestHead(ctx, pool, nil, after); err != nil {
+				t.Fatalf("deliver the push of #%d after the reopen: %v", number, err)
+			}
+			if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{formerAt(formerH1, t3)}; !slices.Equal(got, want) {
+				t.Fatalf("#%d keeps the former heads %v after a push after the reopen, want %v", number, got, want)
+			}
+		})
+	}
+}
+
+func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
+	t.Parallel()
+	t0, bound := formerHeadsAt(0), formerHeadsAt(10)
+	for _, row := range []struct {
+		name                           string
+		droppedClosed, survivingClosed *time.Time
+		want                           []string
+	}{
+		{"neither row holds a bound", nil, nil, []string{formerH0 + "@-"}},
+		{"the dropped row was closed", &bound, nil, nil},
+		{"the surviving row was closed", nil, &bound, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 541
+			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
+				dropped, number, formerH0); err != nil {
+				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
+			}
+			for repo, closed := range map[string]*time.Time{dropped: row.droppedClosed, surviving: row.survivingClosed} {
+				if _, err := pool.Exec(ctx, `update pull_request_heads set closed_at = $3 where repo = $1 and number = $2`, repo, number, closed); err != nil {
+					t.Fatalf("bound %s#%d: %v", repo, number, err)
+				}
+			}
+			moveOntoTheParentsRow(t, ctx, pool, number)
+			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+				t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
+			}
+			if got := formerHeadsOf(t, ctx, pool, surviving, number); !slices.Equal(got, row.want) {
+				t.Fatalf("#%d keeps the former heads %v after the rekey, want %v", number, got, row.want)
+			}
+			if got := formerHeadsKeyedUnder(t, ctx, pool, number); len(row.want) > 0 && !slices.Equal(got, []string{surviving + "@" + formerH0}) {
+				t.Fatalf("the former heads of #%d after the rekey are %v, want %.7s under %s, the exact key of the row that stays", number, got, formerH0, surviving)
+			}
+		})
+	}
+}
+
+func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 542
+	t0, reopened, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20), formerHeadsAt(30)
+	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+
+	write := func(head PullRequestHead) {
+		t.Helper()
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("write %s#%d: %v", head.Repo, number, err)
+		}
+	}
+
+	reopen := foldHead(surviving, number, formerH1)
+	reopen.EventAt, reopen.FromEvent, reopen.Reopened = &reopened, true, true
+	write(reopen)
+	push := foldHead(surviving, number, formerH2)
+	push.EventAt, push.FromEvent, push.Before = &pushed, true, formerH1
+	write(push)
+
+	if _, err := pool.Exec(ctx, `
+		insert into pull_request_former_heads (repo, number, head_sha, event_at)
+		values ($1, $2, $3, $4), ($1, $2, $5, $6)
+	`, dropped, number, formerH0, pushed, formerH3, t0); err != nil {
+		t.Fatalf("store former heads under %s#%d: %v", dropped, number, err)
+	}
+
+	merge := foldHead(surviving, number, formerH2)
+	merge.State, merge.EventAt, merge.FromEvent = "merged", &merged, true
+	write(merge)
+	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{
+		dropped + "@" + formerH0, dropped + "@" + formerH3, surviving + "@" + formerH1,
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the merge, before the rekey = %v, want %v", got, want)
+	}
+
+	moveOntoTheParentsRow(t, ctx, pool, number)
+	if row := lifetimeOf(t, ctx, pool, surviving, number); row.repo != surviving || row.state != "merged" || row.head != formerH2 {
+		t.Fatalf("#%d after the rekey = %+v, want one merged row at %.7s under %s", number, row, formerH2, surviving)
+	}
+	if got, want := formerHeadsOf(t, ctx, pool, surviving, number), []string{
+		formerAt(formerH0, pushed), formerAt(formerH1, pushed),
+	}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
+func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const number = 543
+	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
+	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
+
+	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+		dropped, number, formerH0, pushed); err != nil {
+		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', event_at = $3 where repo = $1 and number = $2`,
+		dropped, number, merged); err != nil {
+		t.Fatalf("merge %s#%d: %v", dropped, number, err)
+	}
+
+	moveOntoTheParentsRow(t, ctx, pool, number)
+	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+		t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
+	}
+	if got, want := formerHeadsKeyedUnder(t, ctx, pool, number), []string{surviving + "@" + formerH0}; !slices.Equal(got, want) {
+		t.Fatalf("former heads after the rekey = %v, want %v", got, want)
+	}
+}
+
+func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select repo || '@' || head_sha from pull_request_former_heads where number = $1 order by repo, head_sha`, number)
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the former heads of #%d: %v", number, err)
+	}
+	return heads
+}
+
+func resultReadMarkKeys(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select repo from pull_request_commit_read_heads where number = $1 order by repo`, number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+func TestAResultReadMarkFollowsAParentPullsStoredKey(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	const (
+		number = 22415
+		sha    = "38a8ce3c5f0000000000000000000000000000a1"
+	)
+	payload := parentPullJSON(number, issue+": Fix the popup", "legion/"+issue, sha, "open")
+	before := newFakeGitHub(t)
+	serveForkOf(t, before, forkRepo, parentRepo)
+	before.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{payload})
+	})
+	attributor := NewAttributor()
+	written, _, err := attributor.ReadThroughCommitPulls(ctx, pool, before.newTestClient(), nil, forkRepo, sha, time.Now())
+	if err != nil || written != 1 {
+		t.Fatalf("result read-through stored %d heads, want one: %v", written, err)
+	}
+	forkHead, held := readParentRow(t, ctx, pool, forkRepo, number)
+	beforeKeys := resultReadMarkKeys(t, ctx, pool, number)
+	if !held || forkHead.url != parentURL(number) || !slices.Equal(beforeKeys, []string{forkRepo}) {
+		t.Fatalf("before move: fork head=%+v held=%t marks=%v", forkHead, held, beforeKeys)
+	}
+	if _, present := readParentRow(t, ctx, pool, parentRepo, number); present {
+		t.Fatal("a parent row already exists before the move")
+	}
+	t.Logf("before installation removal: stored=%s pull=%s mark_keys=%v", forkHead.repo, forkHead.url, beforeKeys)
+
+	after := newFakeGitHub(t)
+	after.answerInstallation(parentRepo, http.StatusNotFound)
+	serveForkOf(t, after, forkRepo, parentRepo)
+	servePulls(t, after, &parentReads{}, map[string]map[string]any{
+		fmt.Sprintf("%s#%d", parentRepo, number): payload,
+	})
+	reconcile := NewReconcile(pool, after.newTestClient(), events.NewBroker(), attributor)
+	moves, err := reconcile.moveParentPullRequests(ctx)
+	if err != nil || moves != 1 {
+		t.Fatalf("reconcile moved %d rows, want one: %v", moves, err)
+	}
+	parentHead, present := readParentRow(t, ctx, pool, parentRepo, number)
+	if _, stillFork := readParentRow(t, ctx, pool, forkRepo, number); stillFork || !present || parentHead.headSHA != sha || parentHead.readViaText() != forkRepo {
+		t.Fatalf("after move: fork exists=%t parent present=%t parent=%+v", stillFork, present, parentHead)
+	}
+	afterKeys := resultReadMarkKeys(t, ctx, pool, number)
+	t.Logf("after reconcile without signed intake: movers=%d stored=%s read_via=%s mark_keys=%v", moves, parentHead.repo, parentHead.readViaText(), afterKeys)
+	if !slices.Equal(afterKeys, []string{parentRepo}) {
+		t.Errorf("moving the pull head to %s left result-read marks at %v, want %s", parentRepo, afterKeys, parentRepo)
+	}
+}
+
+func TestADroppedForkRowTakesItsResultReadMark(t *testing.T) {
+	t.Parallel()
+	for i, tc := range []struct {
+		name          string
+		keptMarked    bool
+		wantMarkedFor []string
+	}{
+		{name: "the kept row has no mark", wantMarkedFor: nil},
+		{name: "the kept row has its own mark", keptMarked: true, wantMarkedFor: []string{parentRepo}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			number := 545 + i
+			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, formerHeadsAt(0))
+			marked := []string{dropped}
+			if tc.keptMarked {
+				marked = append(marked, surviving)
+			}
+			for _, repo := range marked {
+				if _, err := pool.Exec(ctx, `insert into pull_request_commit_read_heads (repo, number) values (lower($1), $2)`, repo, number); err != nil {
+					t.Fatalf("mark %s#%d as read from a result's commit: %v", repo, number, err)
+				}
+			}
+
+			moveOntoTheParentsRow(t, ctx, pool, number)
+			if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{surviving}) {
+				t.Fatalf("#%d is stored under %v after the rekey, want %s alone", number, repos, surviving)
+			}
+			if got := resultReadMarkKeys(t, ctx, pool, number); !slices.Equal(got, tc.wantMarkedFor) {
+				t.Errorf("result-read marks after dropping %s#%d for %s#%d = %v, want %v", dropped, number, surviving, number, got, tc.wantMarkedFor)
 			}
 		})
 	}

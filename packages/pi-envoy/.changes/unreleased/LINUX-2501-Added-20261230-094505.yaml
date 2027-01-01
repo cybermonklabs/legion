@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  An Oh My Pi subagent's entry names the task call that started it, and that call's
+  result names the subagents it started with their state, up to 64, and counts the rest.
+time: 2026-12-30T09:45:05.000000000Z
+custom:
+  Issue: LINUX-2501

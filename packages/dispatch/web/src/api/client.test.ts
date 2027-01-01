@@ -17,6 +17,7 @@ import {
   isNoRoute,
   type UploadImplementation,
 } from "./client";
+import { dispatchNow } from "./dispatch-clock";
 import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
@@ -56,6 +57,39 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
   };
 }
 
+test("the machine logins and the sign-ins are read whole from /api/v2, and a revoke of one deletes it there", async () => {
+  const logins = Array.from({ length: 201 }, (_, index) => ({ credential_id: `cred-${index}` }));
+  const signIns = Array.from({ length: 201 }, (_, index) => ({ signin_id: `signin-${index}` }));
+  const pages = (rows: readonly object[]) =>
+    [0, 199].map(
+      (offset) => () =>
+        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    );
+  const { fetch, requests } = scriptedFetch([
+    ...pages(logins),
+    ...pages(signIns),
+    () => new Response(null, { status: 204 }),
+    () => Response.json({ tokens_ended: 3 }),
+  ]);
+  const client = createApiClient(fetch);
+
+  expect((await client.getMachineLogins()).map(({ credential_id }) => ({ credential_id }))).toEqual(
+    logins
+  );
+  expect((await client.getSignIns()).map(({ signin_id }) => ({ signin_id }))).toEqual(signIns);
+  await client.revokeMachineLogin("cred/1", { key: "press-1" });
+  await client.revokeSignIn("signin/1", { key: "press-2" });
+
+  expect(requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/machine-logins?limit=200&offset=0"],
+    ["GET", "/api/v2/machine-logins?limit=200&offset=199"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=0"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=199"],
+    ["DELETE", "/api/v2/machine-logins/cred%2F1"],
+    ["DELETE", "/api/v2/me/signins/signin%2F1"],
+  ]);
+});
+
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/auth/whoami"),
@@ -71,33 +105,71 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
-test("an /api/v2 route answered 404 NO_ROUTE is sent again, and the next answer resolves the request", async () => {
+function problem(
+  status: number,
+  title: string,
+  refusal: { code: string; error: string; hint?: string }
+): Response {
+  const body = {
+    type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${refusal.code.toLowerCase()}`,
+    title,
+    status,
+    detail: refusal.error,
+    ...refusal,
+  };
+  return new Response(`${JSON.stringify(body)}\n`, {
+    status,
+    headers: { "Content-Type": "application/problem+json" },
+  });
+}
+
+const commentBodyNoRoute = {
+  code: "NO_ROUTE",
+  error: "no route for GET /api/v2/comments/c-1/body",
+  hint: "GET /api/v2 lists every route",
+};
+
+for (const [form, noRouteAnswer] of [
+  ["a problem", () => problem(404, "Not Found", commentBodyNoRoute)],
+  ["a bare {code, error, hint}", () => Response.json(commentBodyNoRoute, { status: 404 })],
+] as const) {
+  test(`an /api/v2 route answered 404 NO_ROUTE as ${form} is sent again, and the next answer resolves the request`, async () => {
+    const stub = scriptedFetch([
+      noRouteAnswer,
+      () =>
+        Response.json(
+          { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+          { headers: { ETag: '"3"' } }
+        ),
+    ]);
+    const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+
+    expect(await api.getCommentBody("c-1")).toEqual({
+      answer: { blocks: [], body: "Alpha", id: "c-1", indexed: false },
+      etag: '"3"',
+    });
+    expect(stub.requests.map((request) => request.path)).toEqual([
+      "/api/v2/comments/c-1/body",
+      "/api/v2/comments/c-1/body",
+    ]);
+  });
+}
+
+test("an /api/v2 404 problem other than NO_ROUTE is not sent again", async () => {
   const stub = scriptedFetch([
     () =>
-      Response.json(
-        {
-          code: "NO_ROUTE",
-          error: "no route for GET /api/v2/comments/c-1/body",
-          hint: "GET /api/v2 lists every route",
-        },
-        { status: 404 }
-      ),
-    () =>
-      Response.json(
-        { blocks: [], body: "Alpha", id: "c-1", indexed: false },
-        { headers: { ETag: '"3"' } }
-      ),
+      problem(404, "Not Found", { code: "COMMENT_NOT_FOUND", error: "no comment has the id c-1" }),
   ]);
-  const api = createApiClient(stub.fetch, undefined, recordedSleep().sleep);
+  const wait = recordedSleep();
+  const api = createApiClient(stub.fetch, undefined, wait.sleep);
 
-  expect(await api.getCommentBody("c-1")).toEqual({
-    answer: { blocks: [], body: "Alpha", id: "c-1", indexed: false },
-    etag: '"3"',
+  await expect(api.getCommentBody("c-1")).rejects.toMatchObject({
+    code: "COMMENT_NOT_FOUND",
+    message: "no comment has the id c-1",
+    status: 404,
   });
-  expect(stub.requests.map((request) => request.path)).toEqual([
-    "/api/v2/comments/c-1/body",
-    "/api/v2/comments/c-1/body",
-  ]);
+  expect(stub.requests).toHaveLength(1);
+  expect(wait.waits).toEqual([]);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -274,6 +346,16 @@ test("a large single fetch chunk reaches the response reader in bounded slices",
   }
   expect(received).toBe(bytes.length);
   expect(last).toBe(37);
+});
+
+test("a media reread can bypass the browser's immutable response cache", async () => {
+  const stub = scriptedFetch([
+    () => new Response("synthetic", { headers: { "Content-Disposition": "attachment" } }),
+  ]);
+  const api = createApiClient(stub.fetch);
+  await api.getArtifactVersion("artifact-1", 1, { cache: "no-store" });
+  expect(stub.requests).toHaveLength(1);
+  expect(stub.requests[0]?.init?.cache).toBe("no-store");
 });
 
 test("a hidden Inbox tab downloads an attachment without waiting for timers", async () => {
@@ -480,3 +562,16 @@ for (const kind of ["comment", "message"] as const) {
     }
   });
 }
+
+test("the read of an agent's stored messages tells the page Dispatch's time by its Date header", async () => {
+  const served = Date.parse("2026-09-27T21:16:16Z");
+  const api = createApiClient(
+    scriptedFetch([() => Response.json([], { headers: { Date: new Date(served).toUTCString() } })])
+      .fetch
+  );
+  expect(dispatchNow()).toBeUndefined();
+  await api.listAgentMessages("planner-session");
+  const read = dispatchNow() ?? Number.NaN;
+  expect(read - served).toBeGreaterThanOrEqual(0);
+  expect(read - served).toBeLessThan(1_000);
+});

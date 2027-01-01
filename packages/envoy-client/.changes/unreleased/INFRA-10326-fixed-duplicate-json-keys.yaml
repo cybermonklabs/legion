@@ -1,0 +1,5 @@
+kind: Fixed
+body: The Dispatch CLI rejects JSON responses that repeat an object key and names the repeated key in the error.
+time: 2026-12-30T00:38:19Z
+custom:
+  Issue: INFRA-10326

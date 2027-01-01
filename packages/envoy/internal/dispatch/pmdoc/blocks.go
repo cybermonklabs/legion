@@ -59,17 +59,9 @@ func (d ValidDocument) BlockDescendantIDs(blockID string) ([]string, error) {
 	return ids, nil
 }
 
-func TableDescendantIDs(doc *Node) (map[string][]string, error) {
-	valid, err := ValidateDocument(doc, "TableDescendantIDs")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableDescendantIDs()
-}
-
 func (d ValidDocument) TableDescendantIDs() (map[string][]string, error) {
 	if d.doc == nil {
-		return TableDescendantIDs(nil)
+		return nil, wantsDocument("TableDescendantIDs")
 	}
 	doc := d.doc
 	tables := make(map[string][]string)
@@ -196,7 +188,7 @@ func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInsid
 		return nil, standsInside
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
-		shell.SetID(mintBlockID())
+		shell.SetID(MintBlockID())
 		return []*Node{shell}, standsInside
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node
@@ -284,14 +276,6 @@ func TableIndexErrorFor(doc *Node, blockID, axis, index, problem string) error {
 	return tableIndexError(table, axis, index, problem)
 }
 
-func TableRowMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
-	valid, err := ValidateDocument(doc, "TableRowMarks")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableRowMarks(blockID, index)
-}
-
 func (d ValidDocument) TableRowMarks(blockID string, index int) ([]MarkRef, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("TableRowMarks")
@@ -307,14 +291,6 @@ func (d ValidDocument) TableRowMarks(blockID string, index int) ([]MarkRef, erro
 		return nil, tableIndexError(table, "row", strconv.Itoa(index), fmt.Sprintf("row index %d would remove the last remaining body row", index))
 	}
 	return marksInNodes(table.Children[index : index+1]), nil
-}
-
-func TableColumnMarks(doc *Node, blockID string, index int) ([]MarkRef, error) {
-	valid, err := ValidateDocument(doc, "TableColumnMarks")
-	if err != nil {
-		return nil, err
-	}
-	return valid.TableColumnMarks(blockID, index)
 }
 
 func (d ValidDocument) TableColumnMarks(blockID string, index int) ([]MarkRef, error) {
@@ -451,14 +427,6 @@ func padTable(table, out *Node, cut CutRows, budget *WriteBudget) error {
 	return nil
 }
 
-func DeleteTableRow(doc *Node, blockID string, index int) (*Node, error) {
-	valid, err := ValidateDocument(doc, "DeleteTableRow")
-	if err != nil {
-		return nil, err
-	}
-	return valid.DeleteTableRow(blockID, index)
-}
-
 func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("DeleteTableRow")
@@ -494,14 +462,6 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 		return nil, err
 	}
 	return out, nil
-}
-
-func DeleteTableColumn(doc *Node, blockID string, index int) (*Node, error) {
-	valid, err := ValidateDocument(doc, "DeleteTableColumn")
-	if err != nil {
-		return nil, err
-	}
-	return valid.DeleteTableColumn(blockID, index)
 }
 
 func (d ValidDocument) DeleteTableColumn(blockID string, index int) (*Node, error) {
@@ -641,15 +601,7 @@ func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoist
 	}
 }
 
-func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, error) {
-	valid, err := ValidateDocument(doc, "MoveBlock")
-	if err != nil {
-		return nil, err
-	}
-	return valid.MoveBlock(blockID, target, after)
-}
-
-func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Node, error) {
+func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, kept *WrittenReadBack) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("MoveBlock")
 	}
@@ -661,7 +613,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if target.From < target.To && target.From >= moved.From && target.To <= moved.To {
 		return nil, fmt.Errorf("%w: block %q", ErrMoveInsideItself, blockID)
 	}
-	if out, relocated, err := moveListItem(doc, path, blockID, target, after); err != nil || relocated {
+	if out, relocated, err := moveListItem(doc, path, blockID, target, after, kept); err != nil || relocated {
 		return out, err
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
@@ -721,10 +673,10 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if holder.Type == "list_item" {
 		landed = top
 	}
-	return agreeAtTops(doc, out, landed, left), nil
+	return agreeAtTops(doc, out, kept, landed, left), nil
 }
 
-func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
+func agreeAtTops(doc, out *Node, kept *WrittenReadBack, tops ...*Node) *Node {
 	first, last := len(out.Children), -1
 	for _, top := range tops {
 		if top == nil {
@@ -737,7 +689,7 @@ func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	if first > last {
 		return out
 	}
-	return AgreeWithReadBack(doc, out, first, last, false)
+	return AgreeWithReadBack(doc, out, first, last, false, kept)
 }
 
 type MoveDoesNotFitError struct {
@@ -800,7 +752,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	return out, fragment, nil
 }
 
-func moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
+func moveListItem(doc *Node, path []int, blockID string, target Range, after bool, kept *WrittenReadBack) (*Node, bool, error) {
 	if target.From == target.To {
 		return nil, false, nil
 	}
@@ -844,7 +796,7 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	if err := out.Validate(); err != nil {
 		return nil, true, err
 	}
-	return agreeAtTops(doc, out, landed, left), true, nil
+	return agreeAtTops(doc, out, kept, landed, left), true, nil
 }
 
 func listItemOfOnlyChild(doc *Node, path []int) ([]int, bool) {

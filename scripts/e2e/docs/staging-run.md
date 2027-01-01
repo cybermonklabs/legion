@@ -72,6 +72,62 @@ In staging, `capture` fails if the controller receipt or any explicitly requeste
 An incomplete staging capture does not permit `cleanup` without `--abort`.
 Keep these records private; attach only reviewed excerpts to shared work records.
 
+## Check a stop and resume capture
+
+Run the offline verifier on evidence from the authorized disposable project.
+
+```sh
+bun scripts/e2e/lib/staging-stop-resume-evidence.ts subject.json evidence.json
+```
+
+Use the `StopResumeSubject` and `StopResumeEvidence` input shapes in [the verifier](../lib/staging-stop-resume-evidence.ts).
+Prepare `subject.json` independently of the observations.
+Verify the Dispatch, daemon and worker signatures, then record the signed source commits and image digests, the authorized Deployment UID, and the enrolled identities.
+Keep the original records with the capture so the operator can check their authentication and provenance.
+
+- Before the run, use the signed daemon's source to confirm the expected refusal for the former `POST /legion/v1/tasks/stop` operation on the fixture issue and task.
+  Enter the expected HTTP status (404, 405 or 410) and either the exact structured error code or the exact plain-text body in `expectedRetiredStop`.
+  Capture the request and response from the authorized former caller and the original serving daemon Pod, redacting the grant credential.
+  A refusal from a proxy, an authentication failure or a response for another operation provides no retirement evidence.
+
+- Record each issue's baseline sequence before the run.
+  Keep each authenticated `GET /api/v1/issues/{key}/events` request and original HTTP status and array body.
+  Record `readAt` when the response arrives.
+  Start paging at the baseline, retain the two query parameters `after` and `limit`, and include the first response shorter than its limit.
+  Use `limit=1` while approaching a workflow read that needs the next event, so a later event cannot delay capture of the earlier revision.
+  Take the raw `GET /api/v2/issues/{key}/workflow` snapshot after the version 1 page containing its `revision` has arrived, then record the snapshot time.
+  If another revision appears in the workflow response, capture that event and read the workflow again within the same phase.
+
+- For both original launches, match the launcher child, process identifier and `/proc` start ticks to the attempt, launch number, binding, generation and Pod UID.
+  Take the last live reading after the version 1 page containing Backlog arrives and while the same process still runs.
+  For the quiet launch, take activity readings from the same source stream at the start, before Backlog and at that last live reading.
+  The stream must increment a monotonic sequence on each turn or activity transition, including the start and end of short background jobs and subagents.
+  Use a stream identity that changes on a counter reset and keep all capture times on comparable clocks.
+  Preserve the source's coverage evidence for the full interval of more than 30 minutes.
+  Two idle readings, a last-activity timestamp or an unchanged count of running jobs cannot establish that coverage.
+
+- Keep the original launcher stop request and reply on the identified connection.
+  Timestamp the `launcher_state.lastExit` record for that generation as the launcher reports it, and retain the separate process read.
+  For a scope-proof stop, capture `scopeEnded: true` in both the reply and `lastExit`.
+  Join the timestamped exit or scope-end observation to the same native launch row's `ended_at` or `scope_ended_at`, respectively.
+  The exit observation must occur by the recorded durable end timestamp and before the restart.
+
+- Keep the complete launcher and daemon start history and the inventory of running processes at each launch census, including starts before Dispatch binds a session.
+  Record both native workflow and process inventory for the two pause candidates during the pause.
+  Account for each workflow launch with its observed process start or the matching daemon reservation with no session, process generation or process locator.
+  Use empty lists only when the relevant source was read and had no records.
+  Keep the selected plan version and its author, the implementation publication, the next launch's instructions and model, and the original answer, delivery and consumption records for the parked issues.
+
+- Keep the restart, pause and resume receipts with the operator, project, Deployment UID and serving Pod UID.
+  Keep the daemon's answer to the pause and to the resume request: the HTTP status and the `pause` it started or ended, and `released` for the resume.
+  Save the Kubernetes Pod and ReplicaSet JSON for both daemon Pods while the objects are available.
+  Use the Pod's controlling `ownerReferences` entry to find its ReplicaSet, then record the ReplicaSet's controlling reference to the authorized Deployment.
+  Preserve the names, namespace and UIDs as returned by Kubernetes.
+
+The verifier checks the records against one another and prints the issue and both status event sequences.
+The generic controller and transcript captures do not promise a complete activity stream, a process-start census or timestamps for launcher exit records.
+Confirm those sources on the signed release before using this check for staging qualification.
+
 ## Rebuild a protected reader
 
 Run the bundle verifier from a pristine checkout of the reviewed source commit, outside the reader Job:

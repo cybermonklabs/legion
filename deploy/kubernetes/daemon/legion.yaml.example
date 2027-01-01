@@ -36,11 +36,9 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
-consumer_names: fixed                  # how the daemon names its durable consumers: fixed (the default,
-                                       # legion-go-<project>-<kind>) or fresh (a new name at each creation,
-                                       # selected by the daemon's intake_consumers table). Set fresh once the
-                                       # operator's consumer-names cutover is done: fixed then stops at its start
-                                       # or at its next NATS reconnect
+consumer_names: fixed                  # fixed is the only value; an absent key or null uses it too.
+                                       # fresh is refused: the database pool refuses the statements
+                                       # outside a transaction it needs; use fixed or remove the key.
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
@@ -60,10 +58,10 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
 # state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
-#                                      # state (GET /legion/v1/state); it opens that route, an issue's
-#                                      # record and the issue's pod release records, and no other
-#                                      # route. The same value goes in Dispatch's legionStateTokens
-#                                      # for this project, with this daemon's URL as its stateUrl.
+#                                      # state (GET /legion/v1/state); it opens that route and an
+#                                      # issue's record, and no other route. The same value goes in
+#                                      # Dispatch's legionStateTokens for this project, with this
+#                                      # daemon's URL as its stateUrl.
 dispatch_url: https://dispatch.example.com
 dispatch_token_broker: true           # required beside dispatch_url: the daemon trades its pod identity
                                       # at the secrets broker for its own Dispatch token, and each role
@@ -152,17 +150,17 @@ projects:
   #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}
   #                                    # an experiment that sets how each issue is done: an arm's
   #                                    # plan is owner, whose issues take the plan their owner
-  #                                    # gives with register_plan, or default, whose issues run
-  #                                    # this project's default_steps. Legion takes from their
-  #                                    # owner only a version that changes nothing but the text
-  #                                    # of the running task default. Once the daemon records
-  #                                    # such an issue, every other register_plan and every
-  #                                    # stop_task of its owner are answered 409
-  #                                    # PLAN_NOT_TAKEN. Every arm of it names plan, it is unit:
-  #                                    # issue, and no other experiment of the project sets plan;
-  #                                    # owner-alone is refused, since this release does not carry
-  #                                    # it out. Each issue keeps the plan of its draw for its
-  #                                    # whole life, whatever this file says later
+  #                                    # gives with register_plan; default, whose issues run this
+  #                                    # project's default_steps; or owner-alone, whose issues
+  #                                    # their owner does alone, as both implementer and
+  #                                    # acceptance. The owner of a default or owner-alone issue
+  #                                    # may change only the text of its work task, implementer
+  #                                    # (default in a plan moved into Dispatch from an earlier
+  #                                    # daemon's record); register_plan answers a version that
+  #                                    # changes more 409 PLAN_REFUSED. Every arm of it names
+  #                                    # plan, it is unit: issue, and no other experiment of the
+  #                                    # project sets plan. Each issue keeps the plan of its draw
+  #                                    # for its whole life, whatever this file says later
 # leak_check:                          # optional: the deployment's shared public leak check, which
 #   repository: example-org/deployment # the daemon reads at the worker image's pin
 #   manifest_sha256: <64 hex digits>   # (LEGION_LEAK_CHECK_TAG) and pushes to every pod: the
@@ -481,7 +479,8 @@ runtime:
     #                                  # would otherwise give a rise up and that agent grew by floor_percent or
     #                                  # more. After a kill it waits for the processes it killed to exit, at most
     #                                  # wait_seconds (1 to 60), and it reads every interval_milliseconds (50 to
-    #                                  # 5000). controller_pod is the same guard in the controller's pod
+    #                                  # 5000), and less often far below act_percent, up to 1 second apart.
+    #                                  # controller_pod is the same guard in the controller's pod
     #                                  # (controller: daemon), which acts at 85 and waits at most 1 second after
     #                                  # a kill. Issue pods act at 75, below every kill point read in gVisor
     #                                  # issue pods (85.24% to 89.65% of the limit or above); a project with

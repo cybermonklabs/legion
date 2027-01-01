@@ -63,6 +63,10 @@ var (
 		kubeForbidden,
 		{input: string(metav1.StatusReasonInvalid), class: Permanent, matches: apierrors.IsInvalid},
 	}
+	// A 404 that is not the API server's own answer, as from a proxy, does not say that the pod is gone.
+	kubePodNotFound = rule[error]{input: string(metav1.StatusReasonNotFound), class: Gone, matches: func(err error) bool {
+		return apierrors.IsNotFound(err) && !apierrors.IsUnexpectedServerError(err)
+	}}
 )
 
 var kubeOperations = [...]ruleRow[error]{
@@ -76,7 +80,7 @@ var kubeOperations = [...]ruleRow[error]{
 		kubeNotFound, kubeForbidden,
 	}},
 	{KubePodCreate, Architect, kubeOrdinary},
-	{KubePodGet, Architect, kubeOrdinary},
+	{KubePodGet, Architect, []rule[error]{kubePodNotFound, kubeForbidden, kubeInvalid}},
 	{KubePodList, Controller, kubeOrdinary},
 	{KubePodUpdate, Architect, kubeOrdinary},
 	{KubePodDelete, Architect, kubeOrdinary},

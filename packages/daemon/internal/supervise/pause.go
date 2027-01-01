@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
+var ErrRetryOwedRelaunch = errors.New("retry the relaunch owed")
+
 func (m *Machine) pauseHolds() (int64, bool) {
 	return pauseHolding(&m.deps, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
 }
@@ -23,6 +25,22 @@ func pauseHolding(deps *Deps, controller bool) (int64, bool) {
 	}
 	pause, open := paused()
 	return pause, open && pause > 0
+}
+
+func (m *Machine) readBootRelaunch(ctx context.Context) (bool, error) {
+	c := &m.claim
+	if c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() || c.BootRelaunchCancelled {
+		return false, nil
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	row, found, err := m.deps.Store.ReadClaim(reading, c.Token)
+	if err != nil {
+		return false, fmt.Errorf("%w: read claim %s: %w", ErrRetryOwedRelaunch, c.Token, err)
+	}
+	c.BootRelaunchOwed = found && row.Generation == c.Generation && row.State == StateQueued && row.Locator == nil &&
+		!row.Over && !row.StopHolds() && row.BootRelaunchOwed
+	return c.BootRelaunchOwed, nil
 }
 
 func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
@@ -80,6 +98,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 		return owed
 	}
+	m.askEnd(daemonAsked("pause", "the project is paused, and its gate held the claim's launch"))
 	if err := m.endNow(ctx, daemonEnd, false); err != nil {
 		if m.wake == waiting {
 			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
@@ -111,18 +130,12 @@ func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.
 	}
 	c := StoredClaim(m.claim)
 	return func(ctx context.Context) error {
-		err := m.deps.PauseLaunchOwed(ctx, c, pause, write)
-		switch {
-		case err == nil:
-			m.pauseOwed = 0
-			m.log.Info("supervise: the pause owes this claim its launch at the pause's end; the record committed with the claim's end", "pause", pause)
-			return nil
-		case errors.Is(err, ErrPauseEnded):
-			m.pauseOwed = 0
-			m.log.Info("supervise: the pause ended before the claim's end was written; it owes the claim nothing, and the end is written alone", "pause", pause)
-			return write(ctx)
+		if err := m.deps.PauseLaunchOwed(ctx, c, pause, write); err != nil {
+			return err
 		}
-		return err
+		m.pauseOwed = 0
+		m.log.Info("supervise: the launch owed by the pause was recorded with the claim's end", "pause", pause)
+		return nil
 	}
 }
 

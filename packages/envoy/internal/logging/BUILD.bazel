@@ -2,9 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "logging",
-    srcs = ["logging.go"],
+    srcs = [
+        "credentials.go",
+        "logging.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/logging",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/credentialform"],
 )
 
 go_test(
@@ -12,12 +16,14 @@ go_test(
     size = "small",  # keep
     srcs = [
         "byte_log_helpers_test.go",
-        "eventline_handler_test.go",
+        "credentials_test.go",
         "logging_test.go",
     ],
     embed = [":logging"],
     deps = [
-        "//packages/envoy/eventline",
+        "//packages/envoy/dispatchlog/dispatchlogtest",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/logtest",
     ],
 )

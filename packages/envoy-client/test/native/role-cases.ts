@@ -1,6 +1,8 @@
 import { afterEach, expect } from "bun:test";
-import { Bench } from "./role-bench";
+import { Bench, OTHER_SESSION, SESSION } from "./role-bench";
 
+export const THIRD_SESSION = `${SESSION.slice(0, -2)}98`;
+export const FOURTH_SESSION = `${SESSION.slice(0, -2)}97`;
 const benches: Bench[] = [];
 export const again = (list: readonly string[]) => list.map((name) => `${name}, maybe again`);
 export const epochOf = (bench: Bench, role = "reviewer") => bench.service.role(role).epoch;
@@ -13,6 +15,17 @@ export function newBench(): Bench {
   const bench = new Bench();
   benches.push(bench);
   return bench;
+}
+
+export const runTo = (bench: Bench, second: number) => bench.run(second - bench.now);
+export const free = (bench: Bench): void => {
+  bench.service.role("reviewer").hold = undefined;
+};
+
+export function takeOver(bench: Bench, session = OTHER_SESSION): void {
+  const { epoch } = bench.service.role("reviewer");
+  bench.service.give("reviewer", session);
+  bench.program.mail.push("reviewer", epoch);
 }
 
 afterEach(() => {

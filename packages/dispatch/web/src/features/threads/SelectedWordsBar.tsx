@@ -1,6 +1,8 @@
+import { TextButton } from "@legion/design/ui";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { floatLayer } from "../../components/float-layer";
 import {
   selectionBarBg,
   selectionBarButtonHoverBg,
@@ -35,24 +37,31 @@ export function QuotableText({
   );
 }
 
-let asideFrom: Range | null = null;
+type SelectionEnds = Pick<Range, "endContainer" | "endOffset" | "startContainer" | "startOffset">;
+
+let asideFrom: SelectionEnds | null = null;
 const redraws = new Set<() => void>();
 
-export function stepAsideFromSelection(): void {
+function selectionEnds(): SelectionEnds | null {
   const selection = window.getSelection();
-  asideFrom = selection === null || selection.rangeCount === 0 ? null : selection.getRangeAt(0);
+  if (selection === null || selection.rangeCount === 0) return null;
+  const { endContainer, endOffset, startContainer, startOffset } = selection.getRangeAt(0);
+  return { endContainer, endOffset, startContainer, startOffset };
+}
+
+export function stepAsideFromSelection(): void {
+  asideFrom = selectionEnds();
   for (const redraw of redraws) redraw();
 }
 
 function steppedAside(): boolean {
-  const selection = window.getSelection();
-  if (asideFrom === null || selection === null || selection.rangeCount === 0) return false;
-  const range = selection.getRangeAt(0);
+  const ends = selectionEnds();
+  if (asideFrom === null || ends === null) return false;
   const same =
-    range.startContainer === asideFrom.startContainer &&
-    range.startOffset === asideFrom.startOffset &&
-    range.endContainer === asideFrom.endContainer &&
-    range.endOffset === asideFrom.endOffset;
+    ends.startContainer === asideFrom.startContainer &&
+    ends.startOffset === asideFrom.startOffset &&
+    ends.endContainer === asideFrom.endContainer &&
+    ends.endOffset === asideFrom.endOffset;
   if (!same) asideFrom = null;
   return same;
 }
@@ -91,19 +100,20 @@ function BarButton({
   touch: boolean;
 }): ReactNode {
   return (
-    <button
-      className={`flex items-center gap-1.5 rounded-full ${touch ? "min-h-11 px-3.5 text-sm" : "px-1.5 py-0.5"} ${selectionBarButtonHoverBg}`}
-      data-selection-action={label}
-      onClick={onPress}
-      type="button"
-    >
-      {label}
-      <kbd
-        className={`min-w-[18px] rounded px-1 text-center font-mono text-xs leading-4 font-medium ${selectionBarKey}`}
-      >
-        {hotkey}
-      </kbd>
-    </button>
+    <span className="flex">
+      <TextButton corner="full" data-selection-action={label} onClick={onPress} tone="inherit" wrap>
+        <span
+          className={`flex items-center gap-1 rounded-full wrap-normal ${touch ? "min-h-11 px-3 text-sm" : "min-h-5 px-1"} ${selectionBarButtonHoverBg}`}
+        >
+          {label}
+          <kbd
+            className={`min-w-4 rounded-md px-1 text-center font-mono text-xs font-medium ${selectionBarKey}`}
+          >
+            {hotkey}
+          </kbd>
+        </span>
+      </TextButton>
+    </span>
   );
 }
 
@@ -170,10 +180,10 @@ export function SelectedWordsBar(): ReactNode {
   return createPortal(
     <div
       aria-label="Selected words"
-      className={`fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
+      className={`fixed ${floatLayer("selection", selection.words)} flex w-max max-w-[calc(100vw-24px)] flex-wrap items-center justify-center gap-1 rounded-full border px-2 py-1 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
-          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
-          : ""
+          ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 -translate-x-1/2"
+          : "xl:any-pointer-coarse:py-3"
       }`}
       data-selection-bar=""
       onPointerDown={(event) => event.preventDefault()}

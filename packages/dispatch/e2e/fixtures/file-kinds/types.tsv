@@ -1,6 +1,8 @@
 chart.svg	image/svg+xml	c-pictures
 chart-untyped.svg	application/octet-stream	c-pictures
 pixel.bmp	image/bmp	c-pictures
+clip.webm	video/webm	c-media
+garbage.mp4	video/mp4	c-media
 archive.bin	application/octet-stream	c-other
 not-a-picture.png	application/octet-stream	c-other
 log.txt	text/plain	c-text

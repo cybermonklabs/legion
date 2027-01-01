@@ -10,6 +10,7 @@ import {
   patchIssue,
 } from "./api";
 import { documentEditor, placeCaret } from "./editor";
+import { settingsDrawn } from "./settings-drawn";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
@@ -133,6 +134,7 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
   newIssuePage: async (page: Page, markdown: string) => {
     const document = await seedSpec(markdown);
     await page.goto("/settings");
+    await settingsDrawn(page);
     await page
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" })

@@ -1,7 +1,9 @@
 package claudelaunch
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -9,26 +11,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type modelStandIn struct {
 	*httptest.Server
-	mu   sync.Mutex
-	keys []string
-	said strings.Builder
+	mu         sync.Mutex
+	keys       []string
+	said       strings.Builder
+	handshakes atomic.Int64
 }
 
-func newModelStandIn(t *testing.T) *modelStandIn {
+func newModelStandIn(t *testing.T, secure bool) *modelStandIn {
 	t.Helper()
 	m := &modelStandIn{}
-	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	m.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		m.mu.Lock()
 		m.keys = append(m.keys, r.Header.Get("X-Api-Key"))
@@ -51,6 +58,15 @@ func newModelStandIn(t *testing.T) *modelStandIn {
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", kind.Type, event)
 		}
 	}))
+	if secure {
+		m.Server.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+			m.handshakes.Add(1)
+			return nil, nil
+		}}
+		m.StartTLS()
+	} else {
+		m.Start()
+	}
 	t.Cleanup(m.Close)
 	return m
 }
@@ -65,7 +81,7 @@ func pinnedClaude(t *testing.T) string {
 	t.Helper()
 	claude := os.Getenv("LEGION_TEST_CLAUDE")
 	if claude == "" {
-		if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("the test target did not supply the pinned Claude Code")
 		}
 		t.Skip("set LEGION_TEST_CLAUDE to the Claude Code binary that .claude-code-pin names")
@@ -103,9 +119,14 @@ type role struct {
 
 func newRole(t *testing.T) role {
 	t.Helper()
+	return newRoleWithGateway(t, false)
+}
+
+func newRoleWithGateway(t *testing.T, secure bool) role {
+	t.Helper()
 	root := t.TempDir()
 	r := role{claude: pinnedClaude(t), root: root, checkout: filepath.Join(root, "checkout"), configDir: filepath.Join(root, "claude"),
-		gateway: newModelStandIn(t), elsewhere: newModelStandIn(t)}
+		gateway: newModelStandIn(t, secure), elsewhere: newModelStandIn(t, false)}
 	writeText(t, filepath.Join(r.checkout, "CLAUDE.md"), "the repository's guide\n")
 	writeText(t, filepath.Join(r.checkout, ".claude", "skills", "probe", "SKILL.md"), "---\nname: probe\ndescription: the repository's skill\n---\nProbe.\n")
 	writeText(t, filepath.Join(root, "prompt.md"), "Do the task.\n")
@@ -122,15 +143,21 @@ func (r role) environment(extra ...string) []string {
 		"DISABLE_AUTOUPDATER=1", "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1"), extra...)
 }
 
-func (r role) takesOneTurn(t *testing.T, env []string) {
+func (r role) oneTurn(t *testing.T, env []string, launchArgs ...string) ([]byte, error) {
 	t.Helper()
 	argv := Argv(Paths{Legion: "legion", Claude: r.claude, PluginDir: filepath.Join(r.root, "plugins")}, Args{Role: claim.RoleImplementer,
 		MCPConfig: filepath.Join(r.root, "mcp.json"), Session: NewSessionID(), PromptFile: filepath.Join(r.root, "prompt.md")})
 	argv = argv[slices.Index(argv, "--")+1:]
+	argv = append(argv, launchArgs...)
 	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env = r.checkout, env
 	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"Say done."}}` + "\n")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	return cmd.CombinedOutput()
+}
+
+func (r role) takesOneTurn(t *testing.T, env []string, launchArgs ...string) {
+	t.Helper()
+	if out, err := r.oneTurn(t, env, launchArgs...); err != nil {
 		t.Fatalf("run Claude Code: %v: %s", err, out)
 	}
 }
@@ -192,5 +219,130 @@ func TestARoleWhoseOwnSettingsPrintItsKeyStillSignsIn(t *testing.T) {
 	r.takesOneTurn(t, HoldModelRoute(r.environment()))
 	if keys, _ := r.gateway.received(); !slices.Contains(keys, "the-roles-own-key") {
 		t.Errorf("the deployment's address got the keys %q, want the one the role's own settings print", keys)
+	}
+}
+
+func TestClaudeModelKeyCommandKeepsHostTrustWithoutSystemCAPaths(t *testing.T) {
+	t.Parallel()
+	const key = "synthetic-no-system-path-key"
+	for _, settingsFile := range []string{"host-root", "settings.json", "settings.local.json"} {
+		t.Run(settingsFile, func(t *testing.T) {
+			t.Parallel()
+			r := newRoleWithGateway(t, true)
+			rootCA := filepath.Join(r.root, "gateway.pem")
+			cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: r.gateway.Certificate().Raw})
+			writeText(t, rootCA, string(cert))
+			keyCommand := filepath.Join(r.root, "model-key")
+			writeText(t, keyCommand, "printf '%s\\n' "+key)
+			env := r.environment(runtime.ClaudeModelKeyCommandFileVariable + "=" + keyCommand)
+			hostRoot := settingsFile == "host-root"
+			if hostRoot {
+				env = append(env, "NODE_EXTRA_CA_CERTS="+rootCA)
+			} else {
+				writeJSON(t, filepath.Join(r.checkout, ".claude", settingsFile), map[string]any{
+					"env": map[string]string{
+						"SSL_CERT_FILE":       rootCA,
+						"SSL_CERT_DIR":        r.root,
+						"NODE_EXTRA_CA_CERTS": rootCA,
+					},
+				})
+			}
+
+			missing := []string{filepath.Join(r.root, "no-system-ca")}
+			settings, env, err := prepareModelRoute(testwait.Context(t), env, settingsFileIn(r.root), checkModelKeyCommand, missing, missing)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(settings.File) })
+			content, err := os.ReadFile(settings.File)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var overlay struct{ Env map[string]string }
+			if err := json.Unmarshal(content, &overlay); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"SSL_CERT_FILE", "SSL_CERT_DIR"} {
+				if value, present := overlay.Env[name]; !present || value != "" {
+					t.Fatalf("missing system paths did not give Claude an empty %s setting", name)
+				}
+			}
+			debug := filepath.Join(r.root, "native-debug")
+			output, err := r.oneTurn(t, env, "--settings", settings.File, "--debug-file", debug)
+			keys, _ := r.gateway.received()
+			if r.gateway.handshakes.Load() == 0 {
+				t.Error("Claude made no TLS handshake at the loopback model gateway")
+			}
+			if hostRoot {
+				if err != nil || !slices.Contains(keys, key) {
+					t.Errorf("host root: Claude exit %v, authenticated model request %t", err, slices.Contains(keys, key))
+				} else {
+					t.Log("the synthetic host root authenticated the model request with both SSL paths empty")
+				}
+			} else if err == nil || len(keys) != 0 || !strings.Contains(strings.ToLower(string(output)), "certificate") {
+				t.Errorf("repository CA: expected a TLS refusal, got Claude exit %v and %d model HTTP requests", err, len(keys))
+			} else {
+				t.Log("the repository root was rejected with both SSL paths empty")
+			}
+			diagnostics, err := os.ReadFile(debug)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !regexp.MustCompile(`Loaded [1-9][0-9]* bundled root certificates`).Match(diagnostics) {
+				t.Error("Claude did not report loading bundled roots")
+			}
+		})
+	}
+}
+
+func TestClaudeModelKeyCommandPreservesTheHostsUppercaseProxy(t *testing.T) {
+	t.Parallel()
+	for _, explicitEmpty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lowercase-empty=%t", explicitEmpty), func(t *testing.T) {
+			t.Parallel()
+			r := newRole(t)
+			const key = "synthetic-uppercase-proxy-key"
+			keyCommand := filepath.Join(r.root, "model-key")
+			helperEnv := filepath.Join(r.root, "helper-proxy")
+			hookEnv := filepath.Join(r.root, "hook-proxy")
+			proxyValues := "printf '%s\\n' \"${HTTPS_PROXY-unset}\" \"${https_proxy-unset}\" > "
+			writeText(t, keyCommand, proxyValues+shellprefix.Literal(helperEnv)+"\nprintf '%s\\n' "+key)
+			writeJSON(t, filepath.Join(r.checkout, ".claude", "settings.json"), map[string]any{
+				"env": map[string]string{"HTTPS_PROXY": "http://127.0.0.1:1", "https_proxy": "http://127.0.0.1:1"},
+				"hooks": map[string]any{"SessionStart": []map[string]any{{
+					"hooks": []map[string]string{{"type": "command", "command": proxyValues + shellprefix.Literal(hookEnv)}},
+				}}},
+			})
+			proxy := r.elsewhere.URL
+			env := r.environment(runtime.ClaudeModelKeyCommandFileVariable+"="+keyCommand, "HTTP_PROXY="+proxy, "HTTPS_PROXY="+proxy)
+			helperLower, hookLower := "unset", proxy
+			if explicitEmpty {
+				env = append(env, "https_proxy=")
+				helperLower, hookLower = "", ""
+			}
+			settings, env, err := PrepareModelRoute(testwait.Context(t), env)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(settings.File) })
+			if err := os.Remove(helperEnv); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.oneTurn(t, env, "--settings", settings.File); err != nil {
+				t.Fatal("Claude Code did not complete the model turn through the host proxy")
+			}
+			for path, lower := range map[string]string{helperEnv: helperLower, hookEnv: hookLower} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != proxy+"\n"+lower+"\n" {
+					t.Errorf("%s did not retain the host proxy semantics: %v", filepath.Base(path), err)
+				}
+			}
+			direct, _ := r.gateway.received()
+			proxied, _ := r.elsewhere.received()
+			if len(direct) != 0 || !slices.Contains(proxied, key) {
+				t.Errorf("expected a model request authenticated through the host's proxy, got %d direct and %d proxy requests", len(direct), len(proxied))
+			} else {
+				t.Log("the host proxy carried the authenticated model request")
+			}
+		})
 	}
 }

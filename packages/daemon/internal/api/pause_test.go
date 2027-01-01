@@ -154,31 +154,12 @@ func (h *pauseHarness) pauseCount() int {
 	return n
 }
 
-func (h *pauseHarness) pauseNotices() []record.ControllerNotice {
+func (h *pauseHarness) controllerNotices() int {
 	h.t.Helper()
-	rows, err := h.store.Pool().Query(context.Background(), `select issue, payload from outbox where kind = $1 order by id`,
-		string(record.OutboxKindControllerNotice))
-	if err != nil {
-		h.t.Fatalf("read the controller notices: %v", err)
-	}
-	defer rows.Close()
-	var notices []record.ControllerNotice
-	for rows.Next() {
-		row := record.OutboxRow{Kind: record.OutboxKindControllerNotice}
-		if err := rows.Scan(&row.Issue, &row.Payload); err != nil {
-			h.t.Fatal(err)
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			h.t.Fatalf("decode the notice %s: %v", row.Payload, err)
-		}
-		notice := payload.(record.ControllerNotice)
-		if notice.Kind == record.ProjectPausedNotice || notice.Kind == record.ProjectResumedNotice {
-			notices = append(notices, notice)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		h.t.Fatal(err)
+	var notices int
+	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox where kind = $1`,
+		string(record.OutboxKindControllerNotice)).Scan(&notices); err != nil {
+		h.t.Fatalf("count the controller notices: %v", err)
 	}
 	return notices
 }
@@ -256,13 +237,13 @@ func TestPauseRoutes(t *testing.T) {
 		if _, open := h.svc.Paused(); open {
 			t.Fatal("the flag still reads a pause after the resume")
 		}
-		if notices := h.pauseNotices(); len(notices) != 0 {
-			t.Fatalf("the controller's own pause and resume queued %+v, want no notice", notices)
+		if notices := h.controllerNotices(); notices != 0 {
+			t.Fatalf("the controller's own pause and resume queued %d controller notices, want none", notices)
 		}
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
-	t.Run("the operator's routes record the operator and tell the controller", func(t *testing.T) {
+	t.Run("the operator's routes record the operator", func(t *testing.T) {
 		h := newPauseHarness(t)
 		h.controllerSession()
 
@@ -278,18 +259,8 @@ func TestPauseRoutes(t *testing.T) {
 			t.Fatalf("the operator's resume answered %+v, want pause %d ended by the operator", resumed.Pause, began.ID)
 		}
 
-		notices := h.pauseNotices()
-		if len(notices) != 2 {
-			t.Fatalf("the operator's pause and resume queued %d notices, want one each: %+v", len(notices), notices)
-		}
-		pausedNotice, resumedNotice := notices[0], notices[1]
-		if pausedNotice.Kind != record.ProjectPausedNotice || pausedNotice.Pause == nil || pausedNotice.Pause.ID != began.ID ||
-			pausedNotice.Pause.By.Kind != record.PauseByOperator || !pausedNotice.Pause.At.Equal(pauseStartsAt) || pausedNotice.Pause.Reason != reason {
-			t.Fatalf("the pause's notice = %+v, want project-paused naming the operator, %s and %q", pausedNotice, pauseStartsAt, reason)
-		}
-		if resumedNotice.Kind != record.ProjectResumedNotice || resumedNotice.Pause == nil || resumedNotice.Pause.ID != began.ID ||
-			resumedNotice.Pause.By.Kind != record.PauseByOperator || !resumedNotice.Pause.At.Equal(pauseStartsAt.Add(5*time.Minute)) {
-			t.Fatalf("the resume's notice = %+v, want project-resumed naming the operator and when", resumedNotice)
+		if notices := h.controllerNotices(); notices != 0 {
+			t.Fatalf("the operator's pause and resume queued %d controller notices, want none", notices)
 		}
 		h.wantActs(1, 1, "operator", "")
 
@@ -312,8 +283,8 @@ func TestPauseRoutes(t *testing.T) {
 		if resumed.Pause.EndedBy == nil || *resumed.Pause.EndedBy != operator {
 			t.Fatalf("a resume through the operator's grant = %+v, want it the operator's", resumed.Pause)
 		}
-		if notices := h.pauseNotices(); len(notices) != 2 {
-			t.Fatalf("the pause and resume through the operator's grant queued %d notices, want one each: %+v", len(notices), notices)
+		if notices := h.controllerNotices(); notices != 0 {
+			t.Fatalf("the pause and resume through the operator's grant queued %d controller notices, want none", notices)
 		}
 		h.wantActs(1, 1, "operator", "")
 	})

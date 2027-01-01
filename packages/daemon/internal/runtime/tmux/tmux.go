@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/procchildren"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -64,6 +65,7 @@ type Options struct {
 	Conns                   runtime.Conns
 	PaneUser                *paneuser.Deployment
 	LaunchGate              func(ctx context.Context) error
+	ProvisionTask           func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
 	TmuxPath                string
 	Environ                 []string
 	Executable              func() (string, error)
@@ -98,6 +100,7 @@ type Runtime struct {
 	environ                 []string
 	pane                    *paneuser.Deployment
 	launchGate              func(ctx context.Context) error
+	provisionTask           func(context.Context, string, ghrepo.Repository, string, runtime.TaskWorktree) (string, error)
 	ownEnviron              []string
 	tmuxPath                string
 	legion                  string
@@ -118,6 +121,7 @@ type Runtime struct {
 
 	run         func(ctx context.Context, argv []string) (result, error)
 	readProc    func(path string) ([]byte, error)
+	listProc    func(dir string) ([]string, error)
 	writeBundle func(root string, bundle ghconfig.Bundle, modes paneuser.Modes) ([]string, error)
 
 	launchMu sync.Mutex
@@ -251,6 +255,7 @@ func New(opts Options) (*Runtime, error) {
 		paneEnv:                 paneEnv,
 		pane:                    opts.PaneUser,
 		launchGate:              opts.LaunchGate,
+		provisionTask:           opts.ProvisionTask,
 		ownEnviron:              environ,
 		tmuxPath:                opts.TmuxPath,
 		legion:                  legion,
@@ -266,6 +271,7 @@ func New(opts Options) (*Runtime, error) {
 		takeOver:                takeOver,
 		leakCheckManifestSHA256: opts.LeakCheckManifestSHA256,
 		readProc:                os.ReadFile,
+		listProc:                procchildren.Names,
 		writeBundle:             ghconfig.WriteBundle,
 		tracked:                 map[string]*trackedProcess{},
 		displaced:               map[claim.Token]runtime.Locator{},

@@ -18,11 +18,8 @@ const syncCover = time.Hour
 
 const architectureImportLease = "architecture-import"
 
-func Run(ctx context.Context, importer *Importer, leases duty.Leases, atStart bool, interval time.Duration) {
+func Run(ctx context.Context, importer *Importer, leases duty.Leases, interval time.Duration) {
 	interval = cmp.Or(interval, SyncInterval)
-	if atStart && importer.HasApp() {
-		syncAllLeased(ctx, importer, leases, time.Now(), interval)
-	}
 	duty.RunJittered(ctx, interval, func() bool {
 		if importer.HasApp() {
 			return false

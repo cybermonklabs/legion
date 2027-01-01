@@ -3,16 +3,13 @@ package docs
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -23,7 +20,8 @@ type indexedBlock struct {
 
 func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexedBlock, error) {
 	rows, err := tx.Query(ctx, `
-		select block_id, type, text_sha256 from document_blocks where artifact_id = $1 order by block_id
+		select block_id, type, text_sha256 from document_blocks where artifact_id = $1
+		order by position, block_id
 	`, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the indexed blocks of %s: %w", artifactID, err)
@@ -39,51 +37,31 @@ func indexedBlocks(ctx context.Context, tx pgx.Tx, artifactID string) ([]indexed
 	return indexed, nil
 }
 
-func heldVersionBlocks(
-	ctx context.Context,
-	logger *slog.Logger,
-	tx pgx.Tx,
-	artifactID, stored, live string,
-	liveBlocks []model.ArtifactBlock,
-	warning string,
-) (string, []model.ArtifactBlock, error) {
-	indexRows, err := indexedBlocks(ctx, tx, artifactID)
-	if err != nil {
-		return "", nil, err
-	}
-	held, heldBlocks, err := closedVersionBlocks(stored, live, liveBlocks, indexRows)
-	if newer := documentSchemaError(err); errors.Is(newer, ErrDocNewerContent) {
-		return "", nil, newer
-	}
-	if err != nil {
-		logTo(logger).Warn(warning, "artifact", artifactID, "error", LoggedError(err))
-		return stored, nil, nil
-	}
-	return held, heldBlocks, nil
-}
-
-func closedVersionBlocks(stored, live string, liveBlocks []model.ArtifactBlock, indexed []indexedBlock) (string, []model.ArtifactBlock, error) {
+func closedVersionBlocks(stored, live string, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) (markdown string, blocks []pmdoc.BlockOffset, unnamed int, err error) {
 	tree, err := pmdoc.ParseRendering(stored)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	markdown, offsets, err := documentMarkdownWithOffsets(tree)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	match := newVersionMatch(markdown, offsets, liveBlocks, indexed)
-	match.readLive(live, match.matchTypedBlocks())
-	anchors := match.alignRows()
-	match.claimRows(indexed)
-	match.alignGaps(anchors)
-	match.pairLeftovers()
-	return markdown, match.blocks(), nil
+	if !match.takeRowsOfVersion(indexed) {
+		match.readLive(live, match.matchTypedBlocks())
+		anchors := match.alignRows()
+		match.claimRows(indexed)
+		match.alignGaps(anchors)
+		match.pairLeftovers()
+	}
+	blocks = match.blocks()
+	return markdown, blocks, len(offsets) - len(blocks), nil
 }
 
 type versionMatch struct {
 	markdown       string
 	offsets        []pmdoc.BlockOffset
-	liveBlocks     []model.ArtifactBlock
+	liveBlocks     []pmdoc.BlockOffset
 	firstHolder    map[string]int
 	rows           map[string]indexedBlock
 	ids            []string
@@ -95,7 +73,7 @@ type versionMatch struct {
 	liveKeys       []string
 }
 
-func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []model.ArtifactBlock, indexed []indexedBlock) *versionMatch {
+func newVersionMatch(markdown string, offsets []pmdoc.BlockOffset, liveBlocks []pmdoc.BlockOffset, indexed []indexedBlock) *versionMatch {
 	match := &versionMatch{
 		markdown:    markdown,
 		offsets:     offsets,
@@ -130,6 +108,21 @@ func (m *versionMatch) take(index int, id string) bool {
 		return false
 	}
 	m.ids[index], m.used[id] = id, true
+	return true
+}
+
+func (m *versionMatch) takeRowsOfVersion(indexed []indexedBlock) bool {
+	if len(indexed) != len(m.offsets) {
+		return false
+	}
+	for index, row := range indexed {
+		if row.typ+"\x00"+row.sum != m.sums[index] || pmdoc.IsTypedBlock(row.typ) && row.id != m.offsets[index].ID {
+			return false
+		}
+	}
+	for index, row := range indexed {
+		m.take(index, row.id)
+	}
 	return true
 }
 
@@ -265,17 +258,17 @@ func (m *versionMatch) pairLeftovers() {
 	}
 }
 
-func (m *versionMatch) blocks() []model.ArtifactBlock {
-	blocks := make([]model.ArtifactBlock, 0, len(m.offsets))
+func (m *versionMatch) blocks() []pmdoc.BlockOffset {
+	blocks := make([]pmdoc.BlockOffset, 0, len(m.offsets))
 	for index, offset := range m.offsets {
 		if m.ids[index] != "" {
-			blocks = append(blocks, model.ArtifactBlock{ID: m.ids[index], Type: offset.Type, From: offset.From, To: offset.To})
+			blocks = append(blocks, pmdoc.BlockOffset{ID: m.ids[index], Type: offset.Type, From: offset.From, To: offset.To})
 		}
 	}
 	return blocks
 }
 
-func versionText(live string, blocks []model.ArtifactBlock, index int, typedTexts map[string]string) string {
+func versionText(live string, blocks []pmdoc.BlockOffset, index int, typedTexts map[string]string) string {
 	outer := blocks[index]
 	var text strings.Builder
 	at := outer.From

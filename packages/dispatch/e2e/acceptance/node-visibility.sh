@@ -277,9 +277,9 @@ expect C1 "$first's read of the spec lists the pre-mortem between the public len
   '[.lenses[] | {address, triggered, triggered_by, visibility}]'
 
 
-readonly page_rows='[.rows[] | select(.href == "/issues/\($k)" or (.href | startswith("/issues/\($k)/"))
+readonly page_rows='[.items[] | select(.href == "/issues/\($k)" or (.href | startswith("/issues/\($k)/"))
   or (.href == "" and .kind == "interaction" and (.id as $id | any($runs[]; . == $id))))]'
-request "cookie:$second" GET "/api/v1/people/$(q "$first")/nodes?limit=200"
+request "cookie:$second" GET "/api/v2/nodes?person=$(q "$first")&limit=200"
 want_status 200 C2 "$second reads $first's page"
 cp "$work/body" "$work/bob.page.json"
 expect C2 "$second's read of $first's page lists no risk of $key: her risk $risk, written with no visibility under $premortem, the pre-mortem reserved for her, takes its visibility" \
@@ -294,7 +294,7 @@ want="$(jq -cS --arg k "$twin_key" --argjson runs '[]' "$page_rows | [.[].kind] 
     "on $key it lists $got, on $twin_key $want"
 pass C2 "$second's read of $first's page counts of each kind on $key what it counts on $twin_key, which holds no hidden node: $got"
 expect C2 "$second's read of $first's page lists no run of the command bar, her run $run_id among them: a run is listed to the credential that asked it alone" \
-  '[]' '[.rows[] | select(.kind == "interaction") | .id]'
+  '[]' '[.items[] | select(.kind == "interaction") | .id]'
 as_first C2 "$first reads the lenses on the spec $spec" "/api/v1/lenses?on=$(q "$spec")"
 expect C2 "$first's lens read of the spec lists her risk under the pre-mortem at author, its lens's visibility, though it was written with none, prevented by the public check" \
   "$(jq -cnS --arg r "$risk" --arg c "$check" '[{address: $r, prevented_by: [$c], visibility: "author"}]')" \
@@ -302,14 +302,14 @@ expect C2 "$first's lens read of the spec lists her risk under the pre-mortem at
 expect C2 "$first's lens read of the spec lists the pre-mortem's finding, reserved for her" \
   "$(jq -cnS --arg f "$finding" '[{address: $f, visibility: "author"}]')" \
   --arg p "$premortem" '[.lenses[] | select(.address == $p) | .findings[] | {address, visibility}]'
-as_first C2 "$first reads her own page" "/api/v1/people/$(q "$first")/nodes?limit=200"
+as_first C2 "$first reads her own page" "/api/v2/nodes?person=$(q "$first")&limit=200"
 expect C2 "$first's own page lists her pre-mortem, its finding, her risk and her run on $key, each reserved for her" \
   "$(jq -cnS --arg p "$premortem_id" --arg f "lens/$premortem_id#$finding_id" --arg r "$risk_id" --arg i "$run_id" \
     '[["interaction", $i, "author"], ["lens", $p, "author"], ["lens_block", $f, "author"], ["risk", $r, "author"]] | sort')" \
   --arg k "$key" --argjson runs "[\"$run_id\"]" "$page_rows | [.[] | select(.visibility == \"author\") | [.kind, .id, .visibility]] | sort"
 expect C2 "$first's own page lists her run $run_id, which she wrote, titled by its words and opening nothing" \
   "$(jq -cnS --arg w "$run_word" '[{href: "", relations: ["authored_by"], title: "Which run changed the comment, \($w)?"}]')" \
-  --arg i "$run_id" '[.rows[] | select(.kind == "interaction" and .id == $i) | {href, relations, title}]'
+  --arg i "$run_id" '[.items[] | select(.kind == "interaction" and .id == $i) | {href, relations, title}]'
 
 
 finds() {
@@ -504,30 +504,29 @@ expect C6 "the same read holds the public comments of both issues, by their ids 
 
 for login in "$second" "$first"; do
   for word in "$hidden_word" "$risk_word" "$run_word"; do
-    request "cookie:$login" GET "/api/v1/search?q=$(q "$word")"
+    request "cookie:$login" GET "/api/v2/search-results?q=$(q "$word")"
     want_status 200 C7 "$login searches for $word"
     expect C7 "$login's search for $word, which only a hidden node carries, answers no hit and a total of zero" \
-      '{"hits":[],"total":0}' '{hits: .results, total}'
+      '{"hits":[],"total":0}' '{hits: .items, total}'
   done
-  request "cookie:$login" GET "/api/v1/search?q=$(q "$public_word")"
+  request "cookie:$login" GET "/api/v2/search-results?q=$(q "$public_word")"
   want_status 200 C7 "$login searches for $public_word"
   expect C7 "$login's search for $public_word, which the public comments carry, finds both comments" \
     "$(jq -cnS --arg a "$comment_id" --arg b "$twin_comment_id" '{hits: ([$a, $b] | sort), total: 2}')" \
-    '{hits: ([.results[].id] | sort), total}'
+    '{hits: ([.items[].id] | sort), total}'
 done
 
 
 sign_in setup "$third"
-request "cookie:$second" GET "/api/v1/people/$(q "$nobody_login")/nodes"
+request "cookie:$second" GET "/api/v2/nodes?person=$(q "$nobody_login")"
 keep nobody.page
-[[ "$status" != 200 ]] ||
-  fail C8 "the page of $nobody_login, a login nobody holds, answers $second otherwise than a page he reads" "HTTP 200: $(body)"
-pass C8 "the page of $nobody_login, a login nobody holds, answers $second HTTP $status, Content-Type $content_type: $(body)"
-request "cookie:$second" GET "/api/v1/people/$(q "$third")/nodes"
+want_status 200 C8 "$second reads the page of $nobody_login, a login nobody holds"
+expect C8 "the page of $nobody_login, a login nobody holds, is empty to $second" '{"items":[],"total":0}' '{items, total}'
+request "cookie:$second" GET "/api/v2/nodes?person=$(q "$third")"
 same_answer nobody.page "$third" "$nobody_login" ||
   fail C8 "before $third writes, $second's read of $third's page answers what a login nobody holds answers" \
     "HTTP $status, Content-Type $content_type: $(body)"
-pass C8 "before $third writes, $second's read of $third's page answers what a login nobody holds answers, byte for byte once the login is substituted"
+pass C8 "before $third writes, $second's read of $third's page answers what a login nobody holds answers, byte for byte"
 invoke C8 "$third, who has written nothing, invokes a lens reserved for them on the spec" "cookie:$third" \
   "$(lens_body first-principles 'The verdict of the third person.' 'A finding of the third person.' '' author)"
 readonly third_lens="$lens" third_lens_id="$lens_id"
@@ -537,16 +536,16 @@ cp "$work/invoked" "$work/body"
 expect C8 "$third's lens and its finding are reserved for them" \
   "$(jq -cnS --arg l "$third" '{author: {id: $l, kind: "person"}, finding: "author", visibility: "author"}')" \
   '{author, visibility, finding: .findings[0].visibility}'
-request "cookie:$second" GET "/api/v1/people/$(q "$third")/nodes"
+request "cookie:$second" GET "/api/v2/nodes?person=$(q "$third")"
 same_answer nobody.page "$third" "$nobody_login" ||
   fail C8 "after $third writes $third_lens, $second's read of $third's page answers what a login nobody holds answers" \
     "HTTP $status, Content-Type $content_type: $(body)"
-pass C8 "after $third writes $third_lens, $second's read of $third's page answers what a login nobody holds answers, byte for byte once the login is substituted"
-request "cookie:$third" GET "/api/v1/people/$(q "$third")/nodes"
+pass C8 "after $third writes $third_lens, $second's read of $third's page answers what a login nobody holds answers, byte for byte"
+request "cookie:$third" GET "/api/v2/nodes?person=$(q "$third")"
 want_status 200 C8 "$third reads their own page"
 expect C8 "$third finds the lens and its finding on their own page, each reserved for them, and nothing else" \
-  "$(jq -cnS --arg i "$third_lens_id" --arg f "$third_finding" '{rows: [["lens", $i, "author"], ["lens_block", $f, "author"]], total: 2}')" \
-  '{rows: ([.rows[] | [.kind, .id, .visibility]] | sort), total}'
+  "$(jq -cnS --arg i "$third_lens_id" --arg f "$third_finding" '{items: [["lens", $i, "author"], ["lens_block", $f, "author"]], total: 2}')" \
+  '{items: ([.items[] | [.kind, .id, .visibility]] | sort), total}'
 
 
 wider() {
