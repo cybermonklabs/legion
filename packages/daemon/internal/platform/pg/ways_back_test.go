@@ -70,6 +70,25 @@ func TestTheWaysBackSayWhetherACommitWhoseReplyWasLostLanded(t *testing.T) {
 		}
 		rig.waitVisible(t)
 	})
+	// A transaction that took no transaction ID wrote nothing, so whether its commit landed changes
+	// nothing: WaysBack reads no outcome, and the runner exits 0 where its reply is lost.
+	t.Run("nil where the transaction took no ID", func(t *testing.T) {
+		t.Parallel()
+		rig := newCommitRig(t)
+		const match = "as ways_back_took_no_id"
+		var xid *string
+		fired := rig.fault.Cut(match, testdb.CutAfterCommitRefusing)
+		err := rig.pool.WaysBack(context.Background(), func(ctx context.Context, tx *MigrationTx) error {
+			return tx.QueryRow(ctx, "select pg_current_xact_id_if_assigned()::text "+match).Scan(&xid)
+		})
+		testdb.Met(t, fired)
+		if xid != nil {
+			t.Fatalf("the transaction took the ID %s: the test's premise, a transaction with no ID, does not hold", *xid)
+		}
+		if err != nil {
+			t.Fatalf("WaysBack = %v, want nil: the reply was lost, and a transaction that took no ID wrote nothing", err)
+		}
+	})
 }
 
 func TestWithNoticesHandsOverEachNoticeOfTheServer(t *testing.T) {
