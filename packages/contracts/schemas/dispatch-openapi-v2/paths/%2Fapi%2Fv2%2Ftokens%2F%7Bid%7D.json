@@ -1,7 +1,7 @@
 {
   "delete": {
-    "description": "Revoke any person's personal agent token, as an administrator (DISPATCH_ADMINS), at a browser or with a credential that holds the person and approve scopes and lists no project. It fails authentication with 401 TOKEN_REVOKED from then on, and stays in its owner's list with its revoked_at and the administrator as its revoked_by. 204, a token revoked already included, which keeps its first revoke. Any other caller that holds both, an administrator's credential that lists a project included, is answered 404 AGENT_TOKEN_NOT_FOUND for every id, as an administrator is for an id that is no token.",
-    "operationId": "deleteApiV2AgentTokensById",
+    "description": "Revoke a personal agent token. The caller's own needs the person and approve scopes. Anybody's needs an administrator (DISPATCH_ADMINS) as well, at a browser or with a credential that lists no project and is no approve-only token. It fails authentication with 401 TOKEN_REVOKED from then on, and stays in its owner's list with its revoked_at and, as its revoked_by, the person who revoked it. 204, a token revoked already included, which keeps its first revoke. 404 AGENT_TOKEN_NOT_FOUND, in the same words, for an id that is no token and for one that this caller may not revoke, such as an own token that GET leaves out of this request's list.",
+    "operationId": "deleteApiV2TokensById",
     "parameters": [
       {
         "name": "id",
@@ -142,7 +142,6 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "AGENT_TOKEN_NOT_FOUND": 404,
       "ANSWER_NOT_KEPT": "*",
-      "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -168,7 +167,6 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
-      "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
@@ -183,6 +181,6 @@
       "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
-    "x-write-scope": "deployment"
+    "x-write-scope": "session"
   }
 }
