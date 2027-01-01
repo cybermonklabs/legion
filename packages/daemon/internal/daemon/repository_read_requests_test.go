@@ -79,7 +79,7 @@ func (h *requestHarness) count() repositoryRequests {
 	return repositoryRequests{total: len(h.installs.asks()) + named, charged: named}
 }
 
-func newRequestHarness(t *testing.T, before func(h *requestHarness)) *requestHarness {
+func newRequestHarness(t *testing.T, before func(h *requestHarness), native bool) *requestHarness {
 	t.Helper()
 	h := &requestHarness{installs: &installations{}, refresher: newRefresherFake()}
 	url := githubtest.Server(t, githubtest.Spec{Handle: h.serveName})
@@ -88,6 +88,9 @@ func newRequestHarness(t *testing.T, before func(h *requestHarness)) *requestHar
 	}
 	h.w, h.client, h.installs, _ = repositoryRigWith(t, h.installs, h.refresher.install, func(w *workflowRuntime) {
 		w.defaultBranches = newDefaultBranches(roleTokens{}, nil, url, defaultBranchTTL, h.refresher.Now)
+		if native {
+			w.taskIssues = &taskIssueQueue{work: w}
+		}
 	})
 	rigHandlers(h.w)
 	return h
@@ -100,6 +103,7 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 		name     string
 		before   func(h *requestHarness)
 		run      func(t *testing.T, h *requestHarness)
+		native   bool
 		served   []string
 		recorded map[string]string
 	}{
@@ -140,13 +144,21 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			h.installs.setMissing(false, "review zeta/tools")
 			h.refresher.run(t, time.Hour)
 		}, served: []string{"acme/widgets", "zeta/tools"}},
+		{name: "the issue reconcile retries an unread repository 2 h", native: true, run: func(t *testing.T, h *requestHarness) {
+			h.installs.setFailing(errors.New("GitHub answered 502"), "implement orbit/gadgets")
+			h.client.show(issue("LEGION-3690", "orbit/gadgets", "todo", true, "", 1))
+			h.w.wakeIssueReconcile("LEGION-3690")
+			h.refresher.run(t, 2*time.Hour)
+			h.installs.setFailing(nil, "implement orbit/gadgets")
+			h.refresher.run(t, 3*time.Hour)
+		}},
 		{name: "a start while GitHub fails, 1 h", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, time.Hour)
 		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
-			h := newRequestHarness(t, path.before)
+			h := newRequestHarness(t, path.before, path.native)
 			path.run(t, h)
 			got := h.count()
 			t.Logf("GitHub requests on %q: total=%d charged=%d", path.name, got.total, got.charged)

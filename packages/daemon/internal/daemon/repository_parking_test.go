@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -184,6 +187,34 @@ func TestAConfirmedAbsenceEndsAReadStreakAndParksNothing(t *testing.T) {
 	}
 	if got, want := installs.reads(zetaImplement), 5*rereads+1; got != want {
 		t.Fatalf("%d reads, want %d: an answer that the App is not installed ends the streak of failures, and is read again as before", got, want)
+	}
+}
+
+func TestAMissingAppWhoseNameReadFailsIsAnsweredAndNeverParks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := clocktest.New(refresherEpoch)
+	installs := &installations{}
+	installs.setMissing(true, zetaImplement)
+	w := parkingRuntime(t, installs, clock)
+	var named atomic.Int64
+	failing := githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, _ *http.Request) {
+		named.Add(1)
+		rw.WriteHeader(http.StatusBadGateway)
+		_, _ = rw.Write([]byte(`{"message":"Server Error"}`))
+	}})
+	w.defaultBranches = newDefaultBranches(roleTokens{}, nil, failing, defaultBranchTTL, clock.Now)
+	read := readRepo(w, "zeta/tools")
+	reads := 3 * (w.reads().rereads + 1)
+	for range reads {
+		read(ctx)
+		clock.Advance(time.Minute)
+	}
+	if entry := w.repositories.entryOf("zeta/tools"); entry.readError == "" || named.Load() == 0 {
+		t.Fatalf("zeta/tools = %+v after %d name reads, want each read of its name failed, so the test proves something", entry, named.Load())
+	}
+	if got := installs.reads(zetaImplement); got != reads {
+		t.Fatalf("%d reads of the implement App's installation on zeta/tools, want %d: an answer that the App is not installed is an answer, even when the name read fails, and is read again as before", got, reads)
 	}
 }
 

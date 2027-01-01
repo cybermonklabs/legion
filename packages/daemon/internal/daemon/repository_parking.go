@@ -13,7 +13,7 @@ import (
 
 type readStreak struct {
 	failed   int
-	parked   time.Time
+	parked   bool
 	tried    time.Time
 	retries  int
 	owed     bool
@@ -42,26 +42,32 @@ func isNewWork(ctx context.Context) bool {
 	return work
 }
 
+func (r *repositories) parkedStreakLocked(name ghrepo.Repository) *readStreak {
+	if streak := r.streaks[strings.ToLower(name.String())]; streak != nil && streak.parked {
+		return streak
+	}
+	return nil
+}
+
 func (r *repositories) parkedLocked(name ghrepo.Repository) bool {
-	streak := r.streaks[strings.ToLower(name.String())]
-	return streak != nil && !streak.parked.IsZero()
+	return r.parkedStreakLocked(name) != nil
 }
 
 func (r *repositories) mayRead(name ghrepo.Repository, work bool, now time.Time, bounds repositoryReadBounds) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	streak := r.streaks[strings.ToLower(name.String())]
-	if streak == nil || streak.parked.IsZero() {
+	streak := r.parkedStreakLocked(name)
+	if streak == nil {
 		return true
 	}
 	due := !now.Before(streak.tried.Add(bounds.parkedRetry))
-	hourly := streak.retries < bounds.parkedTries
+	withinTries := streak.retries < bounds.parkedTries
 	switch {
 	case streak.woken:
 		streak.woken = false
-	case due && hourly:
+	case due && withinTries:
 		streak.retries++
-	case due && (work || streak.owed), work && hourly:
+	case due && (work || streak.owed), work && withinTries:
 	case work:
 		streak.owed = true
 		return false
@@ -77,10 +83,10 @@ func (r *repositories) readEnded(name ghrepo.Repository, failed, reached bool, n
 	defer r.mu.Unlock()
 	key := strings.ToLower(name.String())
 	if reached {
-		owner, _, _ := strings.Cut(key, "/")
+		owner := strings.ToLower(name.Owner())
 		for _, other := range slices.Sorted(maps.Keys(r.streaks)) {
 			streak := r.streaks[other]
-			if other == key || streak.parked.IsZero() || streak.wokeOnce || !strings.HasPrefix(other, owner+"/") {
+			if other == key || !streak.parked || streak.wokeOnce || !strings.HasPrefix(other, owner+"/") {
 				continue
 			}
 			streak.woken, streak.wokeOnce = true, true
@@ -100,8 +106,8 @@ func (r *repositories) readEnded(name ghrepo.Repository, failed, reached bool, n
 		r.streaks[key] = streak
 	}
 	streak.failed++
-	if streak.parked.IsZero() && streak.failed > rereads {
-		streak.parked, streak.tried = now, now
+	if !streak.parked && streak.failed > rereads {
+		streak.parked, streak.tried = true, now
 		return true, woken
 	}
 	return false, woken
@@ -113,13 +119,16 @@ type parkedTry struct {
 	at   time.Time
 }
 
-func (r *repositories) parkedTries(bounds repositoryReadBounds) []parkedTry {
+func (r *repositories) parkedSchedule(bounds repositoryReadBounds) []parkedTry {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	if len(r.streaks) == 0 {
+		return nil
+	}
 	var tries []parkedTry
 	add := func(repo, under ghrepo.Repository, pair bool) {
-		streak := r.streaks[strings.ToLower(under.String())]
-		if streak == nil || streak.parked.IsZero() {
+		streak := r.parkedStreakLocked(under)
+		if streak == nil {
 			return
 		}
 		if at, ok := streak.nextTry(bounds); ok {
@@ -140,7 +149,7 @@ func (r *repositories) parkedTries(bounds repositoryReadBounds) []parkedTry {
 
 func (r *repositories) nextParkedTry(bounds repositoryReadBounds) time.Time {
 	var next time.Time
-	for _, try := range r.parkedTries(bounds) {
+	for _, try := range r.parkedSchedule(bounds) {
 		if next.IsZero() || try.at.Before(next) {
 			next = try.at
 		}
@@ -166,9 +175,11 @@ func (w *workflowRuntime) parkedAnswer(ctx context.Context, under ghrepo.Reposit
 	return nameAnswer{under: under, readError: readError}, true
 }
 
-func (w *workflowRuntime) readEnded(under ghrepo.Repository, apps appInstallations, readError string) {
+func (w *workflowRuntime) readEnded(apps appInstallations, answer nameAnswer) {
 	bounds, now := w.reads(), w.refresherNow()
-	parked, woken := w.repositories.readEnded(under, readError != "", apps.implement.answered || apps.review.answered, now, bounds.rereads)
+	under, readError := answer.under, answer.readError
+	failed := readError != "" && len(answer.missing) == 0
+	parked, woken := w.repositories.readEnded(under, failed, apps.implement.answered || apps.review.answered, now, bounds.rereads)
 	if parked {
 		w.log.Warn("workflow: GitHub failed the daemon's reads of a repository past the retry ladder's re-reads, so the daemon's timers take the stored answer; "+
 			"it is read again once each parked retry for the parked tries, for new work that needs it (an issue, a spawn or a follow; "+
@@ -186,7 +197,7 @@ func (w *workflowRuntime) readEnded(under ghrepo.Repository, apps appInstallatio
 
 func (w *workflowRuntime) tryParked(ctx context.Context, now time.Time) {
 	var live, pairs []ghrepo.Repository
-	for _, try := range w.repositories.parkedTries(w.reads()) {
+	for _, try := range w.repositories.parkedSchedule(w.reads()) {
 		switch {
 		case try.at.After(now):
 		case try.pair:
