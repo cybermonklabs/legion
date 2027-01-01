@@ -59,26 +59,29 @@ func TestOutlastGoesOnForTheBoundAndEndsWithItsParentsCause(t *testing.T) {
 func TestOutlastPassesItsParentsDeadlineByTheBoundAndEndsAsItsParentDid(t *testing.T) {
 	t.Parallel()
 	const bound = time.Minute
-	synctest.Test(t, func(t *testing.T) {
-		parent, cancel := context.WithTimeout(t.Context(), time.Hour)
-		defer cancel()
-		ends, _ := parent.Deadline()
-		longer, _, release := clock.Outlast(clock.Real(), parent, bound)
-		defer release()
-		if got, has := longer.Deadline(); !has || !got.Equal(ends.Add(bound)) {
-			t.Errorf("the longer context's deadline is %v (has one: %t), want its parent's %v and the bound", got, has, ends)
-		}
-		time.Sleep(time.Hour + bound - time.Nanosecond)
-		synctest.Wait()
-		if parent.Err() == nil || longer.Err() != nil {
-			t.Fatalf("just before its bound the longer context reads %v and its parent %v, want only the parent ended", longer.Err(), parent.Err())
-		}
-		time.Sleep(time.Nanosecond)
-		synctest.Wait()
-		if err := longer.Err(); err != context.DeadlineExceeded {
-			t.Fatalf("the longer context ended with %v, want its parent's %v", err, parent.Err())
-		}
-	})
+	// The bound and the later deadline are due at one moment, and one round sees only the order that the two come in.
+	for range 32 {
+		synctest.Test(t, func(t *testing.T) {
+			parent, cancel := context.WithTimeout(t.Context(), time.Hour)
+			defer cancel()
+			ends, _ := parent.Deadline()
+			longer, _, release := clock.Outlast(clock.Real(), parent, bound)
+			defer release()
+			if got, has := longer.Deadline(); !has || !got.Equal(ends.Add(bound)) {
+				t.Errorf("the longer context's deadline is %v (has one: %t), want its parent's %v and the bound", got, has, ends)
+			}
+			time.Sleep(time.Hour + bound - time.Nanosecond)
+			synctest.Wait()
+			if parent.Err() == nil || longer.Err() != nil {
+				t.Fatalf("just before its bound the longer context reads %v and its parent %v, want only the parent ended", longer.Err(), parent.Err())
+			}
+			time.Sleep(time.Nanosecond)
+			synctest.Wait()
+			if err := longer.Err(); err != context.DeadlineExceeded {
+				t.Fatalf("the longer context ended with %v, want its parent's %v", err, parent.Err())
+			}
+		})
+	}
 }
 
 func TestOutlastBeginsItsBoundOnceAndNeverAfterItsRelease(t *testing.T) {
