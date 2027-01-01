@@ -230,6 +230,7 @@ ROLE_ORDERS = {
     "outbox_role_orders_before_follower_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_before_route_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARoute",
     "outbox_role_orders_before_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer",
+    "outbox_role_orders_before_looked_up_route_lost_test": "TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer",
     "outbox_role_orders_ended_follower_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower",
     "outbox_role_orders_ended_follower_lost_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerAfterALostAnswer",
     "outbox_role_orders_ended_route_test": "TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARoute",
