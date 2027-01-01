@@ -341,7 +341,9 @@ for (const width of WIDTHS) {
       for (const fold of await folds.all()) {
         const line = await fold.locator("xpath=ancestor::h2").boundingBox();
         expect(await fold.boundingBox(), "the fold fills its heading").toEqual(line);
-        const mark = await fold.locator("svg").boundingBox();
+        const triangle = fold.locator("svg");
+        await expect(triangle, "the heading has its triangle").toHaveCount(1);
+        const mark = await triangle.boundingBox();
         expect(mark?.x, "the triangle stands at the start of the heading").toBe(line?.x);
       }
     } finally {
