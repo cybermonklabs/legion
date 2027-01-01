@@ -657,6 +657,15 @@ The four share one module, which pins their dependency versions, and one image; 
   For a block with no such rows of its own, the document's `project` and `visibility` rows are the only record of what the block held in the past, so no change may delete or rewrite them.
   `envoy-dispatch graph-copies --delete` brings the older blocks to that state too.
   `census --store` compares both columns of each such block with the block's own newest row or, where it has none, its document's (`block_visibility_project`).
+  A new row of `graph_tuples` leaves out its writer, `who`, where the event that caused it is stored and has the same actor, and that event, the row's node and a node that the row points to are all of one project (`store.TupleWriterLeftOutSQL`).
+  Any other row keeps its writer, because a reader can be allowed to see the row and not the event.
+  So read a row's writer through `store.TupleWriterSQL`, never from `who` alone.
+  The first write of a block leaves out its first `live` state where it also writes the block's first `part_of` and its `in_document` row under one event.
+  It leaves out that `in_document` row too where it has the time and the writer of the `part_of`.
+  The `part_of` row then gives both, and `dispatch_block_live_placement` answers which row that is.
+  A later row is left out only where it repeats such a row under the event of that `part_of`, which the table refuses for a stored row as well.
+  Each other `gone`, `live` and `in_document` row is stored.
+  For a block with no such rows of its own, its first `part_of` is the only record of them, so no change may delete or rewrite it.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.

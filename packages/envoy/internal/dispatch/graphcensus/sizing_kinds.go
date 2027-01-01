@@ -82,13 +82,14 @@ const movedParents = "block_parent_moved"
 //   - a delivery to a comment's mention, one delivered_to (outbox.deliveredGraph), and the same
 //     one tuple for each session or role the bus reached with a comment event
 //     (outbox.deliveredGraph) and for each fallback copy an older build's outbox published;
-//   - a version's blocks as refs.PlanBlocks states them: a block it inserts afresh, its node, its
-//     state (its document states its visibility and its project), its in_document and its part_of;
-//     a block it restores, its state and its in_document, with at most the retraction and the
-//     assertion of a parent the restore moved; a block it drops, its state gone; a block whose
-//     parent moved, the retraction of the old parent and the assertion of the new; and a block
-//     reference, the pair's assertion and, at most, the retraction that ends it, which no table
-//     records once the pair is gone;
+//   - a version's blocks as refs.PlanBlocks states them: a block it inserts afresh, its node and
+//     its part_of, from which its state is read (its document states its visibility and its
+//     project), and, where the version is older than its index, its in_document; a block it
+//     restores, its state and its in_document, with at most the retraction and the assertion of a
+//     parent the restore moved; a block it drops, its state gone; a block whose parent moved, the
+//     retraction of the old parent and the assertion of the new; and a block reference, the pair's
+//     assertion and, at most, the retraction that ends it, which no table records once the pair is
+//     gone;
 //   - the node and three base attributes of an issue, an artifact, an ask and a message, each
 //     written by this build's own create, and the gone state of the node of a document a removal
 //     took away, which the build that removed it or this build's block-index tick states;
@@ -122,9 +123,10 @@ const movedParents = "block_parent_moved"
 //
 // Every node of an issue, a document, an ask, a message, a comment and a block states its project
 // or its parties beside its visibility and state, written by the create that makes it, but for a
-// block, which leaves out the project and the visibility that its document states: each of those
-// kinds' terms counts that tuple, and none has a second term for its node, which its own term counts
-// already. The parties of a block of a session's document are in no term.
+// block, which leaves out the project and the visibility that its document states and the state that
+// its part_of states: each of those kinds' terms counts that tuple, and none has a second term for
+// its node, which its own term counts already. The parties of a block of a session's document are in
+// no term.
 func storeKinds() []StoreKind {
 	return []StoreKind{{
 		Name: "comment", MovedBy: movedHere, Nodes: 1, Tuples: 3,
@@ -171,9 +173,9 @@ func storeKinds() []StoreKind {
 		count: `(select count(*) from comment_fallback_copies f
 			where f.published and f.settled_at > ` + sizingWindow + ` and ` + reachesANode("f.destination") + `)`,
 	}, {
-		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 3,
-		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its state," +
-			" its in_document and its part_of, without the parties that a block of a session's document also states",
+		Name: "block", MovedBy: movedHere, Nodes: 1, Tuples: 2,
+		Driver: "document_block_history of the versions written in the window, a block's first row: its node, its part_of and," +
+			" at most, its in_document, without the parties that a block of a session's document also states",
 		count: `(select count(*) from sized_texts where written and earlier is null)`,
 	}, {
 		Name: "block_restored", MovedBy: movedHere, Tuples: 4,
