@@ -117,7 +117,8 @@ func TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes(t *testing.T) {
 
 func TestTheOnePlanFilesPassOverAStampThatAServerDropped(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	const lastWithTheEditQueue = 20270101125500
+	database := openMigratedTestStore(t, lastWithTheEditQueue)
 	tx, err := onePlanSession(t, database).Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

@@ -89,6 +89,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// SHARE on relations that existed before this change, keyed by migration stem, with each
 	// relation's lock modes in ascending alphabetical order.
 	wantAboveAccessRead := map[string]map[string][]string{
+		"20261230110130_merge_bot_staging_departure_issues": {
+			"merge_bot_stagings": {"AccessExclusiveLock"},
+		},
+		"20261230231800_merge_window_repairs_read_owed": {
+			"merge_window_repairs": {"AccessExclusiveLock"},
+		},
 		"20261231234500_event_actor_reader": {},
 		"20261231202300_graph_edges_block_membership": {
 			"graph_edges": {"AccessExclusiveLock"},
@@ -96,6 +102,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270101133004_drop_repo_projects": {
 			"projects":      {"AccessExclusiveLock"},
 			"repo_projects": {"AccessExclusiveLock"},
+		},
+		"20270101082500_drop_search_queue_notifications": {
+			"search_items_queue": {"AccessExclusiveLock"},
+		},
+		"20270101082501_drop_event_notifications": {
+			"events": {"AccessExclusiveLock"},
 		},
 	}
 
