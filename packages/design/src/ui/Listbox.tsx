@@ -73,7 +73,7 @@ export type ListboxOptionProps = Omit<
 };
 
 const OPTION =
-  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover hover:[--color-border:var(--color-border-strong)] data-[active]:bg-surface-hover data-[active]:[--color-border:var(--color-border-strong)] data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
+  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
 
 const ROW =
   "relative isolate min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
