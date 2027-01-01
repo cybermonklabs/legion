@@ -576,41 +576,76 @@ func admittedGroupMembersSQL(nameExpr string) string {
 		where member.group_name = ` + nameExpr + `)`
 }
 
-// TieSession records a broker-proved session's canonical login (model.CanonicalLogin). It
-// preserves every past owner for SessionContentClause and appends a tie only when login is not
-// the sole newest owner. The new tie is strictly later than the previous one, even if the
-// database clock did not advance. The person lock orders the tie with project access changes,
-// and the session lock orders proofs of the same session across processes (lockSessionTie). A
-// separate statement reads the newest rows after the locks are held, so it sees ties committed
-// while it waited.
+// SessionProof is what the broker says of a session's name beside a token that names the session
+// and a person. A token keeps the person of the moment it was made and lives on after the broker
+// gives the name to another person, so the token alone does not say whose session it is now.
+type SessionProof int
+
+const (
+	// ProofUnasked is a token whose answer can be one that Dispatch kept from before a handover of
+	// the session's name.
+	ProofUnasked SessionProof = iota
+	// ProofHeld is a token whose session's name no other person holds, as the broker answered when
+	// it was asked again for this proof.
+	ProofHeld
+	// ProofHeldByAnother is a token whose session's name another person holds, by the same answer.
+	ProofHeldByAnother
+)
+
+// ErrSessionHolderUnasked is TieSession's answer, with nothing written, to a proof that would take
+// the session from another person and is ProofUnasked. The broker is asked under none of the locks
+// of TieSession, so the caller asks it and calls again.
+var ErrSessionHolderUnasked = errors.New("the session is another person's, and the broker was not asked who holds its name")
+
+// TieSession records a broker-proved session's canonical login (model.CanonicalLogin), and answers
+// whether login is the session's sole newest owner after it. It preserves every past owner for
+// SessionContentClause and appends a tie only when login is not the sole newest owner. A proof of
+// ProofHeldByAnother makes nobody the newest of a session that has an owner: it is recorded just
+// before the newest one, once. Every other new tie is strictly later than the previous one, even
+// if the database clock did not advance. The person lock orders the tie with project access
+// changes, and the session lock orders proofs of the same session across processes
+// (lockSessionTie). A separate statement reads the newest rows after the locks are held, so it
+// sees ties committed while it waited.
 // A committed change announces itself on events.SessionAccessChannel.
-func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
-	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return TieSessionIn(ctx, tx, session, login)
+func TieSession(ctx context.Context, pool *store.Pool, session, login string, proof SessionProof) (newest bool, err error) {
+	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		newest, err = TieSessionIn(ctx, tx, session, login, proof)
+		return err
 	})
 	if err != nil {
-		return fmt.Errorf("tie a session to its person: %w", err)
+		return false, fmt.Errorf("tie a session to its person: %w", err)
 	}
-	return nil
+	return newest, nil
 }
 
 // TieSessionIn is TieSession in the caller's transaction tx, which must be read committed: under a
 // stricter isolation the statement after the locks does not see a tie committed while they waited.
-func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string) error {
+func TieSessionIn(ctx context.Context, tx pgx.Tx, session, login string, proof SessionProof) (newest bool, err error) {
 	if err := lockSessionTie(ctx, tx, session, login); err != nil {
-		return err
+		return false, err
 	}
-	_, err := tx.Exec(ctx, `
-		with written as (
-			insert into session_owners (session_id, login, first_at)
-			select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+	if err := tx.QueryRow(ctx, `
+		with held as (
+			select coalesce(bool_and(login = $2), false) as tied, coalesce(bool_and(login = $2), true) or $3 as newest,
+				max(first_at) as at
 			from (`+newestSessionOwners("$1")+`) newest
-			having not coalesce(bool_and(login = $2), false)
+		), written as (
+			insert into session_owners (session_id, login, first_at)
+			select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
+				else at - interval '1 microsecond' end
+			from held
+			where not tied and (newest or $4 and not exists (
+				select 1 from session_owners where session_id = $1 and login = $2))
 			returning 1
 		)
-		select `+events.AnnounceSessionAccess+` from written
-	`, session, login)
-	return err
+		select newest, (select `+events.AnnounceSessionAccess+`::text from written) from held
+	`, session, login, proof == ProofHeld, proof == ProofHeldByAnother).Scan(&newest, nil); err != nil {
+		return false, err
+	}
+	if !newest && proof == ProofUnasked {
+		return false, ErrSessionHolderUnasked
+	}
+	return newest, nil
 }
 
 func lockSessionTie(ctx context.Context, sender advisorystore.BatchSender, session, login string) error {

@@ -121,6 +121,7 @@ go_test(
         "rotation_test.go",
         "second_signin_test.go",
         "session_admit_test.go",
+        "session_held_by_another_test.go",
         "session_list_test.go",
         "session_path_carry_test.go",
         "session_path_test.go",

@@ -27,17 +27,23 @@ var capabilityReadStatement = regexp.MustCompile(`^(?:\(\s*)*(?:select|with)\b`)
 var capabilityEffectStatement = regexp.MustCompile(`\b(?:pg_notify|nextval|setval|pg_logical_emit_message)"?\s*\(`)
 
 var SessionTieWriteStatement = NormalizedStatement(`
-	with written as (
-		insert into session_owners (session_id, login, first_at)
-		select $1, $2, greatest(clock_timestamp(), max(first_at) + interval '1 microsecond')
+	with held as (
+		select coalesce(bool_and(login = $2), false) as tied, coalesce(bool_and(login = $2), true) or $3 as newest,
+			max(first_at) as at
 		from (
 			select login, first_at from public.session_owners
 			where session_id = $1 order by first_at desc fetch first row with ties
 		) newest
-		having not coalesce(bool_and(login = $2), false)
+	), written as (
+		insert into session_owners (session_id, login, first_at)
+		select $1, $2, case when newest then greatest(clock_timestamp(), at + interval '1 microsecond')
+			else at - interval '1 microsecond' end
+		from held
+		where not tied and (newest or $4 and not exists (
+			select 1 from session_owners where session_id = $1 and login = $2))
 		returning 1
 	)
-	select ` + events.AnnounceSessionAccess + ` from written`)
+	select newest, (select ` + events.AnnounceSessionAccess + `::text from written) from held`)
 
 const CallerSessionStatement = "select generation from user_sessions where login = $1"
 

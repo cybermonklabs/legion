@@ -62,7 +62,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
 		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
 	for session, login := range map[string]string{visibleAgent: visiblePerson, limitedAgent: apitest.SightRestricted, anotherAgent: apitest.SightControl, askingAgent: apitest.SightOutsider} {
-		if err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login); err != nil {
+		if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login, access.ProofHeld); err != nil {
 			t.Fatal(err)
 		}
 	}

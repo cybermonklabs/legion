@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -178,7 +179,7 @@ func (s *Server) recordBrokerSession(r *http.Request, verified ciphertoken.Verif
 	if err := s.recordProvenSession(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, err
 	}
-	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
+	if err := s.recordSessionToken(r, verified.Caller); err != nil {
 		return model.Actor{}, err
 	}
 	caller, keptUntil, err := s.Deps.BrokerTokens.Recheck(r.Context(), r, verified)
@@ -379,7 +380,7 @@ type sessionRecords struct {
 	missed    map[missedRecord]int
 }
 
-func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Caller) error {
+func (s *Server) recordSessionToken(r *http.Request, caller ciphertoken.Caller) error {
 	if s.Deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
@@ -396,8 +397,9 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	if tied == person {
 		return nil
 	}
-	if err := s.tieSession(ctx, s.Deps.Store.Pool, session, person); err != nil {
-		return fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	newest, err := s.tieSessionToken(r, caller)
+	if err != nil || !newest {
+		return err
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
@@ -405,6 +407,28 @@ func (s *Server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 		records.remember(session).person = person
 	}
 	return nil
+}
+
+func (s *Server) tieSessionToken(r *http.Request, caller ciphertoken.Caller) (bool, error) {
+	tie := func(proof access.SessionProof) (bool, error) {
+		return s.tieSession(r.Context(), s.Deps.Store.Pool, caller.Session, caller.Person, proof)
+	}
+	newest, err := tie(access.ProofUnasked)
+	if errors.Is(err, access.ErrSessionHolderUnasked) {
+		current, asked := s.Deps.BrokerTokens.RecheckCurrent(r.Context(), r, caller.KeyThumbprint)
+		if asked != nil {
+			return false, s.VerifyRefusal(r, asked)
+		}
+		proof := access.ProofHeld
+		if current.SessionHeldByAnother {
+			proof = access.ProofHeldByAnother
+		}
+		newest, err = tie(proof)
+	}
+	if err != nil {
+		return false, fmt.Errorf("record the person of the session a broker-issued token proved: %w", err)
+	}
+	return newest, nil
 }
 
 func (records *sessionRecords) remember(session string) *sessionRecord {

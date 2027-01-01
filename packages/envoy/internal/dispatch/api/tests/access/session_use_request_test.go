@@ -390,7 +390,7 @@ func TestNoProofIsAcceptedWhileAnotherPersonsOlderTieStands(t *testing.T) {
 	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject)
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that a handed-over session writes on", "")
 	path := "/api/v1/issues/" + issue + "/comments"
-	if err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther); err != nil {
+	if _, err := access.TieSession(t.Context(), rig.Database.Pool, apitest.BrokerTestSession, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("tie the session to its former person: %v", err)
 	}
 	former := apitest.MintPersonalToken(t, rig.Handler, apitest.SessionPersonOther, "the former person's token", nil).Token
