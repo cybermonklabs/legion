@@ -699,13 +699,14 @@ func (j *Journal) NotIn(job string) error {
 }
 
 // Unfound gives the messages and the ends of jobs that went into a turn that ran, and that have no proof yet. NotIn and
-// another conversation take one out.
+// another conversation take one out. It also gives each message of a known writer of which only the end of its own turn
+// is the proof: nobody may have found its place in the conversation, so that place may be without its writer.
 func (j *Journal) Unfound() []string {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	var messages []string
 	for id, m := range j.state.Messages {
-		if m.Inside && m.Proof == "" {
+		if m.Inside && m.Proof == "" || m.Proof != "" && m.Actor != "" {
 			messages = append(messages, id)
 		}
 	}
