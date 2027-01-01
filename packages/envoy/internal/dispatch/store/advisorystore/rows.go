@@ -119,8 +119,9 @@ type StatementCapture struct {
 // row's Tried statement is its exclusive try; a row that is also tried shared, in a statement over
 // its keys (TryKeys), says so in a field of its own, as the owner rows do for store's turn queue. So
 // does a row whose own statement takes several keys in the order of their text rather than their
-// numbers, which a wait over its keys (WaitKeys) would not keep, and a row whose transactions take
-// at most one of its keys exclusive, which a wait over its keys does not exceed.
+// numbers, which a wait over its keys (WaitKeys) would not keep, and a row of which a wait over its
+// keys takes at most one key exclusive: its transactions take at most one of its keys exclusive, or
+// take several of its keys in an order other than their numbers.
 type Row struct {
 	Name              string
 	Key               Key
@@ -480,10 +481,11 @@ var (
 	}
 	DeployProgramSet = Row{
 		Name: "deploy-program-set", Key: single(extendedHash("deploy-program-set:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close.",
-		ChanceMeeting: chance64,
-		KeyCapturedAt: "993265ea",
-		Statements:    []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
+		Guards:          "A repository's set of deploy programs: each deploy write holds it shared before its program's lock (deploy-program), and a close whose check of the live deploy names no program holds it exclusive while it compares the repository's current deploys, so no deploy of any of the repository's programs lands between that read and the close.",
+		ChanceMeeting:   chance64,
+		KeyCapturedAt:   "993265ea",
+		Statements:      []Statement{{Exclusive, Transaction, deployProgramSetSQL}, {Shared, Transaction, deployProgramSetShared}},
+		oneExclusiveKey: true,
 	}
 	DeployProgram = Row{
 		Name: "deploy-program", Key: single(extendedHash("deploy:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -492,6 +494,7 @@ var (
 		KeyCapturedAt:     "87ea56b8",
 		Statements:        []Statement{{Exclusive, Transaction, deployProgramSQL}, {Shared, Transaction, deployProgramShared}},
 		StatementCaptures: []StatementCapture{{Shared, Transaction, "993265ea"}},
+		oneExclusiveKey:   true,
 	}
 	DeliverySessionGroups = Row{
 		Name: "delivery-session-groups", Key: single(hashName("delivery-session-groups")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,

@@ -603,8 +603,12 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 		q, first := s.batch.QueuedQueries[s.batchIndex], s.batchIndex == 0
 		s.batchIndex++
 		if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
-			if a := p.openTake(q.SQL); a != nil && !(first && data.CommandTag.String() == "" && p.unsent(a, conn, s, data.Err)) {
-				a.finish(ctx, conn, s, time.Now(), data.Err, true)
+			if a := p.openTake(q.SQL); a != nil {
+				if first && data.CommandTag.String() == "" && p.heldNothing(conn, data.Err) {
+					p.unrun(a, s, data.Err)
+				} else {
+					a.finish(ctx, conn, s, time.Now(), data.Err, true)
+				}
 			}
 		}
 	}

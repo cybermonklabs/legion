@@ -180,21 +180,17 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 // three owner rows together (advisorystore.TryKeys, advisorystore.WaitKeys), and answers what it
 // takes, which its callback fills as SendBatch reads it, before the callback of the statement b
 // queues after it: a read that the keys guard reads the answer in its own callback. A callback
-// queued before s that fails on the client after it read its result, such as one that answers
-// pgx.ErrNoRows, does not keep s from being read, as it does not keep the registry's own takes
-// (advisorystore.Batch.Send), and SendBatch answers the first failure, s's own where s failed
-// first; the answer's Err is then s's own. A callback before s that reads its result through
-// QueryRow scans it. The registry sends one probe statement of its own right before s, in the same
-// round trip, whose answer tells whether s can hold keys (advisorystore.Batch.QueueKeys): behind a
-// failure of the server's in its part, and where SendBatch does not send it, s did not run, and
-// where the probe answers a fatal failure of the server's, or that the connection broke or ended,
-// s holds nothing; the answer's Err is then advisorystore.ErrNotRun. A failure that arrives after
-// the probe answered is s's own. Behind a callback whose read failed on the client in pgx's
-// default mode, s may have run unread and the answer's Err is advisorystore.ErrNotRead, so the
-// transaction must roll back.
-// A wait, and the probe before it, run under the statement_timeout in force, which the caller sets
-// around it (QueueStatementTimeout, or a lift and its restore); where that bound ends during the
-// probe, the answer's Err is advisorystore.ErrNotRun and SendBatch answers the SQLSTATE 57014.
+// queued before s that fails on the client after it read its result cleanly, such as one that
+// answers pgx.ErrNoRows, does not keep s from being read, as it does not keep the registry's own
+// takes (advisorystore.Batch.Send), and SendBatch answers the first failure, s's own where s failed
+// first; the answer's Err is then s's own. The registry sends one probe statement of its own right
+// before s, in the same pipeline and so in the same round trip; as advisorystore.Batch.QueueKeys
+// says, the answer's Err is advisorystore.ErrNotRun where the registry knows s holds no key, and
+// advisorystore.ErrNotRead, after which the transaction must roll back, where s may have run but
+// cannot be read. A wait, and the probe before it, run under the statement_timeout in force, which
+// the caller sets around it (QueueStatementTimeout, or a lift and its restore); where that bound
+// ends during the probe, the answer's Err is advisorystore.ErrNotRun and SendBatch answers the
+// SQLSTATE 57014.
 // Where SendBatch's context ends before s answers, in s's part or an earlier one, the registry
 // counts s as cancelled.
 func (b *LockBatch) QueueKeys(s advisorystore.KeyStatement) *advisorystore.KeyAnswer {

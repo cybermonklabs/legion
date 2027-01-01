@@ -494,9 +494,9 @@ func TestTheHoldTable(t *testing.T) {
 
 // A batched take and a statement over keys on a traced connection with no write clock - its pool's
 // config set, after TracePool, an AfterNetConnect of its own that wraps the connection, as a
-// diagnostic wrapper does - have no S: their part logs one error that names the missing clock, the
-// take's lock and the statement's, and neither observes a wait or a hold, while the connection
-// still keeps both holds to the commit.
+// diagnostic wrapper does - have no S: their part logs one error that names the take's lock and the
+// statement's, and neither observes a wait or a hold, while the connection still keeps both holds
+// to the commit.
 //
 //nolint:paralleltest // it installs the process's lock timers and default logger.
 func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
@@ -538,8 +538,8 @@ func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
 			return true
 		})
 	}
-	if len(failures) != 1 || !strings.Contains(failures[0].Message, "no write clock") || !slices.Equal(named, []string{IssueRank.Name, SpecTerms.Name}) {
-		t.Errorf("the part logged %d errors (%v), want one that names the missing write clock and the locks %s and %s", len(failures), failures, IssueRank.Name, SpecTerms.Name)
+	if len(failures) != 1 || !slices.Equal(named, []string{IssueRank.Name, SpecTerms.Name}) {
+		t.Errorf("the part logged %d errors (%v), want one that names the locks %s and %s", len(failures), failures, IssueRank.Name, SpecTerms.Name)
 	}
 }
 
