@@ -306,7 +306,7 @@ func TestADefiniteCallReturnsWithinItsBudgetWhileItsFallbackFlushIsHeld(t *testi
 	}
 }
 
-type callerMark struct{}
+type subjectsReadCaller struct{}
 
 func TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext(t *testing.T) {
 	t.Parallel()
@@ -315,12 +315,12 @@ func TestTheDefiniteRepeatOfTheStreamsSubjectsReadRunsInItsCallersContext(t *tes
 	var marked atomic.Bool
 	seen := func(ctx context.Context) {
 		dials.Add(1)
-		if ctx.Value(callerMark{}) == t.Name() {
+		if ctx.Value(subjectsReadCaller{}) == t.Name() {
 			marked.Store(true)
 		}
 	}
 	client.definiteDialIn.Store(&seen)
-	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), callerMark{}, t.Name()), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), subjectsReadCaller{}, t.Name()), 10*time.Second)
 	defer cancel()
 	if client.readDeployedSubjectsAs(ctx, client.Connection(), time.Second, 0) {
 		t.Fatal("the read of the stream's subjects, which the grant refuses, went on as if it had read them or could not tell")
