@@ -13,6 +13,7 @@ import {
   listComments,
   markThreadRead,
 } from "./api";
+import { shutDisplayMenu } from "./filters";
 import { hidePhoneOptions } from "./inbox-filter";
 import { inboxPane } from "./inbox-pane";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
@@ -202,8 +203,7 @@ export async function expand(card: Locator): Promise<void> {
 export async function setThreadOrder(page: Page, value: "newest" | "oldest"): Promise<void> {
   if (!page.url().endsWith("/")) await page.goto("/");
   await chooseView(page, "Thread order", value);
-  await page.getByRole("button", { exact: true, name: "View" }).click();
-  await expect(page.getByRole("dialog", { name: "View" })).toHaveCount(0);
+  await shutDisplayMenu(page);
   await hidePhoneOptions(page);
 }
 

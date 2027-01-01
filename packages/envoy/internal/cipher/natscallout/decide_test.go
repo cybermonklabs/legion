@@ -950,6 +950,48 @@ func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "session-move/" + account, Grant: natsgrant.SessionMove(), Families: natsgrant.FamilyGrantSessionMove, Expires: expires, Drawn: true}, decision)
 }
 
+// The session watch is admitted only where its server's layout step places it in CLIENTS: from a
+// server of each step this release carries it is answered with natsgrant.SessionWatch, its owner and
+// nothing broader, in CLIENTS, and the protected list takes none of the watch's calls away from it.
+// From a server that names no step, whose clients sit in the account BROKER_NATS_ACCOUNT names, it is
+// refused session_watch_unplaced.
+func TestASessionWatchServiceIsAnsweredWithTheWatchGrantAndNothingBroader(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:example-sessions:example-watch"
+	services, err := config.ParseNATSServices("session-watch/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"watch-token": {account: account, issued: now, expiry: expires},
+	})}
+	_, userKey := testnats.User(t)
+	inventory := protectedInventory(t, []string{"INFRA", "AB2"}, []string{"example-machine"})
+	req := serviceRequest("watch-token")
+	for step, tag := range stepTags {
+		req.ServerTags = []string{tag}
+		decision, err := Decide(t.Context(), deps, services, req)
+		require.NoError(t, err, step)
+		require.Equal(t, Decision{Name: "session-watch/" + account, Grant: natsgrant.SessionWatch(), Owner: natsgrant.SessionWatchOwner(), Expires: expires, Drawn: true, Account: natslayout.ClientsAccount}, decision, step)
+
+		signed := req
+		signed.UserNkey, signed.Received = userKey, now
+		user, refused := admit(config.GlobalNATSAccount, inventory, natslevel.Newest(), signed, decision, nil, now, nil)
+		require.Nil(t, refused, step)
+		require.Equal(t, natslayout.ClientsAccount, user.Audience, step)
+		require.Equal(t, natsgrant.SessionWatch().Publish, []string(user.Pub.Allow), step)
+		require.Equal(t, natsgrant.SessionWatch().Subscribe, []string(user.Sub.Allow), step)
+		require.Empty(t, user.Pub.Deny, "the protected list takes none of the watch's calls away from it at %s", step)
+		require.Empty(t, user.Sub.Deny, step)
+	}
+	req.ServerTags = nil
+	_, err = Decide(t.Context(), deps, services, req)
+	var refused *Refusal
+	require.ErrorAs(t, err, &refused, "the session watch was admitted from a server that names no step")
+	require.Equal(t, labelWatchUnplaced, refused.Label)
+	require.Equal(t, watchUnplacedReason, refused.Reason)
+}
+
 func TestTheRoleServicesStorageIsAnsweredWithItsGrantInItsOwnAccount(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
