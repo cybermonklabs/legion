@@ -508,11 +508,6 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		})
 	}
 	for _, tree := range p.trees {
-		for _, key := range []string{tree.root, tree.outside} {
-			if key != "" {
-				p.agents.setPlan(key, string(claim.RoleArchitect), idleRigPlan{AnswerPodUpdate: true})
-			}
-		}
 		if key := createDispatchIssue(t, p.board.base, tree.name, map[string]any{
 			"project": p.cfg.Project, "title": "Admitted root " + tree.name, "labels": []string{"legion"},
 		}, asPerson); key != tree.root {
@@ -547,11 +542,9 @@ func newAdmittedParkRigWith(t *testing.T, options admittedParkOptions, names ...
 		}, asPerson); key != tree.child {
 			t.Fatalf("Dispatch made %s, want the child %s", key, tree.child)
 		}
-		plan := idleRigPlan{AnswerPodUpdate: true}
 		if slices.Contains(options.active, tree.name) {
-			plan = idleRigPlan{StayInTurn: true, TurnOnMessage: true}
+			p.agents.setPlan(tree.child, string(claim.RoleArchitect), idleRigPlan{StayInTurn: true, TurnOnMessage: true})
 		}
-		p.agents.setPlan(tree.child, string(claim.RoleArchitect), plan)
 	}
 	for _, tree := range p.trees {
 		if tree.outside != "" {

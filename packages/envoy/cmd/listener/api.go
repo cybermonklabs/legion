@@ -1188,7 +1188,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 	for _, prefix := range publisherLanes {
 		if strings.HasPrefix(request.Topic, prefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+prefix+" topics; its publishers write that lane straight to NATS with their own users, and this route writes none of it", "topic")
+				"cannot publish to "+prefix+" topics; its publishers write that lane straight to NATS with their own users, and this route takes no caller's message for it", "topic")
 			return
 		}
 	}
