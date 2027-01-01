@@ -26,7 +26,7 @@ test("tester probe returning to today's issue page through another tab's stored 
     await page.goto(`/issues/${issue.key}/conversation`);
     await expect(page.getByTestId("issue-header")).toContainText("A reply whose composer remounts");
     await expect(issuePage(page)).toHaveCount(0);
-    const composer = viewPanel(page, "All").getByRole("form", {
+    const composer = viewPanel(page, "Conversation").getByRole("form", {
       exact: true,
       name: "Comment composer",
     });
