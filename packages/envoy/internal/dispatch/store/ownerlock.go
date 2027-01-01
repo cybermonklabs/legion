@@ -67,8 +67,6 @@ func OwnerOfEvent(issueKey, artifactID, projectKey *string) (Owner, bool) {
 
 func (o Owner) LockKey() string { return string(o.Kind) + ":" + o.Key }
 
-const ownersTryLock = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
-
 var (
 	ownerKeysWait = advisorystore.WaitKeys(ownerKeys([]Owner{{Kind: OwnerIssue}}), []advisorystore.Mode{advisorystore.Exclusive}).SQL()
 	ownerKeysTry  = advisorystore.TryKeys(advisorystore.Exclusive, ownerKeys([]Owner{{Kind: OwnerIssue}})...).SQL()
@@ -83,7 +81,7 @@ type ownerLockLevel struct {
 var (
 	ownerLockExclusive = &ownerLockLevel{mode: turnExclusive}
 	ownerLockShared    = &ownerLockLevel{named: " for share", mode: turnShared}
-	ownerLockTry       = &ownerLockLevel{statement: ownersTryLock, named: " without waiting"}
+	ownerLockTry       = &ownerLockLevel{statement: advisorystore.OwnersTryLock, named: " without waiting"}
 )
 
 func (level *ownerLockLevel) name(owners []Owner, keys []string) string {

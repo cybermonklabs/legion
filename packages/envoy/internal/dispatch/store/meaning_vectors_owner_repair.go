@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const MeaningVectorOwnerRepairBatch = 100
@@ -236,7 +237,7 @@ func inMeaningVectorRepairTx(ctx context.Context, pool *Pool, do func(pgx.Tx) er
 func (repair *meaningVectorOwnerRepair) tryKey(ctx context.Context, tx pgx.Tx) (stands bool, err error) {
 	var free bool
 	if err := tx.QueryRow(ctx, `select exists (select from public.meaning_vectors_owner_repairs where id = any($1)),
-		coalesce((select pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || kind || '/' || owner_id, 0))
+		coalesce((select `+advisorystore.MeaningVectorsOwnerTry("kind", "owner_id")+`
 			from (select kind, owner_id from public.meaning_vectors_owner_repairs where id = any($1) order by id limit 1 for update skip locked) entry), false)`, repair.entries).Scan(&stands, &free); err != nil {
 		return false, err
 	}
@@ -462,7 +463,7 @@ func (repairs meaningVectorOwnerRepairs) claim(ctx context.Context, leftOut []*m
 			)
 			select next.kind, next.owner_id, array(select next.id union
 				select id from from_it_on where from_it_on.kind = next.kind and from_it_on.owner_id = next.owner_id),
-				pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || next.kind || '/' || next.owner_id, 0)) from next`,
+				`+advisorystore.MeaningVectorsOwnerTry("next.kind", "next.owner_id")+` from next`,
 				horizon, kinds, owners, meaningVectorRepairsLookedAt).Scan(&repair.kind, &repair.owner, &repair.entries, &free)
 			switch {
 			case errors.Is(err, pgx.ErrNoRows) && oldest != nil:

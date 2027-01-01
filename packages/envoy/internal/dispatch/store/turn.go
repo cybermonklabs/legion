@@ -701,21 +701,12 @@ func byMode(wants []turnWant) (alone, shared []turnLock) {
 	return alone, shared
 }
 
-// Each statement of a line answers the names of its locks in the order in which it takes them, and
-// then the name of each lock once it has it. PostgreSQL sends the rows that it has before the error
-// that ends the wait, so they tell which locks it got and which one was busy.
-const lineOfAdvisories = "with wanted as materialized (select listed.arg, listed.alone, (%s)::bigint as key from rows from (" +
-	"pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::bool[])) as listed(arg, alone)" +
-	" order by key, listed.alone desc)" +
-	" select wanted.arg from wanted union all select wanted.arg from wanted where case when wanted.alone" +
-	" then pg_advisory_xact_lock(wanted.key)::text else pg_advisory_xact_lock_shared(wanted.key)::text end is not null"
-
 func lineStatement(wants []turnWant) (string, []any) {
 	locks, alone := make([]turnLock, len(wants)), make([]bool, len(wants))
 	for index, want := range wants {
 		locks[index], alone[index] = want.lock, want.mode != turnShared
 	}
-	return fmt.Sprintf(lineOfAdvisories, locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
+	return fmt.Sprintf(advisorystore.AdvisoryLine, locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
 }
 
 func turnStatement(locks []turnLock, mode turnMode) (string, []any) {

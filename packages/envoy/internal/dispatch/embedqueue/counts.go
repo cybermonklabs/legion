@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -115,7 +116,7 @@ const goneIssueKeys = `
 	order by s.key
 	limit $2`
 
-const refreshIssues = `select count(*) from (select search_coverage_issue_refresh(k) from unnest($1::text[]) as k order by k) refreshed`
+var refreshIssues = `select count(*) from (select ` + advisorystore.SearchCoverageIssueRefreshCall("k") + ` from unnest($1::text[]) as k order by k) refreshed`
 
 var errKeptUpkeepEnded = errors.New("the older search upkeep has ended")
 

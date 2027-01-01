@@ -14,7 +14,7 @@ var sessionOwnersLock, _ = advisorystore.LockSessionOwners(nil).Fragment()
 func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 	t.Parallel()
 	for _, sql := range []string{
-		ownerKeysWait, ownersTryLock,
+		ownerKeysWait, advisorystore.OwnersTryLock,
 		`select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended('dispatch/github/graphql:' OPERATOR(pg_catalog.||) $1::pg_catalog.int8::pg_catalog.text OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2::pg_catalog.bool::pg_catalog.text, 0))`,
@@ -136,7 +136,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 
 func TestReviewedLockTemplatesRequireEveryToken(t *testing.T) {
 	t.Parallel()
-	for _, sql := range []string{ownerKeysWait, ownersTryLock} {
+	for _, sql := range []string{ownerKeysWait, advisorystore.OwnersTryLock} {
 		for _, suffix := range []string{" where true", " offset 0", "; select 1", " as another"} {
 			if !mayDependOnRelation(sql + suffix) {
 				t.Errorf("template accepted additional clause %q: %s", suffix, sql)
@@ -151,7 +151,7 @@ func TestReviewedLockTemplatesRequireEveryToken(t *testing.T) {
 		{ownerKeysWait, "pg_catalog.unnest(", "unnest("},
 		{ownerKeysWait, "pg_advisory_xact_lock(a, b)", "pg_advisory_lock(a, b)"},
 		{ownerKeysWait, "from sorted", "from public.sorted"},
-		{ownersTryLock, "'try'::pg_catalog.text", "'try'::pg_catalog.varchar"},
+		{advisorystore.OwnersTryLock, "'try'::pg_catalog.text", "'try'::pg_catalog.varchar"},
 	} {
 		sql := strings.Replace(row.sql, row.old, row.replacement, 1)
 		if sql == row.sql {

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -52,7 +53,7 @@ func (t *lockSQLTokens) scan(sql string) bool {
 
 var reviewedLockTemplates = func() [2]lockSQLTokens {
 	var templates [2]lockSQLTokens
-	for i, sql := range [...]string{ownerKeysWait, ownersTryLock} {
+	for i, sql := range [...]string{ownerKeysWait, advisorystore.OwnersTryLock} {
 		if !templates[i].scan(sql) {
 			panic("reviewed lock SQL exceeds the recognition bound")
 		}

@@ -328,6 +328,43 @@ func DeliveryChangeLogCall(kind, runKind, repo, ref, before, after string) strin
 	return "delivery_change_log(" + strings.Join([]string{kind, runKind, repo, ref, before, after}, ", ") + ")"
 }
 
+// MeaningVectorsOwnerTry is a try, untimed, of MeaningVectorsOwner's key of the owner that kind and
+// owner name, each an SQL expression: a statement that tries the owners of the rows it reads embeds
+// it once for each of them, as a move of a project's vectors, the owner repair, the repeat pass and
+// the stale sweep do.
+func MeaningVectorsOwnerTry(kind, owner string) string {
+	return "pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || " + kind + " || '/' || " + owner + ", 0))"
+}
+
+// MeaningVectorsSetRepeatsCall is a call of meaning_vectors_set_repeats, which takes, in SQL and
+// untimed, MeaningVectorsOwner's key of each owner whose copies it marks. Each argument is an SQL
+// expression for the function's parameter in that position.
+func MeaningVectorsSetRepeatsCall(project, owner, from, to string) string {
+	return "public.meaning_vectors_set_repeats(" + strings.Join([]string{project, owner, from, to}, ", ") + ")"
+}
+
+// SearchCoverageIssueRefreshCall is a call of search_coverage_issue_refresh for the issue that key
+// names, an SQL expression, which takes SearchCoverageIssue's key of that issue in SQL, untimed.
+func SearchCoverageIssueRefreshCall(key string) string {
+	return "search_coverage_issue_refresh(" + key + ")"
+}
+
+// AdvisoryLine is the statement, a format whose one verb is the key expression over listed.arg, in
+// which a write in line waits for advisory keys of one key form, untimed: $1 holds each key's
+// argument and $2 whether it takes its key alone. It answers the argument of each key in the order
+// in which it takes them, and then the argument of each key once it holds it, so the rows that
+// PostgreSQL sends before the error that ends the wait tell which keys it got.
+const AdvisoryLine = "with wanted as materialized (select listed.arg, listed.alone, (%s)::bigint as key from rows from (" +
+	"pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::bool[])) as listed(arg, alone)" +
+	" order by key, listed.alone desc)" +
+	" select wanted.arg from wanted union all select wanted.arg from wanted where case when wanted.alone" +
+	" then pg_advisory_xact_lock(wanted.key)::text else pg_advisory_xact_lock_shared(wanted.key)::text end is not null"
+
+// OwnersTryLock is owner_lock's try of the owner keys $2 under OwnerLockNamespace ($1), exclusive,
+// in their listed order, which answers each key it took; the release before this one waits for owner
+// keys through owner_lock, and a try through it meets that release's waits.
+const OwnersTryLock = `select locked_key from public.owner_lock('try'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`
+
 func LockLegionObservations() Take {
 	return take(&LegionObservations, Exclusive, Transaction, "", ObservationsLockKey)
 }

@@ -246,7 +246,7 @@ func tryMeaningVectorOwners(ctx context.Context, tx pgx.Tx, part meaningVectorPa
 	if err := tx.QueryRow(ctx, `with owners as materialized (
 			select distinct kind, split_part(id, '#', 1) as owner from `+part.sql()+` where ctid = any($1::text::tid[])
 		), tried as materialized (
-			select kind, owner, pg_try_advisory_xact_lock(hashtextextended('meaning_vectors:' || kind || '/' || owner, 0)) as free from owners
+			select kind, owner, `+advisorystore.MeaningVectorsOwnerTry("kind", "owner")+` as free from owners
 		)
 		select coalesce(array_agg(v.ctid) filter (where tried.free), '{}')::text, coalesce(array_agg(v.ctid) filter (where not tried.free), '{}')::text
 		from `+part.sql()+` v join tried on tried.kind = v.kind and tried.owner = split_part(v.id, '#', 1)
