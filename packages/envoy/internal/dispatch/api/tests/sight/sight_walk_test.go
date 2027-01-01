@@ -195,7 +195,8 @@ const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
 
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
-	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}"}, route.Pattern)
+	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}",
+		"/api/internal/issues/{key}/runs/{run}/reports/{receipt}"}, route.Pattern)
 }
 
 func holdSightWalkPart(t *testing.T) {
@@ -285,8 +286,8 @@ func holdSightWalkPart(t *testing.T) {
 			workflowRowsHere++
 		}
 	}
-	if runReportRows != 3 {
-		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt", runReportRows)
+	if runReportRows != 4 {
+		t.Errorf("the server lists %d run report GET rows, want the launch, standing report and exact receipt, and the internal read of a receipt", runReportRows)
 	}
 	if !slices.Contains(names, sightWorkflowRow) {
 		t.Errorf("the server lists no %s row, so no part reads HIDDEN's workflow", sightWorkflowRow)
