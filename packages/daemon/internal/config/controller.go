@@ -18,7 +18,7 @@ const ControllerConfigExample = "deploy/kubernetes/daemon/controller.yaml.exampl
 
 var controllerKeys = []string{
 	"project", "daemon_url", "operator_token_file", "envoy_url", "envoy_token_file", "nats_urls",
-	"native_nats_urls", "nats_nkey_seed_file", "dispatch_url", "dispatch_token_file", "dispatch_token_broker",
+	"nats_nkey_seed_file", "dispatch_url", "dispatch_token_file", "dispatch_token_broker",
 	"instructions", "omp_invocation", "omp_launch_prefix", "state_dir",
 }
 

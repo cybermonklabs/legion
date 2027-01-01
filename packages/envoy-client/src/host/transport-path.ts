@@ -202,7 +202,7 @@ function scheduleTimer(delayMs: number, run: () => void): () => void {
 export function createTransportPath<Context>(
   options: TransportPathOptions<Context>
 ): TransportPathController {
-  const relay: PathChoice = { kind: "path", path: "relay", servers: options.servers.relay };
+  const relay: PathChoice = { kind: "path", path: "relay", servers: options.servers.native ?? options.servers.relay };
   const native = nativeServers(options.capabilities, options.servers);
   let takes = options.deliveryModes.kind === "known" ? options.deliveryModes.takes : undefined;
   let active: ActiveConnection | undefined;
