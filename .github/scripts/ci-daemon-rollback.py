@@ -700,6 +700,9 @@ def holds(path, packages, modules, closure):
     string with *, ?, [ or a backslash names a pattern, and strings such as NATS's "*" held each Bazel file
     below their directories (Tester19718's R5-L2). go compiles none of those test files, but it parses the
     package clause and imports of each: one it cannot parse makes go list fail, and the closure is unknown."""
+    name = posixpath.basename(path)
+    if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
+        return False
     if path in closure.files:
         return True
     above = path
@@ -707,9 +710,6 @@ def holds(path, packages, modules, closure):
         if above in closure.reads:
             return True
         above = posixpath.dirname(above)
-    name = posixpath.basename(path)
-    if name in ("BUILD.bazel", "BUILD") or name.endswith(".bzl"):
-        return False
     if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
         return True
     above = posixpath.dirname(path)
