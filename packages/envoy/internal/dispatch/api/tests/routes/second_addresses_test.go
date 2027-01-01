@@ -58,7 +58,7 @@ func secondAddresses(t *testing.T, table []core.ApiRouteForTest, mounts []caller
 		method, pattern := route.KeyedAddress()
 		mounted := false
 		for _, mount := range mounts {
-			if atMethod, atPattern, _ := mount.address(); atMethod != method || atPattern != pattern {
+			if atMethod, atPattern, _ := mount.address(); mount.at != nil || atMethod != method || atPattern != pattern {
 				continue
 			}
 			mounted = true

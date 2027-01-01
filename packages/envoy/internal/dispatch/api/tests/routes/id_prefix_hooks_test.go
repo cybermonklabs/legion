@@ -175,7 +175,6 @@ func askedOf(t *testing.T, served core.ApiRouteForTest, request testserver.TourR
 	if err != nil {
 		t.Fatalf("read the target %s: %v", asked.Target, err)
 	}
-	request.Path = callerMount{method: served.Method, pattern: served.Pattern}.pathValues(asked.Target)
 	request.Query, request.Body = at.Query(), asked.Body
 	return request
 }
