@@ -196,3 +196,14 @@ func TestTheDrainBookkeepingBindsAndFreezesWithoutACgroup(t *testing.T) {
 		t.Fatalf("after the restart a changed tuple answered %v; want ErrChallengeBinding", err)
 	}
 }
+
+func TestChallengeBindingSurvivesTheWire(t *testing.T) {
+	text := ErrChallengeBinding.Error() + ": drain already answered for another request"
+	err := named(text)
+	if !errors.Is(err, ErrChallengeBinding) || err.Error() != text || RefusedBeforeFork(err) {
+		t.Fatalf("decoded challenge refusal %v, want preserved binding error without a no-fork guarantee", err)
+	}
+	if errors.Is(named("transport: "+text), ErrChallengeBinding) {
+		t.Fatal("transport error became a challenge refusal")
+	}
+}

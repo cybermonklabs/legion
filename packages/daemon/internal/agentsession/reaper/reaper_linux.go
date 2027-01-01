@@ -880,9 +880,9 @@ func named(text string) error {
 	case ErrNoInstance.Error():
 		return ErrNoInstance
 	}
-	// A rights or seal refusal carries what was wrong with it, so each is matched by prefix
+	// A rights, seal or challenge refusal carries what was wrong with it, so each is matched by prefix
 	// rather than by the whole text and still answers errors.Is against its sentinel.
-	for _, sentinel := range []error{ErrRights, ErrNotSealed} {
+	for _, sentinel := range []error{ErrRights, ErrNotSealed, ErrChallengeBinding} {
 		if after, found := strings.CutPrefix(text, sentinel.Error()); found {
 			return fmt.Errorf("%w%s", sentinel, after)
 		}

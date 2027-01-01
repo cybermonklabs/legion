@@ -204,10 +204,16 @@ go_test(
         "-test.skip",
         anchored(EXECUTOR_TESTS + CRASH_TESTS + LEASE_RETRY_TESTS + TURN_TESTS + STATE_TESTS),
     ],  # keep
-    data = ["//packages/daemon/cmd/legion-toolwrap"],  # keep
+    data = [
+        "//packages/daemon/cmd/legion-toolreap",
+        "//packages/daemon/cmd/legion-toolwrap",
+    ],  # keep
     deadline = 60,  # keep
     embed = [":driver"],
-    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},  # keep
+    env = {
+        "LEGION_TEST_TOOLREAP": "$(rlocationpath //packages/daemon/cmd/legion-toolreap)",
+        "LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+    },  # keep
     services = ["postgres"],
     shared_inner = True,  # keep
     visibility = [
