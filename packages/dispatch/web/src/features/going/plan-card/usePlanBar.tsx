@@ -1143,9 +1143,15 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const savedMode = useQuery(approvalModeQuery(input.canChange ? input.login : undefined));
   // A run in the conversation, or a start on its way, shows the mode it went with until the person
   // chooses one.
-  const mode = modeNow(chosenMode ?? run?.mode ?? shown?.ticket.mode, savedMode);
+  const keptSend =
+    shown?.error !== undefined && shown.retryKey !== undefined ? shown.ticket : undefined;
+  const mode = modeNow(
+    keptSend === undefined ? (chosenMode ?? run?.mode ?? shown?.ticket.mode) : keptSend.mode,
+    savedMode
+  );
   const controls: RunControlsModel = {
-    level,
+    level: keptSend?.level ?? level,
+    locked: keptSend !== undefined,
     mode,
     setLevel,
     setMode: setChosenMode,
