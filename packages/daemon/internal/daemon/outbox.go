@@ -496,13 +496,7 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		}
 	}
 	step := ownerStepOfRow(row)
-	finishing := r.finishing
-	if finished != nil && finished.told != nil && !record.NamesKept(row) {
-		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
-			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
-		}
-	}
-	if err := finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -527,11 +521,6 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if finished != nil {
 			if _, err := r.records.EnqueueUnder(ctx, tx, row.ID, finished.successor); err != nil {
 				return err
-			}
-			if finished.told != nil {
-				if err := finished.told(ctx, tx); err != nil {
-					return err
-				}
 			}
 		}
 		return r.expediteNextRoleMessage(ctx, tx, row)
@@ -958,7 +947,7 @@ func messageRefused(kind record.OutboxKind, err error) bool {
 }
 
 func (r *outbox) execute(ctx context.Context, row record.OutboxRow) error {
-	if row.FirstPublish != nil {
+	if row.FirstPublish != nil && row.Kind != record.OutboxKindAgentMessage {
 		if err := validateFirstPublish(row.ID, *row.FirstPublish); err != nil {
 			return err
 		}
@@ -1326,7 +1315,6 @@ const closedOutcome = "closed"
 
 type finishedWith struct {
 	successor record.OutboxRow
-	told      func(context.Context, pgx.Tx) error
 }
 
 func (f *finishedWith) Error() string {
@@ -3344,6 +3332,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if stop != 0 {
 			r.log.Info("outbox start at or before its claim's stop; finished without acting",
 				"row", row.ID, "stop-row", stop, "issue", issue.Key, "claim", token)
+			if payload.News && found && machine.TakesTasksByCommand() {
+				return r.queueStartWords(row, payload, token)
+			}
 			return r.owedRowDropped(ctx, issue.Key, payload)
 		}
 		if r.passedStartStop != nil {
@@ -3513,39 +3504,22 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err != nil {
 				return err
 			}
-			generation, id := payload.Generation, fmt.Sprintf("%s%d", outboxDeliveryPrefix, row.ID)
-			if payload.RetroWake {
-				generation, id = 0, supervise.RetroWakeTaskID(id)
-			}
-			task = &supervise.RequestDeliver{Claim: token, Task: news.task, MinPluginContract: payload.MinPluginContract,
-				Phase: payload.Phase, Generation: generation,
-				Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: news.roundNamed,
-				LookID:   payload.LookID,
-				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
-				ID: id, Row: row.ID, Reason: wakeReason(payload.WakeKind, payload.WakeDetail), Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID}
-			if payload.CheckLook > 0 {
-				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
-			}
-			if step := payload.OwnerStep; step != nil {
-				run := supervise.OwnerStepRun(*step)
-				task.OwnerStep = &run
-			}
-			task.PhaseAssignment = payload.Phase != "" && !payload.News && payload.WakeKind == "" &&
-				payload.CheckLook == 0 && payload.RetroRun == 0 && !payload.RetroWake &&
-				(payload.Entry > 0 || payload.LevelResume())
-			if task.PhaseAssignment {
-				task.PhaseAssignmentEntry = payload.Entry
-			}
-			if payload.LevelResume() {
-				task.Entry = 0
-			}
+			given := startTask(row.ID, token, payload)
+			given.Task, given.News, given.RoundNamed = news.task, news.news, news.roundNamed
+			given.Kept, given.Resume, given.Agent = kept, resume, agent
+			task = &given
 		}
 		byCommand, typed := machine.TakesTasksByCommand(), task
 		if byCommand {
 			typed = nil
+		} else if news.left {
+			return wait.Errorf("the start of claim %s runs again, because the agent no longer gets its tasks by command", token)
 		}
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
+		}
+		if payload.News && byCommand && machine.Claim().StopHolds() {
+			return r.queueStartWords(row, payload, token)
 		}
 		if err := machine.StartedBy(ctx, row.ID, typed); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
@@ -3638,6 +3612,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			if payload.News && byCommand {
+				return r.queueStartWords(row, payload, token)
+			}
 			return nil
 		}
 		if brought != nil {
@@ -3665,8 +3642,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox start resumes its waiting claim without another task", "row", row.ID, "claim", token, "entry", payload.Entry)
 			}
 		}
-		var words startNews
-		told := false
+		told, says := false, keeps && byCommand && startCarriesNews(payload)
 		if keeps {
 			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
@@ -3680,9 +3656,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.beforeStartTask(ctx, row, payload)
 			}
 			if byCommand {
-				if words, err = r.startWords(ctx, issue, payload, token, task.PhaseAssignment, news); err != nil {
-					return err
-				}
+				says = true
 				if err := machine.EntryGiven(ctx, payload.Role, task.Entry); err != nil {
 					return fmt.Errorf("record entry %d as given to claim %s: %w", task.Entry, token, err)
 				}
@@ -3710,10 +3684,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
 			}
 		}
-		if words.task == "" {
+		if !says {
 			return nil
 		}
-		return r.queueStartWords(row, payload, words)
+		if keeps {
+			payload.Task, payload.Awaiting, payload.Kept = "", nil, nil
+		}
+		return r.queueStartWords(row, payload, token)
 	case "end_session", "step_stop":
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
@@ -4802,10 +4779,15 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 
 func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
 	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
+	byCommand := found && machine.TakesTasksByCommand() ||
+		!found && r.claimByCommand(supervise.Claim{Token: token, Role: payload.Role})
 	if payload.News {
 		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
 			return startNews{}, false, err
+		}
+		if byCommand && found && record.ClaimEnded(machine.Claim().State) && machine.Claim().GivenEntryOf(payload.Role) == entry {
+			return startNews{}, false, r.queueStartWords(row, payload, token)
 		}
 		if why := newsOnlyRefusal(machine, found, payload.Role, entry); why != "" {
 			r.log.Info("outbox news-only start reaches no claim; finished without acting", "row", row.ID, "issue", issue.Key,
@@ -4816,8 +4798,8 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRun); err != nil {
 		return startNews{}, false, err
 	}
-	if !startCarriesNews(payload) {
-		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
+	if byCommand || !startCarriesNews(payload) {
+		return startNews{task: payload.Task, roundNamed: payload.RoundNamed, left: byCommand && startCarriesNews(payload)}, false, nil
 	}
 	if news, err = r.newsForStart(ctx, issue, payload, token); err != nil {
 		return startNews{}, false, err
