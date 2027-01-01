@@ -140,8 +140,6 @@ const followedIn = (view: RecordView): readonly string[] =>
 const agrees = (followed: readonly string[], { topic, kind }: FollowChange): boolean =>
   followed.includes(topic) === (kind === "follow")
 
-type StopOutcome = { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
-
 export interface NativeChannel {
   settled(session: string): Promise<void>
   isOpen(session: string): boolean
@@ -162,10 +160,11 @@ export interface NativeChannel {
   saveFollows(runtime: ClaudeRecordRuntime): Promise<void>
   deliveryModesChanged(): void
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
-  markStop(): StopQueueMark | undefined
-  stopped<Outcome extends { readonly outcome: string }>(
-    outcome: Outcome,
-  ): Promise<Outcome | StopOutcome | undefined>
+  markStop(relayed: () => StopQueueMark): StopQueueMark
+  stopped(
+    outcome: { readonly outcome: string },
+    newestOf: (withdrawn: readonly DispatchDelivery[]) => Promise<readonly string[]>,
+  ): Promise<readonly string[]>
   close(): Promise<void>
 }
 
@@ -462,34 +461,38 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       const roles = role === undefined ? [] : [parseRoleClaimKey(listenerRoleKey(role))]
       replaced = { way: leaving, roles, left }
     },
-    markStop() {
+    markStop(relayed) {
       const current = standing()
-      if (current === undefined) return undefined
-      const marked: NativeStop = { runtime: current.way.runtime, named: Promise.withResolvers() }
+      const own = current === undefined ? relayed() : undefined
+      const ending = current?.way ?? way
+      if (ending === undefined) return own ?? relayed()
+      const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
       stop = marked
       return {
         async ids() {
-          const ends = current.session.stop()
-          ends.catch(() => undefined)
+          const ends = current?.session.stop() ?? ending.transport.stopUnfinished()
+          ends?.catch(() => undefined)
           marked.ends = ends
-          return []
+          return (await own?.ids?.()) ?? []
         },
-        finish(withdrawn) {
+        noteRefused: () => own?.noteRefused?.(),
+        finish(withdrawn, withdrawnInputs) {
           marked.named.resolve(withdrawn)
-          return []
+          return own?.finish(withdrawn, withdrawnInputs) ?? []
         },
       }
     },
-    async stopped(outcome) {
+    async stopped(outcome, newestOf) {
       const marked = stop
-      if (marked?.ends === undefined) return undefined
+      if (marked?.ends === undefined) return []
       const { ends, runtime } = marked
       marked.ends = undefined
-      const late = Promise.withResolvers<readonly StoppedMessage[]>()
+      const late = Promise.withResolvers<readonly string[]>()
       const cancel = clock.setTimer(WITHDRAWAL_SAVE_MS, () => late.resolve([]))
-      const known = await Promise.race([ends, late.promise]).catch(() => [])
+      const newest = ends.then((known) => newestOf(withdrawnNatively(known).attempts))
+      const inTime = await Promise.race([newest, late.promise]).catch(() => [])
       cancel()
-      const named = outcome.outcome === "stopped" ? withdrawnNatively(known).names : []
+      const named = outcome.outcome === "stopped" ? inTime : []
       void ends
         .then(async (all) => {
           const unsure = all.filter(({ end }) => end === "not-known")
@@ -508,7 +511,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           )
         })
         .catch(failed("the Stop did not end"))
-      return outcome.outcome === "stopped" ? { outcome: "stopped", withdrawn: named } : outcome
+      return named
     },
     async close() {
       const ways = [
