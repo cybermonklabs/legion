@@ -5986,12 +5986,12 @@ tests:
       - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="no_owner",pod="example-fanout-1",instance="10.0.0.42:8080"}'
         values: '0 0 1 1 1 2x55'
     promql_expr_test:
-      - expr: 'round(sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 2m
         exp_samples:
           - labels: '{partition="3"}'
             value: 3
-      - expr: 'round(sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 2m30s
         exp_samples:
           - labels: '{partition="3"}'
@@ -6024,7 +6024,7 @@ tests:
       - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '0 0 1 1 1 1 2 2 2 2 3x30'
     promql_expr_test:
-      - expr: 'round(sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 10m
         exp_samples:
           - labels: '{partition="3"}'
@@ -6041,7 +6041,7 @@ tests:
       - series: 'envoy_fanout_ownership_lost_total{partition="3",reason="liveness_unproven",pod="example-fanout-0",instance="10.0.0.41:8080"}'
         values: '7x10 8 9 10x40'
     promql_expr_test:
-      - expr: 'round(sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])))'
+      - expr: 'sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m])))'
         eval_time: 15m
         exp_samples:
           - labels: '{partition="3"}'

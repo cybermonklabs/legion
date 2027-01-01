@@ -456,7 +456,7 @@ rules:
   - name: envoy_fanout_ownership_lost
     owner: fanout
     summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
-    expr: round(sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))) > ${claims}
+    expr: sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > ${claims}
     for: 0s
     params:
       claims:

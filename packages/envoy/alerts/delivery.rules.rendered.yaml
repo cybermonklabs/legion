@@ -243,7 +243,7 @@ groups:
           owner: fanout
           summary: For a minute no process of fan-out could take a slice, so the sessions of that slice get no mail.
       - alert: envoy_fanout_ownership_lost
-        expr: round(sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m]))) > 3
+        expr: sum by (partition) (round(increase(envoy_fanout_ownership_lost_total[15m]))) > 3
         for: 0s
         annotations:
           owner: fanout
