@@ -111,19 +111,26 @@ func refusedForScope(t *testing.T, route core.ApiRouteForTest, answer *httptest.
 
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
+	probeStart := time.Now()
 	rig := newPrivateAskRig(t)
-	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[:1])
+	callers := rig.AskCallers(t)[:1]
+	t.Logf("ask-phase rig_and_callers %d", time.Since(probeStart).Nanoseconds())
+	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, callers)
 }
 
 func TestATokensRequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
+	probeStart := time.Now()
 	rig := newPrivateAskRig(t)
-	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, rig.AskCallers(t)[1:])
+	callers := rig.AskCallers(t)[1:]
+	t.Logf("ask-phase rig_and_callers %d", time.Since(probeStart).Nanoseconds())
+	requireAPrivateProjectsAskAnswersAsAMissingOne(t, rig, callers)
 }
 
 func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserver.PrivateProjectRig, callers []apitest.AskCaller) {
 	t.Helper()
 	writes := askWrites()
+	fixtureStart := time.Now()
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range apptest.Table(false) {
 		name := route.Method + " " + route.Pattern
@@ -165,6 +172,9 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 		}
 	}
 	rig.MakePrivate(t)
+	t.Logf("ask-phase route_fixtures_and_make_private %d", time.Since(fixtureStart).Nanoseconds())
+	var observations, refusalRequests, controlRequests, rewrites time.Duration
+	walkStart := time.Now()
 	for index, c := range cases {
 		name := c.write.Name() + ", " + c.caller.Name
 		method, _, _ := strings.Cut(c.write.Route, " ")
@@ -177,12 +187,20 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 		if c.write.Short {
 			hiddenID, missingID, controlID = c.hidden[:8], apitest.MissingAsk[:8], c.control[:8]
 		}
+		phaseStart := time.Now()
 		before := rig.AskWritten(t, c.issue, c.hidden)
+		observations += time.Since(phaseStart)
+		phaseStart = time.Now()
 		hidden := rig.SendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
 		hiddenAgain := rig.SendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
+		refusalRequests += time.Since(phaseStart)
+		phaseStart = time.Now()
 		after := rig.AskWritten(t, c.issue, c.hidden)
+		observations += time.Since(phaseStart)
+		phaseStart = time.Now()
 		missing := rig.SendWrite(c.write, apitest.MissingIssue, missingID, c.hiddenEvent, soon, c.caller.Hidden, missingKey)
 		missingAgain := rig.SendWrite(c.write, apitest.MissingIssue, missingID, c.hiddenEvent, soon, c.caller.Hidden, missingKey)
+		refusalRequests += time.Since(phaseStart)
 		read := []string{missingID, hiddenID, apitest.MissingIssue, c.issue}
 		if hiddenKey != "" {
 			read = append(read, missingKey, hiddenKey)
@@ -203,7 +221,9 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 		if after != before {
 			t.Errorf("%s: the write to the private project's ask changed %s to %s, want nothing written", name, before, after)
 		}
+		phaseStart = time.Now()
 		taken := rig.SendWrite(c.write, c.issue, controlID, c.controlEvent, soon, c.controlBy, "")
+		controlRequests += time.Since(phaseStart)
 		refused, listed := c.caller.Refuses[c.write.Route]
 		switch {
 		case taken.Code >= 200 && taken.Code <= 299:
@@ -216,9 +236,16 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 		default:
 			t.Errorf("%s, by the person the access list names: %d %s, want the write taken", name, taken.Code, strings.TrimSpace(taken.Body.String()))
 		}
+		phaseStart = time.Now()
 		rig.SettleRewrite(t, c.hidden)
 		rig.SettleRewrite(t, c.control)
+		rewrites += time.Since(phaseStart)
 	}
+	t.Logf("ask-phase snapshots %d", observations.Nanoseconds())
+	t.Logf("ask-phase refusal_requests %d", refusalRequests.Nanoseconds())
+	t.Logf("ask-phase control_requests %d", controlRequests.Nanoseconds())
+	t.Logf("ask-phase rewrite_settle %d", rewrites.Nanoseconds())
+	t.Logf("ask-phase other_walk_work %d", (time.Since(walkStart) - observations - refusalRequests - controlRequests - rewrites).Nanoseconds())
 }
 
 func storeSideQuestion(t *testing.T, rig *testserver.PrivateProjectRig, source, sourceID, project, writer string) string {

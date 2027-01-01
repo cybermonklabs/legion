@@ -222,8 +222,12 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		asAbsent bool
 		keyless  bool
 	}
+	ownerlessCheckpoint(t, "drain-before-requests.begin")
 	testserver.AwaitBackgroundWrites(t, tour.Served)
+	ownerlessCheckpoint(t, "drain-before-requests.end")
+	ownerlessCheckpoint(t, "fingerprint-before-requests.begin")
 	before := apitest.DatabaseFingerprint(t, tour.Database)
+	ownerlessCheckpoint(t, "fingerprint-before-requests.end")
 	var keys []string
 	inactiveOn := map[string]bool{}
 	for _, index := range []int{walk.indexOf(t, "GET /api/v1/comments/{id}"), walk.stateWrite} {
@@ -309,8 +313,12 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 				http.StatusForbidden, "THREAD_FORBIDDEN")
 		}
 	}
+	ownerlessCheckpoint(t, "drain-after-requests.begin")
 	testserver.AwaitBackgroundWrites(t, tour.Served)
+	ownerlessCheckpoint(t, "drain-after-requests.end")
+	ownerlessCheckpoint(t, "fingerprint-after-requests.begin")
 	after := apitest.DatabaseFingerprint(t, tour.Database)
+	ownerlessCheckpoint(t, "fingerprint-after-requests.end")
 	for _, table := range slices.Sorted(maps.Keys(after)) {
 		if table != "dpop_proofs" && table != "agent_tokens" && table != "session_owners" && before[table] != after[table] {
 			t.Errorf("the refused requests%s changed the table %s", beside, table)
