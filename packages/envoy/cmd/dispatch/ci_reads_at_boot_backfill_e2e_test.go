@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -453,7 +454,7 @@ func bootReadsBackfillStep(t *testing.T) {
 		maps.Copy(env, backfillEnv)
 		var output bytes.Buffer
 		code := runCIBackfill(testwait.Context(t), args, envGetter(env), &output, &output, clk,
-			http.DefaultTransport.(*http.Transport).Clone())
+			http.DefaultTransport.(*http.Transport).Clone(), envoybustest.Logger(t))
 		return output.String(), code
 	}
 	run := func(backfill func(...string) (string, int), args ...string) (string, []githubtest.Request, uint64) {

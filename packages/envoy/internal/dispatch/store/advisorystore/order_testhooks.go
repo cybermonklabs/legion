@@ -285,9 +285,9 @@ type KnownCycle struct {
 var KnownCycles = []KnownCycle{{
 	Classes: []string{OwnerProject.Name, IssueRank.Name, OwnerIssue.Name},
 	Writes: []string{
-		"a create (api.createIssueFrom) takes owner-lock/project, then issue-rank",
-		"a board PATCH that moves an issue (api.writeIssue) takes issue-rank, then owner-lock/issue",
-		"an /api/v1 read mark (api.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
+		"a create (issuekit.CreateIssueFrom) takes owner-lock/project, then issue-rank",
+		"a board PATCH that moves an issue (issuekit.WriteIssue) takes issue-rank, then owner-lock/issue",
+		"an /api/v1 read mark (inbox.moveThreadReadIn) takes owner-lock/issue, then owner-lock/project",
 	},
 	KeysMeet:  "yes: one project and one issue of it meet all three writes",
 	Exempt:    []Edge{{IssueRank.Name, OwnerIssue.Name}},

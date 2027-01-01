@@ -1639,6 +1639,25 @@ func (w *TaskWorkflow) ReportedPullObservation(attempt *TaskAttempt) *TaskPull {
 	return current
 }
 
+func (w *TaskWorkflow) ReportedPullMergeObserved(attempt *TaskAttempt) bool {
+	if attempt == nil {
+		return false
+	}
+	pull := w.ReportedPullObservation(attempt)
+	if pull != nil && w.DeliveryMerge(pull) != "" {
+		return true
+	}
+	if w.DeliveryPull(attempt) != nil {
+		return false
+	}
+	if pull == nil {
+		if reported := ResultPullRequest(attempt); reported != nil {
+			pull = w.pullByName(w.otherPullObservations, reported.Repository, reported.Number)
+		}
+	}
+	return pull != nil && pull.State == "merged" && pull.Merge != ""
+}
+
 func (w *TaskWorkflow) DeliveryPull(attempt *TaskAttempt) *TaskPull {
 	if attempt == nil || attempt.Report == nil {
 		return nil

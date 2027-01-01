@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -27,10 +28,10 @@ func ciBackfillClient(environment func(string) (string, bool)) []bus.ConnectOpti
 }
 
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), http.DefaultTransport.(*http.Transport).Clone())
+	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), http.DefaultTransport.(*http.Transport).Clone(), nil)
 }
 
-func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper) int {
+func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper, natsLog *slog.Logger) int {
 	flags := flag.NewFlagSet("ci-backfill", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	flags.Usage = func() {
@@ -102,7 +103,7 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintf(errOut, "ci-backfill: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential)...)
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, append(ciBackfillClient(env.lookup), credential, bus.WithLogger(natsLog))...)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-backfill: connect NATS: %v\n", err)
 		return 1

@@ -19,6 +19,7 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -325,15 +326,11 @@ func (b *pushResponseBody) Close() error {
 	return nil
 }
 
-type pushRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f pushRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
-
 func TestSendOmitsCredentialsFromNestedTransportErrors(t *testing.T) {
 	t.Parallel()
 	const endpoint = "https://push.example.com/push/secret-token?x=y"
 	const authorization = "vapid t=secret-authorization, k=test-public-key"
-	client := &http.Client{Transport: pushRoundTripper(func(req *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		return nil, &url.Error{
 			Op:  "push",
 			URL: req.URL.String(),
@@ -364,7 +361,7 @@ func TestSendDrainsAtMost4KiBOfResponse(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			body := &pushResponseBody{Reader: strings.NewReader(strings.Repeat("x", row.size))}
-			client := &http.Client{Transport: pushRoundTripper(func(*http.Request) (*http.Response, error) {
+			client := &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusCreated, Body: body, ContentLength: int64(row.size)}, nil
 			})}
 			status, err := webpush.Send(t.Context(), client, "https://push.example.com/push", nil, "", "ask-42")

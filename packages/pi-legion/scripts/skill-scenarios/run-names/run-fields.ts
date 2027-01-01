@@ -79,6 +79,8 @@ export const FORWARD_WORLDS: Readonly<
     "retro-defect",
     "merge-defect",
     "merge-refused",
+    "merge-conflict-approved",
+    "merge-conflict-unknown",
     "retro-thread",
     "merge-stacked",
     "word-test-broken",

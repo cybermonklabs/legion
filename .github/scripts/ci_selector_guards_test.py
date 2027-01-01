@@ -603,22 +603,39 @@ class RequiredTest(RequiredFixture):
             with self.subTest(package=package):
                 self.assertEqual(set(), related({package}, {client: '100644'}, set(), False))
 
-    def test_a_change_of_an_api_handler_alone_selects_no_test_that_holds_the_documents(self):
+    def test_a_change_of_an_api_handler_selects_the_two_tests_that_render_the_documents_from_it(self):
         handlers = 'packages/envoy/internal/dispatch/api/checks'
-        census = 'packages/envoy/internal/dispatch/api/tests/issues'
-        for package in (handlers, census, 'packages/envoy/cmd/dispatch', 'packages/envoy/cmd/merge-bot-check',
-                        'packages/pi-legion', 'scripts/search-measure'):
+        census, server = 'packages/envoy/internal/dispatch/api/tests/issues', 'packages/envoy/cmd/dispatch'
+        for package in (handlers, census, server, 'packages/envoy/cmd/merge-bot-check', 'packages/pi-legion',
+                        'scripts/search-measure'):
             self.write(package + '/BUILD.bazel')
         self.write(handlers + '/route.go')
         self.base = self.commit()
         self.write(handlers + '/route.go', 'changed')
         head = self.commit()
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (handlers, census))
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (handlers, census, server))
         rows += f'go_test rule //{census}:issue_key_census_test\n'
+        rendered = [f'//{server}:openapi_check', f'//{server}:openapi_hooks_check']
+        rows += ''.join(f'sh_test rule {label}\n' for label in (*rendered, f'//{server}:other_test'))
         self.comparison(rows)
-        self.assertEqual(['//:gazelle_test', f'//{census}:issue_key_census_test', '//packages/envoy:go_vet_darwin',
-                          '//packages/envoy:go_vet_linux'],
+        self.assertEqual(['//:gazelle_test', *rendered, f'//{census}:issue_key_census_test',
+                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          self.select(head, rows).stdout.splitlines())
+
+    def test_what_the_server_renders_the_documents_from_selects_the_two_tests_that_compare_them(self):
+        readers = runpy.run_path(str(SCRIPT))['PATH_READERS']
+        api = 'packages/envoy/internal/dispatch/api'
+        rendered = {'packages/envoy/cmd/dispatch': {'openapi_check', 'openapi_hooks_check'}}
+        for path, expected in (
+            (api + '/routes_release.go', True), (api + '/core/requestkit/body.go', True),
+            (api + '/tests/access/hidden.go', True), ('packages/envoy/go.mod', True),
+            (api + '/core/body_test.go', False), (api + '/testdata/rows.txt', False), (api + '/BUILD.bazel', False),
+            ('packages/envoy/internal/dispatch/apicode/code.go', False), ('packages/envoy/go.sum', False),
+            ('packages/envoy/cmd/listener/main.go', False), ('packages/daemon/go.mod', False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual([rendered] * expected,
+                                 [tests for pattern, tests in readers.items() if pattern.fullmatch(path)])
 
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']

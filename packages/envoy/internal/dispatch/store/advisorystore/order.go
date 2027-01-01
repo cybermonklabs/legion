@@ -50,16 +50,16 @@ package advisorystore
 // (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
 // lock before the lock of a person's runs, which a create takes first in a transaction of its own
 // (goingrun). A run's reversal takes its reviewed writes' lock
-// (api.lockGoingWrites, through goingRouteMutation.prepareIssueWrite) before its deploy,
+// (going.LockGoingWrites, through GoingRouteMutation.PrepareIssueWrite) before its deploy,
 // dependency, rank and owner locks; an approved call holds it in a separate guard transaction
-// around its canonical write route (api.callApprovedRow). A deploy write takes its repository's
+// around its canonical write route (going.callApprovedRow). A deploy write takes its repository's
 // program set, shared, and then its program's lock, first in its own transaction
 // (delivery.RecordDeploy, delivery.RecordProductionDeploys); a close takes the program set
 // exclusive, or the locks of the programs it checks shared, after a reversal's reviewed writes'
 // lock (delivery.LockCheckedDeploys). An issue's PATCH of a status or a
 // parent takes its project's proven-sessions lock, shared, after a reversal's reviewed writes'
 // lock, and a write of the setting takes it exclusive first in its transaction
-// (api.lockProvenSessions). An issue's create
+// (access.lockProvenSessions). An issue's create
 // and PATCH take the link lock of each GitHub issue they link, in the order of the links' keys,
 // after those and before their dependency, rank and owner locks (api.lockGitHubIssueLinks). A write
 // of the wait graph takes the deployment's dependency lock and then, before its rank and owner

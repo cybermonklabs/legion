@@ -691,7 +691,7 @@ func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
 			world := testserver.NewDriveRig(t)
-			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			target := prefix + "/agents/pods?id=" + apitest.DriveSession
 			reader := world.BrokerSend("a read-only token", world.ReadOnly)
 			writer := world.BrokerSend("a writing token", world.Writer)
@@ -713,6 +713,26 @@ func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 			authorized := world.Rig.Serve(writer.Request(t, target))
 			if authorized.Code != http.StatusOK || demand() != 1 {
 				t.Errorf("authorized GET = %d %s; want one demand record", authorized.Code, authorized.Body.String())
+			}
+		})
+	}
+}
+
+func TestAgentPodsRecordsDemandAsTheOwnerOnARequestPool(t *testing.T) {
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			world := testserver.NewDriveRig(t)
+			served := world.Rig.Served
+			api.ServerDepsForTest(served).PodView = testserver.AgentPodDemandReader(t, storetest.Request(t, world.Raw).Pool)
+			handler := testserver.RoutesUnderViewer(t, served, served, "GET "+prefix+"/agents/pods")
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, world.BrokerSend("a writing token", world.Writer).Request(t, prefix+"/agents/pods?id="+apitest.DriveSession))
+			apitest.RequireTaken(t, "read the session's pod", answer, http.StatusOK)
+			if rows := apitest.DecodeBody[core.PageForTest[legion.AgentPodRowForTest]](t, answer).Items; len(rows) != 1 || rows[0].SessionID != apitest.DriveSession {
+				t.Errorf("the pods read answers %+v, want the named session's pod alone", rows)
+			}
+			if asked := apitest.CountRows(t, world.Raw, `select count(*) from podview_metric_cache where session_id = $1`, apitest.DriveSession); asked != 1 {
+				t.Errorf("the pods read left %d demand records, want 1", asked)
 			}
 		})
 	}
