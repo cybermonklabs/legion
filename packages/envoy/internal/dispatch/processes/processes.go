@@ -751,7 +751,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 func (r *Registration) Deregister(ctx context.Context) error {
 	r.stop()
 	<-r.stopped
-	err := r.deleteRow(ctx)
+	err := deregister(ctx, r.hooks.deletesOn(r.pool), r.ID)
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)

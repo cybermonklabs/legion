@@ -17,9 +17,11 @@ import "github.com/sjawhar/envoy/internal/kvwatch"
 // barrier), so no watcher reads it while it is written.
 var BeforeMoveHeard func(sessionID string, apply func()) bool
 
-func (c sessionCache) hear(entry kvwatch.Entry) {
-	if hold := BeforeMoveHeard; hold != nil && hold(entry.Key, func() { c.apply(entry) }) {
-		return
+func aroundMoveHeard(apply func(kvwatch.Entry)) func(kvwatch.Entry) {
+	return func(entry kvwatch.Entry) {
+		if hold := BeforeMoveHeard; hold != nil && hold(entry.Key, func() { apply(entry) }) {
+			return
+		}
+		apply(entry)
 	}
-	c.apply(entry)
 }
