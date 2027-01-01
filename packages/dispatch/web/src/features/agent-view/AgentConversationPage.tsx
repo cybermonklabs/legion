@@ -360,7 +360,10 @@ export function AgentConversationPage({
     target: ({ session }) => `session:${session}`,
     request: ({ request, session }) =>
       request.settable
-        ? agentSettingRequest(session, { setting: request.kind, value: request.value })
+        ? agentSettingRequest(
+            session,
+            request.kind === "model" ? { model: request.value } : { thinking: request.value }
+          )
         : agentMessageRequest(session, switchMessageInput(request)),
   });
   const [stopPress, setStopPress] = useState<{

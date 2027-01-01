@@ -23,11 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const settingsPath = "/api/v2" + apitest.SettingsTestPath
+const agentPath = "/api/v2" + apitest.AgentTestPath
 
 func pick(t *testing.T, handler http.Handler, setting, value string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPost, settingsPath, map[string]string{"setting": setting, "value": value}, "alice")
+	return apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, map[string]string{setting: value}, "alice")
 }
 
 func expectSettingRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code, words string) {
@@ -52,8 +52,8 @@ func TestAChangeOfASettingGoesToTheAgentInTheCallersName(t *testing.T) {
 	if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, model).Recipients; recipients == nil || recipients.Known {
 		t.Errorf("the change named the recipients %+v, want an unknown audience", recipients)
 	}
-	thinking := apitest.AgentRequest(t, handler, http.MethodPost, settingsPath+"?session="+apitest.ActingSession,
-		map[string]string{"setting": "thinking", "value": "high"}, token)
+	thinking := apitest.AgentRequest(t, handler, http.MethodPatch, agentPath+"?session="+apitest.ActingSession,
+		map[string]string{"thinking": "high"}, token)
 	if thinking.Code != http.StatusOK {
 		t.Errorf("the change of the thinking level answered %d %s", thinking.Code, thinking.Body)
 	}
@@ -127,19 +127,27 @@ func TestAChangeThatNoAgentAnswers(t *testing.T) {
 	expectSettingRefusal(t, pick(t, handler, "model", "opus"), http.StatusServiceUnavailable, "STREAM_UNAVAILABLE", "no agent stream relay")
 }
 
-func TestAChangeThatNamesNoSettingReachesNoAgent(t *testing.T) {
+func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	stream.SetAnswer(apitest.InterruptTestSession, nil)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream})
-	for _, body := range []any{
-		map[string]any{}, map[string]any{"setting": "model"}, map[string]any{"value": "opus"},
-		map[string]any{"setting": "model", "value": ""}, map[string]any{"setting": "mode", "value": "plan"},
+	for _, row := range []struct {
+		body  any
+		words string
+	}{
+		{map[string]any{}, "names no setting"},
+		{map[string]any{"model": "opus", "thinking": "high"}, "names both model and thinking"},
+		{map[string]any{"model": ""}, "new value of model is empty"},
+		{map[string]any{"thinking": nil}, "new value of thinking is empty"},
+		{map[string]any{"effort": "high"}, `names "effort"`},
+		{map[string]any{"model": "opus", "stop_turn": true}, `names "stop_turn"`},
+		{map[string]any{"setting": "model", "value": "opus"}, `names "setting"`},
 	} {
-		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPost, settingsPath, body, "alice"), http.StatusBadRequest, "SETTING_INPUT", "setting")
+		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, row.body, "alice"), http.StatusBadRequest, "SETTING_INPUT", row.words)
 	}
 	for _, id := range []string{"%3E", "a.b", "not-a-uuid"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+id+"/settings", map[string]string{"setting": "model", "value": "opus"}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/agents/"+id, map[string]string{"model": "opus"}, "alice")
 		expectSettingRefusal(t, response, http.StatusBadRequest, "SESSION_ID_INPUT", "session uuid")
 	}
 	if got := stream.Sets(apitest.InterruptTestSession); len(got) != 0 {

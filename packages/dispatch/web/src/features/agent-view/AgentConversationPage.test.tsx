@@ -7269,9 +7269,12 @@ test("a pending switch shows a failed delivery even after the reply deadline", a
   );
 });
 
-interface SettingChange {
-  readonly setting: string;
-  readonly value: string;
+type SettingChange = { readonly model: string } | { readonly thinking: string };
+
+function changeOf(input: SettingChange) {
+  return "model" in input
+    ? { setting: "model" as const, value: input.model }
+    : { setting: "thinking" as const, value: input.thinking };
 }
 
 async function renderAnAgentOverAcp(
@@ -7280,7 +7283,7 @@ async function renderAnAgentOverAcp(
   const messages = spyOnSwitchSends();
   const changes = answerRoute<
     (session: string, input: SettingChange) => Promise<AgentSettingResponse>
-  >("POST", "/api/v2/agents/*/settings").mockImplementation((_session, input) => answer(input));
+  >("PATCH", "/api/v2/agents/*").mockImplementation((_session, input) => answer(input));
   spies.push(changes);
   const view = await renderWithPickers([settingsFrame(1, { settable: true })]);
   return { changes, messages, view };
@@ -7290,10 +7293,10 @@ test("a pick for an agent over ACP is a request to change the setting and never 
   const user = userEvent.setup();
   const answers = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const asked: SettingChange[] = [];
-  const { changes, messages, view } = await renderAnAgentOverAcp(async ({ setting, value }) => {
-    asked.push({ setting, value });
+  const { changes, messages, view } = await renderAnAgentOverAcp(async (input) => {
+    asked.push(input);
     await answers[asked.length - 1]?.promise;
-    return { outcome: "set", setting: setting as AgentSettingResponse["setting"], value };
+    return { outcome: "set", ...changeOf(input) };
   });
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
 
@@ -7317,20 +7320,16 @@ test("a pick for an agent over ACP is a request to change the setting and never 
   answers[1]?.resolve();
   await waitFor(() => expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument());
   expect(changes.mock.calls.map(([session]) => session)).toEqual([SESSION, SESSION]);
-  expect(asked).toEqual([
-    { setting: "model", value: "custom/model@v2:high" },
-    { setting: "thinking", value: "high" },
-  ]);
+  expect(asked).toEqual([{ model: "custom/model@v2:high" }, { thinking: "high" }]);
   expect(messages).not.toHaveBeenCalled();
 });
 
 test("an agent over ACP that refuses a change says why, and the header keeps its values", async () => {
   const user = userEvent.setup();
-  await renderAnAgentOverAcp(async ({ value }) => ({
+  await renderAnAgentOverAcp(async (input) => ({
     outcome: "refused",
     reason: "No API key for openai/model-c",
-    setting: "model",
-    value,
+    ...changeOf(input),
   }));
   await pickIn(user, () => picker("Model"), "openai/model-c");
   await waitFor(() =>

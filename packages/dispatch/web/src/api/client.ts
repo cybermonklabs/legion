@@ -619,14 +619,9 @@ export function agentMessageRequest(
 
 export function agentSettingRequest(
   sessionID: string,
-  input: Body<"/api/v2/agents/{session_id}/settings", "post">
+  input: Body<"/api/v2/agents/{session_id}", "patch">
 ) {
-  return writeRequest(
-    "post",
-    "/api/v2/agents/{session_id}/settings",
-    { session_id: sessionID },
-    input
-  );
+  return writeRequest("patch", "/api/v2/agents/{session_id}", { session_id: sessionID }, input);
 }
 
 export function interruptRequest(

@@ -195,6 +195,11 @@ func (f *agentRoutesFixture) post(t *testing.T, path, login, key string, body ma
 	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, body, login, key)
 }
 
+func (f *agentRoutesFixture) patch(t *testing.T, path, login, key string, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPatch, path, body, login, key)
+}
+
 func keyFor(parts ...string) string {
 	return strings.NewReplacer("/", ".", "@", ".").Replace(strings.Join(parts, "-"))
 }
@@ -510,10 +515,10 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		})
 	}
 
-	t.Run("POST /api/v2/agents/{session_id}/settings", func(t *testing.T) {
+	t.Run("PATCH /api/v2/agents/{session_id}", func(t *testing.T) {
 		set := func(agent, login string) *httptest.ResponseRecorder {
 			t.Helper()
-			return f.post(t, "/api/v2/agents/"+agent+"/settings", login, uuid.NewString(), map[string]any{"setting": "model", "value": "opus"})
+			return f.patch(t, "/api/v2/agents/"+agent, login, uuid.NewString(), map[string]any{"model": "opus"})
 		}
 		private := set(privateAgent, apitest.SightOutsider)
 		requireAnswersAsUnknown(t, "a setting", private, set(unknownAgent, apitest.SightOutsider))

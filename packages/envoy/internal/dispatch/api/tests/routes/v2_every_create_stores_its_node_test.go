@@ -155,7 +155,6 @@ var v2CreateCalls = map[string]createCall{
 	},
 	"POST /api/v2/artifacts/{id}/restores":                             {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts":                      {postCall: noObject},
-	"POST /api/v2/agents/{session_id}/settings":                        {postCall: noObject},
 	"POST /api/v2/search-records/{id}/opened-hits":                     {postCall: noObject},
 	"POST /api/v2/issues/{key}/status-writes":                          {postCall: noObject},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":             {postCall: noObject},
