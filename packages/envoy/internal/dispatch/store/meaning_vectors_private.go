@@ -19,7 +19,8 @@ const HiddenProjectSQL = `(p.visibility = 'private' or coalesce((select latest.s
 const meaningVectorPartitionStands = `exists (select from pg_class c
 		where c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(p.key))`
 
-const meaningVectorPartitionMustGo = HiddenProjectSQL + ` and ` + meaningVectorPartitionStands
+// MeaningPartitionMustGoSQL is the condition under which the project p has a partition of meaning_vectors that must go.
+const MeaningPartitionMustGoSQL = HiddenProjectSQL + ` and ` + meaningVectorPartitionStands
 
 const (
 	meaningVectorMoveBatch  = 500

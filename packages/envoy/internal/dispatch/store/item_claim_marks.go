@@ -21,7 +21,7 @@ func (s *Store) ItemClaimMarksInstalled(ctx context.Context) (bool, error) {
 
 func itemClaimMarksInstalled(ctx context.Context, q Queryer) (bool, error) {
 	var installed bool
-	if err := q.QueryRow(ctx, `select exists (select from public.schema_migrations where version = 20261229080704)`).Scan(&installed); err != nil {
+	if err := q.QueryRow(ctx, `select to_regclass('public.pull_request_item_claim_marks') is not null`).Scan(&installed); err != nil {
 		return false, fmt.Errorf("read the installed pull request item mark contract: %w", err)
 	}
 	return installed, nil

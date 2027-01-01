@@ -424,7 +424,7 @@ fi
 
 CANDIDATE_ROLE_BINARY="$CANDIDATE_BINARY"
 CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT"
-WATCH_SOURCE="$ENVOY_DIR/internal/cipher/proxy/proxy.go"
+WATCH_SOURCE="$ENVOY_DIR/internal/cipher/proxy/carried.go"
 case "$CONTROL" in
 shared-bucket)
   echo "revocation-check: building the shared-bucket control's broker from this checkout..." >&2
@@ -445,7 +445,7 @@ watch-16s)
     stack_failed "the watch-16s control's broker did not build from this checkout"
   CANDIDATE_ROLE_BINARY="$BIN/cipherd-watch-16s"
   CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/watch-16s.patch"
-  WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/proxy.go"
+  WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/carried.go"
   ;;
 json-jws | edge-gate-verify | edge-trust-hint | bucket-moves-back)
   echo "revocation-check: building the $CONTROL control's broker from this checkout..." >&2

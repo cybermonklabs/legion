@@ -43,7 +43,7 @@ A limited member never sees every project, so these rules hold for them while no
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED`, `KEY_IN_FLIGHT` or `ANCHOR_MISSING` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
-Nor is a 4xx of the graph writes: `POST /api/v1/issues/{key}/lenses` and `POST /api/v2/issues/{key}/lenses`, under `/api/v1/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings`, `nodes/{id}/pointers`, `nodes/{id}/state`, `nodes/{id}/settle` and `artifacts/{slug}/premortem-convert`, and under `/api/v2/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings` and `nodes/{id}/pointers` and the `PUT` of `nodes/{id}/state`.
+Nor is a 4xx of the graph writes: `POST /api/v2/issues/{key}/lenses`, under `/api/v1/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings`, `nodes/{id}/pointers`, `nodes/{id}/state`, `nodes/{id}/settle` and `artifacts/{slug}/premortem-convert`, and under `/api/v2/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings` and `nodes/{id}/pointers` and the `PUT` of `nodes/{id}/state`.
 A repeat of such a refusal runs again as its own caller and gets what a fresh request gets, and its answer still names the key.
 A 4xx that an earlier build stored under the key of one of these writes, for a request to the same method and path that committed nothing and holds no recovery point, is dropped when a repeat next finds it, so that repeat answers as for a key that holds nothing: it runs again, or, where its body arrived while the first request still ran, it is asked to send the request again.
 A 4xx stored under the key for another method or path stays, and the repeat answers `422 KEY_REUSED`.
@@ -134,9 +134,23 @@ Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from ano
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
 
-A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).
+A keyed write marks its key in the transaction that wrote.
+A repeat that took over the key makes the old holder's writing transaction roll back.
 
-The create of an issue whose transaction a deadlock ends runs once more inside the same request, under the same key: the first run stored nothing, so the second is no repeat, and a second deadlock answers a 5xx (`WriteAgainAfterDeadlock` in `api/core/write_again.go`).
+When two writes meet in Postgres and it ends one of them, Dispatch runs that one again by itself, at most three times in all, with a key or without.
+It does so only while the write has stored nothing, has started no work that goes on without it and has sent no part of its answer.
+Where the third run meets another write too, the answer is `503 WRITE_CONFLICT` with `Retry-After: 1`: nothing was stored, and the same request can be sent again under the same key.
+The same answer comes earlier where the time for the request has ended, the caller has left, a document that the write changed does not come back in time, or Dispatch could not keep the request's body for another run.
+A write that changes or reads parents or dependencies also gets this answer from the run in which the issues that it must lock changed in each of three rounds, or in which an issue was created that it had looked for and not found: Dispatch does not run it again, and it stored nothing.
+Such a request leaves nothing of its own under its key; a recovery point or a commit mark that an earlier holder of the key left there stays.
+A write that had already stored a part does not run again, and it answers as its route does.
+A status change with `include_children` answers `503 WRITE_CONFLICT` with the changes that stand when a later issue meets another write, and the same request goes on after them.
+A create gets the same code where the record of its near-copy refusal may be stored: no issue was created, and the same request can be sent again.
+A repeat under the same key goes on from there only on a route that keeps a recovery point or finishes what is left; on the others it answers the resource as stored now, or `409 KEY_COMMITTED`.
+The reversal of a command (`PUT /api/v2/going-runs/{id}/reversal`) reverses one row at a time and also answers `503 WRITE_CONFLICT` when a later row meets another write: the rows before it stay reversed, and the same request finishes the rest.
+The dashboard and the `dispatch` command send a keyed write that got this answer again under the same key: the dashboard after its backoff, the command after its own pause or `Retry-After`, whichever is longer (`retriesUnderKey`).
+
+A document that is no longer a project's owns no receipt, so the settle of an owed delivery attempt on it fails and logs an ERROR line: the attempt stays pending, and is never sent, until an operator deletes its rows or restores its document in time (`model.DeliveryIntent.RetryDeadline` for an attempt with a delivery intent).
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.

@@ -212,19 +212,20 @@ func testAWriteBehindALoad(t *testing.T, name string, write func(ctx context.Con
 		t.Parallel()
 		database := storetest.Open(t)
 		artifactID := createDocument(t, database, "Alpha paragraph.\n\nBravo paragraph.\n")
+		seeding := newReadCacheService(t, database, NewPgVersioned(database))
+		seedServiceText(t, seeding, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
+		if err := joinedWrite(seeding, func(ctx context.Context) error {
+			_, err := seeding.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: quotedForTheLoad, By: alice}, "Alpha", nil)
+			return err
+		}); err != nil {
+			t.Fatalf("mark the comment's quote: %v", err)
+		}
+		closeDocumentRoom(t, seeding, artifactID)
 		impatient := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 			config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "400"
 		})
 		versioned := NewPgVersioned(impatient)
 		service := newReadCacheService(t, impatient, versioned)
-		seedServiceText(t, service, artifactID, "Alpha paragraph.\n\nBravo paragraph.\n")
-		if err := joinedWrite(service, func(ctx context.Context) error {
-			_, err := service.MarkQuote(ctx, artifactID, MarkSpec{Kind: MarkComment, ID: quotedForTheLoad, By: alice}, "Alpha", nil)
-			return err
-		}); err != nil {
-			t.Fatalf("mark the comment's quote: %v", err)
-		}
-		closeDocumentRoom(t, service, artifactID)
 		release := hold(t, versioned)
 		testcleanup.Add(t, release)
 		wrote := make(chan error, 1)

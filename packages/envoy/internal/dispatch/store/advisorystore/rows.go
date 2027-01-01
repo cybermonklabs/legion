@@ -305,7 +305,6 @@ const (
 	meaningVectorIndexBuildSQL    = `select pg_try_advisory_lock($1)`
 	meaningVectorIndexBuildUnlock = `select pg_advisory_unlock($1)`
 	meaningVectorPartitionSQL     = `select pg_try_advisory_xact_lock($1)`
-	meaningVectorsFillBatchSQL    = `select written, done, paused from public.meaning_vectors_fill_batch($1)`
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
@@ -420,7 +419,8 @@ var (
 		KeyCapturedAt: "4a975a39f108",
 		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}},
 	}
-	// A create and an ordinary move take one project's IssueRank key, waiting; a move between equal
+	// An ordinary move takes one project's IssueRank key, waiting. A create only tries that key, after
+	// its last owner lock (boardrank.LockLast). A move between equal
 	// neighbours, after its owner locks, tries the keys of the moved issue's project and of each
 	// project of the run it renumbers (boardrank.TryRankKeys), a try added after the row's keys
 	// were captured.
@@ -707,10 +707,10 @@ var (
 		KeyCapturedAt: "288e6a65",
 		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
 	}
-	// LockPriorityMembers takes PriorityMembers exclusive, through priority_members_lock, and only
-	// the SQL function priority_members_lock_shared (migration 20261206010100) takes it shared, so
-	// the row names that mode and its function apart (SQLModes), and the registry times only
-	// LockPriorityMembers' take.
+	// PriorityMembers' statement takes it exclusive, through priority_members_lock, and only the SQL
+	// function priority_members_lock_shared (migration 20261206010100) takes it shared, so the row
+	// names that mode and its function apart (SQLModes), and the registry times only the exclusive
+	// take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
 		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
@@ -746,7 +746,7 @@ var (
 	}
 	// No take of this registry takes MeaningVectorsOwner's key: the functions that take it run in the
 	// triggers of embeddings, in the fill's batch, meaning_vectors_fill_batch, which
-	// FillMeaningVectorsBatch calls, and in the marking of repeats, meaning_vectors_set_repeats, and
+	// store's FillMeaningVectorsBatch calls, and in the marking of repeats, meaning_vectors_set_repeats, and
 	// a move of a project's vectors, the owner repair, the repeat pass and the stale sweep each try it
 	// in a statement of their own.
 	MeaningVectorsOwner = Row{

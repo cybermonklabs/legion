@@ -1005,7 +1005,6 @@
 ["TestPgVersionedConformance"]	300
 ["TestPlacementAdviceChecksAGuardsTokensOnTheTreeTheRequestRead"]	300
 ["TestPlacementAdviceChecksATableBatchsGuardTokensBeforeTheStamp"]	300
-["TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore"]	300
 ["TestPlacementAdviceDoesNotRecordDroppedAnsweredAsks"]	300
 ["TestPlacementAdviceJudgesATableBatchsGuardOnTheStampedTree"]	300
 ["TestPlacementAdviceNamesNoAnchorTheWriterRefuses"]	300

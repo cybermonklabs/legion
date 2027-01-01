@@ -8,10 +8,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-type clientTestHooks struct{}
-
-func (clientTestHooks) afterTimeouts(transport *http.Transport, c clock.Clock, deadline clock.Deadline) {
-	if c == clock.Real() && deadline.IsZero() {
+func (c *Client) afterTimeouts(transport *http.Transport) {
+	if c.clock == clock.Real() && c.callDeadline.IsZero() {
 		return
 	}
 	defaults := http.DefaultTransport.(*http.Transport)

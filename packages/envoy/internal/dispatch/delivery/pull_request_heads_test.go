@@ -24,6 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// ListStalePullRequestHeads is the offer of a pass that starts now.
+func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
+	now := time.Now()
+	return StalePullRequestHeads(ctx, pool, limit, now, now.Add(-ReconcileInterval/2))
+}
+
 // recordPullRequestHead records payload as the listener's envelope, with GitHub's ids where the
 // payload names none (withTestIDs).
 func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
@@ -2824,4 +2830,12 @@ func TestAFirstEventWithoutATimeLeavesARowThatCanBeRead(t *testing.T) {
 	if err != nil || !found || stored.EventAt != nil {
 		t.Errorf("the row reads back as found %t with the time %v, %v; want a row with no time", found, stored.EventAt, err)
 	}
+}
+
+func (c *Branches) ApplyCommitOnBranch(
+	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
+	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
+) BranchAnswer {
+	answer, _ := c.ObserveCommitOnBranch(ctx, nil, pool, client, answers, carry, repoFull, branch, sha, now, fetched)
+	return answer
 }

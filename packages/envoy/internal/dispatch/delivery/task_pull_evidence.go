@@ -163,17 +163,66 @@ func (a *Attributor) ReadOpeningGitHubKind(ctx context.Context, client *githubap
 
 const taskPullAttributionReason = "the selected plan binds this pull request to its original task"
 
+// IssuesMergedThrough answers the issues whose pull requests merged through one of pulls, by the stored
+// heads and by the state that pulls carry. A plan that binds such a pull request tells each issue that
+// waits for one of these, so it asks for them before its locks. It leaves out a pull request that a
+// task has already, since that one is not bound again.
+func IssuesMergedThrough(ctx context.Context, q store.Queryer, pulls []PullRequestHead) ([]string, error) {
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	heads, bases, states := make([]string, len(pulls)), make([]string, len(pulls)), make([]string, len(pulls))
+	for index, pull := range pulls {
+		repos[index], numbers[index] = pull.Repo, pull.Number
+		heads[index], bases[index], states[index] = pull.HeadSHA, pull.BaseRef, pull.State
+	}
+	rows, err := q.Query(ctx, `
+		with recursive named as (
+			select given.repo, given.number, given.head_sha, given.base_ref, given.state
+			from unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[]) as given(repo, number, head_sha, base_ref, state)
+			where not exists (select from workflow_task_pull_requests bound
+				where bound.repo = given.repo and bound.number = given.number)
+		), merged as (
+			select 0 as depth, repo, number, head_sha, base_ref, null::text as issue_key from named where state = 'merged'
+			union
+			select 0, h.repo, h.number, h.head_sha, h.base_ref, null::text
+			from named join pull_request_heads h on lower(h.repo) = lower(named.repo) and h.number = named.number
+			where h.state = 'merged'
+			union
+			select landed.depth + 1, h.repo, h.number, h.head_sha, h.base_ref, h.issue_key
+			from merged landed join pull_request_heads h on lower(h.repo) = lower(landed.repo) and h.number <> landed.number
+				and h.base_ref = landed.base_ref and h.merge_commit_sha = landed.head_sha
+			where landed.depth < 8 and h.state = 'merged' and h.merge_commit_sha <> ''
+		)
+		select distinct issue_key from merged where issue_key is not null order by issue_key`,
+		repos, numbers, heads, bases, states)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues whose pull requests merged through the named ones: %w", err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// ErrIssueNotLocked says that a write would tell an issue whose lock its transaction did not take in time.
+var ErrIssueNotLocked = errors.New("the write would tell an issue that its transaction has not locked")
+
 // RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
 // It preserves the head's checked read and captured read inputs. The caller publishes the returned events after its commit.
-func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, heldOwners ...store.Owner) (appended []model.Event, err error) {
+// locked are the issues whose locks the transaction took: an event for another one ends the write with ErrIssueNotLocked.
+func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, locked []string) (appended []model.Event, err error) {
+	owners := make([]store.Owner, len(locked))
+	for index, key := range locked {
+		owners[index] = store.IssueOwner(key)
+	}
 	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
-		appended, err = recordTaskPullAttribution(ctx, tx, broker, repo, number, issue, heldOwners...)
+		appended, err = recordTaskPullAttribution(ctx, tx, broker, repo, number, issue, owners)
 		return err
 	})
+	var changed *finalizationOwnersChanged
+	if errors.As(err, &changed) {
+		return nil, ErrIssueNotLocked
+	}
 	return appended, err
 }
 
-func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, heldOwners ...store.Owner) ([]model.Event, error) {
+func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string, held []store.Owner) ([]model.Event, error) {
 	left, found, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return nil, err
@@ -189,7 +238,7 @@ func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return nil, err
 	}
-	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, heldOwners...)
+	appended, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil, held)
 	if err != nil {
 		return nil, err
 	}
@@ -294,8 +343,7 @@ const legacyTaskPullsNeedingRepositoryProof = `
 		where p.number = h.number and p.issue_key = h.issue_key and p.state in ('open', 'merged')
 		  and p.pull_repository_id = h.pull_repository_id and p.pull_request_id = h.pull_request_id
 		  and p.attribution_complete
-		order by p.event_at desc nulls last, p.checked_at desc nulls last,
-		         (p.base_ref <> '') desc, p.repo collate "C" limit 1)
+		order by ` + store.BoundPullObservationOrder + ` limit 1)
 	  and (` + store.PullRequestRepositoryProof + `) is null`
 
 const legacyTaskPullRepositorySubject = `
@@ -359,7 +407,7 @@ func (r *Reconcile) refreshBoundPullRepository(ctx context.Context, row PullRequ
 	replaced := readErr == nil && pull.Number == row.Number && pull.Base.Repo.ID > 0 && pull.ID > 0 &&
 		(pull.Base.Repo.ID != repositoryID || pull.ID != pullID)
 	refused := invalidRepository || replaced
-	writeErr := duty.WriteFenced(store.WithoutBeforeCommit(ctx), r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	writeErr := duty.WriteFenced(store.AsideFromRequest(ctx), r.pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if err := LockRepositoryHeadWrites(ctx, tx, []string{row.Repo}); err != nil {
 			return err
 		}

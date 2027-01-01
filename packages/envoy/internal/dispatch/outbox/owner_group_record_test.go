@@ -479,7 +479,7 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 	if _, err := group.database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function refuse_one_mark() returns trigger language plpgsql as $$
 		begin
-			if new.id = %d and new.published_at is not null then raise exception 'the record fails' using errcode = '55000'; end if;
+			if new.id = %d and new.published_at is not null then raise exception 'the record fails' using errcode = 'object_not_in_prerequisite_state'; end if;
 			return new;
 		end $$;
 		create trigger refuse_one_mark before update on event_delivery_state for each row execute function refuse_one_mark();
@@ -508,8 +508,8 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 	}
 	group.requireRecords(t, ids, ids)
 	group.requirePublished(t, true, written...)
-	if again := publisher.all()[len(first):]; len(first) != 4 || !slices.Equal(sentKeys(again), sentKeys(first)) {
-		t.Fatalf("the next batch sent %v, want again the first one's four copies %v", sentKeys(again), sentKeys(first))
+	if again := publisher.all()[len(first):]; len(first) != len(written) || !slices.Equal(sentKeys(again), sentKeys(first)) {
+		t.Fatalf("the next batch sent %v, want again the first one's two copies %v", sentKeys(again), sentKeys(first))
 	}
 	if counted := publishedTotal(t, registry); counted != 2 {
 		t.Fatalf("the two records counted %v events published, want 2", counted)
@@ -529,7 +529,7 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 	group.refuseRecords(t, 2, pgerrcode.RaiseException)
 	copiesOfRefused := func(items []contracts.Envelope) []string {
 		return sentKeys(slices.DeleteFunc(slices.Clone(items), func(item contracts.Envelope) bool {
-			return item.Topic != lastTopicOf(2) && item.Topic != contracts.LegacyDispatchIssueSubject(groupIssue(2), refused.Type)
+			return item.Topic != lastTopicOf(2)
 		}))
 	}
 	requireTogetherThenAlone := func(records [][]int64, ids ...int64) {
@@ -575,8 +575,8 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 	group.requirePublished(t, true, next...)
 	group.requirePublished(t, false, refused)
 	before, again := copiesOfRefused(first), copiesOfRefused(publisher.all()[len(first):])
-	if len(before) != 2 || !slices.Equal(again, before) {
-		t.Fatalf("the next batch sent the refused owner's event as %v, want again its two copies %v", again, before)
+	if len(before) != 1 || !slices.Equal(again, before) {
+		t.Fatalf("the next batch sent the refused owner's event as %v, want again its one copy %v", again, before)
 	}
 	if counted := publishedTotal(t, registry); counted != 4 {
 		t.Fatalf("the records counted %v events published, want 4", counted)
@@ -760,7 +760,7 @@ func TestAHoldLostAtTheRecordOfFastBatchesLeavesEachEventToGoAloneUnderItsID(t *
 	publisher, taker := &wholeBatches{}, uuid.New()
 	group := newOwnerGroup(t, 2, publisher)
 	group.deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
-	written := group.messages(t, 1, 1, 2, 2)
+	written := group.messages(t, 1, 1, 1, 2, 2, 2)
 	publisher.stored = func(batches int) {
 		if batches != 2 {
 			return
@@ -805,7 +805,7 @@ func TestAHoldLostBetweenTheRecordsOfSingleOwnersKeepsThoseBeforeItAndLeavesTheO
 	publisher := &wholeBatches{}
 	group := newOwnerGroup(t, 4, publisher)
 	group.deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
-	written := group.messages(t, 1, 1, 2, 2, 3, 3, 4, 4)
+	written := group.messages(t, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4)
 	group.refuseRecords(t, 2, pgerrcode.RaiseException)
 	group.trace.recording = func(record int) {
 		if record != 4 {
@@ -824,12 +824,12 @@ func TestAHoldLostBetweenTheRecordsOfSingleOwnersKeepsThoseBeforeItAndLeavesTheO
 		t.Fatalf("setup: the owners' events went in the fast batches %v and alone as %v, want one fast batch for each owner", publisher.batches, publisher.singles)
 	}
 	ids := eventNumbers(written)
-	group.requireRecords(t, ids, ids[:2], ids[2:4], ids[4:6])
+	group.requireRecords(t, ids, ids[:3], ids[3:6], ids[6:9])
 	group.requireWakes(t)
-	group.requirePublished(t, true, written[:2]...)
-	group.requirePublished(t, false, written[2:]...)
-	group.requireMayBeSent(t, false, written[:2]...)
-	group.requireMayBeSent(t, true, written[2:]...)
+	group.requirePublished(t, true, written[:3]...)
+	group.requirePublished(t, false, written[3:]...)
+	group.requireMayBeSent(t, false, written[:3]...)
+	group.requireMayBeSent(t, true, written[3:]...)
 	if left := len(group.deps.lanes.inFlight); left != 0 {
 		t.Fatalf("%d lanes are in flight after the batch, want none", left)
 	}
@@ -901,10 +901,7 @@ func TestEachOwnerOfAGroupKeepsItsMentionBeforeItsNextMessage(t *testing.T) {
 	for _, number := range []int{1, 2} {
 		key, session := groupIssue(number), fmt.Sprintf("s-%d", number)
 		requireOrder("mention "+session, contracts.LegacyAgentSubject(session))
-		requireOrder(
-			contracts.LegacyDispatchIssueSubject(key, "comment.created"), contracts.DispatchIssueSubject("TT", key, "comment.created"),
-			contracts.LegacyDispatchIssueSubject(key, "message.created"), contracts.DispatchIssueSubject("TT", key, "message.created"),
-		)
+		requireOrder(contracts.DispatchIssueSubject("TT", key, "comment.created"), contracts.DispatchIssueSubject("TT", key, "message.created"))
 	}
 	var ids []int64
 	for _, record := range group.recorded() {

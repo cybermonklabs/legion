@@ -201,7 +201,7 @@ func TestOrdinaryReconcileRecoversLegacyKnownBaseRepositoryProof(t *testing.T) {
 				t.Fatalf("the original path redirected %d times, want one", redirects.Load())
 			}
 			current := read()
-			if due, err := delivery.ListStalePullRequestHeads(ctx, rig.Database.Pool, 50); err != nil || len(due) != 0 {
+			if due, err := stalePullRequestHeads(ctx, rig.Database.Pool, 50); err != nil || len(due) != 0 {
 				t.Fatalf("a settled, definitively refused, or unrelated known-base pull is still due: %v, %v", due, err)
 			}
 			if name == "replacement_answer" {

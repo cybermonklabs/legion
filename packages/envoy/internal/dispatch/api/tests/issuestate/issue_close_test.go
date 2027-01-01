@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -975,7 +977,7 @@ func TestARepeatedCloseNamesNoChildThatItsPersonOrAgentLost(t *testing.T) {
 		testserver.SeedMember(t, f.rig.Database, f.rig.Deps, apitest.UnlistedPerson, "full", "")
 		architect := f.rig.BrokerCredential(t, "the architect's token", func(answer *ciphertoken.Introspection) {
 			answer.Session, answer.Person = apitest.ChildStatusArchitect, apitest.UnlistedPerson
-			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+			answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 		})
 		body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, f.rig.Database, f.child),
 			"reason": "The parent cancels the unfinished checks; the work is no longer wanted."}
@@ -2093,6 +2095,44 @@ func TestARepeatOfACheckRefusalThatCannotBeJudgedAgainReturnsItsFirstAnswer(t *t
 	}
 	if records, status := rig.CloseRecords(t), rig.Status(t); records != 1 || status == "done" {
 		t.Fatalf("the requests left %d close records and status %s, want the one refusal and the issue open", records, status)
+	}
+}
+
+func TestARepeatOfACheckRefusalThatMeetsAnotherWriteRunsAgain(t *testing.T) {
+	t.Parallel()
+	for _, conflict := range []struct {
+		name         string
+		attempt, ran int
+	}{{"in its first run", 1, 2}, {"in each of its runs", 0, core.MaxWriteAttempts}} {
+		t.Run(conflict.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewCloseRig(t, "VCLGC")
+			(*api.ServerConflictHookForTest(rig.Served)) = &core.WriteConflictHookForTest{}
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{})
+			rig.Verification(t, gatedAfterMergeCheck)
+			rig.ProtectedMerge(t, 70)
+			request, revision := uuid.NewString(), rig.Revision(t)
+			testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, request, revision), apicode.CloseCheckPending, "k1")
+			apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+
+			attempts := testserver.MeetConflict(rig.Served, http.MethodPost+" /api/v2/issues/"+rig.Issue+"/close", conflict.attempt,
+				store.ConflictFault{SQLState: pgerrcode.SerializationFailure, Place: store.CommitConflict, Transaction: 1})
+			answer := rig.Close(t, rig.Daemon, request, revision)
+			if ran := attempts(); len(ran) != conflict.ran {
+				t.Errorf("the repeat ran %d times and answered %d %s, want %d runs: %+v", len(ran), answer.Code, answer.Body, conflict.ran, ran)
+			}
+			if conflict.attempt == 0 {
+				testserver.RequireWriteConflict(t, answer, "")
+				if records, status := rig.CloseRecords(t), rig.Status(t); records != 1 || status == "done" {
+					t.Fatalf("the repeat that met a conflict in each run left %d close records and status %s, want the one refusal and the issue open", records, status)
+				}
+				answer = rig.Close(t, rig.Daemon, request, revision)
+			}
+			testserver.WantClosed(t, answer, core.CloseOutcomeClosedForTest)
+			if events, records := rig.Events(t, "issue.closed"), rig.CloseRecords(t); events != 1 || records != 1 {
+				t.Fatalf("the repeat left %d issue.closed events and %d close records, want one of each", events, records)
+			}
+		})
 	}
 }
 

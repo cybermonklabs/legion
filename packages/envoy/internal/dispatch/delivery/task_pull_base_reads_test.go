@@ -73,7 +73,7 @@ func assertTaskBoundMergedPullBaseRetry(t *testing.T, repo string, number int, r
 			repo, n, boundIssue, head.PullRequestAuthor, head.HeadRef, repositoryID, head.PullRequestID); err != nil {
 			t.Fatalf("insert the exact binding of %s#%d: %v", repo, n, err)
 		}
-		if _, err := RecordTaskPullAttribution(ctx, tx, nil, repo, n, boundIssue); err != nil {
+		if _, err := RecordTaskPullAttribution(ctx, tx, nil, repo, n, boundIssue, []string{boundIssue}); err != nil {
 			t.Fatalf("record task attribution of %s#%d: %v", repo, n, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -401,7 +401,7 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 		issue, AttributionRuleVersion, testRepositoryID(deliveryRepo), forkRepo); err != nil {
 		t.Fatal(err)
 	}
-	got, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
+	got, err := StalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
 	if err != nil || len(got) != RejudgedHeadsPerPass || got[0].Number != ordinary || got[1].Number != missingBase ||
 		!got[1].taskBaseDue || got[0].PullRequestID != 0 || got[1].PullRequestID != 0 {
 		t.Fatalf("the recovery population displaced ordinary or missing-base work: %+v, %v", got, err)
@@ -432,7 +432,7 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 		}
 		done := make(chan result, 1)
 		go func() {
-			offers, err := listStalePullRequestHeads(ctx, traced, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
+			offers, err := StalePullRequestHeads(ctx, traced, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
 			done <- result{offers: offers, err: err}
 		}()
 		testwait.Receive(t, "selection to read the still unread pull", pause.paused)
@@ -455,7 +455,7 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 		if modes := offerModes(selection.offers); selection.err != nil || !slices.Equal(modes, []bool{false}) {
 			t.Errorf("the overlapping selection offered one pull in base-read modes %v, err=%v, want one ordinary read", modes, selection.err)
 		}
-		next, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
+		next, err := StalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
 		if modes := offerModes(next); err != nil || !slices.Equal(modes, []bool{true}) {
 			t.Fatalf("the next selection offered base-read modes %v, err=%v, want one base recovery", modes, err)
 		}
@@ -471,7 +471,7 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 		}
 		for reading := range 2 {
 			at := now.Add(time.Duration(reading) * time.Minute)
-			offers, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, at, at.Add(-ReconcileInterval/2))
+			offers, err := StalePullRequestHeads(ctx, pool, PullRequestHeadBatch, at, at.Add(-ReconcileInterval/2))
 			if err != nil || len(offers) != RejudgedHeadsPerPass {
 				t.Fatalf("pass %d gave %d offers, %v, want the rejudge cap", reading, len(offers), err)
 			}
@@ -505,7 +505,7 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 		}
 		for reading := range 2 {
 			at := now.Add(time.Duration(reading) * time.Minute)
-			offers, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, at, at.Add(-ReconcileInterval/2))
+			offers, err := StalePullRequestHeads(ctx, pool, PullRequestHeadBatch, at, at.Add(-ReconcileInterval/2))
 			if err != nil || len(offers) != PullRequestHeadBatch {
 				t.Fatalf("pass %d gave %d offers, %v, want %d", reading, len(offers), err, PullRequestHeadBatch)
 			}
@@ -528,7 +528,7 @@ func TestOrdinaryAndParentPullOffersKeepPriorityOverRepositoryProofRecovery(t *t
 			where repo = $1 and number = $2`, deliveryRepo, ordinary, AttributionRuleVersion); err != nil {
 			t.Fatal(err)
 		}
-		offers, err := listStalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
+		offers, err := StalePullRequestHeads(ctx, pool, PullRequestHeadBatch, now, now.Add(-ReconcileInterval/2))
 		if err != nil || len(offers) != PullRequestHeadBatch {
 			t.Fatalf("offered %d pulls, %v, want %d", len(offers), err, PullRequestHeadBatch)
 		}

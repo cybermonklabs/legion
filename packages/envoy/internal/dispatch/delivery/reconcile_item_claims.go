@@ -110,7 +110,7 @@ func deferObservedItemRead(ctx context.Context, pool *store.Pool, pull PullReque
 }
 
 func refuseObservedItemRead(ctx context.Context, pool *store.Pool, pull PullRequestKey, now time.Time) error {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(store.AsideFromRequest(ctx))
 	if err != nil {
 		return err
 	}
@@ -401,8 +401,6 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, event := range written.moved {
-		r.events.Publish(event)
-	}
+	r.events.Publish(written.moved...)
 	return nil
 }

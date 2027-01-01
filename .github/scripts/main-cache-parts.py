@@ -135,7 +135,8 @@ def targets(selection):
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
             rules = package_rules(prefix)
-            if missing := sorted(test for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix) and test not in rules):
+            shards = {f'{test}_shard_1' for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix)}
+            if missing := sorted(shards - rules):
                 sys.exit(f'::error::{prefix}all has no {missing}: correct RUNNER_BOUND in .github/scripts/ci-larger-parts.py')
             selected.update(rules)
     suite = WEB + 'e2e_all'

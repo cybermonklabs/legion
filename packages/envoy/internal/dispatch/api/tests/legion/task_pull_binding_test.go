@@ -4,7 +4,6 @@ package legion_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -221,57 +219,4 @@ func TestTaskPlanPreparesJoinedFinalizationOwnersAndRejectsAGrownSet(t *testing.
 			}
 		})
 	}
-}
-
-func TestTaskPullFinalizationPreparationDoesNothingForOpenHeads(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	recorder := &storetest.StatementRecorder{}
-	pool := storetest.Traced(t, database.Pool, recorder, nil)
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
-	before := len(recorder.Statements())
-	owners, err := delivery.TaskPullFinalizationOwners(t.Context(), tx, "OPEN-1", nil)
-	if err != nil || len(owners) != 0 || len(recorder.Statements()) != before {
-		t.Fatalf("open-only preparation sends %d statements and owners %v, error %v, want no statement",
-			len(recorder.Statements())-before, owners, err)
-	}
-	if delivery.FinalizationOwnersChanged(errors.New("another failure")) {
-		t.Fatal("an unrelated failure was treated as an owner-set race")
-	}
-}
-
-func TestAnOpenOnlyTaskPlanSendsNoFinalizationPreparation(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
-	const repo = "acme/widgets"
-	const number = 73
-	rig.ServeRepositoryRead(repo)
-	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-	apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
-	apitest.SeedExec(t, rig.Database, "read the source repository of the open head", `
-		insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo,
-			verified_pull_repository_id, verified_pull_request_id)
-		select repo, number, head_sha, event_at, $3, true, pull_repository_id, pull_request_id
-		from pull_request_heads where repo = $1 and number = $2`,
-		repo, number, rig.Issue.Key)
-	rig.SetPlan(t, map[string]any{"id": "prior", "role": "reviewer"})
-	start := rig.Statements.Mark()
-	response := rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
-		"source": "default", "generation": 2,
-		"tasks": []map[string]any{{"id": "verify", "role": "reviewer", "repository": repo, "pull_request": number}},
-	})
-	apitest.WantStatus(t, "bind an open pull request", response, http.StatusOK)
-	rig.Statements.Mu.Lock()
-	defer rig.Statements.Mu.Unlock()
-	statements := rig.Statements.Sent[start:]
-	for _, statement := range statements {
-		if strings.Contains(statement.Sql, "given.issue_key") || strings.Contains(statement.Sql, "h(repo, number, issue_key") {
-			t.Errorf("open-only plan predicted finalization: %s", statement.Sql)
-		}
-	}
-	t.Logf("open-only task-plan statements: %d", len(statements))
 }

@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-var everyRouteDeps core.Deps
+var everyRouteDeps = core.Deps{TestHooks: core.TestHooks{Enabled: true}}
 
 // TestEveryRouteResolvesItsPolicy holds every route the module list composes, the test hooks
 // among them, to a resolved policy: a GET states its read class and a write its write scope, with

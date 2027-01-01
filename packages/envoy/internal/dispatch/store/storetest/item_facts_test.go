@@ -116,7 +116,9 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 		return nodes, facts
 	}
 	ended := func(t *testing.T, nodes []graphstore.Node, facts []graphstore.Tuple, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time) ([]graphstore.Node, []graphstore.Tuple) {
-		people, answers, err := asks.AnswerFacts(handID, state, answer, resolution, who, at, graphstore.NoEvent)
+		change := asks.Recorded(state, answer, resolution)
+		change.Who, change.At, change.Event = who, at, graphstore.NoEvent
+		people, answers, err := asks.AnswerFacts(handID, change, nil, nil)
 		if err != nil {
 			t.Fatalf("the facts of the answer: %v", err)
 		}
