@@ -252,7 +252,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q core.Queryer, caller cor
 		}
 	}
 	var heldAdvances []string
-	if input.Advances != nil {
+	if read.AdvancesProvided {
 		heldAdvances = issuekit.OwnAdvances(before.Advances)
 		if err := issuekit.RefuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, read.Advances); err != nil {
 			return nil, err
@@ -320,7 +320,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q core.Queryer, caller cor
 			return nil, err
 		}
 	}
-	if input.Advances != nil {
+	if read.AdvancesProvided {
 		if err := issuekit.RequireIssueForAdvances(ctx, q, key); err != nil {
 			return nil, err
 		}

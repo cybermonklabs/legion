@@ -6,14 +6,29 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const goingRowRefusedWords = "Dispatch refused this change."
+
+func (b *PlanBackend) landedAnswer(answer agentwire.CallAnswer) agentwire.CallAnswer {
+	var refused struct{ Code string }
+	if b.viewer.Open || json.Unmarshal(answer.Body, &refused) != nil {
+		return answer
+	}
+	for _, code := range core.PriorityRefusals {
+		if refused.Code == code.Name() {
+			answer.Body = apirefusal.AgentBody(code, goingRowRefusedWords)
+		}
+	}
+	return answer
+}
 
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
 	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
@@ -55,7 +70,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			continue
 		}
 		var told struct{ Message string }
-		if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
+		if json.Unmarshal(b.landedAnswer(landing.Answer).Body, &told) != nil || told.Message == "" {
 			told.Message = goingRowRefusedWords
 		}
 		reasons[landing.Row] = told.Message

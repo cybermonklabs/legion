@@ -1161,6 +1161,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		return IssueRead{}, pgx.ErrNoRows
 	}
 	read.Issue.ExternalLinks = links
+	core.WithholdPriorities(ctx, &read.Issue.Advances, &read.Issue.AdvancesRevision)
 	read.ReferencedByCount = issueCounts[read.Issue.Key]
 	projection := core.IssueKeyProjection{
 		Lists:    []*[]string{&read.Issue.BlockedBy, &read.Issue.Needs, &read.Issue.UnmetBlockers, &read.Blocks},

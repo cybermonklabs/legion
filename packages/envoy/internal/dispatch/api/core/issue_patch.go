@@ -114,6 +114,7 @@ type IssueWriteRead struct {
 	Waits                         IssueWaitsInput  `json:"-" dispatch:"private"`
 	BlockerAdds, BlockerRemoves   []string         `json:"-" dispatch:"private"`
 	Advances                      []string         `json:"-" dispatch:"private"`
+	AdvancesProvided              bool             `json:"-" dispatch:"private"`
 	Status                        string           `json:"-" dispatch:"private"`
 	Labels, LabelsAdd             []string         `json:"-" dispatch:"private"`
 	Priority                      *int             `json:"-" dispatch:"private"`
