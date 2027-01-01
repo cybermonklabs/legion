@@ -1018,6 +1018,7 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         await patchIssue(seeded.key, { title });
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
+        await landAtTheTop(page);
         const heading = issueHeader(page).getByRole("heading", { level: 1 });
         await expect(heading).toHaveText(title);
         await editTitleButton(page).click();
@@ -1040,6 +1041,7 @@ test("the press that ends a title edit reaches the control under it @phone", asy
 
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expectHeaderDrawn(page);
+        await landAtTheTop(page);
         await editTitleButton(page).click();
         await expect(editor).toBeFocused();
         const status = issueHeader(page).getByRole("combobox", { name: "Status" });
@@ -1198,7 +1200,10 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
       await expectQuietColours(detailsControl(page), colorScheme, "open");
       for (const button of [
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
-        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
+        details(page).getByRole("button", {
+          exact: true,
+          name: `${CONTROL_LABELS.add} issues ${seeded.key} waits on`,
+        }),
       ]) {
         await expectThePagesColours(button, colorScheme);
       }
@@ -1256,6 +1261,7 @@ test("the title is drawn whole after a key ends an edit whose words the reader d
     await patchIssue(seeded.key, { title });
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
+    await landAtTheTop(page);
     const heading = issueHeader(page).getByRole("heading", { level: 1 });
     const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
     await expect(heading).toHaveText(title);
@@ -1582,6 +1588,7 @@ test("with a mouse the outline that the focus draws on the header's count of wha
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
+    await landAtTheTop(page);
     await page.keyboard.press("Tab");
     const count = waitingCount(page);
     await count.focus();
@@ -2605,7 +2612,14 @@ test("Details closed after a write removed the parent link while the palette was
         })
         .toBe(true);
       await patchIssue(seeded.key, { parent: null });
-      await expect(parent, "a cleared parent still draws the parent link").toHaveCount(0);
+      await expect(
+        issueHeader(page).getByRole("link", {
+          exact: true,
+          includeHidden: true,
+          name: `${seeded.parentKey} ${parentTitle}`,
+        }),
+        "a cleared parent still draws the parent link under the palette"
+      ).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(palette, "Escape did not close the palette").toHaveCount(0);
       await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
@@ -3857,7 +3871,7 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
         await route.continue();
       });
       await gotoIssue(page, `/issues/${key}/conversation`);
-      await expectPageLanded(page);
+      await landAtTheTop(page);
       await expectHeaderDrawn(page);
       await write();
       const retry = issueHeader(page).getByRole("button", { name: "Retry" });
@@ -3878,10 +3892,28 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
       expect.soft(covered, `a press area lies over ${line} Retry`).toEqual([]);
       const box = await retry.boundingBox();
       if (box === null) throw new Error(`${line} Retry draws no box`);
+      const heard = await page.evaluateHandle(() => {
+        const seen: string[] = [];
+        for (const type of ["pointerdown", "click"]) {
+          document.addEventListener(
+            type,
+            (event) => {
+              const at = event.target instanceof Element ? event.target : null;
+              const words = at?.closest("button, a, label")?.textContent ?? at?.tagName ?? "none";
+              seen.push(`${type} on "${words}" with the page at ${Math.round(window.scrollY)} px`);
+            },
+            { capture: true }
+          );
+        }
+        return seen;
+      });
       refusing = false;
       await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 1);
       await expect
-        .soft(retry, `${line} line stayed after a tap at the foot of its Retry`)
+        .soft(
+          retry,
+          `${line} line stayed after a tap at the foot of its Retry: ${(await heard.jsonValue()).join(", ")}`
+        )
         .toHaveCount(0);
       expect
         .soft(sentAgain, `a tap at the foot of ${line} Retry did not send the write again, once`)

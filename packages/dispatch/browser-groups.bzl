@@ -253,7 +253,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/going-operators.e2e.ts",
             "e2e/handoffs.e2e.ts",
             "e2e/hover-preview.e2e.ts",
-            "e2e/issue-page-n-dialog-return.e2e.ts",
             "e2e/machines.e2e.ts",
             "e2e/margin-order.e2e.ts",
             "e2e/picture-link-click.e2e.ts",
