@@ -550,8 +550,18 @@ $f$;
 create function loadtest_copy.idsa(text[], integer) returns text[] language sql stable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.ids(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
 $f$;
+-- ids takes no key that follows a letter or a digit, and an escape of JSON text, such as \n, ends in one. So a
+-- character that JSON text never holds stands after each escape while ids reads it.
+create function loadtest_copy.idsjt(j text, rr integer) returns text language plpgsql stable as $f$
+begin
+	if j ~ '\\(u[0-9a-f]{4}|[bfnrt])[A-Z][A-Z0-9]{1,9}[-/]' then
+		return replace(loadtest_copy.ids(regexp_replace(j, '\\(u[0-9a-f]{4}|.)', '\\\1' || chr(1), 'g'), rr), chr(1), '');
+	end if;
+	return loadtest_copy.ids(j, rr);
+end
+$f$;
 create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
-	select case when $1 is null then null else loadtest_copy.ids($1::text, $2)::jsonb end
+	select loadtest_copy.idsjt($1::text, $2)::jsonb
 $f$;
 ` + copyMaskFunctionsSQL + copyTimeFunctionsSQL
 
@@ -647,6 +657,11 @@ create function loadtest_copy.target(text, integer) returns text language sql st
 $f$;
 create function loadtest_copy.targeta(text[], integer) returns text[] language sql stable as $f$
 	select case when $1 is null then null else array(select loadtest_copy.target(x, $2) from unnest($1) with ordinality u(x, o) order by o) end
+$f$;
+-- A fact's value can be JSON as text. An answer is a person's plain text, whatever it looks like.
+create function loadtest_copy.factvalue(kind text, v text, r integer) returns text language sql stable as $f$
+	select case when $1 <> ` + store.QuoteLiteral(graphstore.TupleAnswer) + ` and $2 ~ '^[[{]' and pg_input_is_valid($2, 'json')
+		then loadtest_copy.idsjt($2, $3) else loadtest_copy.ids($2, $3) end
 $f$;
 create function loadtest_copy.node(text, text, integer) returns text language sql stable as $f$
 	select case when $1 = ` + sessionKind + ` then loadtest_copy.ses($2, $3)
@@ -1499,15 +1514,18 @@ func columnExpr(table string, rule copyTableRule, c copyColumn) (string, bool) {
 		return "loadtest_copy.sesj(loadtest_copy.idsj(t.attributes, $1), $1)", true
 	case table == "workflow_tuples" && c.Name == "to_id":
 		return `case when t.kind = 'session' and t.to_kind = 'value'
-			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.ids(t.to_id, $1) end`, true
+			then loadtest_copy.ses(t.to_id, $1) else loadtest_copy.factvalue(t.kind, t.to_id, $1) end`, true
 	case copyReportAnswers[table] && c.Name == "request_key":
 		return "t.request_key || '-r' || $1::integer", true
 	case copyReportAnswers[table] && c.Name == "key_owner":
 		return copyAnswerOwnerSQL, true
 	case table == "graph_nodes" && c.Name == "id":
 		return "loadtest_copy.node(t.kind, t.id, $1)", true
-	case table == "graph_tuples" && (c.Name == "from_id" || c.Name == "to_id"):
-		return fmt.Sprintf("loadtest_copy.node(t.%s, t.%s, $1)", strings.TrimSuffix(c.Name, "_id")+"_kind", c.Name), true
+	case table == "graph_tuples" && c.Name == "from_id":
+		return "loadtest_copy.node(t.from_kind, t.from_id, $1)", true
+	case table == "graph_tuples" && c.Name == "to_id":
+		return `case when t.to_kind = 'value' then loadtest_copy.factvalue(t.kind, t.to_id, $1)
+			else loadtest_copy.node(t.to_kind, t.to_id, $1) end`, true
 	}
 	in := func(list []string) bool { return slices.Contains(list, c.Name) }
 	if in(copyEmptyOf(table)) {
