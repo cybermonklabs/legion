@@ -337,14 +337,6 @@ func wantReads(t *testing.T, got []string, want ...string) {
 	}
 }
 
-// Each way in which the turn after a cancelled one can end. The agent reads the message about the call once, before all
-// that comes later. When the program never took its prompt, the next prompt of the launcher has it, or it goes into the
-// turn that something else starts, behind the prompt of that turn.
-//
-// A case gives the turns after the cancelled one, as far as they do not just complete, and how many of them are cancelled
-// too. The program can refuse the first prompts that have the message, be silent and not say which prompt it took, as
-// Codex is, or be deaf to a message that comes during a turn. The case wants these prompts after the cancelled turn, and
-// that the conversation shows the same, or what reads has.
 func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	t.Parallel()
 	type play = func(*agentruntest.Turn) agentruntest.Outcome
@@ -495,8 +487,6 @@ func TestTheAgentReadsOnceWhichCallWasCancelledWhateverComesNext(t *testing.T) {
 	}
 }
 
-// Turn admission closes before the limit of the call, or between the cancel and the end of the turn. In both the new turn
-// waits for the open, and then comes once, with the message about the call in front.
 func TestTheTurnAfterACancelledCallWaitsForTheGateToOpen(t *testing.T) {
 	t.Parallel()
 	for name, closes := range map[string]time.Duration{
@@ -560,8 +550,6 @@ func diesAtTheCancel(t *testing.T) *rig {
 	return r
 }
 
-// A turn of the program comes before the new turn. What ends it well or badly does not hold the new turn back, but for a
-// stop, a refusal and a full context, after which no turn starts by itself.
 func TestTheAgentReadsWhichCallWasCancelledWhenATurnOfTheProgramCameFirst(t *testing.T) {
 	t.Parallel()
 	starts, waits := []string{"Do it.", words + again, question}, []string{"Do it.", question, words}
@@ -633,7 +621,6 @@ func TestOneNewTurnNamesTwoCancelledCalls(t *testing.T) {
 	})
 }
 
-// Nothing tells the watch that a call began, so it must look again in time by itself.
 func TestACallThatBeginsLateInATurnHasItsLimitWhenTheModelHasNone(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -652,8 +639,6 @@ func TestACallThatBeginsLateInATurnHasItsLimitWhenTheModelHasNone(t *testing.T) 
 	})
 }
 
-// The program can begin a turn of its own before its conversation is open. A call in it has the limit of its kind, and a
-// call of an earlier turn, which the saved conversation shows without an answer, has none.
 func TestACallFromBeforeTheConversationWasOpenHasItsLimit(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -722,8 +707,6 @@ func TestACancelledCallIsSaidInItsOwnConversation(t *testing.T) {
 	})
 }
 
-// What waits for a turn comes after the message about the cancelled call. A client sees that the launcher wrote that one,
-// and its ID once the launcher started again.
 func TestTheNewTurnAfterACancelComesFirstAndIsTheLaunchers(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -857,9 +840,6 @@ func TestACommandThatRunsBesideTheTurnHoldsNothingUp(t *testing.T) {
 	})
 }
 
-// Codex ends the subagents of a cancelled turn, and the program can tell of it only when the new turn runs already, or
-// when the turn completed all the same. The subagent Two is one that the model itself ends, and the agent hears nothing
-// of it.
 func TestAJobThatTheCancelEndedIsSaidBeforeTheNextPrompt(t *testing.T) {
 	t.Parallel()
 	const one = agentrun.StoppedNote + "subagent One"

@@ -32,7 +32,6 @@ type AgentRuns interface {
 	StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
 	TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
-	// CallLimits go into the order that starts an agent.
 	CallLimits() shimwire.LauncherCallLimits
 	ReportsLate(token claim.Token, late []shimwire.LauncherLateReport)
 }

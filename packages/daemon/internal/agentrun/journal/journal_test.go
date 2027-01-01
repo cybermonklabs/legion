@@ -1649,8 +1649,6 @@ func TestATurnCancelledForAnOverdueCallLeavesAMessageAndNoDebt(t *testing.T) {
 	}
 }
 
-// A message about a cancelled call waits until the conversation shows it, whatever happens to the turns, and is unread
-// until the model answered. Only the good end of its own turn does both.
 func TestAMessageAboutACancelledCallWaitsUntilTheConversationShowsIt(t *testing.T) {
 	t.Parallel()
 	ends := map[string]Ending{
@@ -1741,7 +1739,6 @@ func TestAMessageAboutACancelledCallThatDidNotGetInWaitsOn(t *testing.T) {
 	}
 }
 
-// The summary of a compaction need not have a message that the model never answered.
 func TestACompactionBringsBackWhatTheModelDidNotRead(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -1822,7 +1819,6 @@ func TestTheOpenCallsOfACancelOutliveTheLauncher(t *testing.T) {
 	open := []Call{{ID: "toolu_1", Title: "make deploy"}, {ID: "toolu_2", Title: "the other page"}}
 	r.must(r.Cancel(turn.ID, Overdue{ID: "toolu_1", Name: "Bash", Title: "make deploy", Since: start, Limit: time.Hour}, open...))
 	r.reopen()
-	// The next launcher has read no call of this turn.
 	r.end(turn.ID, launcherwire.EndReasonInterrupted)
 	r.reopen()
 	if waiting := r.Cancelled(); len(waiting) != 1 || !slices.Equal(waiting[0].Calls, open) {

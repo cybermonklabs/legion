@@ -25,7 +25,6 @@ func callLimits(cfg config.Config) shimwire.LauncherCallLimits {
 	}
 }
 
-// CallLimits are the limits that the launcher applies by itself, also while no daemon runs.
 func (t *taskwayRuns) CallLimits() shimwire.LauncherCallLimits {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -38,8 +37,6 @@ func (t *taskwayRuns) tellsCancelledCalls(tell func(ctx context.Context, token c
 	t.tellCancelled = tell
 }
 
-// cancelledCall answers with an error until the notice is kept, because the launcher then sends the turn's
-// end again.
 func (t *taskwayRuns) cancelledCall(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error {
 	if end.Overdue == nil {
 		return nil
@@ -53,9 +50,6 @@ func (t *taskwayRuns) cancelledCall(ctx context.Context, token claim.Token, end 
 	return tell(ctx, token, end)
 }
 
-// cancelledCalls tells an issue's architect once of each turn of a worker that the launcher cancelled
-// because of a call. Nobody is told of a call of the architect itself or of the controller: their next turn
-// names it.
 func (w *workflowRuntime) cancelledCalls(st *store.Store) func(context.Context, claim.Token, shimwire.LauncherTurnEnd) error {
 	records := record.NewStore()
 	return func(ctx context.Context, token claim.Token, end shimwire.LauncherTurnEnd) error {
