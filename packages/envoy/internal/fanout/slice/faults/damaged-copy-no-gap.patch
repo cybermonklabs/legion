@@ -5,7 +5,7 @@ diff --git a/packages/envoy/internal/fanout/slice/own.go b/packages/envoy/intern
  	}
  	s.settling, s.tell = false, false
  	if verdict == look.Damaged || newest.damaged {
--		c.tellDamaged(s)
+-		c.tellDamaged(s, due{})
  	}
  	if c.short[s] {
  		delete(c.short, s)

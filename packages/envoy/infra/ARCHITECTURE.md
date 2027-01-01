@@ -41,6 +41,16 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   So an init container of the Job asks that release's own `envoy-infra`, in the image of the Job that makes the stores.
   It always succeeds, because the deploy reads the log of the comparison alone: a container that failed before it would end the Job with no reason that the deploy can show.
 
+- `fanoutcmd` is the operator's repair of a stop of fan-out.
+  It takes the judgement of one server's answer from fan-out's `signkey`, the decision on the entries of `envoy-lacking-servers` from Envoy's `topology`, and the servers of each store from `topology.ServersOf`.
+  Its own rules are the decision over three servers, and which of them gets an entry for a wrong message.
+  That entry is a person's, because a comparison of counts finds such a server equal to the others and may end an entry of any other kind but a recovery's.
+  Each set of servers has its own namespace and its own `envoy-lacking-servers`, whose readers refuse an entry that names a server of another set.
+  It imports nothing else of fan-out, because every package that `cmd/envoy-infra` reaches is an input of its release.
+  The operator may ask for no information of the mailboxes or of `envoy_fanout`, so the command reads from the refusal of a step-down which server leads, and takes the names of the servers from their StatefulSet.
+  No answer to a read names its server, so a reading counts only between two such refusals that lie closer together than an election.
+  Its entry goes out before a note does: an interruption between the two leaves a note, and the next run asks the servers again.
+
 - On a clustered hub with accounts, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
   So nobody changes a file that a server may still start with: each text of `auth.conf` has an immutable ConfigMap of its own, and `nats.conf` stands in the pod template beside its name.
@@ -93,6 +103,11 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
 - With `migrateStep`, `gcp:Dispatch` replaces its migrate Job on any change and never updates it in place, because Kubernetes refuses a change of a Job's pod template.
+
+- `gcp:Fanout` stands beside the hub and not inside it: one fan-out serves the whole log, whoever runs the servers that hold it and the mailboxes.
+  `core.FanoutConfig` holds its size, rollout, stop time and environment, so that a component for another platform gives the program the same; `gcp` renders the objects.
+  Its rollout adds a new replica before it takes an old one, because the slices of a replica that goes stand still until another takes them.
+  A replica has to stay ready for 30 seconds before the next one goes, because the program can end itself in its first 15.
 
 - `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
   Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
