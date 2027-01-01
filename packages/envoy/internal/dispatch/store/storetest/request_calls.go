@@ -574,6 +574,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEmbedding},
 		Calls: ownerCalls(`select * from public.dispatch_embedding_window_keys('document_block', array['cat-window'])`),
 	},
+	"dispatch_event_actor": {
+		Rows:  []string{catalogueEvents},
+		Calls: ownerCalls(`select public.dispatch_event_actor((select min(id) from public.events))`),
+	},
 	"dispatch_every_search_item_readable": {
 		Rows:  []string{catalogueProject, cataloguePublicProjects, catalogueNothingPrepared},
 		Calls: ownerCalls(`select public.dispatch_every_search_item_readable()`),
