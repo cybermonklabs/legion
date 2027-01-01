@@ -11,6 +11,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 )
 
 func webhookIntakeNativeBacklogAlarm(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, access core.IntakeQueueAccess, subscription pulumi.StringOutput, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
@@ -32,7 +33,7 @@ func webhookIntakeBacklogMetrics(ctx *pulumi.Context, name, serviceName string, 
 		lanes[i] = fmt.Sprintf("%q", queue.Lane)
 	}
 	filter := pulumi.String(webhookIntakeCloudRunStdoutFilter(args, serviceName) +
-		fmt.Sprintf(` AND jsonPayload.msg = "intake backlog state" AND jsonPayload.lane = (%s) AND jsonPayload.state = ("open" OR "closed") AND jsonPayload.measurement = ("current" OR "unreconciled") AND jsonPayload.count >= 0`, strings.Join(lanes, " OR ")))
+		fmt.Sprintf(` AND jsonPayload.msg = %q AND jsonPayload.lane = (%s) AND jsonPayload.state = ("open" OR "closed") AND jsonPayload.measurement = ("current" OR "unreconciled") AND jsonPayload.count >= 0`, backlog.StateMessage, strings.Join(lanes, " OR ")))
 	lane := logging.MetricMetricDescriptorLabelArgs{Key: pulumi.String("lane"), ValueType: pulumi.String("STRING")}
 	state, err := logging.NewMetric(ctx, name+"-state", &logging.MetricArgs{
 		Project:     project,

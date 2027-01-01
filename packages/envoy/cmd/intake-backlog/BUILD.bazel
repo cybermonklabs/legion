@@ -45,12 +45,15 @@ go_test(
     size = "small",
     srcs = [
         "cloud_test.go",
+        "native_recovery_test.go",
         "relay_stream_test.go",
         "relay_test.go",
         "state_test.go",
     ],
     embed = [":intake-backlog_lib"],
     deps = [
+        "//packages/envoy/internal/intake/backlog",
+        "//packages/envoy/internal/intake/delivery",
         "@com_google_cloud_go_pubsub_v2//apiv1",
         "@com_google_cloud_go_pubsub_v2//apiv1/pubsubpb",
         "@com_google_cloud_go_storage//:storage",

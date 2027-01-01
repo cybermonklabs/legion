@@ -274,14 +274,13 @@ func (c *checkpoint) apply(now time.Time, events []countEvent) (bool, error) {
 	}
 	c.compact(now)
 	entries = len(c.Lanes[ci].Journal) + len(c.Lanes[other].Journal)
-	floor := now.Add(-historyWindow).UnixNano()
 	late := false
 	for _, event := range events {
 		if _, duplicate := seen[event.ID]; duplicate {
 			continue
 		}
 		s := &c.Lanes[event.Lane]
-		if event.At <= c.Seed || event.At <= floor {
+		if event.At <= s.BaseAt {
 			if event.At > s.VerifiedAt || event.At <= c.Seed {
 				s.BlindThrough = max(s.BlindThrough, now.UnixNano())
 			}
@@ -302,9 +301,15 @@ func (c *checkpoint) apply(now time.Time, events []countEvent) (bool, error) {
 }
 
 func (c *checkpoint) compact(now time.Time) {
-	floor := now.Add(-historyWindow).UnixNano()
+	cutoff := now.Add(-historyWindow).UnixNano()
 	for l := range laneCount {
 		s := &c.Lanes[l]
+		floor := cutoff
+		if s.BlindThrough != 0 {
+			// An evaluator outage can leave older originals waiting in the
+			// subscription. Keep room to replay them from the covered cut.
+			floor = min(floor, s.VerifiedAt)
+		}
 		if floor > s.BaseAt {
 			tally := s.estimate(floor, l.threshold())
 			s.BaseCount, s.BaseAboveSince = tally.count, tally.since
@@ -383,7 +388,7 @@ type countCoverage struct {
 	delayed          bool
 }
 
-func (c *checkpoint) evaluate(l lane, now time.Time, coverage countCoverage, relayRequired bool) reading {
+func (c *checkpoint) evaluate(l lane, now time.Time, coverage countCoverage) reading {
 	s := &c.Lanes[l]
 	settled := now.Add(-countSettle).UnixNano()
 	cut := settled
@@ -394,7 +399,7 @@ func (c *checkpoint) evaluate(l lane, now time.Time, coverage countCoverage, rel
 	count := s.estimate(now.UnixNano(), l.threshold()).count
 	known := !coverage.delayed && s.BlindThrough == 0
 	current := known && observed.count >= 0 && count >= 0 && s.NativeOK && s.VerifiedAt >= now.Add(-maxNativeAge).UnixNano()
-	if relayRequired && s.Open {
+	if s.Open {
 		if s.CloseAfter == 0 {
 			s.CloseAfter = c.Last
 		}
@@ -404,7 +409,7 @@ func (c *checkpoint) evaluate(l lane, now time.Time, coverage countCoverage, rel
 	}
 	if s.Open && current && count <= l.threshold() && observed.count <= l.threshold() {
 		// A partial delivery can leave the journal low while the work subscription remains above threshold.
-		current = !relayRequired || (s.NativeAt == s.VerifiedAt && s.VerifiedAt >= s.CloseAfter && s.NativeCount <= l.threshold())
+		current = s.NativeAt == s.VerifiedAt && s.VerifiedAt >= s.CloseAfter && s.NativeCount <= l.threshold()
 		if current {
 			s.Open = false
 			s.CloseAfter = 0
@@ -413,12 +418,10 @@ func (c *checkpoint) evaluate(l lane, now time.Time, coverage countCoverage, rel
 	if !s.Open && !coverage.relayUnavailable && s.BlindThrough == 0 &&
 		observed.since > 0 && cut-observed.since >= int64(backlog.PageHoldMinutes*time.Minute) {
 		s.Open = true
-		if relayRequired {
-			s.CloseAfter = settled
-		}
+		s.CloseAfter = settled
 	}
 	result := reading{
-		Message: "intake backlog state", Lane: l.name(), State: "closed",
+		Message: backlog.StateMessage, Lane: l.name(), State: "closed",
 		Count: max(count, 0), Measurement: "unreconciled",
 	}
 	if s.BlindThrough != 0 {

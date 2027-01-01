@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -24,6 +25,9 @@ import (
 	"google.golang.org/api/monitoring/v3"
 	"google.golang.org/api/option"
 	"google.golang.org/api/pubsub/v1"
+
+	"github.com/sjawhar/envoy/internal/intake/backlog"
+	intakedelivery "github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
 const receiverEntry = `{"logName":"projects/example-one/logs/run.googleapis.com%2Fstdout","insertId":"log-id","timestamp":"2026-01-01T04:40:01Z","receiveTimestamp":"2026-01-01T04:40:32Z","resource":{"type":"cloud_run_revision","labels":{"project_id":"example-one","service_name":"receiver-example"}},"jsonPayload":{"msg":"intake backlog count","operation":"not_stored","lane":"other","producer":"receiver"}}`
@@ -173,9 +177,32 @@ func TestDirectResendUsesTheCountOnlyLogEntryEnvelope(t *testing.T) {
 }
 
 func TestPubSubDuplicateLogCountsOnceAndBothDeliveriesAckAfterCheckpoint(t *testing.T) {
-	const subscription = "projects/example-one/subscriptions/count-only"
+	const subscription = "projects/example-one/subscriptions/count-batches"
 	store := &memoryCheckpoint{generation: 7}
-	logData := base64.StdEncoding.EncodeToString([]byte(strings.Replace(receiverEntry, "not_stored", "store_started", 1)))
+	var payload bytes.Buffer
+	report := backlog.ForQueues(&payload, backlog.Receiver, "pubsub://ci-queue", "pubsub://other-queue")
+	if err := report.Record(backlog.StoreStarted, intakedelivery.LaneOther, epoch.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := jsonObject([]byte(receiverEntry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry["jsonPayload"] = json.RawMessage(payload.Bytes())
+	logBytes, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := (countPodScope{}).readCount(logBytes, "example-one")
+	if err != nil {
+		t.Fatalf("decode the receiver's actual count record: %v", err)
+	}
+	raw := delivery{event: &event, published: epoch.Add(3 * time.Second)}
+	batchBytes, err := json.Marshal(relayEnvelopeFor([]delivery{raw}, epoch.Add(5*time.Second)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchData := base64.StdEncoding.EncodeToString(batchBytes)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method != http.MethodPost {
@@ -185,7 +212,7 @@ func TestPubSubDuplicateLogCountsOnceAndBothDeliveriesAckAfterCheckpoint(t *test
 		}
 		switch r.URL.Path {
 		case "/v1/" + subscription + ":pull":
-			_, _ = fmt.Fprintf(w, `{"receivedMessages":[{"ackId":"delivery-a","message":{"messageId":"transport-a","data":%q,"publishTime":"2026-01-01T04:40:03Z"}},{"ackId":"delivery-b","message":{"messageId":"transport-b","data":%q,"publishTime":"2026-01-01T04:40:04Z"}}]}`, logData, logData)
+			_, _ = fmt.Fprintf(w, `{"receivedMessages":[{"ackId":"delivery-a","message":{"messageId":"transport-a","data":%q,"publishTime":"2026-01-01T04:40:05Z"}},{"ackId":"delivery-b","message":{"messageId":"transport-b","data":%q,"publishTime":"2026-01-01T04:40:06Z"}}]}`, batchData, batchData)
 		case "/v1/" + subscription + ":acknowledge":
 			var request pubsub.AcknowledgeRequest
 			if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !slices.Equal(request.AckIds, []string{"delivery-a", "delivery-b"}) {
@@ -211,7 +238,7 @@ func TestPubSubDuplicateLogCountsOnceAndBothDeliveriesAckAfterCheckpoint(t *test
 		t.Fatal(err)
 	}
 	source := countSubscription{service: client, project: "example-one", name: subscription}
-	batch, err := source.pull(t.Context())
+	batch, err := source.pullBatches(t.Context())
 	if err != nil || len(batch) != 2 {
 		t.Fatalf("pulled %d count records, error %v", len(batch), err)
 	}
@@ -433,21 +460,57 @@ func TestLoadMissingCheckpointDoesNotCreateOne(t *testing.T) {
 	}
 }
 
+func TestEvaluatorRequiresBatchedCountTransport(t *testing.T) {
+	env := map[string]string{
+		"ENVOY_INTAKE_BACKLOG_PROJECT":            "example-one",
+		"ENVOY_INTAKE_BACKLOG_SUBSCRIPTION":       "projects/example-one/subscriptions/count-batches",
+		"ENVOY_INTAKE_BACKLOG_REGION":             "us-west1",
+		"ENVOY_INTAKE_BACKLOG_BUCKET":             "test-checkpoints",
+		"ENVOY_INTAKE_BACKLOG_OBJECT":             "checkpoint.json",
+		"ENVOY_INTAKE_BACKLOG_CI_TOPIC":           "ci-work",
+		"ENVOY_INTAKE_BACKLOG_CI_SUBSCRIPTION":    "ci-deliveries",
+		"ENVOY_INTAKE_BACKLOG_OTHER_TOPIC":        "other-work",
+		"ENVOY_INTAKE_BACKLOG_OTHER_SUBSCRIPTION": "other-deliveries",
+	}
+	for _, mode := range []string{"", "0"} {
+		env["ENVOY_INTAKE_BACKLOG_BATCHED"] = mode
+		if _, err := readConfig(func(k string) string { return env[k] }, false); err == nil || !strings.Contains(err.Error(), "BATCHED") {
+			t.Errorf("evaluator with BATCHED=%q must refuse its transport setting, got %v", mode, err)
+		}
+	}
+	env["ENVOY_INTAKE_BACKLOG_BATCHED"] = "1"
+	if _, err := readConfig(func(k string) string { return env[k] }, false); err != nil {
+		t.Fatalf("evaluator refused its batch subscription settings: %v", err)
+	}
+	delete(env, "ENVOY_INTAKE_BACKLOG_BATCHED")
+	env["ENVOY_INTAKE_BACKLOG_SUBSCRIPTION"] = "projects/example-one/subscriptions/raw-counts"
+	env["ENVOY_INTAKE_BACKLOG_RELAY_TOPIC"] = "projects/example-one/topics/count-batches"
+	if _, err := readConfig(func(k string) string { return env[k] }, true); err != nil {
+		t.Fatalf("relay refused its raw subscription settings: %v", err)
+	}
+}
+
 func TestEvaluatorOverlapsPullsAndCancelsThemOnShutdown(t *testing.T) {
 	const subscription = "projects/example-one/subscriptions/count-only"
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	entered := make(chan struct{}, countPullers)
-	released := make(chan struct{}, countPullers)
+	var concurrent [2]<-chan struct{}
+	entered := make(chan (<-chan struct{}), len(concurrent))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/" + subscription + ":pull":
 			if _, err := io.Copy(io.Discard, r.Body); err != nil {
-				t.Errorf("read Pull request: %v", err)
+				if ctx.Err() == nil {
+					t.Errorf("read Pull request: %v", err)
+				}
 				return
 			}
-			entered <- struct{}{}
+			done := make(chan struct{})
+			defer close(done)
+			select {
+			case entered <- done:
+			default:
+			}
 			<-r.Context().Done()
-			released <- struct{}{}
 		case "/v3/projects/example-one/timeSeries":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{}`)
@@ -472,9 +535,9 @@ func TestEvaluatorOverlapsPullsAndCancelsThemOnShutdown(t *testing.T) {
 		stopped <- worker.run(ctx, countSubscription{service: counts, project: "example-one", name: subscription},
 			monitorReader{service: metrics, project: "example-one"}, &serviceHealth{})
 	}()
-	for i := range countPullers {
+	for i := range concurrent {
 		select {
-		case <-entered:
+		case concurrent[i] = <-entered:
 		case <-ctx.Done():
 			t.Fatalf("Pull %d did not start while earlier responses were held", i+1)
 		}
@@ -490,9 +553,9 @@ func TestEvaluatorOverlapsPullsAndCancelsThemOnShutdown(t *testing.T) {
 	case <-timeout.C:
 		t.Fatal("evaluator did not stop on cancellation")
 	}
-	for i := range countPullers {
+	for i, done := range concurrent {
 		select {
-		case <-released:
+		case <-done:
 		case <-timeout.C:
 			t.Fatalf("Pull %d was still in flight after cancellation", i+1)
 		}

@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"google.golang.org/api/pubsub/v1"
+
+	"github.com/sjawhar/envoy/internal/intake/backlog"
+	intakedelivery "github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
 const (
@@ -87,7 +90,7 @@ func (p countPodScope) readCount(data []byte, project string) (countEvent, error
 		return countEvent{}, errors.New("invalid physical count timestamp or insert identity")
 	}
 	payload, err := jsonObject(entry["jsonPayload"])
-	if err != nil || text(payload["msg"]) != "intake backlog count" {
+	if err != nil || text(payload["msg"]) != backlog.CountMessage {
 		return countEvent{}, errors.New("invalid count payload")
 	}
 	for key := range payload {
@@ -98,21 +101,21 @@ func (p countPodScope) readCount(data []byte, project string) (countEvent, error
 		}
 	}
 	var l lane
-	switch text(payload["lane"]) {
-	case "ci":
+	switch intakedelivery.Lane(text(payload["lane"])) {
+	case intakedelivery.LaneCI:
 		l = ci
-	case "other":
+	case intakedelivery.LaneOther:
 		l = other
 	default:
 		return countEvent{}, errors.New("invalid count lane")
 	}
 	var op operation
-	switch text(payload["operation"]) {
-	case "store_started":
+	switch backlog.Operation(text(payload["operation"])) {
+	case backlog.StoreStarted:
 		op = storeStarted
-	case "not_stored":
+	case backlog.NotStored:
 		op = notStored
-	case "acknowledged":
+	case backlog.Acknowledged:
 		op = acknowledged
 	default:
 		return countEvent{}, errors.New("invalid count operation")
@@ -130,16 +133,16 @@ func (p countPodScope) readCount(data []byte, project string) (countEvent, error
 	prefix := "projects/" + project + "/logs/"
 	podStdout := kind == "k8s_container" && name == prefix+"stdout"
 	valid := false
-	switch text(payload["producer"]) {
-	case "receiver":
+	switch backlog.Producer(text(payload["producer"])) {
+	case backlog.Receiver:
 		if p.cluster == "" {
 			valid = kind == "cloud_run_revision" && name == prefix+"run.googleapis.com%2Fstdout" && op != acknowledged
 		} else {
 			valid = podStdout && p.matches(labels, p.receiver) && op != acknowledged
 		}
-	case "listener":
+	case backlog.Listener:
 		valid = podStdout && op == acknowledged && (p.cluster == "" || p.matches(labels, p.listener))
-	case "resend":
+	case backlog.Resend:
 		valid = kind == "global" && name == prefix+"intake-backlog-resend" && op != acknowledged
 	}
 	if !valid {

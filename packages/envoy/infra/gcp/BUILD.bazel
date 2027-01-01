@@ -95,6 +95,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/searchbound",
+        "//packages/envoy/internal/intake/backlog",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",

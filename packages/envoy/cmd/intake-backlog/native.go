@@ -38,7 +38,7 @@ func nativeQueryFrom(now, previous time.Time) time.Time {
 	return previous
 }
 
-func (s *laneState) resumeNative(l lane, from, to time.Time, samples nativeSample) bool {
+func (s *laneState) resumeNative(l lane, from, to time.Time, samples nativeSample, expired bool) bool {
 	for at := to.UTC(); at.After(from); at = at.Add(-time.Minute) {
 		begin := at.Add(-time.Minute)
 		prior, hasPrior := samples.gauge[begin]
@@ -52,19 +52,45 @@ func (s *laneState) resumeNative(l lane, from, to time.Time, samples nativeSampl
 			continue
 		}
 		threshold := l.threshold()
-		if s.estimate(begin.UnixNano(), threshold).count == prior && s.estimate(at.UnixNano(), threshold).count == count {
-			s.NativeAt, s.NativeCount, s.VerifiedAt, s.NativeOK = at.UnixNano(), count, at.UnixNano(), true
-			if s.BlindThrough != 0 {
-				start := begin.UnixNano()
-				tally := backlogTally{count: prior, since: above(0, start, prior, threshold)}
-				tally = s.replayAfter(start, at.UnixNano(), threshold, tally)
-				s.Replay = &nativeReplay{At: at.UnixNano(), Count: count, AboveSince: tally.since}
-				s.BlindThrough = 0
-			}
-			return true
+		priorEstimate := s.estimate(begin.UnixNano(), threshold)
+		absoluteAgreement := priorEstimate.count == prior &&
+			s.estimate(at.UnixNano(), threshold).count == count
+		if !absoluteAgreement && (!expired || s.BlindThrough != 0) {
+			continue
 		}
+		needsAnchor := !absoluteAgreement || s.BlindThrough != 0
+		if needsAnchor && (!at.Equal(to) || !s.canReanchorNative(begin, at, samples)) {
+			continue
+		}
+		if needsAnchor {
+			start := begin.UnixNano()
+			since := int64(0)
+			if s.BlindThrough == 0 {
+				since = priorEstimate.since
+			}
+			tally := backlogTally{count: prior, since: above(since, start, prior, threshold)}
+			tally = s.replayAfter(start, at.UnixNano(), threshold, tally)
+			if !absoluteAgreement && tally.count != count {
+				continue
+			}
+			s.Replay = &nativeReplay{At: at.UnixNano(), Count: count, AboveSince: tally.since}
+			s.BlindThrough = 0
+		}
+		s.NativeAt, s.NativeCount, s.VerifiedAt, s.NativeOK = at.UnixNano(), count, at.UnixNano(), true
+		return true
 	}
 	return false
+}
+
+func (s *laneState) canReanchorNative(begin, end time.Time, samples nativeSample) bool {
+	if samples.published == nil || samples.acknowledged == nil ||
+		begin.Add(-storeBoundary).UnixNano() < max(s.BaseAt, s.BlindThrough) {
+		return false
+	}
+	first, _ := s.activity(begin.Add(-storeBoundary).UnixNano(), begin.UnixNano(), begin.UnixNano())
+	last, _ := s.activity(end.Add(-storeBoundary).UnixNano(), end.UnixNano(), end.UnixNano())
+	_, afterCut := s.activity(end.UnixNano(), end.Add(countSettle).UnixNano(), end.UnixNano())
+	return first == 0 && last == 0 && afterCut == 0
 }
 
 func (c *checkpoint) reconcile(l lane, now time.Time, samples nativeSample) {
@@ -74,7 +100,7 @@ func (c *checkpoint) reconcile(l lane, now time.Time, samples nativeSample) {
 	recent := now.Add(-maxNativeAge).UTC().Truncate(time.Minute)
 	s.NativeOK = false
 	if nativeQueryFrom(now, from).After(from) {
-		if !s.resumeNative(l, recent, limit, samples) {
+		if !s.resumeNative(l, recent, limit, samples, true) {
 			return
 		}
 		from = time.Unix(0, s.NativeAt).UTC()
@@ -98,7 +124,7 @@ func (c *checkpoint) reconcile(l lane, now time.Time, samples nativeSample) {
 		explicit = explicit && !missing
 		logWindow := begin >= s.BaseAt || s.BaseAt == c.Seed
 		if missing && (!logWindow || s.BlindThrough > s.NativeAt) {
-			if !s.resumeNative(l, recent, limit, samples) {
+			if !s.resumeNative(l, recent, limit, samples, false) {
 				s.NativeOK = false
 				break
 			}

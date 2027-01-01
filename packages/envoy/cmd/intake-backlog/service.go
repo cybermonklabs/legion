@@ -102,7 +102,6 @@ type evaluator struct {
 	emit              func(reading) error
 	logger            *slog.Logger
 	countPending      bool
-	relayRequired     bool
 	relayAt           time.Time
 	lateUntil         time.Time
 }
@@ -142,8 +141,6 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 	for _, d := range pending {
 		ids = append(ids, d.ackID)
 		switch {
-		case !e.relayRequired:
-			add(countMember{event: d.event, published: d.published})
 		case d.batch == nil:
 			add(countMember{})
 		default:
@@ -168,10 +165,10 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 		e.lateUntil = now.Add(maxCountLag)
 	}
 	relayAge := now.Sub(e.relayAt)
-	relayWaiting := e.relayRequired && relayAge > countSettle
+	relayWaiting := relayAge > countSettle
 	waiting := e.countPending || relayWaiting
 	coverage := countCoverage{
-		relayUnavailable: e.relayRequired && relayAge > countSettle+maxCountLag,
+		relayUnavailable: relayAge > countSettle+maxCountLag,
 		delayed:          waiting || now.Before(e.lateUntil),
 	}
 	var results [laneCount]reading
@@ -179,7 +176,7 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 		if native != nil && !waiting {
 			e.state.reconcile(l, now, native.samples[l])
 		}
-		results[l] = e.state.evaluate(l, now, coverage, e.relayRequired)
+		results[l] = e.state.evaluate(l, now, coverage)
 	}
 	e.state.Last = now.UnixNano()
 	e.state.initial = false
@@ -308,13 +305,9 @@ func (e *evaluator) run(ctx context.Context, source countSubscription, monitor m
 	defer health.last.Store(0)
 	batches := make(chan []delivery, 4)
 	pullResult := make(chan error, countPullers)
-	pull := source.pull
-	if e.relayRequired {
-		pull = source.pullBatches
-	}
 	for range countPullers {
 		pullers.Go(func() {
-			pullResult <- pullCounts(ctx, pull, batches)
+			pullResult <- pullCounts(ctx, source.pullBatches, batches)
 		})
 	}
 

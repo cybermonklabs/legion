@@ -123,7 +123,7 @@ func TestRelayedCountsDeduplicateAfterDurableRestartAcrossBatchBoundaries(t *tes
 	store := &memoryCheckpoint{generation: 3}
 	var afterAck []int64
 	newWorker := func(state checkpoint, generation int64) evaluator {
-		return evaluator{store: store, generation: generation, state: state, relayRequired: true,
+		return evaluator{store: store, generation: generation, state: state,
 			emit: func(reading) error { return nil }, ack: func(_ctx context.Context, ids []string) error {
 				if len(ids) != 1 || ids[0] == "" {
 					t.Errorf("acknowledged %v instead of one downstream batch", ids)
@@ -174,7 +174,7 @@ func TestSustainedLateRelayMembersStillOpenBacklog(t *testing.T) {
 			var result reading
 			worker := evaluator{
 				state: newCheckpoint(epoch), store: &memoryCheckpoint{generation: 1}, generation: 1,
-				relayRequired: true, ack: func(context.Context, []string) error { return nil },
+				ack: func(context.Context, []string) error { return nil },
 				emit: func(r reading) error {
 					if r.Lane == "other" {
 						result = r
@@ -228,7 +228,7 @@ func TestLateRelayDipRestartsBacklogDwell(t *testing.T) {
 	var result reading
 	worker := evaluator{
 		state: state, store: &memoryCheckpoint{generation: 1}, generation: 1,
-		relayRequired: true, ack: func(context.Context, []string) error { return nil },
+		ack: func(context.Context, []string) error { return nil },
 		emit: func(r reading) error {
 			if r.Lane == "other" {
 				result = r
@@ -275,7 +275,7 @@ func TestRejectedRelayMemberReportsUntrustedTransportUntilNativeRecovery(t *test
 	store := &memoryCheckpoint{generation: 1}
 	worker := evaluator{
 		state: state, store: store, generation: 1,
-		relayRequired: true, ack: func(context.Context, []string) error { return nil },
+		ack: func(context.Context, []string) error { return nil },
 		emit: func(r reading) error {
 			if r.Lane == "other" {
 				result = r
@@ -340,10 +340,12 @@ func TestEvaluatorPreservesOpenIncidentWhenRelayProgressExpires(t *testing.T) {
 	now := epoch.Add(time.Minute)
 	state.Lanes[other].Open = true
 	state.Lanes[other].NativeOK = true
+	state.Lanes[other].NativeAt = now.UnixNano()
 	state.Lanes[other].VerifiedAt = now.UnixNano()
 	var otherReading reading
 	worker := evaluator{state: state, store: &memoryCheckpoint{generation: 3}, generation: 3,
-		relayRequired: true, relayAt: epoch, emit: func(got reading) error {
+		ack:     func(context.Context, []string) error { return nil },
+		relayAt: epoch, emit: func(got reading) error {
 			if got.Lane == "other" {
 				otherReading = got
 			}
@@ -355,6 +357,14 @@ func TestEvaluatorPreservesOpenIncidentWhenRelayProgressExpires(t *testing.T) {
 	if otherReading.State != "open" || otherReading.Measurement != "unreconciled" {
 		t.Fatalf("expired relay progress cleared a known incident: %+v", otherReading)
 	}
+	restored := now.Add(10 * time.Second)
+	progress := []delivery{{ackID: "live-relay", batch: &countBatch{observed: restored}}}
+	if err := worker.commit(t.Context(), restored, progress, nil); err != nil {
+		t.Fatal(err)
+	}
+	if otherReading.State != "closed" || otherReading.Measurement != "current" {
+		t.Fatalf("restored relay progress did not let the covering native sample close the incident: %+v", otherReading)
+	}
 }
 
 func TestPartialRelayPublicationCannotCloseKnownBacklog(t *testing.T) {
@@ -364,7 +374,7 @@ func TestPartialRelayPublicationCannotCloseKnownBacklog(t *testing.T) {
 	now := epoch.Add(7 * time.Minute)
 	state.reconcile(other, now, fixture(21, epoch.Add(time.Minute), new(int64(21)), new(int64(0))))
 	state.Last = now.Add(-time.Second).UnixNano()
-	opened := state.evaluate(other, now, countCoverage{}, true)
+	opened := state.evaluate(other, now, countCoverage{})
 	if opened.State != "open" || opened.Count != 21 {
 		t.Fatalf("expected an existing 21-message backlog: %+v", opened)
 	}
@@ -377,7 +387,7 @@ func TestPartialRelayPublicationCannotCloseKnownBacklog(t *testing.T) {
 	}
 	var observed reading
 	store := &memoryCheckpoint{generation: 3}
-	worker := evaluator{state: state, store: store, generation: 3, relayRequired: true,
+	worker := evaluator{state: state, store: store, generation: 3,
 		ack: func(context.Context, []string) error { return nil },
 		emit: func(result reading) error {
 			if result.Lane == "other" {
@@ -411,7 +421,7 @@ func TestPartialRelayPublicationCannotCloseKnownBacklog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker = evaluator{state: restored, store: store, generation: store.generation, relayRequired: true, ack: worker.ack, emit: worker.emit}
+	worker = evaluator{state: restored, store: store, generation: store.generation, ack: worker.ack, emit: worker.emit}
 	native := nativeRead{}
 	samples := fixture(21, epoch.Add(time.Minute), new(int64(21)), new(int64(0)))
 	for at := epoch.Add(2 * time.Minute); !at.After(cut); at = at.Add(time.Minute) {
@@ -622,7 +632,7 @@ func TestBatchedEvaluatorStopsBeforeCheckpointWhenItReadsRawCounts(t *testing.T)
 		t.Fatal(err)
 	}
 	store := &memoryCheckpoint{generation: 3}
-	worker := evaluator{store: store, generation: 3, state: newCheckpoint(epoch), ack: source.ack, relayRequired: true,
+	worker := evaluator{store: store, generation: 3, state: newCheckpoint(epoch), ack: source.ack,
 		emit: func(reading) error { return nil }, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
@@ -684,7 +694,7 @@ func TestRelayMembersKeepValidSiblingsAndRequireExplicitLaneAndOperation(t *test
 	if e := textOperation.members[0].event; e == nil || e.Lane != other || e.Op != storeStarted || !textOperation.members[0].published.Equal(published) {
 		t.Errorf("valid sibling did not decode as an other start: %+v", textOperation.members[0])
 	}
-	worker := evaluator{store: &memoryCheckpoint{generation: 3}, generation: 3, state: newCheckpoint(epoch), relayRequired: true,
+	worker := evaluator{store: &memoryCheckpoint{generation: 3}, generation: 3, state: newCheckpoint(epoch),
 		emit: func(reading) error { return nil }, ack: func(context.Context, []string) error { return nil }}
 	if err := worker.commit(t.Context(), now, []delivery{{ackID: "lanes", batch: lanes}, {ackID: "text-operation", batch: textOperation}}, nil); err != nil {
 		t.Fatal(err)
@@ -700,7 +710,7 @@ func TestRelayClockSkewKeepsMembersWithoutRefreshingProgress(t *testing.T) {
 	at := epoch.Add(30 * time.Second)
 	published := epoch.Add(40 * time.Second)
 	now := epoch.Add(time.Minute)
-	worker := evaluator{store: &memoryCheckpoint{generation: 3}, generation: 3, state: newCheckpoint(epoch), relayRequired: true,
+	worker := evaluator{store: &memoryCheckpoint{generation: 3}, generation: 3, state: newCheckpoint(epoch),
 		emit: func(reading) error { return nil }, ack: func(context.Context, []string) error { return nil }}
 	skewed := readRelayBatch(relayWireBatch(nanos(now.Add(time.Hour)),
 		relayWireMember(relayWireID(1), 1, 1, at, published), relayWireMember(relayWireID(2), 0, 1, at, published)))

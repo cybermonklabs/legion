@@ -14,6 +14,8 @@ import (
 	pubsubgrpc "cloud.google.com/go/pubsub/v2/apiv1"
 	"google.golang.org/api/option"
 	"google.golang.org/api/pubsub/v1"
+
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 )
 
 func relayBatchCount(members int) int {
@@ -116,7 +118,7 @@ func (r *countRelay) forward(ctx context.Context, group relayGroup, progressRese
 	now := time.Now()
 	r.health.last.Store(now.UnixNano())
 	if progressReserved || r.reserveProgress(now) {
-		r.logger.Info("intake backlog relay progress", "raw_acked", r.rawAcked, "batches_confirmed", r.batches,
+		r.logger.Info(backlog.RelayProgressMessage, "raw_acked", r.rawAcked, "batches_confirmed", r.batches,
 			"post_pull_to_ack_ns_sum", r.postPullToAckNanos, "stream_received", r.streamReceived,
 			"stream_acked", r.streamAcked, "probe_acked", r.rawAcked-r.streamAcked,
 			"stream_received_bytes", r.streamReceivedBytes, "stream_acked_bytes", r.streamAckedBytes,

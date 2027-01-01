@@ -202,11 +202,13 @@ They restrict publishing to the receiver and resend roles on the work queues and
 For a signing secret encrypted with a customer-managed key, supply its exact key ARN in `githubWebhookSecretKeyArn` or `slackSigningSecretKeyArn`. The key policy must permit the receiver execution role to decrypt through Secrets Manager.
 The Amazon backlog alarm adds visible and in-flight messages from CloudWatch. The listener's long polls keep empty work queues active. Amazon can take up to 15 minutes to resume these metrics when an empty queue has had no requests for six hours. [Amazon SQS metrics](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/monitoring-using-cloudwatch.html)
 
-For a listener running on Google Kubernetes Engine (GKE), set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
+For a listener running on Google Kubernetes Engine (GKE) with a Cloud Run receiver, set `listenerMember` to its service account's `kubernetes.serviceaccount.uid` principal in the workload identity pool.
 Set `listenerCluster`, `listenerLocation`, `listenerNamespace` and `listenerContainer` to scope the listener alarms to its workload.
 Set `ENVOY_INTAKE_PUBSUB_REGION` to the Google region the listener uses for both work subscriptions. All listener replicas use that same location endpoint for pull, lease changes and acknowledgment. The work subscriptions enable exactly-once delivery so an expired acknowledgment cannot subtract a second count for one stored copy.
 
 For a receiver you run on GKE, set `kubernetesReceiver.member` to its workload identity principal and `kubernetesReceiver.container` to its container name in the listener's cluster and namespace.
+Set `listenerMember` to the listener's GKE service account principal and use the same principal form for every GKE account in the component's workload identity pool, either service account UID or namespace and service account name.
+Use unique receiver and listener container names in that namespace so Cloud Logging selects their records.
 Pass an explicit Google provider.
 Omit `receiverImage`, `receiverServiceAccount`, `githubSecret` and `slackSecret` from the component inputs.
 In that receiver, set `ENVOY_INTAKE_QUEUE_CI` and `ENVOY_INTAKE_QUEUE_OTHER` from `receiverCi` and `receiverOther`.
@@ -227,7 +229,9 @@ Assign a unique `insertId` once per stdout record, copy the original `time` stri
 If Pub/Sub does not confirm the publish, retry the same `LogEntry` with its original `insertId` and `timestamp`.
 This puts the `not_stored` correction in the minute when its publish attempt began.
 
-The Google backlog program's identity can read the count-only subscription and native time series, and update its checkpoint. It cannot read stored webhook deliveries or the signing secrets.
+The Google relay reads the raw count subscription and publishes batches to a separate topic.
+The evaluator reads the batch subscription and native time series and reads and replaces its checkpoint.
+Neither identity can read stored webhook deliveries or signing secrets.
 The program counts each publish attempt before it can store a copy. Only a definite failure cancels that attempt's count. This keeps a retry that stores another copy counted until the listener acknowledges it.
 The program reconciles against Pub/Sub because native backlog samples can arrive after the page deadline or omit work that is already queued.
 If one store is interrupted before it reaches Pub/Sub, the estimate can read 21 when 20 other deliveries are waiting and open an early page. The extra count clears when reconciliation uses a sample that covers the interruption.
@@ -236,6 +240,7 @@ The Google evaluator saves the lane state in its checkpoint.
 When an evaluator stops reporting, Cloud Monitoring keeps an open lane incident up to its seven-day auto-close limit.
 A separate blind page detects silent services, stalled raw or batch count deliveries, and rejected records that leave count coverage unknown.
 A replacement revision restores the open lane state from the checkpoint and keeps the same incident within that limit.
+After the native cursor expires, the evaluator can resume from two recent native backlog samples when their change agrees with the observed publishes and acknowledgments.
 The evaluator uses a verified native sample taken at or after its last settled above-threshold reading to confirm that the work subscription drained.
 It then commits `closed/current`, which clears the lane incident.
 

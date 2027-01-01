@@ -206,7 +206,6 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 	require.Equal(t, project, cfg.Project)
 	require.Equal(t, service.Inputs["location"].StringValue(), cfg.Region)
 	require.Equal(t, subscriptionID, cfg.Subscription)
-	require.True(t, cfg.Batched)
 	require.Equal(t, bucketName, cfg.Bucket)
 	require.Equal(t, objectName, cfg.Object)
 	require.Empty(t, cfg.Pods, "Cloud Run mode has no Kubernetes count scope")
@@ -524,7 +523,6 @@ func TestWebhookIntakeBacklogRelayCarriesRawCountsToTheEvaluatorInBatches(t *tes
 	require.Equal(t, 1, batchTopics, "the component creates the batch topic")
 
 	require.Equal(t, pipeline.batchSubscriptionID, pipeline.evaluatorConfig.Subscription, "the evaluator pulls batches from their dedicated subscription")
-	require.True(t, pipeline.evaluatorConfig.Batched)
 	require.Equal(t, webhookIntakeTestProject, pipeline.evaluatorConfig.Project)
 	require.Equal(t, location, pipeline.evaluatorConfig.Region)
 

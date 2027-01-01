@@ -50,10 +50,24 @@ func nativePoint(at time.Time, count *int64) map[time.Time]int64 {
 
 func wantState(t *testing.T, c *checkpoint, now time.Time, wantCount int64, wantState, wantMeasurement string) {
 	t.Helper()
-	got := c.evaluate(other, now, countCoverage{}, false)
+	got := c.evaluate(other, now, countCoverage{})
 	if got.Count != wantCount || got.State != wantState || got.Measurement != wantMeasurement {
 		t.Fatalf("other reading = %+v, want count=%d state=%s measurement=%s", got, wantCount, wantState, wantMeasurement)
 	}
+}
+
+func wantOpenWithReconciledCount(t *testing.T, c *checkpoint, now time.Time, count int64) {
+	t.Helper()
+	wantState(t, c, now, count, "open", "unreconciled")
+	l := c.Lanes[other]
+	if !l.NativeOK || l.BlindThrough != 0 || l.NativeCount != count || l.NativeAt != l.VerifiedAt {
+		t.Fatalf("native point did not reconcile %d other deliveries: native count %d at %d, verified at %d, native OK %t, blind through %d",
+			count, l.NativeCount, l.NativeAt, l.VerifiedAt, l.NativeOK, l.BlindThrough)
+	}
+}
+
+func relayedEvent(id string, at time.Time, event countEvent) delivery {
+	return delivery{ackID: id, batch: &countBatch{observed: at, members: []countMember{{event: &event, published: at}}}}
 }
 
 func TestStartBeforePublishOpensWithoutMoreTraffic(t *testing.T) {
@@ -63,7 +77,7 @@ func TestStartBeforePublishOpensWithoutMoreTraffic(t *testing.T) {
 	wantState(t, &state, start, 21, "closed", "unreconciled")
 	wantState(t, &state, start.Add(4*time.Minute+59*time.Second), 21, "closed", "unreconciled")
 	wantState(t, &state, start.Add(6*time.Minute), 21, "open", "unreconciled")
-	if got := state.evaluate(ci, start.Add(6*time.Minute), countCoverage{}, false); got.State != "closed" || got.Count != 0 {
+	if got := state.evaluate(ci, start.Add(6*time.Minute), countCoverage{}); got.State != "closed" || got.Count != 0 {
 		t.Fatalf("CI reading = %+v after only other-lane counts", got)
 	}
 }
@@ -151,7 +165,7 @@ func TestVerifiedSampleKeepsAStartedPublishThatFinishesAfterTheCut(t *testing.T)
 	cut := epoch.Add(time.Minute)
 	now := epoch.Add(7 * time.Minute)
 	state.reconcile(other, now, fixture(0, cut, new(int64(0)), new(int64(0))))
-	got := state.evaluate(other, now, countCoverage{}, false)
+	got := state.evaluate(other, now, countCoverage{})
 	if got.Count != 21 || got.State != "open" {
 		t.Fatalf("reading with 21 starts and a pre-publication native sample = %+v", got)
 	}
@@ -188,7 +202,7 @@ func TestDefiniteNoStoreCorrectionResolvesTheAmbiguousStart(t *testing.T) {
 	wantState(t, &state, now, 21, "open", "unreconciled")
 	applyAt(t, &state, now, event("definite-no-store", start, notStored))
 	state.reconcile(other, now, fixture(20, epoch.Add(2*time.Minute), new(int64(0)), new(int64(0))))
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 }
 
 func TestCoveringNativePointRetiresAnAbandonedStart(t *testing.T) {
@@ -206,11 +220,11 @@ func TestCoveringNativePointRetiresAnAbandonedStart(t *testing.T) {
 	// provider interval covers the old try without a second publish.
 	now = now.Add(time.Second)
 	state.reconcile(other, now, fixture(20, epoch.Add(2*time.Minute), new(int64(0)), new(int64(0))))
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 
 	// A delayed correction for the covered try must not lower the count again.
 	applyAt(t, &state, now, event("backdated-correction", start, notStored))
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 }
 
 func TestCoveringNativePointsPreserveASecondBreachAfterLostConfirmation(t *testing.T) {
@@ -225,19 +239,25 @@ func TestCoveringNativePointsPreserveASecondBreachAfterLostConfirmation(t *testi
 		published:    map[time.Time]int64{cut: 21, recovery: 0},
 		acknowledged: map[time.Time]int64{cut: 1, recovery: 0},
 	})
+	wantOpenWithReconciledCount(t, &state, now, 20)
+	for minute := 3; minute <= 6; minute++ {
+		end := epoch.Add(time.Duration(minute) * time.Minute)
+		now = end.Add(4 * time.Minute)
+		state.reconcile(other, now, fixture(20, end, new(int64(0)), new(int64(0))))
+	}
 	wantState(t, &state, now, 20, "closed", "current")
 
 	second := now.Add(10 * time.Second)
 	applyAt(t, &state, second, event("second-breach", second, storeStarted))
-	for minute := 3; minute <= 9; minute++ {
+	for minute := 7; minute <= 13; minute++ {
 		end := epoch.Add(time.Duration(minute) * time.Minute)
 		now = end.Add(4*time.Minute + 10*time.Second)
 		count, published := int64(20), int64(0)
-		if minute >= 7 {
+		if end.After(second) {
 			count = 21
-		}
-		if minute == 7 {
-			published = 1
+			if !end.Add(-time.Minute).After(second) {
+				published = 1
+			}
 		}
 		state.reconcile(other, now, fixture(count, end, &published, new(int64(0))))
 	}
@@ -257,7 +277,7 @@ func TestCoveredNativeAcknowledgmentRepairsAMissingConfirmation(t *testing.T) {
 
 	first.gauge[recovery], first.published[recovery], first.acknowledged[recovery] = 20, 0, 0
 	state.reconcile(other, now, first)
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 }
 
 func TestMissingConfirmationDoesNotMaskLaterAcknowledgments(t *testing.T) {
@@ -279,7 +299,7 @@ func TestMissingConfirmationDoesNotMaskLaterAcknowledgments(t *testing.T) {
 	samples.published[epoch.Add(time.Minute)] = 21
 	now := epoch.Add(7*time.Minute - time.Second)
 	state.reconcile(other, now, samples)
-	if got := state.evaluate(other, now, countCoverage{}, false); got.Measurement == "current" && got.Count != 17 {
+	if got := state.evaluate(other, now, countCoverage{}); got.Measurement == "current" && got.Count != 17 {
 		t.Fatalf("missing first confirmation masked a later removal: got %+v, physical backlog 17", got)
 	}
 
@@ -310,7 +330,7 @@ func TestSparseNativeDeltasAllowALaterCoveredPointToRepairAnAbandonedStart(t *te
 		published:    map[time.Time]int64{third: 0},
 		acknowledged: map[time.Time]int64{third: 0},
 	})
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 }
 
 func TestNativeRecoveryAfterMissingGaugeAndDeltas(t *testing.T) {
@@ -328,7 +348,7 @@ func TestNativeRecoveryAfterMissingGaugeAndDeltas(t *testing.T) {
 	wantState(t, &state, now, 21, "open", "unreconciled")
 	samples.gauge[fourth] = 20
 	state.reconcile(other, now, samples)
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 }
 
 func TestSparseNativeAckGapNeedsACorroboratingGauge(t *testing.T) {
@@ -347,7 +367,7 @@ func TestSparseNativeAckGapNeedsACorroboratingGauge(t *testing.T) {
 
 	samples.gauge[third] = 20
 	state.reconcile(other, now, samples)
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 }
 
 func TestBusyLaneRetiresAnAbandonedStart(t *testing.T) {
@@ -478,12 +498,16 @@ func TestExpiredNativeCursorChecksAnUnloggedAcknowledgmentInTheTail(t *testing.T
 	samples.published[next], samples.acknowledged[next] = 0, 0
 	now = now.Add(time.Minute)
 	state.reconcile(other, now, samples)
-	wantState(t, &state, now, 20, "closed", "current")
+	wantOpenWithReconciledCount(t, &state, now, 20)
 
 	ack := next.Add(20 * time.Second)
 	applyAt(t, &state, now, event("confirmed-after-tail-gap", ack, acknowledged))
 	now = now.Add(time.Minute)
 	state.reconcile(other, now, fixture(19, next.Add(time.Minute), new(int64(0)), new(int64(1))))
+	wantOpenWithReconciledCount(t, &state, now, 19)
+	end := next.Add(2 * time.Minute)
+	now = end.Add(4 * time.Minute)
+	state.reconcile(other, now, fixture(19, end, new(int64(0)), new(int64(0))))
 	wantState(t, &state, now, 19, "closed", "current")
 }
 
@@ -518,12 +542,24 @@ func TestSettledAcknowledgmentsReturnLaneToHealthy(t *testing.T) {
 	}
 	wantState(t, &state, now.Add(time.Minute), 20, "open", "unreconciled")
 	state.reconcile(other, now.Add(time.Minute), fixture(22, epoch.Add(time.Minute), new(int64(22)), new(int64(0))))
-	if got := state.evaluate(other, now.Add(time.Minute), countCoverage{delayed: true}, false); got.State != "open" || got.Measurement != "unreconciled" {
+	if got := state.evaluate(other, now.Add(time.Minute), countCoverage{delayed: true}); got.State != "open" || got.Measurement != "unreconciled" {
 		t.Fatalf("incomplete count batch ended the incident: %+v", got)
 	}
-	wantState(t, &state, now.Add(time.Minute), 20, "closed", "current")
+	wantState(t, &state, now.Add(time.Minute), 20, "open", "unreconciled")
+	for minute := 2; minute <= 8; minute++ {
+		end := epoch.Add(time.Duration(minute) * time.Minute)
+		count, acked := int64(22), int64(0)
+		if minute == 7 {
+			count, acked = 20, 2
+		} else if minute > 7 {
+			count = 20
+		}
+		state.reconcile(other, end.Add(4*time.Minute), fixture(count, end, new(int64(0)), &acked))
+	}
+	now = epoch.Add(12 * time.Minute)
+	wantState(t, &state, now, 20, "closed", "current")
 	applyAt(t, &state, now.Add(time.Minute), event("new-start", now.Add(time.Minute), storeStarted))
-	wantState(t, &state, now.Add(4*time.Minute), 21, "closed", "unreconciled")
+	wantState(t, &state, now.Add(4*time.Minute), 21, "closed", "current")
 }
 
 func TestRestartRestoresOpenAndDeduplicatesThePhysicalLogEntry(t *testing.T) {
@@ -550,8 +586,8 @@ func TestCheckpointRedeliveryDoesNotSuppressAnOverdueBacklogPage(t *testing.T) {
 	published := epoch.Add(15 * time.Second)
 	traffic := starts(21, epoch.Add(10*time.Second))
 	batch := make([]delivery, 0, len(traffic))
-	for i := range traffic {
-		batch = append(batch, delivery{ackID: fmt.Sprint(i), event: &traffic[i], published: published})
+	for i, e := range traffic {
+		batch = append(batch, relayedEvent(fmt.Sprint(i), published, e))
 	}
 	lostAck := errors.New("count acknowledgment interrupted")
 	worker := evaluator{
@@ -588,6 +624,7 @@ func TestCheckpointRedeliveryDoesNotSuppressAnOverdueBacklogPage(t *testing.T) {
 		}
 		return nil
 	}
+	batch = append(batch, delivery{ackID: "live-relay", batch: &countBatch{observed: restart}})
 	if err := worker.commit(t.Context(), restart, batch, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -632,7 +669,7 @@ func TestBacklogClosesWhenBothNativeAndSettledCountsFallUnderContinuousTraffic(t
 	wantState(t, &state, now, 20, "closed", "current")
 	again := now.Add(time.Second)
 	applyAt(t, &state, again, event("second-breach", again, storeStarted))
-	if got := state.evaluate(other, again.Add(4*time.Minute+59*time.Second), countCoverage{}, false); got.State != "closed" || got.Count != 21 {
+	if got := state.evaluate(other, again.Add(4*time.Minute+59*time.Second), countCoverage{}); got.State != "closed" || got.Count != 21 {
 		t.Fatalf("second breach before five minutes = %+v", got)
 	}
 	wantState(t, &state, again.Add(6*time.Minute), 21, "open", "unreconciled")
@@ -737,14 +774,15 @@ func TestRestartCanDurablyWriteBeforeAcknowledgingAfterSlowStorage(t *testing.T)
 		at := epoch.Add(time.Second)
 		applyAt(t, &state, at, starts(2, at)...)
 		store := &memoryCheckpoint{generation: 7}
-		published, acknowledged := 0, 0
+		published := make(map[string]int)
+		acknowledged := 0
 		worker := evaluator{
 			store: slowCheckpoint{memoryCheckpoint: store, delay: 11 * time.Second}, generation: 7, state: state,
-			emit: func(reading) error {
+			emit: func(report reading) error {
 				if store.generation != 8 {
 					t.Fatal("reported before durable replacement")
 				}
-				published++
+				published[report.Lane]++
 				return nil
 			},
 			ack: func(context.Context, []string) error {
@@ -756,7 +794,7 @@ func TestRestartCanDurablyWriteBeforeAcknowledgingAfterSlowStorage(t *testing.T)
 			},
 		}
 		next := event("after-restart", at.Add(time.Second), storeStarted)
-		batch := []delivery{{ackID: "after-restart", event: &next}}
+		batch := []delivery{relayedEvent("after-restart", at.Add(time.Second), next)}
 		now := at.Add(time.Minute)
 		if err := worker.commit(t.Context(), now, batch, nil); err != nil {
 			t.Fatalf("first commit of a populated restart: %v", err)
@@ -768,9 +806,10 @@ func TestRestartCanDurablyWriteBeforeAcknowledgingAfterSlowStorage(t *testing.T)
 		if err := worker.commit(t.Context(), now.Add(checkpointInterval), batch, nil); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("slow committed writer's next attempt = %v, want deadline exceeded", err)
 		}
-		if store.generation != 8 || published != int(laneCount) || acknowledged != 1 {
-			t.Fatalf("one durable commit must produce one acknowledgment and %d lane reports, got generation %d, %d, %d",
-				laneCount, store.generation, acknowledged, published)
+		if store.generation != 8 || acknowledged != 1 ||
+			len(published) != 2 || published["ci"] != 1 || published["other"] != 1 {
+			t.Fatalf("one durable commit must produce one acknowledgment and one report per work lane, got generation %d, %d acknowledgment(s), reports %v",
+				store.generation, acknowledged, published)
 		}
 	})
 }
@@ -792,7 +831,7 @@ func TestSameGenerationWriterCannotAcknowledgeOrReport(t *testing.T) {
 			emit: func(reading) error { result.published = true; return nil },
 		}
 		entry := event(id, epoch.Add(time.Second), storeStarted)
-		result.err = worker.commit(ctx, now, []delivery{{ackID: id, event: &entry}}, nil)
+		result.err = worker.commit(ctx, now, []delivery{relayedEvent(id, now, entry)}, nil)
 		results <- result
 	}
 	go goWriter("writer-1")
@@ -838,7 +877,8 @@ func TestRestartAfterTheJournalWindowCanReportANewBreach(t *testing.T) {
 		},
 		ack: func(context.Context, []string) error { return nil },
 	}
-	if err := worker.commit(t.Context(), now, nil, nil); err != nil {
+	progress := []delivery{{ackID: "before-stop", batch: &countBatch{observed: now}}}
+	if err := worker.commit(t.Context(), now, progress, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -848,16 +888,17 @@ func TestRestartAfterTheJournalWindowCanReportANewBreach(t *testing.T) {
 		t.Fatal(err)
 	}
 	worker.state = restored
-	if err := worker.commit(t.Context(), now, nil, nil); err != nil {
+	progress = []delivery{{ackID: "after-stop", batch: &countBatch{observed: now}}}
+	if err := worker.commit(t.Context(), now, progress, nil); err != nil {
 		t.Fatal(err)
 	}
-	if last.Measurement != "unreconciled" {
-		t.Fatalf("restart without a covering point reported %+v", last)
+	if last.Measurement != "unreconciled" || last.Transport != "untrusted" {
+		t.Fatalf("restart with live relay progress and no covering point reported %+v", last)
 	}
 	breach := now.Add(10 * time.Second)
 	a := event("first-store-after-restart", breach, storeStarted)
 	b := event("second-store-after-restart", breach, storeStarted)
-	batch := []delivery{{ackID: "new-a", event: &a, published: breach}, {ackID: "new-b", event: &b, published: breach}}
+	batch := []delivery{relayedEvent("new-a", breach, a), relayedEvent("new-b", breach, b)}
 	if err := worker.commit(t.Context(), breach, batch, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -875,7 +916,8 @@ func TestRestartAfterTheJournalWindowCanReportANewBreach(t *testing.T) {
 	var samples nativeRead
 	samples.samples[other] = provider
 	now = breach.Add(6 * time.Minute)
-	if err := worker.commit(t.Context(), now, nil, &samples); err != nil {
+	progress = []delivery{{ackID: "live-relay", batch: &countBatch{observed: now}}}
+	if err := worker.commit(t.Context(), now, progress, &samples); err != nil {
 		t.Fatal(err)
 	}
 	if last.Count != 21 || last.State != "open" || last.Measurement != "current" {
@@ -893,7 +935,7 @@ func TestCanceledCheckpointHasNoAcknowledgmentOrOutput(t *testing.T) {
 		emit: func(reading) error { t.Fatal("reported a canceled checkpoint"); return nil },
 	}
 	entry := event("cancelled", epoch.Add(time.Second), storeStarted)
-	if err := worker.commit(ctx, epoch.Add(time.Minute), []delivery{{ackID: "a", event: &entry}}, nil); !errors.Is(err, context.Canceled) {
+	if err := worker.commit(ctx, epoch.Add(time.Minute), []delivery{relayedEvent("a", epoch, entry)}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("commit = %v, want context canceled", err)
 	}
 	if store.generation != 1 {

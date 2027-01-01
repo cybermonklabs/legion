@@ -259,9 +259,9 @@ func TestWebhookIntakeKubernetesResendPrincipalScope(t *testing.T) {
 	_, _, err := constructWebhookIntake(t, map[string]property.Value{"resendMember": property.New(rigResendMember)})
 	require.ErrorContains(t, err, "resendMember: must be a single")
 	for name, member := range map[string]string{
-		"Google service account": webhookIntakeTestResend,
-		"GKE account UID":        webhookIntakeTestListener,
-		"external subject":       "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-ci-pool/subject/repo:example/runner",
+		"Google service account":              webhookIntakeTestResend,
+		"GKE account UID in a different pool": "principal://iam.googleapis.com/projects/234567890123/locations/global/workloadIdentityPools/separate-intake.svc.id.goog/kubernetes.serviceaccount.uid/f9d901a4-aa6c-450c-9a98-482c00947d54",
+		"external subject":                    "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-ci-pool/subject/repo:example/runner",
 	} {
 		t.Run(name, func(t *testing.T) {
 			inputs := webhookIntakeKubernetesInputs()
@@ -272,6 +272,39 @@ func TestWebhookIntakeKubernetesResendPrincipalScope(t *testing.T) {
 			require.Equal(t, member, grant.Inputs["member"].StringValue())
 		})
 	}
+}
+
+func TestWebhookIntakeKubernetesRejectsMixedPrincipalFormsInTheSamePool(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{"listenerMember", "resendMember"} {
+		t.Run(field, func(t *testing.T) {
+			inputs := webhookIntakeKubernetesInputs()
+			inputs[field] = property.New(webhookIntakeTestListener)
+			_, _, err := constructWebhookIntakeWithInputs(t, inputs)
+			require.ErrorContains(t, err, field)
+		})
+	}
+}
+
+func TestWebhookIntakeKubernetesAcceptsDistinctPrincipalsByUID(t *testing.T) {
+	t.Parallel()
+	const receiver = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/kubernetes.serviceaccount.uid/b61261f0-a447-44be-b696-99e6b456a8f2"
+	const resend = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-intake.svc.id.goog/kubernetes.serviceaccount.uid/100db415-f49d-461a-b022-bff6ec1542ac"
+	inputs := webhookIntakeKubernetesInputs()
+	inputs["kubernetesReceiver"] = property.New(property.NewMap(map[string]property.Value{
+		"member":    property.New(receiver),
+		"container": property.New("trial-receiver"),
+	}))
+	inputs["listenerMember"] = property.New(webhookIntakeTestListener)
+	inputs["resendMember"] = property.New(resend)
+	m, _, err := constructWebhookIntakeWithInputs(t, inputs)
+	require.NoError(t, err)
+	receiverGrant := m.Named(t, webhookIntakeTestTopicGrant, "example-ci-receiver")
+	listenerGrant := m.Named(t, webhookIntakeTestSubscriptionGrant, "example-ci-listener")
+	resendGrant := m.Named(t, webhookIntakeTestSubscriptionGrant, "example-failed-resend")
+	require.Equal(t, receiver, receiverGrant.Inputs["member"].StringValue())
+	require.Equal(t, webhookIntakeTestListener, listenerGrant.Inputs["member"].StringValue())
+	require.Equal(t, resend, resendGrant.Inputs["member"].StringValue())
 }
 
 func TestWebhookIntakeKubernetesRefusalsAndCounts(t *testing.T) {

@@ -18,6 +18,13 @@ const (
 	PageHoldMinutes    = 5
 )
 
+// CountMessage, StateMessage and RelayProgressMessage identify backlog logs.
+const (
+	CountMessage         = "intake backlog count"
+	StateMessage         = "intake backlog state"
+	RelayProgressMessage = "intake backlog relay progress"
+)
+
 type Operation string
 
 const (
@@ -72,7 +79,7 @@ func ForQueues(w io.Writer, producer Producer, ciAddr, otherAddr string) Report 
 			Producer  Producer      `json:"producer"`
 			Time      time.Time     `json:"time"`
 		}{
-			Message: "intake backlog count", Operation: op, Lane: lane, Producer: producer, Time: at.UTC(),
+			Message: CountMessage, Operation: op, Lane: lane, Producer: producer, Time: at.UTC(),
 		})
 		if err != nil {
 			slog.Warn("intake backlog count encode failed", "operation", op, "lane", lane, "producer", producer, "error", err)

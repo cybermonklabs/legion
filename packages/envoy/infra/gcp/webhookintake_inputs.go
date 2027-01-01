@@ -45,7 +45,7 @@ type WebhookIntakeKubernetesReceiverArgs struct {
 // Annotate defines the caller-owned receiver schema.
 func (r *WebhookIntakeKubernetesReceiverArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "WebhookIntakeKubernetesReceiver")
-	a.Describe(&r.Member, "Single GKE service account principal in the component project's Workload Identity pool. A name-based principal can act from any cluster in the pool with the same namespace and service account name.")
+	a.Describe(&r.Member, "Single GKE service account principal in the component project's Workload Identity pool. Use the same principal form for the listener and resend identities in that pool. A name-based principal can act from any cluster in the pool with the same namespace and service account name.")
 	a.Describe(&r.Container, "Receiver container name in the listener's GKE cluster, location and namespace. It writes backlog counts to stdout and application refusals to stderr.")
 }
 
@@ -63,8 +63,9 @@ func (a *WebhookIntakeArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.SlackSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the Slack signing secret. Required in Cloud Run mode.")
 	member := "Use serviceAccount:<email>, a single subject in an external workload identity pool, or a Google Kubernetes Engine principal by service account UID: " +
 		"principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>."
-	an.Describe(&a.ListenerMember, "Identity that reads the work queues and publishes failed deliveries. "+member+" With kubernetesReceiver, also accepts a name-based GKE service account principal in listenerNamespace.")
-	an.Describe(&a.ResendMember, "Identity that reads failed deliveries, publishes to the work queues, and publishes count records to the backlog topic. "+member+" With kubernetesReceiver, also accepts a name-based GKE service account principal in listenerNamespace.")
+	sameForm := "must use the same principal form as kubernetesReceiver.member, either service account UID or a name in listenerNamespace."
+	an.Describe(&a.ListenerMember, "Identity that reads the work queues and publishes failed deliveries. "+member+" With kubernetesReceiver, the listener must belong to the component project's GKE workload identity pool and "+sameForm)
+	an.Describe(&a.ResendMember, "Identity that reads failed deliveries, publishes to the work queues, and publishes count records to the backlog topic. "+member+" With kubernetesReceiver, a resend account in the receiver's GKE workload identity pool "+sameForm)
 	an.Describe(&a.PageNotificationChannels, "Cloud Monitoring notification channels for receiver refusals, work backlog, missing backlog measurement and listener restarts.")
 	an.Describe(&a.PageUserLabels, "User labels to attach to CRITICAL Cloud Monitoring policies that page.")
 	an.Describe(&a.WarningNotificationChannels, "Nonpaging Cloud Monitoring notification channels for repeated delivery failures, native backlog and unreconciled measurements.")
@@ -223,15 +224,22 @@ func webhookIntakeKubernetesMember(args *WebhookIntakeArgs) pulumi.StringOutput 
 func webhookIntakeMembers(args *WebhookIntakeArgs, receiver pulumi.StringOutput) map[string]pulumi.StringOutput {
 	members := pulumi.All(args.ListenerMember, args.ResendMember, receiver).ApplyT(func(vals []any) ([]string, error) {
 		listener, resend, receiver := vals[0].(string), vals[1].(string), vals[2].(string)
-		if args.KubernetesReceiver != nil && !webhookIntakeKubernetesPrincipal(args, listener) {
+		kubernetes := args.KubernetesReceiver != nil
+		if kubernetes && !webhookIntakeKubernetesPrincipal(args, listener) {
 			return nil, core.InputErrorf("listenerMember", "listenerMember must be a single GKE service account principal in the component project's pool when using kubernetesReceiver")
 		}
+		receiverByUID := kubernetes && webhookIntakeGKEUIDPattern.MatchString(receiver)
 		for _, field := range []struct{ path, value string }{{"listenerMember", listener}, {"resendMember", resend}} {
+			sameKubernetesPool := kubernetes && webhookIntakeKubernetesPrincipal(args, field.value)
+			memberByUID := webhookIntakeGKEUIDPattern.MatchString(field.value)
 			if !webhookIntakeAccountPattern.MatchString(field.value) &&
-				!webhookIntakeGKEUIDPattern.MatchString(field.value) &&
+				!memberByUID &&
 				!webhookIntakeExternalMember.MatchString(field.value) &&
-				!(args.KubernetesReceiver != nil && webhookIntakeKubernetesPrincipal(args, field.value)) {
+				!sameKubernetesPool {
 				return nil, core.InputErrorf(field.path, "%s: must be a single service account, GKE service account UID principal, or external workload identity subject", field.path)
+			}
+			if sameKubernetesPool && memberByUID != receiverByUID {
+				return nil, core.InputErrorf(field.path, "%s: a GKE account in the receiver's pool must use the same principal form as kubernetesReceiver.member", field.path)
 			}
 			if field.value == receiver {
 				return nil, core.InputErrorf(field.path, "%s: must differ from the receiver's service account", field.path)

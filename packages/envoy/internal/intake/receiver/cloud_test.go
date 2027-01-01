@@ -199,7 +199,10 @@ func TestFastDefinitePubSubRefusalsStayWithinTheQualifiedCountRate(t *testing.T)
 	require.Greater(t, starts, 1, "the receiver must exercise retries")
 	require.Equal(t, int(publishes.Load()), starts)
 	require.Equal(t, starts, corrections, "every refusal must correct its matching start")
-	require.LessOrEqual(t, starts, 18, "110 requests/s with two count records per attempt must fit the qualified denial rate")
+	if records := 110 * (starts + corrections); records > 4400 {
+		t.Errorf("110 requests/s produced %d count records/s, exceeding the qualified 4,400/s denial rate", records)
+	}
+	require.LessOrEqual(t, starts, 18, "the all-definite refusal acceptance limit is 18 attempts")
 }
 
 func TestIntakeStoredOnBothCloudQueues(t *testing.T) {

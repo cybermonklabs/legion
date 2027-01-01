@@ -21,7 +21,6 @@ var (
 type Config struct {
 	Project, Subscription, Bucket, Object, Port string
 	Region, RelayTopic                          string
-	Batched                                     bool
 	CI, Other                                   WorkLane
 	Pods                                        PodScope
 }
@@ -76,15 +75,11 @@ func Read(env func(string) string, relay bool) (Config, error) {
 		}
 		return cfg, nil
 	}
-	switch env(envPrefix + "BATCHED") {
-	case "":
-	case "1":
-		cfg.Batched = true
-		if cfg.Region == "" {
-			return Config{}, fmt.Errorf("%sREGION is required for batched counts", envPrefix)
-		}
-	default:
-		return Config{}, fmt.Errorf("%sBATCHED must be 1 when set", envPrefix)
+	if env(envPrefix+"BATCHED") != "1" {
+		return Config{}, fmt.Errorf("%sBATCHED must be 1 for the evaluator", envPrefix)
+	}
+	if cfg.Region == "" {
+		return Config{}, fmt.Errorf("%sREGION is required for batched counts", envPrefix)
 	}
 	if cfg.Bucket == "" || cfg.Object != "checkpoint.json" {
 		return Config{}, fmt.Errorf("configure %sBUCKET and set %sOBJECT to checkpoint.json", envPrefix, envPrefix)

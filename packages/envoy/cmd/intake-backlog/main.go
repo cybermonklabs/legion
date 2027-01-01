@@ -25,7 +25,6 @@ import (
 type config struct {
 	project, subscription, bucket, object, port string
 	region, relayTopic                          string
-	batched                                     bool
 	lanes                                       [laneCount]nativeIDs
 	pods                                        countPodScope
 }
@@ -43,7 +42,6 @@ func readConfig(env func(string) string, relay bool) (config, error) {
 		port:         cfg.Port,
 		region:       cfg.Region,
 		relayTopic:   cfg.RelayTopic,
-		batched:      cfg.Batched,
 		lanes: [laneCount]nativeIDs{
 			ci:    {topic: cfg.CI.Topic, subscription: cfg.CI.Subscription},
 			other: {topic: cfg.Other.Topic, subscription: cfg.Other.Subscription},
@@ -147,13 +145,12 @@ func evaluateService(ctx context.Context, cfg config, logger *slog.Logger, healt
 	monitor := monitorReader{metricClient, cfg.project, cfg.lanes}
 	output := json.NewEncoder(os.Stdout)
 	worker := evaluator{
-		store:         object,
-		generation:    generation,
-		state:         state,
-		ack:           source.ack,
-		emit:          func(r reading) error { return output.Encode(r) },
-		logger:        logger,
-		relayRequired: cfg.batched,
+		store:      object,
+		generation: generation,
+		state:      state,
+		ack:        source.ack,
+		emit:       func(r reading) error { return output.Encode(r) },
+		logger:     logger,
 	}
 	return worker.run(ctx, source, monitor, health)
 }
