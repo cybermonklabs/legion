@@ -605,7 +605,10 @@ const requestReplies = 4
 //     connection of its own (definitely), and the server's answer there is the request's:
 //     ErrPublishDenied when it refuses it, the stream's acknowledgement otherwise, and
 //     ErrPublishUncertain under ErrNotAcknowledged when that connection answers nothing by the
-//     deadline. The flush runs beside the wait for the answer, not ahead of it, so an
+//     deadline. The server's no-responders answer in the request's inbox shows that the server
+//     took the request, as it drops a publish it refuses before any answer, so a refusal heard
+//     beside that answer is another send's: the request is not sent again and waits on as if
+//     no refusal had come. The flush runs beside the wait for the answer, not ahead of it, so an
 //     acknowledgement that lands first answers the request while the flush is still out;
 //   - ErrUnavailable once the window's connection is lost or reconnects before an answer, whether
 //     the loss came before the flush, during it, or after it: the moment connLife ends the life
@@ -700,6 +703,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		}()
 		heard := sent.heardRefusal()
 		var unconfirmed error
+		admitted := false
 		settleFlush := func(err error) error {
 			flushed = nil
 			if err == nil || errors.Is(err, ErrPublishUncertain) {
@@ -715,6 +719,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			for len(replies) > 0 {
 				reply := <-replies
 				read = w.client.windowClock.Now()
+				admitted = admitted || noRespondersReply(reply)
 				if settled, err := requestOutcome(subject, reply); settled {
 					return true, err
 				}
@@ -722,7 +727,11 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			return false, nil
 		}
 		lost := func() error {
-			return outcomeBeside(sent, fmt.Errorf("bus: %w: the window's connection was lost or reconnected before the request to %q was answered", ErrUnavailable, subject))
+			unavailable := fmt.Errorf("bus: %w: the window's connection was lost or reconnected before the request to %q was answered", ErrUnavailable, subject)
+			if admitted {
+				return unavailable
+			}
+			return outcomeBeside(sent, unavailable)
 		}
 		definiteOutcome := func() error {
 			reply, err := w.definitely(msg, sent.uncertain(), deadline)
@@ -749,7 +758,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					return settled
 				}
 			}
-			if uncertain := sent.uncertain(); uncertain != nil {
+			if !admitted && sent.uncertain() != nil {
 				return definiteOutcome()
 			}
 			if unconfirmed != nil {
@@ -768,7 +777,9 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				if !w.current() {
 					return lost()
 				}
-				return definiteOutcome()
+				if !admitted {
+					return definiteOutcome()
+				}
 			case err := <-flushed:
 				if settled := settleFlush(err); settled != nil {
 					return settled
@@ -776,6 +787,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 				flushHook.settledForTest()
 			case reply := <-replies:
 				read = w.client.windowClock.Now()
+				admitted = admitted || noRespondersReply(reply)
 				if settled, err := requestOutcome(subject, reply); settled {
 					replied = true
 					return err
@@ -827,10 +839,11 @@ func acknowledgement(reply *nats.Msg) (replyAck, bool) {
 	return ack, true
 }
 
+func noRespondersReply(reply *nats.Msg) bool {
+	return len(reply.Data) == 0 && reply.Header.Get("Status") == "503"
+}
+
 func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
-	if len(reply.Data) == 0 && reply.Header.Get("Status") == "503" {
-		return true, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNotAcknowledged, nats.ErrNoResponders)
-	}
 	ack, ok := acknowledgement(reply)
 	if !ok || (ack.Error == nil && ack.Sequence == 0) {
 		return false, nil

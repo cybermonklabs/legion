@@ -614,9 +614,18 @@ func TestAForwardThatHeardARefusalBeforeItsFlushWasAnsweredStaysUncertainWhenIts
 	requireUncertainBesideLoss(t, "a forward that heard a refusal of its subject while its flush waited and then lost its connection", err, ErrRequestLostWithConnection)
 }
 
-func TestAWindowRequestThatHeardARefusalTakesTheServersNoResponderAnswerWithoutARepeat(t *testing.T) {
+func TestAWindowRequestThatHadANoResponderAnswerWaitsOutAHeardRefusalWithoutARepeat(t *testing.T) {
 	t.Parallel()
-	w, proxy := pinnedThroughProxy(t)
+	expired := make(chan struct{}, 1)
+	waits := make(chan struct{}, 16)
+	flushReleased := make(chan struct{})
+	releaseFlush := sync.OnceFunc(func() { close(flushReleased) })
+	w, proxy := pinnedThroughProxy(t,
+		WithRequestExpiry(func(time.Time) (<-chan struct{}, func()) { return expired, nil }),
+		WithBeforeRequestFlush(func() { <-flushReleased }),
+		WithBeforeRequestWait(func(<-chan struct{}) { waits <- struct{}{} }),
+	)
+	t.Cleanup(releaseFlush)
 	item := internalBatchItems()[0]
 	held := proxy.WithholdPublishAck(Stream, 1)
 	defer held.Release()
@@ -640,18 +649,37 @@ func TestAWindowRequestThatHeardARefusalTakesTheServersNoResponderAnswerWithoutA
 		<-released
 	}
 	w.requestWaitBegins.Store(&begins)
-	answer := w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item)})
+	answer := w.Request(item.Topic, item, RequestOptions{MsgID: StoredMsgID(item), Timeout: time.Hour})
 	replies := testwait.Receive(t, "the request's wait for its answer to begin", waiting)
+	testwait.Receive(t, "the stream's acknowledgement of the request to be held", held.Held())
 	for giveUp := time.Now().Add(10 * time.Second); len(replies) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(giveUp) {
 			t.Fatal("the 503 answer to the request never reached its inbox")
 		}
 	}
-	hearPublishRefusal(w.conn, permissionsViolationOf(item.Topic))
+	waitsAgain := func(after string) {
+		t.Helper()
+		select {
+		case <-waits:
+		case err := <-answer:
+			t.Fatalf("a window request that had a 503 answer ended %s with %v, want it to wait for its expiry and send nothing again", after, err)
+		case <-dials:
+			t.Fatalf("a window request that had a 503 answer dialed a connection to send again %s, want it to wait for its expiry and send nothing again", after)
+		case <-testwait.Context(t).Done():
+			t.Fatalf("a window request that had a 503 answer did not wait again %s", after)
+		}
+	}
 	release()
+	waitsAgain("as its wait began")
+	waitsAgain("after it read the 503 answer")
+	hearPublishRefusal(w.conn, permissionsViolationOf(item.Topic))
+	waitsAgain("after it heard a refusal of its subject")
+	releaseFlush()
+	waitsAgain("after its flush")
+	expired <- struct{}{}
 	err := testwait.Receive(t, "the request's answer", answer)
-	if !errors.Is(err, ErrNotAcknowledged) || !errors.Is(err, nats.ErrNoResponders) {
-		t.Fatalf("a window request that had a 503 answer and heard a refusal of its subject answered %v, want ErrNotAcknowledged with ErrNoResponders", err)
+	if !errors.Is(err, ErrNotAcknowledged) || errors.Is(err, ErrPublishUncertain) || errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("a window request that had a 503 answer and heard a refusal of its subject answered %v at its expiry, want ErrNotAcknowledged without ErrPublishUncertain or ErrPublishDenied: the refusal was another send's", err)
 	}
 	if len(dials) != 0 {
 		t.Fatalf("a window request that had a 503 answer dialed %d connections to send again, want none", len(dials))
