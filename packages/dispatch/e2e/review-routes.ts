@@ -2,7 +2,7 @@ import { expect, type Locator, type Page, type Request } from "@playwright/test"
 
 import { apiPath } from "./api-path";
 import { reviewContributions } from "./review.generated";
-import type { ReviewedRoute, ReviewRoute } from "./review-kit";
+import { type ReviewedRoute, type ReviewRoute, wideLayout } from "./review-kit";
 
 // Each route's review is a `*.review.ts` file in the directory of the feature whose module the route
 // loads (ROUTES of web/src/route-data.ts); `bun run contributions` renders them into
