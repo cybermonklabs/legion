@@ -2832,7 +2832,7 @@ A person can end the repeated line with an edit or move that writes the issue's 
   The wait between tries of the owed pass reached its longest: `every` (integer nanoseconds in the JSON log) is five minutes.
   The daemon writes this line once in a run of failures, and keeps trying at that wait while the pass stays owed.
 - **`admission: the owed admission work applied after the owed pass failed`** (an info line with `failures` and `by`).
-  The owed pass's failures in a row ended. `by` is `the owed pass` where its own try applied, or `another pass` where the pass of another fact paid the count the owed pass failed on first, also while a try of a newer count ran, whether that try failed or applied.
+  The owed pass's failures in a row ended. `by` names the pass that first paid the count the owed pass failed on: `the owed pass` where its own try paid it, or `another pass` where the pass of another fact paid it, also while a try of a newer count ran, whether that try failed or applied. A pass that pays a later count after that does not change `by`.
   The next owed pass waits the plain rest again.
 - **`admission: a retained listing failed and rolled back alone; it stays retained for the next owed pass`** (a warning with `issue`, `seq`, `failures`, `limit` and `error`).
   The owed pass applies each listing that admission held for it on its own, and this one failed: `error` says why.

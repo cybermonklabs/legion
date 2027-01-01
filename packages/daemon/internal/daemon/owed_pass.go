@@ -33,16 +33,17 @@ type owedPassTimer struct {
 	clock owedPassClock
 	apply func(ctx context.Context, eventID string, fact intake.OwedPass) (intake.Result, error)
 
-	mu          sync.Mutex
-	owed, paid  uint64
-	paidByOther uint64
-	floor       time.Duration
-	last        admit.PassReport
-	ended       time.Time
-	cycle       []time.Time
-	sum         time.Duration
-	workEnded   time.Time
-	moved       chan struct{}
+	mu         sync.Mutex
+	owed, paid uint64
+	failedOn   uint64
+	paidBy     string
+	floor      time.Duration
+	last       admit.PassReport
+	ended      time.Time
+	cycle      []time.Time
+	sum        time.Duration
+	workEnded  time.Time
+	moved      chan struct{}
 }
 
 func newOwedPassTimer() *owedPassTimer {
@@ -61,8 +62,8 @@ func (o *owedPassTimer) Passed(report admit.PassReport) {
 	took := report.Ended.Sub(report.Began)
 	o.mu.Lock()
 	o.paid = max(o.paid, report.Paid)
-	if !report.Owed {
-		o.paidByOther = max(o.paidByOther, report.Paid)
+	if o.failedOn > 0 && o.paidBy == "" && report.Paid >= o.failedOn {
+		o.paidBy = owedPassPayer(report)
 	}
 	o.count(report.Began, now.Add(-took), took)
 	if !report.Began.Before(o.last.Began) {
@@ -104,21 +105,55 @@ func (o *owedPassTimer) wake() {
 }
 
 type owedPassDue struct {
-	count       uint64
-	paid        uint64
-	paidByOther uint64
-	since       time.Time
-	ended       time.Time
-	rest        time.Duration
+	count  uint64
+	paid   uint64
+	paidBy string
+	since  time.Time
+	ended  time.Time
+	rest   time.Duration
 }
 
 func (o *owedPassTimer) due() (owedPassDue, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.owed <= o.paid {
-		return owedPassDue{paid: o.paid, paidByOther: o.paidByOther}, false
+		return owedPassDue{paid: o.paid, paidBy: o.paidBy}, false
 	}
-	return owedPassDue{count: o.owed, paid: o.paid, paidByOther: o.paidByOther, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
+	return owedPassDue{count: o.owed, paid: o.paid, paidBy: o.paidBy, since: o.last.Began, ended: o.ended, rest: o.rest()}, true
+}
+
+func (o *owedPassTimer) tryFailed(count uint64) (owedPassDue, string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	paidBy := o.paidBy
+	o.failedOn, o.paidBy = 0, ""
+	if o.paid < count {
+		o.failedOn = count
+	}
+	return owedPassDue{count: count, paid: o.paid, rest: o.rest()}, paidBy
+}
+
+func (o *owedPassTimer) endRun() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	paidBy := o.paidBy
+	o.failedOn, o.paidBy = 0, ""
+	if paidBy == "" {
+		return owedPassPaidByOwed
+	}
+	return paidBy
+}
+
+const (
+	owedPassPaidByOwed  = "the owed pass"
+	owedPassPaidByOther = "another pass"
+)
+
+func owedPassPayer(report admit.PassReport) string {
+	if report.Owed {
+		return owedPassPaidByOwed
+	}
+	return owedPassPaidByOther
 }
 
 func (d owedPassDue) eventID(project, boot string) string {
@@ -231,14 +266,13 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 		retryAt       time.Time
 		answered      string
 		failures      int
-		failedOn      uint64
 		capped        bool
 	)
 	for {
 		var at time.Time
 		due, owed := o.due()
-		if failures > 0 && due.paidByOther >= failedOn {
-			w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
+		if failures > 0 && due.paidBy != "" {
+			w.log.Info(owedPassRecoveredLine, "failures", failures, "by", o.endRun())
 			failures, capped = 0, false
 		}
 		if owed {
@@ -263,19 +297,15 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 							o.failedApply(began, failed)
 						}
-						after, _ := o.due()
-						if failures > 0 && after.paidByOther >= failedOn {
-							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "another pass")
+						after, paidBy := o.tryFailed(due.count)
+						if failures > 0 && paidBy != "" {
+							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", paidBy)
 							failures, capped = 0, false
 						}
 						if after.paid >= due.count {
-							if failures > 0 {
-								w.log.Info(owedPassRecoveredLine, "failures", failures, "by", "the owed pass")
-								failures, capped = 0, false
-							}
 							continue
 						}
-						failures, failedOn = failures+1, due.count
+						failures++
 						if failures == 1 {
 							w.log.Warn(owedPassFailedLine, "error", err, "failures", failures)
 						}
@@ -290,11 +320,7 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						retryAt = failed.Add(wait)
 					} else {
 						if failures > 0 {
-							by := "the owed pass"
-							if after, _ := o.due(); after.paidByOther >= failedOn {
-								by = "another pass"
-							}
-							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", by)
+							w.log.Info(owedPassRecoveredLine, "failures", failures, "by", o.endRun())
 						}
 						answered, failures, capped = eventID, 0, false
 					}
