@@ -9,6 +9,11 @@ import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../.
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import {
+  askSendReadKey,
+  useInboxAskForm,
+  useInboxSendHold,
+} from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -25,7 +30,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
-import { AskAvatar } from "../ask-body/ask-agent";
 import {
   HeldFoot,
   ReplySent,
@@ -40,7 +44,7 @@ import {
 } from "../conversation/MentionField";
 import { appendToDraft, appendUploadText } from "../conversation/textarea-edit";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, Avatar } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -76,7 +80,6 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
@@ -137,7 +140,7 @@ const AskReply = memo(function AskReply({
           className={`col-span-2 flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : pageQuietText}`}
           data-quote-skip=""
         >
-          <AskAvatar actor={comment.author} />
+          <Avatar actor={comment.author} size="small" />
           <span className="min-w-0 whitespace-nowrap [&_a]:whitespace-normal" data-reply-byline="">
             <AgentName actor={comment.author} inline />
             <ThreadOn owner={threadOn} /> · <Timestamp at={comment.created_at} />
