@@ -62,6 +62,18 @@ func (g *rig) freeze(name, uid string) {
 	})
 }
 
+func (g *rig) neverAnswered(name string) {
+	g.t.Helper()
+	g.update(g.pod(name), func(p *corev1.Pod) {
+		frozenNow(p)
+		p.Status.Conditions[len(p.Status.Conditions)-1].LastTransitionTime = containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt
+	})
+	g.eventually("the pod store to hold a pod that never answered", func() bool {
+		pod := g.r.storedPod(name)
+		return unanswered(pod) && !frozen(pod)
+	})
+}
+
 func (g *rig) endPod(name string) {
 	g.t.Helper()
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
@@ -259,14 +271,7 @@ func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testi
 			if !tc.otherWorks {
 				dropLauncher(t, g, other.Claim)
 			}
-			g.update(g.pod(name), func(p *corev1.Pod) {
-				frozenNow(p)
-				p.Status.Conditions[len(p.Status.Conditions)-1].LastTransitionTime = containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt
-			})
-			g.eventually("the pod store to hold a pod that never answered", func() bool {
-				pod := g.r.storedPod(name)
-				return unanswered(pod) && !frozen(pod)
-			})
+			g.neverAnswered(name)
 			now := g.r.startedAt.Add(tc.daemonRuns)
 			g.now.Store(&now)
 
@@ -282,6 +287,60 @@ func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testi
 				g.eventually("the pod to be ended", func() bool { return g.endedAsFrozen(name) })
 			} else if mode := g.sandbox(name).mode(); mode != modeRunning {
 				t.Errorf("the Sandbox is %s, want the pod to stay", mode)
+			}
+		})
+	}
+}
+
+func TestAFailedStartKeepsAPodThatNeverAnsweredWhenItWasCutOrAnotherAgentWorks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		cut, otherWorks bool
+		ended           bool
+	}{
+		{name: "the daemon stops during the wait", cut: true},
+		{name: "the start runs out and another agent works", otherWorks: true},
+		{name: "the start runs out and no launcher is connected", ended: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil, withMeasuredBootTimeout(frozenTestBoot))
+			g.suspendDelay.Store(int64(time.Hour))
+			spec, other := workerSpec(t), rootSpec(t)
+			name := g.spawn(other).Sandbox.Name
+			g.neverAnswered(name)
+			if !tc.otherWorks {
+				dropLauncher(t, g, other.Claim)
+			}
+			g.autoStart.Store(false)
+			l, err := g.r.prepare(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			starting, cut := context.WithCancel(g.ctx)
+			defer cut()
+			failed := make(chan error, 1)
+			go func() { _, err := g.r.Spawn(starting, spec); failed <- err }()
+			g.eventually("the start to wait for its launcher", func() bool {
+				stored, err := g.r.storedSandbox(name)
+				if err != nil || stored == nil {
+					return false
+				}
+				unbound, err := g.r.launcherBound(g.ctx, stored, g.r.storedPod(name), &l)
+				return err == nil && unbound == ""
+			})
+			if tc.cut {
+				cut()
+			}
+
+			err = testwait.Receive(t, "the start", failed)
+
+			if err == nil || !strings.Contains(err.Error(), "wait for its role launcher") || errors.Is(err, context.Canceled) != tc.cut {
+				t.Fatalf("the start ended with %v, want it to fail in the wait for its launcher, cut: %t", err, tc.cut)
+			}
+			if got := g.endedAsFrozen(name); got != tc.ended {
+				t.Errorf("the Sandbox is %s with %v; want the pod ended: %t", g.sandbox(name).mode(), g.sandbox(name).Annotations, tc.ended)
 			}
 		})
 	}

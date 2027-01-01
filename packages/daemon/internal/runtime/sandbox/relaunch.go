@@ -600,7 +600,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if !podServes(r.storedPod(s.Name)) {
 			r.podFailed(ctx, s, r.storedPod(s.Name), spec.Claim, err)
 		}
-		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc)))
+		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc, err)))
 	}
 	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
 	defer cancel()

@@ -17,7 +17,7 @@ The daemon reads the mark of the container and not only the mark of the pod.
 When a node stops reporting to Kubernetes, only the pod is marked, so the pods of a silent node stay.
 
 A container that was not ready since its present start is not frozen.
-Only a start of an agent that waits for it ends its pod, when the container has run for longer than `worker_boot_timeout_seconds`.
+Only a start of an agent that waits for it in vain ends its pod, when the container has run for longer than `worker_boot_timeout_seconds` and no launcher of the pod is connected to the daemon.
 After a restart, the daemon does not know whether such a start made a process.
 It then ends the pod when no launcher of the pod connects to it within `worker_boot_timeout_seconds` after its own start.
 

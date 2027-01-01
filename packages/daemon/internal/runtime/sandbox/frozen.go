@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -75,22 +76,26 @@ func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc ru
 }
 
 // lostToAStart says that the launcher of a pod does not answer and no start needs to wait for it: it is
-// frozen, or it never answered in the time that a start has.
+// frozen, or it never answered in the time that a start has. An older launcher never answers the probe, also
+// while it works, so a pod that never answered is not lost while a launcher of it is connected.
 func (r *Runtime) lostToAStart(pod *corev1.Pod) bool {
 	return frozen(pod) || unanswered(pod) &&
-		r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout
-}
-
-// lostToASearch is lostToAStart for a daemon that did not see the start of the pod. No launcher is connected
-// right after the daemon's own start, and an older launcher never answers the probe, also while it works. So
-// a pod that never answered is lost only when none of its launchers connects in the time that a start has.
-func (r *Runtime) lostToASearch(pod *corev1.Pod) bool {
-	return frozen(pod) || r.lostToAStart(pod) && r.now().Sub(r.startedAt) >= r.bootTimeout &&
+		r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout &&
 		!slices.ContainsFunc(r.launchers.Sessions(), func(s *launcherconn.Session) bool { return s.PodUID == string(pod.UID) && s.Ready() })
 }
 
-// endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer.
-func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator) error {
+// lostToASearch is lostToAStart for a daemon that did not see the start of the pod. No launcher is connected
+// right after the daemon's own start, so each gets the time that a start has to connect.
+func (r *Runtime) lostToASearch(pod *corev1.Pod) bool {
+	return frozen(pod) || r.lostToAStart(pod) && r.now().Sub(r.startedAt) >= r.bootTimeout
+}
+
+// endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer. A
+// start that was cut, for example by the stop of the daemon, did not wait in vain.
+func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator, cause error) error {
+	if errors.Is(cause, context.Canceled) {
+		return nil
+	}
 	ctx, cancel := call(context.WithoutCancel(ctx))
 	defer cancel()
 	return r.endPodThatIs(ctx, r.lostToAStart, loc)
