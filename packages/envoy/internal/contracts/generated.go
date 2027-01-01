@@ -62,6 +62,10 @@ func validateWireNonEmpty(fields map[string]json.RawMessage, field, path string)
 const AgentTopicPrefix = "notifications.agent."
 const RoleTopicPrefix = "notifications.role."
 
+// ShortTopicNamespaces are the first words of a topic that an agent may name without "notifications.".
+// Generated from SHORT_TOPIC_NAMESPACES in packages/contracts.
+var ShortTopicNamespaces = []string{"github", "dispatch", "agent", "role", "team", "slack", "legion", "ghostwispr", "whatsapp", "envoy"}
+
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
@@ -233,12 +237,18 @@ const ProjectKeyPattern = "^[A-Z][A-Z0-9]{1,9}$"
 // offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = 100
 
+// SearchRankedWordsMax is the most different words that the keyword half of a search of the present
+// ranks by. Generated from SEARCH_RANKED_WORDS_MAX in packages/contracts so the server's limit and the
+// one that the `dispatch search` command's help names are one number.
+const SearchRankedWordsMax = 150
+
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
 // the items that match the query under every narrowing of the search and the reader's visibility,
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
 // no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
 // total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
-// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// may exceed the cap. A count that runs out of the search's time also sets total_capped, and total is
+// then the reachable hits. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
 // and the `dispatch search` command's account of it cannot drift apart.
 const SearchTotalCap = 1000
 
@@ -321,18 +331,21 @@ const GoingEventEnd = "end"
 const GoingEventError = "error"
 
 // The codes an error frame carries: the run's window ended while a model call waited on its reply,
-// the deployment has no text model configured, the model service refused or failed, a post the
-// run was given was deleted after it, and the run ended with no model call waiting on its reply,
-// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
-// model service answered that agentloop did not or could not wait out, left the call no time.
+// the deployment has no text model configured, the model service refused or failed, the run's own
+// search or a read of the items it found failed, a post the run was given was deleted after it, and
+// the run ended with no model call waiting on its reply, Dispatch too busy to finish its answer: its
+// window ended so, or the quota's pacer, or a 429 the model service answered that agentloop did not
+// or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SEARCH_FAILED,
+// GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = "ANSWER_DID_NOT_ARRIVE"
 const GoingErrorNoModelConfigured = "NO_MODEL_CONFIGURED"
 const GoingErrorAnswerFailed = "ANSWER_FAILED"
 const GoingErrorAnswerWithdrawn = "ANSWER_WITHDRAWN"
+const GoingErrorSearchFailed = "SEARCH_FAILED"
 const GoingErrorServerBusy = "SERVER_BUSY"
 const GoingErrorServerRestarted = "SERVER_RESTARTED"
 
@@ -516,6 +529,8 @@ var DispatchEventTypes = []string{
 	"block.invalid",
 	"block.repaired",
 	"check.state_changed",
+	"check_in.changed",
+	"check_in.reminded",
 	"child.added",
 	"child.removed",
 	"child.status",

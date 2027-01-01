@@ -32,7 +32,8 @@
   }
 }
 
-@theme {
+/* Container queries inline the breakpoint, but browser tests also read its computed value. */
+@theme static {
   --container-ask-block-line: 36rem;
 }
 
@@ -94,6 +95,7 @@ a {
   --app-text-disabled: var(--color-text-disabled);
   --app-accent: var(--color-accent);
   --app-danger: var(--color-danger);
+  --app-disclosure: var(--color-disclosure);
   --app-warning-line: var(--color-warning-line);
   --app-attention-text: var(--color-attention-text);
   --app-attention-tint: var(--color-attention-tint);
@@ -121,6 +123,7 @@ a {
   --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
+  --color-disclosure: var(--color-page-quiet);
   --color-warning-line: var(--color-page-waiting);
   --color-attention-text: var(--color-page-waiting-text);
   --color-attention-tint: var(--color-page-waiting-tint);
@@ -148,6 +151,7 @@ a {
   --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
+  --color-disclosure: var(--app-disclosure);
   --color-warning-line: var(--app-warning-line);
   --color-attention-text: var(--app-attention-text);
   --color-attention-tint: var(--app-attention-tint);
@@ -175,6 +179,7 @@ a {
   --color-text-disabled: var(--color-rail-ink-muted);
   --color-accent: var(--color-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-rail-ink-secondary);
   --color-empty-state: var(--color-rail-ink-muted);
   --color-primary: var(--color-rail-badge);
   --color-on-primary: var(--color-rail);
@@ -194,6 +199,7 @@ a {
   --color-text-disabled: var(--color-icon-rail-text);
   --color-accent: var(--color-icon-rail-accent);
   --color-danger: var(--color-rail-danger);
+  --color-disclosure: var(--color-icon-rail-text);
   --color-empty-state: var(--color-icon-rail-text);
   --color-primary: var(--color-icon-rail-accent);
   --color-on-primary: var(--color-icon-rail);
@@ -645,6 +651,11 @@ html[data-issue-page-drawn]
 
 .dispatch-markdown pre {
   border-radius: 6px;
+  font-size: var(--text-xs);
+}
+
+.dispatch-markdown pre code {
+  font-size: inherit;
 }
 
 [data-node-words] .dispatch-markdown pre {
@@ -1055,7 +1066,7 @@ html[data-issue-page-drawn]
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `left` inline beside a selection, and only this beats it. */
     left: 50% !important;
-    transform: translateX(-50%);
+    transform: translate(-50%, max(0px, 100% + var(--margin-sheet-height, 0px) + 16px - 100dvh));
     max-width: calc(100vw - 24px);
   }
 }
@@ -1148,10 +1159,6 @@ html[data-issue-page-drawn]
   font-weight: inherit;
   text-decoration-color: var(--color-page-bullet);
   text-underline-offset: 3px;
-}
-
-[data-tree-field="by"][data-fit-whom] [data-agent-attribution] {
-  display: none;
 }
 
 [data-node-words] a[data-row-chip] {
@@ -1459,9 +1466,17 @@ html[data-issue-page-drawn]
   > [data-dispatch-ask-question]
   > :not([data-ask-saved-question])
   .dispatch-markdown
-  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
+  :is(p, ul, ol, blockquote):not(:where(th > p, td > p)) {
   font-size: inherit;
   line-height: inherit;
+}
+
+:is(.dispatch-doc, .dispatch-markdown)
+  .proof-typed-block-ask
+  > [data-dispatch-ask-question]
+  > :not([data-ask-saved-question])
+  .dispatch-markdown
+  :is(p, ul, ol, blockquote, pre):not(:where(th > p, td > p)) {
   margin-top: var(--block-text-gap-before, 0);
   margin-bottom: var(--block-text-gap, 16px);
 }

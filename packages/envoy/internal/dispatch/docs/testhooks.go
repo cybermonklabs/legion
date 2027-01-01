@@ -258,7 +258,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err != nil {
 		return model.Version{}, err
 	}
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion, runs, nil)
 	if err != nil {
 		return model.Version{}, err
 	}
@@ -405,10 +405,10 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // not wait for a settlement: it answers an error naming the document one runs on
 // (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
 // its settlement has returned), and a caller that waits at a pace of its own asks again, as
-// package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
+// package api's AwaitQuietDatabase does. An armed timer counts only while it is due before ctx's
 // deadline (settlesBeforeForTest): one due past that deadline is no work a test meets. Under a
 // -timeout over an hour, one armed an hour out can be due before that deadline, so a test whose
-// settlement must stay out of the wait arms it a day out (package api's pastTheRun), past every
+// settlement must stay out of the wait arms it a day out (package api's PastTheRun), past every
 // -timeout this repository gives.
 // It answers ctx's error if ctx ends first.
 func (s *Service) IdleForTest(ctx context.Context) error {

@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -335,6 +335,10 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
+			Method: http.MethodGet, Pattern: "/schema", Status: http.StatusOK,
+			Setup: asAlice(nil),
+		},
+		{
 			Method: http.MethodPost, Pattern: "/deploys", Status: http.StatusCreated,
 			Setup: func(*testing.T, *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{
@@ -353,13 +357,6 @@ func miscTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/dashboard-builds", Status: http.StatusOK,
 			Setup: asAlice(nil),
-		},
-		{
-			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"file": apitest.TourSourceMap}, As: alice}
-			},
-			Missing: []TourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
@@ -499,7 +496,7 @@ func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchRe
 	if response.Code != http.StatusOK {
 		t.Fatalf("search for the issue %s: %d %s", issue.Key, response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	answer := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response)
 	if answer.SearchID == "" || len(answer.Items) == 0 || answer.Items[0].ID != issue.Key {
 		t.Fatalf("the search for the issue %s answered search_id %q and %d hits, want an id and the issue first: %.500s", issue.Key, answer.SearchID, len(answer.Items), response.Body.String())
 	}

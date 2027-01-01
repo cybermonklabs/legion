@@ -35,10 +35,14 @@ func callerHeaderOf(r *http.Request, held *core.HeldCaller) (string, bool) {
 // A refused read is not stored, so none is served again under its own ETag. A refused write is only
 // revalidated: a cache answers no later read from it, and a browser test that reads a refused
 // write's body lost it in some runs with no-store and in none without.
+// An answer that the handler leaves to net/http or to the answer boundary names the caller too: the
+// 200 of a handler that wrote nothing, and the fixed 500 of one that panicked.
 func NameCaller(handler http.Handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		answer := &callerWriter{ResponseWriter: w, request: r}
+		defer answer.name(http.StatusInternalServerError)
 		handler.ServeHTTP(answer, r.WithContext(WithHeldCaller(r.Context(), &answer.held)))
+		answer.name(http.StatusOK)
 	}
 }
 

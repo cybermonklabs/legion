@@ -77,14 +77,17 @@ import {
   storedRepoParams,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
-import { readContext, sameRead } from "./read-purpose";
-import { type WebRead, webRequestHeaders } from "./request-context";
+import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
+import { webRequestHeaders } from "./request-context";
 
 import type {
   Actor,
   Agent,
   AgentPodRow,
   AgentStateRow,
+  ArtifactBlock,
+  ArtifactText,
+  ArtifactV2,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
@@ -543,7 +546,11 @@ export function isRetryableQueryError(error: unknown): boolean {
   );
 }
 
-const BUSY_CODES: ReadonlySet<string> = new Set(["DATABASE_BUSY", "REQUEST_TIMEOUT"]);
+const BUSY_CODES: ReadonlySet<string> = new Set([
+  "DATABASE_BUSY",
+  "REQUEST_BODIES_BUSY",
+  "REQUEST_TIMEOUT",
+]);
 const ENDED_ROUTE_CODES: ReadonlySet<string> = new Set(["API_V1_ENDED", "API_ROUTE_ENDED"]);
 
 export function busyRetryAfterMs(error: unknown): number | undefined {
@@ -827,6 +834,34 @@ export function commentBodyRequest(
   };
 }
 
+function isWholeBlock(block: NonNullable<ArtifactV2["blocks"]>[number]): block is ArtifactBlock {
+  return block.id !== undefined && block.token !== undefined && block.references !== undefined;
+}
+
+function blocksOf({ blocks }: ArtifactV2): ArtifactBlock[] {
+  if (blocks === undefined) throw new Error("the document answered no blocks");
+  if (!blocks.every(isWholeBlock)) {
+    throw new Error("the document answered a block without its id, token or references");
+  }
+  return blocks;
+}
+
+function textWithBlocks(document: ArtifactV2): ArtifactText {
+  const { asks, markdown, markdown_tree, token, unsettled, version } = document;
+  if (markdown === undefined || token === undefined || unsettled === null) {
+    throw new Error("the document answered no text");
+  }
+  return {
+    asks,
+    blocks: blocksOf(document),
+    markdown,
+    markdown_tree,
+    token,
+    unsettled,
+    version: version ?? null,
+  };
+}
+
 export function artifactVersionPath(owner: ArtifactOwner, slug: string, version: number): string {
   const number = String(version);
   if ("issue" in owner) {
@@ -1102,6 +1137,7 @@ function statesOfList(
       return {
         capabilities: agent.capabilities,
         dir: agent.dir,
+        ...(agent.from_record === undefined ? {} : { from_record: agent.from_record }),
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
@@ -1147,7 +1183,7 @@ export class DispatchApiClient {
     trees = true
   ): Promise<T> {
     const reads = (init.method ?? "GET").toUpperCase() === "GET";
-    const purpose = reads ? readContext().purpose : "write";
+    const context = reads ? readContext() : undefined;
     const limit = deadlineMs !== undefined ? deadlineMs : reads ? REQUEST_DEADLINE_MS : null;
     const readAnswer =
       timing === undefined
@@ -1160,7 +1196,7 @@ export class DispatchApiClient {
     if (limit === null) {
       try {
         return await readAnswer(
-          await this.answered(path, init, purpose, undefined, timing, uploaded, undefined, trees)
+          await this.answered(path, init, context, undefined, timing, uploaded, undefined, trees)
         );
       } catch (error) {
         timing?.failed();
@@ -1195,8 +1231,8 @@ export class DispatchApiClient {
         await this.answered(
           path,
           { ...init, signal },
-          purpose,
-          moved,
+          context,
+          { moved, quiet },
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
@@ -1264,8 +1300,8 @@ export class DispatchApiClient {
   private answered(
     path: string,
     init: RequestInit,
-    purpose: WebRead,
-    arrived?: () => void,
+    context: ReadContext | undefined,
+    deadline?: { readonly moved: () => void; readonly quiet: () => void },
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
@@ -1277,21 +1313,30 @@ export class DispatchApiClient {
       headers: [
         ...new Headers(init.headers),
         ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
-        ...Object.entries(webRequestHeaders(purpose)),
         [DISPATCH_WEB_CAPABILITIES_HEADER, WEB_CAPABILITIES],
-      ],
+      ] as [string, string][],
     } satisfies RequestInit;
+    const arrived = deadline?.moved;
     const progress = (part?: UploadProgress) => {
       arrived?.();
       if (part !== undefined) uploaded?.(part.loaded, part.total);
     };
     const attempt = async (): Promise<Response> => {
+      const start = context === undefined ? undefined : waitForStart(context, init.signal);
+      if (start !== undefined) {
+        deadline?.quiet();
+        await start;
+        deadline?.moved();
+      }
       let answer: Response;
       const observed = beginRead(path);
       try {
         const header = timing?.attempt();
-        const outgoing: RequestInit =
-          header === undefined ? sent : { ...sent, headers: [...sent.headers, header] };
+        const page = Object.entries(webRequestHeaders(context?.purpose ?? "write"));
+        const outgoing: RequestInit = {
+          ...sent,
+          headers: [...sent.headers, ...page, ...(header === undefined ? [] : [header])],
+        };
         const upload = uploadFor(outgoing, this.upload);
         answer =
           upload === undefined
@@ -1748,8 +1793,8 @@ export class DispatchApiClient {
     return this.read("/api/v2/priorities/{id}/acts", { id }, query);
   }
 
-  getInbox() {
-    return this.read("/api/v1/inbox", {});
+  getInbox(signal?: AbortSignal) {
+    return this.read("/api/v1/inbox", {}, undefined, { signal });
   }
 
   getMyInbox(
@@ -2204,15 +2249,19 @@ export class DispatchApiClient {
     );
   }
 
-  renameArtifact(id: string, input: Body<"/api/v1/artifacts/{id}", "patch">, bounds: WriteBounds) {
-    return this.patch("/api/v1/artifacts/{id}", { id }, input, bounds);
+  renameArtifact(id: string, input: Body<"/api/v2/artifacts/{id}", "patch">, bounds: WriteBounds) {
+    return this.patch("/api/v2/artifacts/{id}", { id }, input, bounds);
   }
 
   async deleteArtifact(id: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v1/artifacts/{id}", { id }, bounds);
+    await this.remove("/api/v2/artifacts/{id}", { id }, bounds);
   }
 
   getArtifact(id: string) {
+    return this.read("/api/v2/artifacts/{id}", { id });
+  }
+
+  getArtifactWithVersions(id: string) {
     return this.read("/api/v1/artifacts/{id}", { id });
   }
 
@@ -2243,8 +2292,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key, slug }, { blocks: true });
   }
 
-  getArtifactTextWithBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, { blocks: true });
+  async getArtifactTextWithBlocks(id: string): Promise<ArtifactText> {
+    return textWithBlocks(
+      await this.read("/api/v2/artifacts/{id}", { id }, { include: ["text", "blocks"] })
+    );
   }
 
   ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
@@ -2277,8 +2328,8 @@ export class DispatchApiClient {
     );
   }
 
-  getArtifactBlocks(id: string) {
-    return this.read("/api/v1/artifacts/{id}/blocks", { id });
+  async getArtifactBlocks(id: string): Promise<ArtifactBlock[]> {
+    return blocksOf(await this.read("/api/v2/artifacts/{id}", { id }, { include: ["blocks"] }));
   }
 
   getIssueDecisions(key: string, view?: "spec-marks") {
@@ -2502,14 +2553,6 @@ export class DispatchApiClient {
     return this.read("/api/v1/references/questions", {}, { id, kind });
   }
 
-  getDeliverySettings() {
-    return this.read("/api/v2/settings/delivery", {});
-  }
-
-  putDeliverySettings(input: Body<"/api/v2/settings/delivery", "put">, bounds: WriteBounds) {
-    return this.put("/api/v2/settings/delivery", {}, input, bounds);
-  }
-
   getLegionDaemon(project: string) {
     return this.read("/api/v1/projects/{key}/legion/daemon", { key: project });
   }
@@ -2563,8 +2606,8 @@ export class DispatchApiClient {
     return this.send(agentStateRequest(sessionID, input), bounds);
   }
 
-  async whoAmI(): Promise<AuthenticatedUser> {
-    const user = await this.json<AuthenticatedUser>("/auth/whoami");
+  async whoAmI(signal?: AbortSignal): Promise<AuthenticatedUser> {
+    const user = await this.json<AuthenticatedUser>("/auth/whoami", { signal });
     setDispatchOrigins(user.origins ?? []);
     return user;
   }

@@ -880,7 +880,7 @@ func TestACreateThatFailedBeforeItsPublishLeavesNoneUnderWay(t *testing.T) {
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, row.session)))
 			client := relayedClient(t, relay)
 			consumers, conn := sessionConsumersOn(client, 0, nil), client.Connection()
-			_, create, err := consumers.Prepare(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, 0, false)
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, []string{contracts.LegacyAgentSubject(row.session)}, 0, false, AtOwnStart)
 			if err != nil || create == nil {
 				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
 			}
@@ -944,7 +944,7 @@ func TestACreateThatWasSentStaysUnderWayWhenItsWindowEndsBeforeItsFlush(t *testi
 			t.Cleanup(proxy.Restore)
 			consumers := sessionConsumersOn(client, 0, nil)
 			filters := []string{contracts.LegacyAgentSubject(row.session), "notifications.team." + strings.Repeat("t", pastEveryBuffer)}
-			_, create, err := consumers.Prepare(testwait.Context(t), row.session, filters, 0, 0, false)
+			_, create, err := consumers.PrepareAt(testwait.Context(t), row.session, filters, 0, false, AtOwnStart)
 			if err != nil || create == nil {
 				t.Fatalf("plan the consumer = %+v, %v; want a create to send", create, err)
 			}
@@ -1144,7 +1144,7 @@ func TestADetachCancelledBeforeTheServerConfirmedIsConfirmedByTheNextCaller(t *t
 	}
 	thaw()
 
-	returned, err := pull.Release(rowWait(t))
+	returned, err := pull.Release(rowWait(t), nil)
 	if err != nil {
 		t.Fatalf("a Release after a Detach cancelled before the server confirmed returned: %v; want the drain confirmed by the Release's own flush, and no error", err)
 	}
@@ -1228,7 +1228,7 @@ func TestADetachCancelledAfterTheServerConfirmedIsFinishedByTheNextCaller(t *tes
 	live := rowWait(t)
 	released := make(chan answer, 1)
 	go func() {
-		returned, err := pull.Release(live)
+		returned, err := pull.Release(live, nil)
 		released <- answer{returned, err}
 	}()
 	letReceiveGo()

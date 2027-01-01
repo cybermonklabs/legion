@@ -135,7 +135,11 @@ describe.skipIf(!dispatchStackEnabled)(
       );
 
       expect(taken.code, taken.stdout + taken.stderr).toBe(0);
-      expect(refused.map(({ code }) => code)).toEqual([1, 1, 1]);
+      expect(refused.map(({ code, stdout, stderr }) => `${code} ${stdout}${stderr}`)).toEqual([
+        expect.stringMatching(/^1 .*"F# notes\.md" not found/),
+        expect.stringMatching(/^1 INVALID_COMMENT: .*\bb9\b/),
+        expect.stringMatching(/^1 NOT_FOUND: /),
+      ]);
       const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
       expect(replies).toMatchObject([
         {

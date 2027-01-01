@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -59,7 +60,11 @@ type Deps struct {
 	// token, the one every machine of the deployment already holds a token for for a Google one.
 	// Empty is a broker that trusts no issuer for its API callers, where no caller reaches an
 	// accountAuth route at all (ACCOUNT_TOKENS_OFF).
-	Callers      []identity.CallerVerifier
+	Callers []identity.CallerVerifier
+	// Groups is the set of group members the broker keeps in its store, which PUT /v1/groups
+	// replaces (groups.Directory.Replace). Nil answers that route 503 GROUPS_OFF. No admission
+	// check reads it.
+	Groups       *groups.Directory
 	Enroll       *enroll.Service
 	Machine      *requests.Machine
 	MachineLogin *machine.Service
@@ -458,11 +463,12 @@ const (
 // because its issuer's discovery document or key set could not be read, is no bad credential
 // either: 503 ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on
 // the NATS writer hold's and a session path's routes. A route a ServiceAccount token authenticates —
-// one a listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
-// and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
-// bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
-// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
-// Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
+// one a listed caller's token does (accountAuth), or the operator's beside it
+// (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
+// listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
+// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
+// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
+// past the bucket cost no verification and no fetch of the issuer's keys.
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
 // an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
@@ -480,14 +486,12 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		who, ok := s.accountCaller(w, r)
-		if !ok {
+		return s.accountWithPower(w, r, route)
+	case authAccountOrOperator:
+		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
 		}
-		if refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
-			return caller{}, false
-		}
-		return who, true
+		return s.accountOrOperatorCaller(w, r, route)
 	case authService:
 		if s.refuseAccountAddress(w, r, route.Handler.power) {
 			return caller{}, false
@@ -552,8 +556,7 @@ func serviceIdentity(account machine.ServiceAccount) string {
 
 // refuseWithoutPower writes 403 ACCOUNT_LACKS_POWER and reports true when the listed caller who
 // does not hold needs, the power route declares ("POST /v1/oauth/revoke", the method and the
-// pattern the broker mounted). authenticate calls it for every accountAuth row before the
-// handler runs.
+// pattern the broker mounted). accountWithPower calls it before the handler runs.
 func refuseWithoutPower(w http.ResponseWriter, who Account, needs power, route string) bool {
 	if who.may(needs) {
 		return false
@@ -667,6 +670,14 @@ func (s *server) refuseHeld(w http.ResponseWriter, r *http.Request, person strin
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", v.Words())
 	}
 	return true
+}
+
+func (s *server) accountWithPower(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
+	who, ok := s.accountCaller(w, r)
+	if !ok || refuseWithoutPower(w, who.account, route.Handler.power, route.Method+" "+route.Pattern) {
+		return caller{}, false
+	}
+	return who, true
 }
 
 // accountCaller authenticates a listed caller's own identity token for authenticate, the

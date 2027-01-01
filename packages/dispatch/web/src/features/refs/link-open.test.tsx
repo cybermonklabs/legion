@@ -39,6 +39,7 @@ const summary: IssueReferenceSummary = {
 
 const PINNED = "dispatch://CORE-1/spec#b-x@v2";
 const PINNED_PATH = "/issues/CORE-1/artifacts/design?v=2";
+const BLOCK_PATH = `${PINNED_PATH}#b-x`;
 const OLD_DOWNLOAD = "/api/v1/issues/CORE-1/artifacts/design/versions/2?download=true";
 
 function observeReservedTab() {
@@ -72,7 +73,7 @@ test("an independent pinned tab loses its opener and finishes after its source g
     expect(tab.location.href).toBe("about:blank");
     view.unmount();
     response.resolve(summary);
-    await waitFor(() => expect(tab.location.href).toBe(`${window.location.origin}${PINNED_PATH}`));
+    await waitFor(() => expect(tab.location.href).toBe(`${window.location.origin}${BLOCK_PATH}`));
     expect(tab.closed).toBe(false);
   } finally {
     response.resolve(summary);
@@ -184,7 +185,9 @@ for (const [older, readable] of [
       );
       expect(view.getByTestId("location").textContent).toBe("/");
       await finishRead(client, "CORE-2", () => second.resolve({ ...summary, key: "CORE-2" }));
-      expect(view.getByTestId("location").textContent).toBe("/issues/CORE-2/artifacts/design?v=2");
+      expect(view.getByTestId("location").textContent).toBe(
+        "/issues/CORE-2/artifacts/design?v=2#b-x"
+      );
     } finally {
       first.resolve(summary);
       second.resolve(summary);

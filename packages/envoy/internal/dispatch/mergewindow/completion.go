@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
@@ -26,7 +25,6 @@ const (
 	replayQueue
 	replayRank
 	replayOffer
-	replayCarry
 	replayStack
 	replayConflict
 	replayEntry
@@ -43,7 +41,6 @@ type replayFact struct {
 	cause   string
 	pull    int
 	members []int
-	times   []time.Time
 }
 
 type completionIndex struct {
@@ -53,12 +50,19 @@ type completionIndex struct {
 	firstSeats []bool
 	underCap   bool
 	unplaced   []int
-	tieRanks   [][]int
 	incomplete bool
 }
 
 func (w *window) stackFact(i int) bool {
 	return w.s.QueueCap > 0 && w.chain[i] != nil && (!w.trunkKnown[i] || slices.Contains(w.prs[i].Unread, UnreadStack))
+}
+
+func (w *window) settledDraft(i int) bool {
+	return w.draft(i) && !slices.Contains(w.prs[i].Unread, UnreadState)
+}
+
+func (pr PullRequest) stateUnread() bool {
+	return slices.Contains(pr.Unread, UnreadState)
 }
 
 func (w *window) queueFact(i int) bool {
@@ -68,7 +72,7 @@ func (w *window) queueFact(i int) bool {
 
 func (w *window) mayTakeOnceStacked(i int) bool {
 	p := &w.prs[i]
-	if !w.stackFact(i) || p.Draft && !p.stateUnread() || w.flying[i] || w.queued(i) || w.priority[i] == rankExcluded {
+	if !w.stackFact(i) || p.Draft && !p.stateUnread() || w.flying[i] || w.queued(i) || !w.mayLendRank(i) {
 		return false
 	}
 	return w.takeMayMatter(i)
@@ -84,53 +88,28 @@ func (w *window) refusedOnceUnqueued(i int) bool {
 		return false
 	}
 	p := outsideQueue(w.prs[i])
-	checks, approval := w.headChecks()
-	return settledNotReady(p, w.unreadLayer[i], checks, w.s.Rules.CheckApps, approval, w.s.BotHeadChecks) || approvalRefused(p, approval, w.checkMode)
+	r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission)
+	return !r.Ready && r.Unread == ""
 }
 
 func (w *window) tiesAtBest(x completionIndex, q int) bool {
 	issue := func(s int) bool { return !w.prs[s].Rank.Known || w.prs[s].Rank.HasIssue }
 	return !slices.ContainsFunc(w.sources[q].judged, issue) && !slices.ContainsFunc(x.lenders[q], issue)
 }
-
-func (w *window) mayTie(x completionIndex, i, q int) bool {
-	for _, a := range x.tieRanks[i] {
-		for _, b := range x.tieRanks[q] {
-			if CompareRank(w.prs[a].Rank, w.prs[b].Rank) == Equal {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (w *window) headRanks(lenders [][]int) [][]int {
-	out := make([][]int, len(w.prs))
-	byHead := make(map[string][]int)
-	for i, p := range w.prs {
-		if r, ok := byHead[p.Head]; ok {
-			out[i] = r
-			continue
-		}
-		mates := []int{i}
-		if p.Head != "" {
-			mates = w.atHead[p.Head]
-		}
-		var r []int
-		for _, m := range mates {
-			r = append(append(append(r, m), w.sources[m].holds...), lenders[m]...)
-		}
-		out[i] = r
-		if p.Head != "" {
-			byHead[p.Head] = r
-		}
-	}
-	return out
-}
-
 func (w *window) unstable(i int) bool {
 	return !w.prs[i].Rank.Known || w.unreadLayer[i].Unread != "" || QueuePlaceUnread(w.prs[i]) ||
-		w.botUnread(i) != "" || w.priority[i] == rankCarryUnread || w.stackFact(i)
+		w.botUnread(i) != "" || w.stackFact(i)
+}
+
+func (w *window) readinessNeedsStack(i int) bool {
+	p := &w.prs[i]
+	switch w.readiness[i].Fact {
+	case UnreadState:
+		return w.bases[p.BaseRef] == "" && (!w.trunkKnown[i] || w.chain[i] == nil)
+	case UnreadReviewRules:
+		return slices.Contains(p.Unread, UnreadStack)
+	}
+	return false
 }
 
 func (w *window) unplacedQueue(i int) bool {
@@ -199,7 +178,7 @@ func (w *window) indexCompletions() completionIndex {
 		}
 		counted := false
 		atQueuedHead := p.Draft && p.stateUnread() && w.mayLandOnDefault(i) && w.placesFirst(p.Head)
-		if (w.subject(i) || p.Draft && (x.viable[i] || atQueuedHead)) && !w.queued(i) && !w.recorded(p.Number) {
+		if (w.subject(i) && !w.draft(i) || p.Draft && (x.viable[i] || atQueuedHead)) && !w.queued(i) && !w.recorded(p.Number) {
 			x.firstSeats[i] = w.placesFirst(p.Head)
 			if x.viable[i] || x.firstSeats[i] {
 				places++
@@ -211,7 +190,7 @@ func (w *window) indexCompletions() completionIndex {
 		} else if !counted && w.queueFact(i) && !w.recorded(p.Number) {
 			places++
 		}
-		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i)) || w.stackFact(i) && mayJudge(i) {
+		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i)) || w.stackFact(i) && mayJudge(i) && !w.settledDraft(i) {
 			run := w.stackRun(i)
 			if w.stackFact(i) {
 				run = w.chain[i]
@@ -222,7 +201,6 @@ func (w *window) indexCompletions() completionIndex {
 		}
 	}
 	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue)+len(x.unplaced) > w.s.QueueCap
-	x.tieRanks = w.headRanks(x.lenders)
 	var mutable = make([]bool, len(w.prs))
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
@@ -329,6 +307,9 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 		return true
 	}
 	for _, sibling := range w.atHead[w.prs[contender].Head] {
+		if w.settledDraft(sibling) {
+			continue
+		}
 		aboveOrTied := func(j int) bool {
 			return !w.prs[j].Rank.Known || CompareRank(w.prs[j].Rank, w.prs[i].Rank) != Below
 		}
@@ -340,6 +321,9 @@ func (w *window) capContends(x completionIndex, members []int, contender int) bo
 }
 
 func (w *window) relevantFacts(x completionIndex, members []int, a Answers, waits, places bool) ([]replayFact, []bool) {
+	if others := slices.DeleteFunc(slices.Clone(members), w.settledDraft); len(others) > 0 {
+		members = others
+	}
 	trackQueueWait := waits && x.incomplete
 	var facts []replayFact
 	ids := map[replayKey]int{}
@@ -369,7 +353,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		if w.strictQueueUnread[i] {
 			addQueue(i)
 		}
-		if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue {
+		if r := w.unreadLayer[i]; r.Unread != "" && r.Fact != UnreadQueue && !w.readinessNeedsStack(i) {
 			kind := replayReady
 			if r.Fact == UnreadState && w.s.QueueCap > 0 && !p.Draft {
 				kind = replayState
@@ -385,15 +369,12 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && (w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && w.takeMayMatter(i) || w.mayTakeOnceStacked(i)) &&
 			!w.botLeavesOut(i) {
-			if _, read := w.s.Bot.Takes[p.Number]; !read {
+			if take, read := w.s.Bot.Takes[p.Number]; !read || take.Unread != "" {
 				offer = fmt.Sprintf("whether the merge bot takes #%d", p.Number)
 			}
 		}
 		if offer != "" {
 			add(replayKey{kind: replayOffer, name: offer}, "", i)
-		}
-		if w.priority[i] == rankCarryUnread {
-			add(replayKey{kind: replayCarry, name: w.carryFact(i)}, "", i)
 		}
 	}
 	addWithLenders := func(i int) {
@@ -522,31 +503,6 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 			add(replayKey{kind: replayEntry, name: name}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
-	for k := range facts {
-		f := &facts[k]
-		if len(facts) > maxCompletionFacts || (f.key.kind != replayReady && f.key.kind != replayState) || !x.underCap {
-			continue
-		}
-		for _, i := range f.members {
-			for q, viable := range x.viable {
-				if viable && q != i && w.mayTie(x, i, q) {
-					at := w.readiness[q].Since
-					if !at.IsZero() {
-						f.times = append(f.times, at.Add(-time.Nanosecond), at, at.Add(time.Nanosecond))
-					} else {
-						for _, approval := range w.prs[i].Approvals {
-							if !approval.At.IsZero() {
-								f.times = append(f.times, approval.At)
-								break
-							}
-						}
-					}
-				}
-			}
-		}
-		slices.SortFunc(f.times, time.Time.Compare)
-		f.times = slices.CompactFunc(f.times, time.Time.Equal)
-	}
 	for i := range facts {
 		slices.Sort(facts[i].members)
 	}
@@ -562,9 +518,8 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, wait
 func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, rankValues []DeliveryRank, stacks [][]StackPlace, a Answers) (*window, Answers) {
 	v := *w
 	v.readiness = slices.Clone(w.readiness)
-	v.priority = slices.Clone(w.priority)
 	// The world shares w's pull requests until a fact changes one (pr), so a world of answers,
-	// offers, carries or readiness alone copies none, unless a reading makes a pull request a draft or no draft.
+	// offers or readiness alone copies none, unless a reading makes a pull request a draft or no draft.
 	copiedPrs := false
 	pr := func(i int) *PullRequest {
 		if !copiedPrs {
@@ -591,12 +546,16 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadQueue })
 			if p.Queued {
 				v.readiness[i] = Readiness{Ready: true, Basis: "queued"}
-				v.priority[i] = rankEligible
 				if !v.recorded(p.Number) {
 					entered = append(entered, i)
 				}
-			} else if w.readiness[i].Fact == UnreadQueue {
-				v.readiness[i] = Readiness{}
+			} else if w.strictQueueUnread[i] || w.readiness[i].Fact == UnreadQueue {
+				base := v.bases[p.BaseRef]
+				r := GitHubAdmission(*p, base, v.s.Producer, v.s.Admission)
+				if awaitsAnswer(r) {
+					r = GitHubAdmission(p.withBestAnswers(r), base, v.s.Producer, v.s.Admission)
+				}
+				v.readiness[i] = r
 			}
 		}
 	}
@@ -620,9 +579,12 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				if v.queued(i) {
 					continue
 				}
-				if !QueuePlaceUnread(v.prs[i]) && w.refusedOnceUnqueued(i) {
-					v.priority[i] = rankExcluded
-					continue
+				if QueuePlaceUnread(w.prs[i]) && !QueuePlaceUnread(v.prs[i]) {
+					base := v.bases[v.prs[i].BaseRef]
+					if r := GitHubAdmission(v.prs[i], base, w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
+						v.readiness[i] = r
+						continue
+					}
 				}
 				r := value
 				if fact.key.kind == replayState {
@@ -634,11 +596,8 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 					r--
 				}
 				v.readiness[i] = Readiness{Ready: r != 0}
-				if r != 0 && w.prs[i].Draft && w.prs[i].stateUnread() {
+				if r != 0 && w.prs[i].Draft && w.unreadLayer[i].Fact == UnreadState {
 					pr(i).Draft = false
-				}
-				if r > 1 {
-					v.readiness[i].Since = fact.times[r-2]
 				}
 			case replayRank:
 				pr(i).Rank = rankValues[value]
@@ -666,13 +625,8 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 				p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadStack })
 				v.trunk[i], v.trunkKnown[i] = trunkOf(*p, v.s.DefaultBranch)
 				v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
-			case replayCarry:
-				if v.queued(i) {
-					continue
-				}
-				v.priority[i] = rankExcluded
-				if value != 0 {
-					v.priority[i] = rankEligible
+				if w.readinessNeedsStack(i) && !v.queued(i) {
+					v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
 				}
 			}
 		}
@@ -819,10 +773,8 @@ func (w *window) eachCompletion(facts []replayFact, stacks [][]StackPlace, relev
 		case replayRank:
 			rankCount++
 			continue
-		case replayReady:
-			width[i] = 2 + len(f.times)
 		case replayState:
-			width[i] = 3 + len(f.times)
+			width[i] = 3
 		case replayConflict:
 			width[i] = 3
 		case replayStack:
@@ -953,7 +905,7 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 		for _, entry := range cache[key] {
 			if (!hasRank || slices.Equal(relevant, entry.relevant)) && slices.EqualFunc(stacks, entry.stacks, slices.Equal[[]StackPlace]) &&
 				slices.EqualFunc(inputs, entry.inputs, func(a, b replayFact) bool {
-					return slices.Equal(a.members, b.members) && slices.EqualFunc(a.times, b.times, time.Time.Equal)
+					return slices.Equal(a.members, b.members)
 				}) {
 				return entry.worlds
 			}
@@ -1211,11 +1163,16 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				continue
 			}
 			var subjectFacts facts
-			if !w.strictQueueUnread[i] {
+			needsStack := w.readinessNeedsStack(i)
+			unreadHead := w.readiness[i].Fact == UnreadState && !needsStack
+			followsTops := w.draft(i) && len(h.tops) > 0
+			if !w.strictQueueUnread[i] && !followsTops {
 				w.addUnreadRanks(&subjectFacts, []int{i}, false)
-				subjectFacts.add(w.readiness[i].Unread, w.readiness[i].Cause, w.prs[i].Number)
+				if !needsStack {
+					subjectFacts.add(w.readiness[i].Unread, w.readiness[i].Cause, w.prs[i].Number)
+				}
 			}
-			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) {
+			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) && !followsTops {
 				p := &w.prs[i]
 				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
 			}
@@ -1235,7 +1192,8 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				if own >= 0 && verdict.kind == WaitsForCap {
 					verdict = judgement{kind: Free}
 				}
-				if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase) {
+				waitNeedsHead := unreadHead && (verdict.kind == WaitsForCap || verdict.kind == WaitsForLayer)
+				if len(subjectFacts.names) > 0 && (verdict.kind == Free || verdict.kind == ConflictsWithBase || waitNeedsHead) {
 					verdict = judgement{kind: NotJudged, unread: subjectFacts, subjectUnread: true}
 				}
 				return verdict, true

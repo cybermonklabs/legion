@@ -1,7 +1,6 @@
 import { useCallback } from "react";
-
+import { useUserPreference } from "../../hooks/userPreference";
 import { INBOX_FILTER_FIELDS } from "../refs/page-routes";
-import { useUserPreference } from "../shell/userPreference";
 import { buildInboxPath, type InboxRoute, parseInboxSearch } from "./inbox-route";
 
 export type InboxNarrowing = Pick<InboxRoute, "assignees" | "filters" | "group" | "sort">;

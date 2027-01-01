@@ -6,7 +6,7 @@ body: |-
   Before, the replay tried neither, so a lower pull request could be judged free while an unread fact of that layer could still make a higher layer hold it.
   The replay now also tries a pull request that was a draft when last read and whose state at its head is unread, where its change conflicts with a lower pull request's, names it as a possible holder, and counts it among the pull requests that may take a place under the queue cap; where it may take such a place, the window asks the conflict questions of its own run too.
   For a layer whose stack is unread, it tries the stack of the layers below it and the read stacks of the pull requests it reads, which a same-stack check tells apart.
-  It tries no answer of the bot for a pull request that only the queue can land, also where its state is unread but its approval as read refuses it outside the queue.
+  It tries no answer of the bot for a pull request that only the queue can land.
   Where a pull request in the queue holds every pull request at a head, the replay of that head no longer tries the facts that decide only the places under the queue cap.
   The replay now also names a possible holder that one of its outcomes names.
   A verdict names a possible holder only by a fact it lists as unread.
@@ -21,9 +21,8 @@ body: |-
   A pass that cannot mint its check-run token keeps the times of the stack waits that already run.
   A pull request that ranks above no layer of another's run still adds its unread facts to that one's replay where it can hold it otherwise: where it could rank above another pull request at the head of one of its layers, and, under a queue cap, where its head takes a place first, at the head of a pull request in the queue for one.
   Before, such a pull request whose state was unread could leave the other free or waiting for the cap where a read of that state could make it wait.
-  Under a queue cap, where a rank that a layer above a pull request lends, or the rank of another pull request at its head, makes it tie with another pull request, the replay now tries the readiness times around the other's, as it did where their own ranks tie; before, a pull request could be free while a read of the other's readiness could make it wait for the cap.
   A draft whose state is unread at a head that takes a place first, and that could land on the default branch, now counts for a place and the replay tries its state, also where the draft could not land, since the head takes a place for it once that state reads as no draft; before, such a draft counted for no place, so a pull request could be free while that state could make it wait for the cap.
-  The replay now tries the unread facts of every pull request at a head together: at the head of the judged pull request and at the head of one that may take a place under the queue cap, since a head takes its rank, the time it became ready, its stack and its place from all of them; before, a pull request could be free while a read of a fact of another pull request at such a head could make it wait.
+  The replay now tries the unread facts of every pull request at a head together: at the head of the judged pull request and at the head of one that may take a place under the queue cap, since a head takes its rank, its stack and its place from all of them; before, a pull request could be free while a read of a fact of another pull request at such a head could make it wait.
   In each outcome the replay now judges again every head that a pull request whose fact it tries is at, judged or not; before, it kept the verdicts of the pass for a head where that pull request was not judged, so a pull request with no approval whose stack was unread could leave another free while that stack decided which stack their head joined.
 time: 2026-12-31T03:55:34Z
 custom:

@@ -4,12 +4,12 @@
 # must fail: TestLiveAccountsStandAfterEverySequenceOfReadings
 --- a/packages/envoy/natsproof/readings.go
 +++ b/packages/envoy/natsproof/readings.go
-@@ -86,7 +86,7 @@
+@@ -92,7 +92,7 @@
  	if len(counted) > 0 {
  		differing = append(differing, byServer(counted))
  	}
--	return standing{settled: last.complete && len(once) == 0, err: refusal(strings.Join(differing, "; "), uncompared)}
-+	return standing{settled: last.complete && (len(once) == 0 || len(counted) > 0), err: refusal(strings.Join(differing, "; "), uncompared)}
+-	return standing{settled: last.complete && len(once) == 0 && (last.looked || len(counted) > 0), err: refusal(strings.Join(differing, "; "), stored, uncompared)}
++	return standing{settled: last.complete && (len(once) == 0 || len(counted) > 0) && (last.looked || len(counted) > 0), err: refusal(strings.Join(differing, "; "), stored, uncompared)}
  }
  
  func beside(first, second error) error {

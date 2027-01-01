@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,7 +20,7 @@ import (
 
 const (
 	// Shape is the highest persisted run shape this package can claim.
-	Shape         = 1
+	Shape         = 2
 	RunsChannel   = "dispatch_going_runs"
 	EventsChannel = "dispatch_going_run_events"
 	FrameBatch    = 256
@@ -34,25 +35,30 @@ const (
 )
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
-// the credential which started it may read, whichever project it was asked in. So once a project is private, the run goes
-// only to its person at their own sign-in and to the agent or the personal token that asked it, and only while they see
-// each project that it, or a run that it continues, names. Its reply can hold the words of a project that nothing names,
-// so an agent or a token also loses it while its own list names a project that it doesn't see.
+// the credential which started it may read, whichever project it was asked in. So once a project is private, and always
+// for a limited member, the run goes only to its person at their own sign-in and to the agent or the personal token that
+// asked it, and only while they see each project that it, or a run that it continues, names or was given something of
+// (NoteSources). An agent or a token also loses a run while its own list names a project
+// that it doesn't see. A run of an earlier shape than store.GoingRunShapeWithSources can lack projects of what it was
+// given, since a server of that shape notes none, so on the same conditions nobody gets such a run or one that continues it.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
 	), conversation as (
-		select r.continues, r.context, true as stored
+		select r.continues, r.context, r.copied_project_keys, r.shape, true as stored
 		union all
-		select earlier.continues, earlier.context, earlier.id is not null
+		select earlier.continues, earlier.context, earlier.copied_project_keys, earlier.shape, earlier.id is not null
 		from conversation left join going_runs earlier on earlier.id = conversation.continues
 		where conversation.continues is not null
 	)
-	select not ` + access.ViewerFlag("reading.viewer", "private") + ` or (($5::boolean
+	select ` + access.SeesEveryRowClause("reading.viewer") + ` or (($5::boolean
 			or (r.asked_by = $6::text and not ` + access.MissesListedProjectClause("reading.viewer") + `)) and not exists (
 		select 1 from conversation where not conversation.stored
+			or (conversation.shape >= ` + strconv.Itoa(store.GoingRunShapeWithSources) + `) is not true
 			or ` + access.ProjectKeyHiddenClause("conversation.context->>'project'", "reading.viewer") + `
-			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `))
+			or ` + access.IssueKeyHiddenClause("conversation.context->>'issue'", "reading.viewer") + `
+			or exists (select 1 from unnest(conversation.copied_project_keys) as noted(key)
+				where noted.key is not null and not ` + access.ProjectClause("noted.key", "reading.viewer") + `)))
 	from reading)`
 
 func readBy(id string, caller model.Actor, more ...any) ([]any, error) {
@@ -74,11 +80,12 @@ var (
 )
 
 // requireSeen holds what a run is about, each empty where it names none, to what its asker sees, once a project is
-// private. A name that nobody made counts as unseen: a run about a hidden project isn't there for its own asker, and one
-// about a project that nobody made would be, so an asker of both could tell which of them exists.
+// private, and always for a limited member. A name that nobody made counts as unseen: a run about a hidden project isn't
+// there for its own asker, and one about a project that nobody made would be, so an asker of both could tell which of them
+// exists.
 func requireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, project, issue string) error {
 	switch {
-	case !viewer.AnyPrivate:
+	case access.SeesEveryRow(viewer):
 		return nil
 	case project != "" && !viewer.Reads(project):
 		return ErrProjectUnseen

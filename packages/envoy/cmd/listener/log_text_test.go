@@ -111,7 +111,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	rig.deps.confirmed = newConfirmedRecord(t)
 	rig.relays.receiptWait = math.MaxInt64
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	cfg := *rig.deps.delivery
 	awaitLines := func(line string, where map[string]any, n int) []map[string]any {
 		t.Helper()
@@ -503,7 +503,7 @@ func TestNoLineOfASourceRefusalHoldsTheTextOfAMessage(t *testing.T) {
 	harness := newListenerDeliveryHarnessOn(t, client)
 	harness.config.logger = logging.NewWithWriter("test", harness.logs, logging.WithLevel(slog.LevelDebug))
 	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, url, holder, answerDone)
 	rig.register(t, holder, nil)
 	cfg := *rig.deps.delivery

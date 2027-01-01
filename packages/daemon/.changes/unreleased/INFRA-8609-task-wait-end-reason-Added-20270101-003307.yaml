@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The daemon tells Dispatch how a declared wait on a task launch ended: `deadline` when its time was
+  over, and `interrupted` when news reached the session before that time. An operator's retry ends
+  the wait with no reason.
+time: 2027-01-01T00:33:07Z
+custom:
+  Issue: INFRA-8609

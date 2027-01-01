@@ -1,5 +1,6 @@
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
+import { authoredAttributes } from "./authored-attributes";
 import { drawnSources } from "./drawn-sources";
 import { nodeCount } from "./node-count";
 import { writeReferenceText } from "./reference-punctuation";
@@ -17,8 +18,6 @@ export type PaintOutlets = ReadonlyMap<HTMLElement, PaintOutlet>;
 const PAINT_TIMING = "elementtiming";
 
 const MAX_SCORED_SHELLS = 8;
-
-const authoredAttributes = new WeakMap<Element, ReadonlyMap<string, string>>();
 
 function rememberAttributes(node: Element): void {
   let attributes: Map<string, string> | undefined;
