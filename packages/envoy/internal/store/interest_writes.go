@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -373,11 +374,84 @@ func mergeForUpsert(cur Interest, getErr error, item Interest, now int64, plan I
 }
 
 func (r *Registry) controllerLaneRoles(ctx context.Context, sessionID string, topics ...[]string) ([]string, error) {
-	holders, err := r.ReadLaneHolders(ctx, topics...)
+	here := topics
+	var held []string
+	if guard, _ := r.guards(); guard != nil {
+		here = make([][]string, len(topics))
+		for i, set := range topics {
+			for _, topic := range set {
+				role, lane := bus.ControllerNoticeRole(topic)
+				switch {
+				case !lane || r.Serves(role):
+					here[i] = append(here[i], topic)
+				case !slices.Contains(held, role) && r.holdsElsewhere(ctx, sessionID, role, i == 0):
+					held = append(held, role)
+				}
+			}
+		}
+	}
+	holders, err := r.ReadLaneHolders(ctx, here...)
 	if err != nil {
 		return nil, fmt.Errorf("decide whether %s holds a controller notice lane: %w", sessionID, err)
 	}
-	return holders.heldBy(sessionID), nil
+	held = append(held, holders.heldBy(sessionID)...)
+	slices.Sort(held)
+	return held, nil
+}
+
+func (r *Registry) holdsElsewhere(ctx context.Context, sessionID, role string, stored bool) bool {
+	_, elsewhere := r.guards()
+	if elsewhere == nil {
+		return stored
+	}
+	holds, err := elsewhere(ctx, role, sessionID)
+	if err != nil {
+		return stored
+	}
+	return holds
+}
+
+// ReadLaneHoldersFor is ReadLaneHolders for the topics of sessionID alone: for a role that another program
+// serves it names sessionID where that program does, and nobody else.
+func (r *Registry) ReadLaneHoldersFor(ctx context.Context, sessionID string, topics []string) (LaneHolders, error) {
+	guard, holdsElsewhere := r.guards()
+	if guard == nil || holdsElsewhere == nil {
+		return r.ReadLaneHolders(ctx, topics)
+	}
+	var here []string
+	elsewhere := LaneHolders{}
+	for _, topic := range topics {
+		role, lane := bus.ControllerNoticeRole(topic)
+		if _, weighed := elsewhere[role]; !lane || weighed {
+			continue
+		}
+		if r.Serves(role) {
+			here = append(here, topic)
+			continue
+		}
+		holds, err := holdsElsewhere(ctx, role, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		elsewhere[role] = ""
+		if holds {
+			elsewhere[role] = sessionID
+		}
+	}
+	holders, err := r.ReadLaneHolders(ctx, here)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(elsewhere, holders)
+	return elsewhere, nil
+}
+
+// FollowRole adds the topic of role to the interest row of sessionID, for a claim of the role that
+// another program took, and takes it out of the row of replaced, whom the claim took the role from.
+func (r *Registry) FollowRole(ctx context.Context, sessionID, machineID, role, replaced string, sent kvchunk.Sent) (Interest, error) {
+	item, err := r.mergeStoredRow(ctx, Interest{SessionID: sessionID, MachineID: machineID}, []string{contracts.RoleTopicPrefix + role}, sent)
+	r.unfollowReplaced(ctx, role, replaced, sessionID, sent)
+	return item, err
 }
 
 type LaneHolders map[string]string
@@ -602,13 +676,14 @@ func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchun
 }
 
 // HeldLanes answers those of topics that are the lane of a role sessionID holds, by the claims that
-// the bucket's stream leader holds. It answers those it read beside an error.
+// the bucket's stream leader holds. It answers those it read beside an error, and passes over the lane of a
+// role that the guard refuses.
 func (r *Registry) HeldLanes(ctx context.Context, sessionID string, topics []string) ([]string, error) {
 	var held []string
 	var failures []error
 	for _, topic := range topics {
 		role, lane := roleOfTopic(topic)
-		if !lane {
+		if !lane || !r.Serves(role) {
 			continue
 		}
 		claim, err := r.RoleClaimFromLeader(ctx, role)

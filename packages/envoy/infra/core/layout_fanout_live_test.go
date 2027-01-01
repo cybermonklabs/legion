@@ -173,8 +173,13 @@ func TestTheReadinessGetAnswersOnceInClientsAlone(t *testing.T) {
 	}
 }
 
+// holderOf takes a stream of topology.RoleMailStreams, which no step holds, for native.RoleMailboxStream: the account
+// of that one answers what a listener asks about it.
 func holderOf(t *testing.T, l natslayout.Layout, stream string) string {
 	t.Helper()
+	if strings.HasPrefix(stream, native.RoleMailboxStream+"_") {
+		stream = native.RoleMailboxStream
+	}
 	for _, a := range l.Accounts {
 		if a.JetStream != nil && slices.Contains(a.JetStream.Streams, stream) {
 			return a.Name

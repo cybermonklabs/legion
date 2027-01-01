@@ -954,7 +954,7 @@ func TestTwoPodsLogTheirOwnInstance(t *testing.T) {
 		if records == 0 {
 			t.Fatalf("%s logged no JSON record", pod.instance)
 		}
-		textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + regexp.QuoteMeta(pod.instance) + `"`)
+		textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="` + regexp.QuoteMeta(mpReceiveConnection(pod.instance)) + `"`)
 		if !textLine.MatchString(pod.Output.String()) {
 			t.Fatalf("%s's bus disconnect line is not date, time, message naming the client envoy-listener %s", pod.instance, pod.instance)
 		}

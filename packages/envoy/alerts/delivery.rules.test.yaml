@@ -857,6 +857,83 @@ tests:
       - {eval_time: 6m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
       - {eval_time: 6m30s, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
       - {eval_time: 7m, alertname: envoy_probe_native_heartbeat_unanswered, exp_alerts: []}
+  # From 3m on one listener follows a new record, and the other one reads the old one until 6m.
+  - name: 'envoy_role_group_listeners_differ: a listener that stays on an old record'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '4x2 stale'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="moving",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '_x3 5x9'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '4x5 stale'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="moving",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '_x6 5x6'
+      - series: 'envoy_listener_role_group_number{group="group.small",side="listener",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '2x12'
+      - series: 'envoy_listener_role_group_number{group="group.small",side="listener",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '2x12'
+    promql_expr_test:
+      - expr: max by (group) (envoy_listener_role_group_number) - min by (group) (envoy_listener_role_group_number)
+        eval_time: 1m
+        exp_samples:
+          - labels: '{group="group.rest"}'
+            value: 0
+          - labels: '{group="group.small"}'
+            value: 0
+      - expr: max by (group) (envoy_listener_role_group_number) - min by (group) (envoy_listener_role_group_number)
+        eval_time: 4m
+        exp_samples:
+          - labels: '{group="group.rest"}'
+            value: 1
+          - labels: '{group="group.small"}'
+            value: 0
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - eval_time: 4m
+        alertname: envoy_role_group_listeners_differ
+        exp_alerts:
+          - exp_labels: {group: group.rest}
+            exp_annotations:
+              summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
+      - eval_time: 5m
+        alertname: envoy_role_group_listeners_differ
+        exp_alerts:
+          - exp_labels: {group: group.rest}
+            exp_annotations:
+              summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
+      - {eval_time: 6m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+
+  # The two scrapes that see a change are one interval apart.
+  - name: 'envoy_role_group_listeners_differ: two listeners that follow a change at one scrape''s distance'
+    interval: 1m
+    input_series:
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-a",instance="10.0.0.21:9020"}'
+        values: '4x3 5x6'
+      - series: 'envoy_listener_role_group_number{group="group.rest",side="listener",pod="envoy-listener-b",instance="10.0.0.22:9020"}'
+        values: '4x4 5x5'
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 4m30s, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+      - {eval_time: 7m, alertname: envoy_role_group_listeners_differ, exp_alerts: []}
+
   # Two replicas of the read service write their one record in turn, the last time at 2m, and then
   # both are gone, so their series end while the Deployment still asks for two. At 3m30s the record is
   # exactly 90 s old and the alert stays empty. It fires at 4m, and it still fires two days later, when
