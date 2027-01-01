@@ -53,7 +53,7 @@ export function AssigneeControl({
   return (
     <>
       <span
-        className={`${variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
+        className={`${variant === "header" ? `${badgeSelectHeaderWrapper} gap-2` : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
         {...badgeReachHandlers(() => setWanted(true))}
       >
         {variant === "header" && assignee !== null ? (

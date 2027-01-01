@@ -249,7 +249,7 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     : reference === undefined
       ? link.url
       : `${repository}${number}: ${reference.title}`;
-  const chip = `inline-flex min-h-5 items-center ${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`;
+  const chip = `inline-flex min-h-5 items-center ${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 ${page === null ? `text-xs ${badgeLow.bg} ${badgeLow.text}` : `text-sm ${pageLabelChip}`}`;
   return (
     <a
       className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
