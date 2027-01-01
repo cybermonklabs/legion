@@ -216,7 +216,7 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	target := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	cite := "dispatch://" + target.Key
 	source := apitest.CreateSpecIssue(t, handler, "OPS", "First cites "+cite+".\n\nSecond paragraph.\n")
-	events := "/api/v1/issues/" + source.Key + "/events"
+	events := "/api/v2/issues/" + source.Key + "/events"
 	named := []model.ChangedReference{{Kind: "issue", ID: target.Key}}
 	requireCitations := func(stage string, blocks, count int) {
 		t.Helper()

@@ -243,7 +243,7 @@ func TestListIssueSubscribersAnswersACredentialThatSeesTheProject(t *testing.T) 
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
 	hiddenKey := testserver.CreateTestIssue(t, bootstrap, "HIDE", "Hidden issue")
 	hiddenDocument := testserver.CreateProjectDocument(t, bootstrap, "HIDE", "Hidden notes", "# Hidden notes\n")
-	hiddenIssueDocument := apitest.UploadDocument(t, bootstrap, "/api/v1/issues/"+hiddenKey, "notes.md", "# Notes\n").Artifact.ID
+	hiddenIssueDocument := apitest.UploadDocument(t, bootstrap, "/api/v2/issues/"+hiddenKey, "notes.md", "# Notes\n").Artifact.ID
 	apitest.SeedExec(t, database, "the second project made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'
 	`)
@@ -443,7 +443,7 @@ func TestListArtifactSubscribersRejectsIssueLinkedArtifacts(t *testing.T) {
 	database := storetest.Open(t)
 	bootstrap := testserver.NewSubscribersHandler(t, database, "")
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
-	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -457,7 +457,7 @@ func TestListArtifactSubscribersRejectsIssueLinkedArtifacts(t *testing.T) {
 	envoyURL, _ := testserver.NewFakeListener(t, nil, nil)
 	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/subscribers", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"/subscribers", nil, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_LINKED"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -478,13 +478,12 @@ func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
 	}, nil)
 	handler := testserver.NewSubscribersHandler(t, database, envoyURL)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/subscribers", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"/subscribers", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	rows := apitest.DecodeBody[[]map[string]any](t, response)
-	if len(rows) != 1 || rows[0]["session_id"] != "writer" {
-		t.Fatalf("subscribers = %#v", rows)
+	if rows := apitest.DecodeBody[core.PageForTest[core.SubscriberForTest]](t, response).Items; len(rows) != 1 || rows[0].SessionID != "writer" {
+		t.Fatalf("subscribers = %#v, want writer alone", rows)
 	}
 }
 
@@ -1730,7 +1729,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL, Oidc: issuer.Verifier(t)})
 	fixture := testserver.SeedProject(t, brokered, apitest.BrokerTestProject, "Proven removals")
-	read := brokered.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
+	read := brokered.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the project document: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -2248,7 +2247,7 @@ func TestUnsubscribeOnV2ReadsAnEmptyChunkedBodyOnce(t *testing.T) {
 	envoyURL, listener := testserver.NewFakeListener(t, nil, nil)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: envoyURL})
 	fixture := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Chunked removals")
-	read := rig.AsPerson(t, http.MethodGet, "/api/v1/artifacts/"+fixture.Document, nil)
+	read := rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts/"+fixture.Document, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the project document %s: status=%d body=%s", fixture.Document, read.Code, read.Body.String())
 	}
@@ -2291,7 +2290,7 @@ func TestUnsubscribeArtifactSessionRejectsIssueLinkedArtifacts(t *testing.T) {
 	database := storetest.Open(t)
 	bootstrap := testserver.NewSubscribersHandler(t, database, "")
 	key := testserver.CreateTestIssue(t, bootstrap, "TEST", "Issue")
-	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, bootstrap, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
 	}, "alice")
 	artifactID := apitest.DecodeBody[struct {
@@ -2407,7 +2406,7 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 		}
 	})
 
-	agentFile := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+sessionA+"/artifacts",
+	agentFile := apitest.MultipartRequest(t, rig.Handler, "/api/v2/agents/"+sessionA+"/artifacts",
 		map[string]string{"name": "subscriber-control.png"}, "subscriber-control.png", "image/png", apitest.PngBytes("subscriber control"), apitest.BrokerTestPerson)
 	if agentFile.Code != http.StatusCreated {
 		t.Fatalf("create agent-owned control: status=%d body=%s", agentFile.Code, agentFile.Body.String())

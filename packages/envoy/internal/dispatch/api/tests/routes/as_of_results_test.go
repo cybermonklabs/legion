@@ -103,7 +103,7 @@ func TestADeployAfterTheCutLeavesAResultAsItWas(t *testing.T) {
 	t.Parallel()
 	rig, _ := newPastResultsRig(t)
 	issue := testserver.IssueInRepository(t, rig.Handler, "RPST", "acme/widgets", "Deployed again").Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md",
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+issue, "verification.md",
 		":::check{#c when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
 	apitest.WriteKnownMergeOnBase(t, rig.Database, "acme/widgets", 101, apitest.HeadCommit, issue, "main", apitest.MergeCommit)
 	apitest.PostDeploy(t, rig.Handler, apitest.DeployBody("renderer", apitest.MergeCommit), http.StatusCreated)
@@ -181,7 +181,7 @@ func newPastResults(t *testing.T) pastResults {
 	verification := apitest.CiCheckBlock("c2", `negative_control="Make the fixture fail." ci_check="runme"`) + "\n" + apitest.PastResultsChecks + "\n" + apitest.CiCheckBlock("c1", apitest.CiCheckKept) +
 		"\n" + apitest.CiCheckBlock("c3", `negative_control="Make the fixture fail." ci_check="runme-no-role"`) +
 		"\n" + apitest.CiCheckBlock("c4", `negative_control="Make the fixture fail." ci_check="runme-acceptance"`)
-	past.artifact = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", verification).Artifact.ID
+	past.artifact = apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md", verification).Artifact.ID
 	keep("k1", "implementer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil)))
 	keep("k2", "implementer", testserver.RecordResult(t, handler, issue, apitest.ResultBody("k2", "pass", apitest.MergeCommit, nil)))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue)
@@ -225,7 +225,7 @@ func newPastResults(t *testing.T) pastResults {
 		keep("c4", workflowstore.RoleAcceptance, apitest.BearerRequest(t, handler, http.MethodPost, past.target, bySession("c4")))
 	}
 	const production = `when="after_merge" subject="production" program="dispatch"`
-	edited := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+	edited := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md",
 		strings.NewReplacer(`ci_check="runme-no-role"`, production, `ci_check="runme-acceptance"`, production).Replace(verification))
 	if edited.Artifact.ID != past.artifact {
 		t.Fatalf("the edit replaced verification %s with another artifact %s", past.artifact, edited.Artifact.ID)
@@ -502,7 +502,7 @@ func TestAPastTimeResultGivesNoReasonOfTodaysPlanAndHolders(t *testing.T) {
 	handler, database := rig.Handler, rig.Database
 	const role, session = "checker", "ses-checker"
 	issue := testserver.IssueInRepository(t, handler, "RPSC", "acme/widgets", "A role changes hands").Key
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md",
 		apitest.CiCheckBlock("c", `negative_control="Make the fixture fail." ci_check="runme"`))
 	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue)
 	github.mu.Lock()
@@ -610,7 +610,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 
 	t.Run("a check whose CI job did not run", func(t *testing.T) {
 		issue := testserver.IssueInRepository(t, handler, "RPSV", "acme/widgets", "The plan has a tester").Key
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+		apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md",
 			apitest.CiCheckBlock("c", `negative_control="Make the fixture fail." ci_check="runme"`))
 		apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue)
 		github.mu.Lock()
@@ -625,7 +625,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 	})
 	t.Run("a check of the running program", func(t *testing.T) {
 		issue := testserver.IssueInRepository(t, handler, "RPSL", "acme/widgets", "The program is deployed").Key
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+		apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md",
 			":::check{#c when=\"after_merge\" subject=\"production\" program=\"renderer\"}\nThe running program answers.\n:::\n")
 		apitest.WriteKnownMergeOnBase(t, database, "acme/widgets", 101, apitest.HeadCommit, issue, "main", apitest.MergeCommit)
 		apitest.PostDeploy(t, handler, apitest.DeployBody("renderer", apitest.MergeCommit), http.StatusCreated)
@@ -634,7 +634,7 @@ func TestAStandingReadAtACutKeepsEachVerdictThatMayStand(t *testing.T) {
 	})
 	t.Run("a check before the merge", func(t *testing.T) {
 		issue := testserver.IssueInRepository(t, handler, "RPSH", "acme/widgets", "The pull request has a head").Key
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md",
+		apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md",
 			":::check{#c surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\nThe server records a result against a check.\n:::\n")
 		apitest.WriteHead(t, database, "acme/widgets", 8, apitest.NewHeadCommit, "open", issue)
 		github.mu.Lock()
@@ -650,7 +650,8 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RSPC", "acme/widgets", "Respelled at a cut")
 	owner := "/api/v1/issues/" + issue.Key
-	uploaded := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.RespelledCheck)
+	documents := "/api/v2/issues/" + issue.Key
+	uploaded := apitest.UploadDocument(t, handler, documents, "verification.md", apitest.RespelledCheck)
 	apitest.WriteHead(t, database, "acme/widgets", 65, apitest.HeadCommit, "open", issue.Key)
 	apitest.RespellVerification(t, database, uploaded.Artifact.ID, uploaded.Version.Number)
 	record := func(what string) displaymodel.CheckResult {
@@ -662,7 +663,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 		return apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result
 	}
 	earlier := record("against the other renderer's spelling")
-	apitest.UploadDocument(t, handler, owner, "verification.md",
+	apitest.UploadDocument(t, handler, documents, "verification.md",
 		strings.Replace(apitest.RespelledCheck, "A sibling check nobody reworded.", "A sibling check, reworded.", 1))
 	later := record("against this build's spelling")
 	if earlier.CheckVersion != uploaded.Version.Number || later.CheckVersion != uploaded.Version.Number ||
@@ -708,7 +709,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	respelled := takeCut()
 	requireLeftOut(t, "at a cut after the respelling", respelled)
 
-	apitest.UploadDocument(t, handler, owner, "verification.md",
+	apitest.UploadDocument(t, handler, documents, "verification.md",
 		strings.Replace(apitest.RespelledCheck, apitest.RespelledCheckParagraph, "The server records a result against a check, reworded.", 1))
 	if now := wordsMoved(t, apitest.ReadResults(t, handler, issue.Key)); !maps.Equal(now, both("true")) {
 		t.Fatalf("the present read after the rewording answers check_words_moved %v, want true for both passes", now)
@@ -724,7 +725,8 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := testserver.IssueInRepository(t, handler, "RIDX", "acme/widgets", "Re-indexed in place")
 	owner := "/api/v1/issues/" + issue.Key
-	uploaded := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.RespelledCheck)
+	documents := "/api/v2/issues/" + issue.Key
+	uploaded := apitest.UploadDocument(t, handler, documents, "verification.md", apitest.RespelledCheck)
 	document, number := uploaded.Artifact.ID, uploaded.Version.Number
 	apitest.WriteHead(t, database, "acme/widgets", 65, apitest.HeadCommit, "open", issue.Key)
 	apitest.RespellVerification(t, database, document, number)
@@ -781,7 +783,7 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 
 	requireLeftOut(t, "after the re-index")
 
-	later := apitest.UploadDocument(t, handler, owner, "verification.md",
+	later := apitest.UploadDocument(t, handler, documents, "verification.md",
 		strings.Replace(apitest.RespelledCheck, "A sibling check nobody reworded.", "A sibling check, reworded.", 1))
 	apitest.RequireIndexedAt(t, database, document, later.Version.Number)
 	if now := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "k1"); now.Version != number || now.SHA256 == k1.SHA256 {
@@ -801,7 +803,8 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.PastResultsChecks).Artifact.ID
+	documents := "/api/v2/issues/" + issue.Key
+	document := apitest.UploadDocument(t, handler, documents, "verification.md", apitest.PastResultsChecks).Artifact.ID
 	apitest.WriteHead(t, database, "acme/widgets", 65, apitest.HeadCommit, "open", issue.Key)
 	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	if recorded.Code != http.StatusCreated {
@@ -811,7 +814,7 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 
 	reworded := strings.Replace(apitest.PastResultsChecks, "The server records a result against a check.",
 		"The server records a result against a check, reworded.", 1)
-	number := apitest.UploadDocument(t, handler, owner, "verification.md",
+	number := apitest.UploadDocument(t, handler, documents, "verification.md",
 		reworded+"\n"+strings.Repeat("- x\n", indexedAfterTheCutBlockBound)).Version.Number
 	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("the write of version %d indexed its blocks at version %d, want them owed to the reconciliation", number, *indexed)
@@ -851,7 +854,8 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, project, "Results at the approval cut", "A spec\n")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, v1Words)).Artifact.ID
+	documents := "/api/v2/issues/" + issue.Key
+	document := apitest.UploadDocument(t, handler, documents, "verification.md", apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, v1Words)).Artifact.ID
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", 1)
 	apitest.ApproveVersion(t, handler, document, "alice", 1)
 	record := func(verdict, commit string) string {
@@ -865,7 +869,7 @@ func TestPastTimeResultsUseVerificationApprovedAtTheCut(t *testing.T) {
 	pass := record("pass", apitest.HeadCommit)
 	firstApproval := testserver.SettledResultsCut(t, database, served)
 
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, v2Words)+"\n"+
+	apitest.UploadDocument(t, handler, documents, "verification.md", apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, v2Words)+"\n"+
 		apitest.CheckStatesBlock("k2", apitest.CiCheckOrdinary, added))
 	draft := testserver.SettledResultsCut(t, database, served)
 	apitest.ApproveVersion(t, handler, document, "alice", 2)

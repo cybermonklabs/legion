@@ -97,7 +97,7 @@ func requireNoBacklink(t *testing.T, handler http.Handler, database *store.Store
 // it writes as a version and indexes.
 func writeIntoSpec(t *testing.T, handler http.Handler, artifactID, markdown string) {
 	t.Helper()
-	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
@@ -221,10 +221,10 @@ func TestAKeyInsideCodeIsIndexedByNoConsumer(t *testing.T) {
 
 	// The case the browser row reads: a note whose fenced block holds the address of a block of
 	// another document, which that block's backlink names as a block of the note.
-	target := apitest.UploadDocument(t, handler, "/api/v1/issues/"+citing.Key, "plan.md",
+	target := apitest.UploadDocument(t, handler, "/api/v2/issues/"+citing.Key, "plan.md",
 		"# Plan\n\n:::requirement{#t-draw}\nDraw the shape.\n:::\n")
 	blockAddress := "dispatch://" + citing.Key + "/artifact/" + target.Artifact.Slug + "#b-t-draw"
-	note := apitest.UploadDocument(t, handler, "/api/v1/issues/"+citing.Key, "notes.md",
+	note := apitest.UploadDocument(t, handler, "/api/v2/issues/"+citing.Key, "notes.md",
 		"The note.\n\n```\nopen "+blockAddress+"\n```\n")
 	noteRef := "dispatch://" + citing.Key + "/artifact/" + note.Artifact.Slug
 	testwait.Until(t, "the backlink of the block "+blockAddress+" the note's fenced block names", func() (string, bool) {

@@ -121,11 +121,11 @@ func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *test
 	planned := storetest.Planned(t, database.Pool, storetest.IndexScan)
 
 	issue := apitest.CreateInteractionIssue(t, handler, "EVID", "Approve both by the key", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
 	recorder.Take()
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "include_verification": true})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval of both: status=%d body=%s", requested.Code, requested.Body.String())
@@ -136,7 +136,7 @@ func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *test
 	}
 
 	approved := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, "alice")
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, "alice")
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("approve both: status=%d body=%s", approved.Code, approved.Body.String())
 	}

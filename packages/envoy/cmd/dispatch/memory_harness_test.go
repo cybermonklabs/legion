@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -824,7 +825,7 @@ func (p *memoryServer) tryUploadNamed(mode, issue, name, markdown string) (uploa
 		return uploadResult{}, fmt.Errorf("unknown upload mode %q", mode)
 	}
 	started := time.Now()
-	answer, err := p.trySend(http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", contentType, body, http.Header{"Authorization": {"Bearer " + memoryTestToken}})
+	answer, err := p.trySend(http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", contentType, body, http.Header{"Authorization": {"Bearer " + memoryTestToken}})
 	if err != nil {
 		return uploadResult{}, err
 	}
@@ -842,24 +843,27 @@ func (p *memoryServer) tryUploadNamed(mode, issue, name, markdown string) (uploa
 }
 
 func (p *memoryServer) uploadBase(issue, name string) (map[string]string, error) {
-	answer, err := p.trySend(http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/"+name+"/text", "", nil,
+	query := url.Values{"slug": {name}, "include": {"text"}}
+	answer, err := p.trySend(http.MethodGet, "/api/v2/issues/"+issue+"/artifacts?"+query.Encode(), "", nil,
 		http.Header{"Authorization": {"Bearer " + memoryTestToken}})
 	if err != nil {
 		return nil, err
 	}
-	if answer.status == http.StatusNotFound {
-		return nil, nil
-	}
 	if answer.status != http.StatusOK {
 		return nil, fmt.Errorf("read the document %q of %s: status %d body %.300s", name, issue, answer.status, answer.body)
 	}
-	var document struct {
-		Token string `json:"token"`
+	var named struct {
+		Items []struct {
+			Token string `json:"token"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(answer.body, &document); err != nil {
+	if err := json.Unmarshal(answer.body, &named); err != nil {
 		return nil, fmt.Errorf("decode the document %q of %s: %w", name, issue, err)
 	}
-	return map[string]string{"document": document.Token}, nil
+	if len(named.Items) == 0 {
+		return nil, nil
+	}
+	return map[string]string{"document": named.Items[0].Token}, nil
 }
 
 func requireAnswered(t *testing.T, upload uploadResult) {
@@ -990,7 +994,7 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	t.Helper()
 	text := &memoryWindow{
 		name: "text read", harness: textDB, kill: true,
-		during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
+		during: func(p *memoryServer) error { return p.tryGet("/api/v2/artifacts/" + artifactID + "?include=text") },
 	}
 	group.start(text)
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
@@ -1027,7 +1031,7 @@ func (p *memoryServer) tryColdTextReads(artifactID string, readers int) error {
 	var group sync.WaitGroup
 	for index := range readers {
 		group.Go(func() {
-			answer, err := p.trySend(http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+			answer, err := p.trySend(http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
 			if err == nil && answer.status != http.StatusOK {
 				err = fmt.Errorf("read %d: status %d body %.300s", index, answer.status, answer.body)
 			}
@@ -1103,7 +1107,7 @@ func (p *memoryServer) tryEdit(artifactID string, op map[string]any) (response, 
 	if err != nil {
 		return response{}, fmt.Errorf("encode the edit: %w", err)
 	}
-	return p.trySend(http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
+	return p.trySend(http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", "application/json", bytes.NewReader(body), http.Header{"X-Dispatch-User": {"alice"}})
 }
 
 func (p *memoryServer) text(t *testing.T, artifactID string) string {
@@ -1116,7 +1120,7 @@ func (p *memoryServer) text(t *testing.T, artifactID string) string {
 }
 
 func (p *memoryServer) tryText(artifactID string) (string, error) {
-	answer, err := p.trySend(http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+	answer, err := p.trySend(http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
 	if err != nil {
 		return "", err
 	}

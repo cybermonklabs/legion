@@ -251,7 +251,7 @@ func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown s
 
 func appendParagraph(t *testing.T, p *dispatchProcess, artifactID, paragraph string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph), http.StatusOK)
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph), http.StatusOK)
 }
 
 func paragraphEdit(t *testing.T, paragraph string) string {
@@ -615,7 +615,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	}
 	editReadOn := func(t *testing.T, reader, writer documentSide, artifactID, find, with string) {
 		t.Helper()
-		writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", jsonBody(t, map[string]any{
+		writer.process.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", jsonBody(t, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
 			"precondition": map[string]string{"document": reader.process.documentToken(t, artifactID)},
 		}), http.StatusOK)
@@ -649,7 +649,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 		t.Parallel()
 		want, artifactID := decided, approved
 		requireReadings(t, artifactID, "the document's creation", want)
-		current.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+		current.process.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 		last := "The last line."
 		for _, writer := range []documentSide{previous, current} {
 			line := "An edit on the " + writer.name + "."
@@ -663,7 +663,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	t.Run("a link set and removed again", func(t *testing.T) {
 		t.Parallel()
 		const name = "picture.md"
-		uploads := "/api/v1/issues/" + issue + "/artifacts"
+		uploads := "/api/v2/issues/" + issue + "/artifacts"
 		uploadReadOn := func(reader, writer documentSide, picture string) string {
 			body := excerptUploadBody(t, reader.process, uploads, name, document(picture))
 			answer := writer.process.send(t, http.MethodPost, uploads, body, asUser(dispatchTestLogin))
@@ -698,7 +698,7 @@ func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T
 	}
 	approve := func(artifactID string) {
 		t.Helper()
-		current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+		current.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 	}
 	const (
 		earlierLease = "The time for which one session holds one work unit."
@@ -720,13 +720,13 @@ func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T
 		Findings []struct{ Rule, Detail string }            `json:"findings"`
 	}
 	var read specForm
-	getJSON(t, current, "/api/v1/artifacts/"+keeperID+"/spec-form", &read)
+	getJSON(t, current, "/api/v2/artifacts/"+keeperID+"/spec-form", &read)
 	if len(read.Terms) != 1 || read.Terms[0].Term != "lease" || read.Terms[0].Issue != keeper || read.Terms[0].Definition != listedLease {
 		t.Errorf("after the %s moved %s under %s and %s under %s, the current build's list is %+v; want lease once, from %s: %q",
 			builds.previousName(), earlier, root, keeper, level, read.Terms, keeper, listedLease)
 	}
 	var moved specForm
-	getJSON(t, current, "/api/v1/artifacts/"+earlierID+"/spec-form", &moved)
+	getJSON(t, current, "/api/v2/artifacts/"+earlierID+"/spec-form", &moved)
 	if want := "spec.md version 1 of " + keeper + " already defines this term."; len(moved.Findings) != 1 || moved.Findings[0].Rule != "term-second-definition" ||
 		!strings.HasPrefix(moved.Findings[0].Detail, want) {
 		t.Errorf("the current build's read of %s, which the %s moved under the root, has findings %+v; want one term-second-definition that starts %q",
@@ -788,7 +788,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 					}
 				}()
 				holder := createExcerptIssue(t, writer.process, project, "Corpus documents")
-				artifacts := "/api/v1/issues/" + holder + "/artifacts"
+				artifacts := "/api/v2/issues/" + holder + "/artifacts"
 				for index := worker; index < len(files); index += workers {
 					file := files[index]
 					step = "reading " + file
@@ -1054,7 +1054,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	askID := blockAskOf(t, writer.process, issueKey, typedBlockID("ask"))
 
 	var approval servedReview
-	answer := writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
+	answer := writer.process.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", `{"state":"approved"}`, http.StatusCreated)
 	if err := json.Unmarshal(answer, &approval); err != nil || approval.State != "approved" {
 		t.Fatalf("approve the typed-block document on the %s: %v: %s", writer.name, err, answer)
 	}
@@ -1065,11 +1065,14 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	var reviews []servedReview
 	testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[string], bool) {
-		reviews = nil
-		if _, err := tryGetJSON(reading, writer.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews); err != nil {
+		var listed struct {
+			Items []servedReview `json:"items"`
+		}
+		if _, err := tryGetJSON(reading, writer.process, "/api/v2/artifacts/"+artifactID+"/reviews", &listed); err != nil {
 			failOnAnswer(t, err)
 			return readWith(err.Error(), reader.process.Output), false
 		}
+		reviews = listed.Items
 		return readWith(fmt.Sprintf("%+v", reviews), reader.process.Output), len(reviews) > 1 && reviews[0].State == "approved" && reviews[0].Version > approval.Version &&
 			reviews[0].Actor == (model.Actor{Kind: "user", ID: dispatchTestLogin, Proven: true})
 	})
@@ -1090,9 +1093,11 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testi
 	current.process.createProject(t, project, "A carry the previous build writes")
 	artifactID, approved, carried := requireApprovalCarriedAcrossBuilds(t, current, previous, project)
 
-	var reviews []map[string]json.RawMessage
-	getJSON(t, current.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews)
-	for _, review := range reviews {
+	var reviews struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	getJSON(t, current.process, "/api/v2/artifacts/"+artifactID+"/reviews", &reviews)
+	for _, review := range reviews.Items {
 		if string(review["version"]) != strconv.Itoa(carried) {
 			continue
 		}
@@ -1752,7 +1757,7 @@ func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}
-	if err := json.Unmarshal(p.call(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+	if err := json.Unmarshal(p.call(t, http.MethodPost, "/api/v2/projects/"+project+"/artifacts",
 		jsonBody(t, map[string]string{"name": "Runbook of " + label + ".md"}), http.StatusCreated), &projectDocument); err != nil {
 		t.Fatalf("read the project document %s made: %v", label, err)
 	}
@@ -1874,13 +1879,13 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 			}
 		}
 	}
-	if text := current.send(t, http.MethodGet, "/api/v1/artifacts/"+removed.id+"/text", "", asUser(dispatchTestLogin)); text.status != http.StatusNotFound || text.code() != "ARTIFACT_TEXT_NOT_FOUND" {
-		t.Errorf("the %s answers the by-id text of the removed document with %s, want 404 ARTIFACT_TEXT_NOT_FOUND", builds.currentName(), text)
+	if text := current.send(t, http.MethodGet, "/api/v2/artifacts/"+removed.id+"?include=text", "", asUser(dispatchTestLogin)); text.status != http.StatusNotFound || text.code() != "ARTIFACT_NOT_FOUND" {
+		t.Errorf("the %s answers the by-id text of the removed document with %s, want 404 ARTIFACT_NOT_FOUND", builds.currentName(), text)
 	}
 	requireNoDeletionState(t, builds, "after the "+builds.currentName()+"'s deletes and restores", seeded...)
 
 	previousIsThisTree := false
-	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); answer.status {
+	switch answer := previous.send(t, http.MethodPost, "/api/v2/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); answer.status {
 	case http.StatusOK:
 		t.Logf("the %s serves the marked delete and the restore, so it answers its deletes otherwise than legion-envoy-v36.7.0, and the table runs through the %s alone",
 			builds.previousName(), builds.currentName())
@@ -1901,7 +1906,7 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, removedID string) {
 	t.Helper()
 	const words = "Written by the previous build after the removal."
-	answer := builds.previous().send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+	answer := builds.previous().send(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts",
 		documentUpload(t, name, "# Again\n\n"+words+"\n"), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated {
 		t.Errorf("the %s answers the upload under the name of the document the %s removed with %s, want 201",
@@ -1992,7 +1997,7 @@ func TestTwoBuildsS1WritesNoDeleteMark(t *testing.T) {
 		}
 	}
 	servers := []*dispatchProcess{current}
-	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); {
+	switch answer := previous.send(t, http.MethodPost, "/api/v2/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); {
 	case answer.status == http.StatusConflict && answer.code() == "RESTORE_NOT_AVAILABLE":
 		servers = append(servers, previous)
 	case answer.status == http.StatusOK, answer.status == http.StatusNotFound && answer.code() == "NOT_FOUND":
@@ -2017,7 +2022,7 @@ func documentUpload(t *testing.T, name, markdown string) string {
 
 func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
 	t.Helper()
-	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
+	uploaded := p.call(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
 	id, version, err := uploadedDocument(uploaded)
 	if err != nil || id == "" || version == 0 {
 		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)

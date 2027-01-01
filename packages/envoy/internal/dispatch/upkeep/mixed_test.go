@@ -150,15 +150,15 @@ func (f *fixture) stopBeforeCommit(t *testing.T, w *upkeep.TestWorker, hold *dut
 // primary document that the source then wants.
 func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemState {
 	t.Helper()
-	doc := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	doc := "/api/v2/artifacts/" + issue.PrimaryArtifactID
 	f.request(t, http.MethodPost, doc+"/edits", map[string]any{"ops": []map[string]string{
 		{"op": "replace", "find": "An updated primary document.", "with": "A revised primary document."},
 	}}, http.StatusOK)
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment on the issue."}, http.StatusCreated)
 	f.request(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{"question": "Which strategy should ship?"}, http.StatusCreated)
-	f.agentUpload(t, "/api/v1/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
+	f.agentUpload(t, "/api/v2/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts")
 	f.makeDocumentUnloadable(t, issue.PrimaryArtifactID)
-	f.request(t, http.MethodPost, doc+"/rebuild", map[string]string{"markdown": "The rescued primary document."}, http.StatusOK)
+	f.request(t, http.MethodPost, doc+"/rebuilds", map[string]string{"markdown": "The rescued primary document."}, http.StatusOK)
 	pending := f.insertedComment(t, "/api/v1", issue, "rescued ")
 	before := number(t, f, `select count(*) from artifact_versions where artifact_id=$1`, issue.PrimaryArtifactID)
 	f.request(t, http.MethodDelete, "/api/v1/comments/"+pending, nil, http.StatusOK)

@@ -28,7 +28,7 @@ func TestThePreviousBuildReadsTheTaskIdentityAfterAVersionWithoutTasksThatDoesNo
 		)
 		insert into artifact_version_forms (version_id, task_run_starts)
 		select id, '{"review": 3}'::jsonb from added where number = 3`, plan, withoutTasks, task)
-	path := fmt.Sprintf("/api/v1/artifacts/%s/versions/3?blocks=true&task-identities=true", plan)
+	path := fmt.Sprintf("/api/v2/artifacts/%s/versions/3?include=blocks&task-identities=true", plan)
 	read := func(when string) httpAnswer {
 		t.Helper()
 		answer, err := previous.trySend(http.MethodGet, path, "", asUser(dispatchTestLogin))

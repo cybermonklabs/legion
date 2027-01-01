@@ -47,7 +47,7 @@ func TestEachListKeepsItsOwnTestOfOpenWhereAnAsksRowAndNodeDisagree(t *testing.T
 	for _, name := range []string{"document open row", "document open node", "document plain"} {
 		onDocument[name] = ask("/artifacts/"+document, "The "+name+"?")
 	}
-	alice.Must(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+	alice.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+document+"/comments",
 		map[string]any{"ask_id": onDocument["document open node"].ID, "body": "What does it cost?"}, http.StatusCreated)
 	alice.Must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+onDocument["document open node"].ID+"/state",
 		map[string]any{"state": "answered", "text": "Answered.", "expected_edited_at": nil}, http.StatusOK)

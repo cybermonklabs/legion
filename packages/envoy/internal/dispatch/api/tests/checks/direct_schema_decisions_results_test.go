@@ -66,7 +66,7 @@ func TestDecisionKeepKindsCommitNothingAfterTwoSchemaMoves(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Keep under one schema", "Plain spec.")
 			var document, block, digest string
 			if kind == "node" {
-				upload := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "choices.md", apitest.KeptDocument)
+				upload := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "choices.md", apitest.KeptDocument)
 				document, block = upload.Artifact.ID, "d1"
 				artifact, err := api.ServerLoadArtifactForTest(served, context.Background(), database.Pool, document)
 				if err != nil {
@@ -111,7 +111,7 @@ func TestAResultStoresNoResolvedCheckOrEventAfterTwoSchemaMoves(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "Result under one schema", "Plain spec.")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", siblingChecks)
 	before := apitest.LastEventID(t, database)
 	apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2))
 	body := apitest.ResultBody("dispatch://"+issue.Key+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)

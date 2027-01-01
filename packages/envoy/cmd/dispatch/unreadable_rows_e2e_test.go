@@ -1435,7 +1435,7 @@ func (l *unreadableLiveServer) conversationFile(t *testing.T, session string, up
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/api/v1/agents/" + session + "/artifacts"
+	path := "/api/v2/agents/" + session + "/artifacts"
 	header := uploader.headers(t, http.MethodPost, path)
 	header.Set("Content-Type", writer.FormDataContentType())
 	answer := l.server.send(t, l.server.caller, http.MethodPost, e2eCanonical+path, header, form.String())
@@ -1492,7 +1492,7 @@ func (l *unreadableLiveServer) issue(t *testing.T, project, title, parent string
 		t.Fatalf("%s: the issue of %s was answered with no key or no spec", l.name, project)
 	}
 	if checked {
-		l.write(t, "the Verification document of "+issue.Key, "/api/v1/issues/"+issue.Key+"/artifacts",
+		l.write(t, "the Verification document of "+issue.Key, "/api/v2/issues/"+issue.Key+"/artifacts",
 			map[string]any{"name": "verification.md", "content": unreadableLiveVerification}, nil)
 	}
 	return issue.Key, issue.Spec
@@ -1517,7 +1517,7 @@ func (l *unreadableLiveServer) row(t *testing.T, kind unreadableLiveKind, issue,
 				ID string `json:"id"`
 			} `json:"ask"`
 		}
-		l.write(t, what, "/api/v1/artifacts/"+spec+"/approval-requests", map[string]any{}, &request)
+		l.write(t, what, "/api/v2/artifacts/"+spec+"/approval-requests", map[string]any{}, &request)
 		made.ID = request.Ask.ID
 	case unreadableLiveResult:
 		made.ID, _ = l.result(t, issue)

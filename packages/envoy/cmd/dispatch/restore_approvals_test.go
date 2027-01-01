@@ -46,12 +46,12 @@ func asAgentSession(t *testing.T, p *dispatchProcess, method, path string, body 
 
 func agentEdits(t *testing.T, p *dispatchProcess, document string, ops ...map[string]string) {
 	t.Helper()
-	asAgentSession(t, p, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{"ops": ops}, http.StatusOK)
+	asAgentSession(t, p, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{"ops": ops}, http.StatusOK)
 }
 
 func agentUpload(t *testing.T, p *dispatchProcess, issue, name, content string) string {
 	t.Helper()
-	answer := asAgentSession(t, p, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": name, "content": content}, http.StatusCreated)
+	answer := asAgentSession(t, p, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{"name": name, "content": content}, http.StatusCreated)
 	return uploadedID(t, answer)
 }
 
@@ -91,7 +91,7 @@ func readDocumentState(t *testing.T, ctx context.Context, database *pgx.Conn, do
 func requireApprovedNow(t *testing.T, p *dispatchProcess, document, what string) {
 	t.Helper()
 	if approval := approvalOf(t, p, document); !approval.approvedLatest() {
-		t.Fatalf("%s: GET /api/v1/artifacts/%s answers %+v, want the current version approved", what, document, approval)
+		t.Fatalf("%s: GET /api/v2/artifacts/%s answers %+v, want the current version approved", what, document, approval)
 	}
 }
 
@@ -480,7 +480,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 		var version struct {
 			Markdown string `json:"markdown"`
 		}
-		readJSON(t, current, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document, number), &version)
+		readJSON(t, current, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", document, number), &version)
 		return version.Markdown
 	}
 	for number := beforeRestore[specC] + 1; number <= afterRestore[specC]; number++ {

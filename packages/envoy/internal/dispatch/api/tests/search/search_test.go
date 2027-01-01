@@ -179,7 +179,7 @@ func TestSearchLinksAnchoredIssueItemsToTheirDocument(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Navigation instruments", "# Instruments\n\nThe astrolabe measures altitude.\n")
 
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"content": "Please link the quadrant handbook here.\n", "name": "expert-message.md",
 	}, "alice")
 	if upload.Code != http.StatusCreated {
@@ -262,7 +262,7 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Instruments", "The astrolabe measures altitude.\n")
 
-	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "astrolabe", "with": "sextant"}},
 		"actor": apitest.SessionActor(),
 	})
@@ -579,7 +579,7 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Navigation design", "# Design\nThe astrolabe finds latitude.\n")
 	_ = testserver.CreateProjectDocument(t, handler, "OTHER", "Other design", "# Design\nThe astrolabe finds latitude.\n")
 
-	askResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	askResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Should the quadrant be included?",
 		"actor":    apitest.SessionActor(),
 	})
@@ -588,7 +588,7 @@ func TestSearchFindsStandaloneProjectDocumentsAndTheirDiscussions(t *testing.T) 
 	}
 	ask := apitest.DecodeBody[model.Ask](t, askResponse)
 
-	commentResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+	commentResponse := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments", map[string]any{
 		"body":  "Keep the alidade in the diagram.",
 		"actor": apitest.SessionActor(),
 	})

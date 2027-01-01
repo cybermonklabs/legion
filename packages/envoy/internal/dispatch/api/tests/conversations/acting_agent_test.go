@@ -55,7 +55,7 @@ func TestAnAgentsAnswerReviewAndSnoozeAreRecordedAsThePersonWithItsActBesideThem
 		"", token, model.ScopePerson, model.ScopeApprove)
 
 	reviewed := apitest.AgentRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews?session="+apitest.ActingSession,
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews?session="+apitest.ActingSession,
 		map[string]any{"state": "approved"}, token.Token)
 	if reviewed.Code != http.StatusCreated {
 		t.Fatalf("review with a personal token: status=%d body=%s", reviewed.Code, reviewed.Body.String())
@@ -577,7 +577,7 @@ func TestAnsweringAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ACT", "Approving needs approve", "A spec")
 
 			requested := apitest.SessionRequest(t, rig.Handler, http.MethodPost,
-				"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+				"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 			if requested.Code != http.StatusCreated {
 				t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 			}
@@ -634,7 +634,7 @@ func TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope(t *testing.T) {
 	const brokerToken = "a-dev-box-token-that-would-approve-again"
 	rig.Broker.Says(brokerToken, apitest.PersonScopedTokenAnswer(caller.Jkt))
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}

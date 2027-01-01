@@ -126,6 +126,9 @@ func getThreadPageRead(handler http.Handler, path string) quoteRead {
 
 func feedPayloads(t *testing.T, handler http.Handler, path, eventType, id string) []json.RawMessage {
 	t.Helper()
+	if strings.HasPrefix(path, "/api/v2/") {
+		return eventsAbout(apitest.EveryRow[apitest.ReviewEvent](t, handler, path, "alice"), eventType, id)
+	}
 	var events []apitest.ReviewEvent
 	if err := json.Unmarshal(apitest.GetRaw(t, handler, path), &events); err != nil {
 		t.Fatalf("decode the events at %s: %v", path, err)
@@ -189,7 +192,7 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
 		"body": quotedTwice + headed, "mentions": []map[string]any{{"target": "session:" + quoteSession}},
 	})).ID
-	documentComment := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+	documentComment := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/comments",
 		map[string]any{"body": quotedTwice}, "alice"))
 	ask := apitest.CreatePartAsk(t, handler, issue, "Ship alpha now, or alpha later?").ID
 	message := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": quotedTwice + "\n\n" + farParagraph}, "alice").ID
@@ -247,13 +250,13 @@ func TestAReplyToABlockStoresTheWordsItQuotes(t *testing.T) {
 			}, commentReads...),
 		},
 		{
-			name: "POST /api/v1/artifacts/{id}/comments",
-			send: post("/api/v1/artifacts/"+document+"/comments", apitest.WithQuote(map[string]any{"body": "On the document's second alpha.", "reply_to": documentComment}, "reply_to_block", "b1", quotedWord, 1)),
+			name: "POST /api/v2/artifacts/{id}/comments",
+			send: post("/api/v2/artifacts/"+document+"/comments", apitest.WithQuote(map[string]any{"body": "On the document's second alpha.", "reply_to": documentComment}, "reply_to_block", "b1", quotedWord, 1)),
 			want: apitest.Quoting(quotedWord, 1), edited: true,
 			reads: []quoteRead{
 				getRead(handler, "GET /api/v2/comments/{id}", "/api/v2/comments/{id}"),
-				getRead(handler, "GET /api/v1/artifacts/{id}/comments", "/api/v1/artifacts/"+document+"/comments"),
-				eventRead(handler, "/api/v1/artifacts/"+document+"/events", "comment.created"),
+				getRead(handler, "GET /api/v2/artifacts/{id}/comments", "/api/v2/artifacts/"+document+"/comments"),
+				eventRead(handler, "/api/v2/artifacts/"+document+"/events", "comment.created"),
 			},
 		},
 		{
@@ -354,7 +357,7 @@ func TestAReplyQuoteIsRefusedWhereTheBlockDoesNotHoldIt(t *testing.T) {
 	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
 		"body": quotedTwice, "mentions": []map[string]any{{"target": "session:" + quoteSession}},
 	})).ID
-	documentComment := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+	documentComment := testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/comments",
 		map[string]any{"body": quotedTwice}, "alice"))
 	message := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": quotedTwice}, "alice").ID
 	targeted := apitest.CreateIssueMessage(t, handler, issue, map[string]any{
@@ -519,7 +522,7 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 	f.posts["comment"] = apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, f.issue, map[string]any{
 		"body": quotedTwice, "mentions": []map[string]any{{"target": "session:" + quoteSession}},
 	})).ID
-	f.posts["document comment"] = testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.document+"/comments",
+	f.posts["document comment"] = testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.document+"/comments",
 		map[string]any{"body": quotedTwice}, "alice"))
 	f.posts["ask"] = apitest.CreatePartAsk(t, handler, f.issue, "Ship alpha now, or alpha later?").ID
 	f.posts["message"] = apitest.CreateIssueMessage(t, handler, f.issue, map[string]any{
@@ -570,7 +573,7 @@ func newQuotedPosts(t *testing.T) *quotedPosts {
 		{"ask", "ask", http.StatusCreated, person(issueComments, apitest.WithQuote(map[string]any{
 			"body": "On the ask's second alpha.", "ask_id": f.posts["ask"],
 		}, "reply_to_block", "b1", quotedWord, 1))},
-		{"document", "document comment", http.StatusCreated, person("/api/v1/artifacts/"+f.document+"/comments", apitest.WithQuote(map[string]any{
+		{"document", "document comment", http.StatusCreated, person("/api/v2/artifacts/"+f.document+"/comments", apitest.WithQuote(map[string]any{
 			"body": "On the document's second alpha.", "reply_to": f.posts["document comment"],
 		}, "reply_to_block", "b1", quotedWord, 1))},
 		{"callback", "comment", http.StatusCreated, session("/api/v2/comments/"+f.posts["comment"]+"/replies", callback)},
@@ -692,8 +695,8 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 		{"the repeat of POST /api/v2/comments/{id}/replies", "callback", repeat("callback")},
 		{"the repeat of POST /api/v2/comments/{id}/replies for an attempt already answered", "callback", repeat("callback again")},
 		{"GET /api/v2/comments/{id}", "document", get("/api/v2/comments/" + reply("document"))},
-		{"GET /api/v1/artifacts/{id}/comments", "document", get("/api/v1/artifacts/" + f.document + "/comments")},
-		{"the repeat of POST /api/v1/artifacts/{id}/comments", "document", repeat("document")},
+		{"GET /api/v2/artifacts/{id}/comments", "document", get("/api/v2/artifacts/" + f.document + "/comments")},
+		{"the repeat of POST /api/v2/artifacts/{id}/comments", "document", repeat("document")},
 		{"GET /api/v1/issues/{key}/messages/{id}", "message", get("/api/v1/issues/" + f.issue + "/messages/" + reply("message"))},
 		{"GET /api/v2/issues/{key}/messages", "message", get(issueMessages)},
 		{"GET /api/v2/messages/{id}", "message", get("/api/v2/messages/" + reply("message"))},
@@ -737,7 +740,7 @@ func TestADeletedPostLeavesNoQuoteOfItsWords(t *testing.T) {
 	apitest.EditThreadComment(t, handler, reply("comment"), "On the second alpha, edited after the delete.", "alice")
 	apitest.EditIssueMessage(t, handler, reply("message"), "On the message's second alpha, edited after the delete.", "alice")
 	apitest.EditThreadComment(t, handler, reply("document"), "On the document's second alpha, edited after the delete.", "alice")
-	issueFeed, documentFeed := "/api/v1/issues/"+f.issue+"/events", "/api/v1/artifacts/"+f.document+"/events"
+	issueFeed, documentFeed := "/api/v1/issues/"+f.issue+"/events", "/api/v2/artifacts/"+f.document+"/events"
 	kept := apitest.Quoting(quotedWord, 1)
 	for _, row := range []struct {
 		name, feed, eventType, reply string

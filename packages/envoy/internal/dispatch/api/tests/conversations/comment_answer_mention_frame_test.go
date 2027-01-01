@@ -87,7 +87,7 @@ func TestARetryOfAMentionAddedToAnAnswerFramesTheComment(t *testing.T) {
 			var comments string
 			thread := map[string]any{}
 			if project == "OWN" {
-				comments = "/api/v1/artifacts/" + testserver.CreateProjectDocument(t, handler, project, "Runbook", "# Runbook\n\nStep one.\n").ID + "/comments"
+				comments = "/api/v2/artifacts/" + testserver.CreateProjectDocument(t, handler, project, "Runbook", "# Runbook\n\nStep one.\n").ID + "/comments"
 			} else {
 				issue := "/api/v1/issues/" + testserver.CreateTestIssue(t, handler, project, "Steps")
 				comments = issue + "/comments"

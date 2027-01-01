@@ -116,7 +116,7 @@ func (c *credentialReads) edges(direction, address string) []string {
 
 func (c *credentialReads) Lenses(on string) graph.NodeLensesForTest {
 	c.t.Helper()
-	return apitest.DecodeBody[graph.NodeLensesForTest](c.t, c.ok("/api/v1/lenses?on="+url.QueryEscape(on)))
+	return apitest.DecodeBody[graph.NodeLensesForTest](c.t, c.ok("/api/v2/lenses?on="+url.QueryEscape(on)))
 }
 
 func (c *credentialReads) node(address string) model.GraphNode {

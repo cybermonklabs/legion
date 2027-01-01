@@ -96,7 +96,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			body := map[string]any{"on": row.on, "kind": "botec"}
-			written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+row.owner+"/lenses", body, "alice")
+			written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+row.owner+"/lenses", body, "alice")
 			if written.Code != http.StatusCreated {
 				t.Fatalf("invoke a lens on %s under %s: status=%d body=%s", row.on, row.owner, written.Code, written.Body.String())
 			}

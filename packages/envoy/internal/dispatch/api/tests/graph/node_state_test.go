@@ -334,7 +334,7 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PRP", "Proposed requirements", threeRequirements)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "The plan holds no task yet.\n")
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", "The plan holds no task yet.\n")
 	spec := "dispatch://" + issue.Key + "/spec"
 	r1, r2, r3 := refs.BlockRef(spec, "r1"), refs.BlockRef(spec, "r2"), refs.BlockRef(spec, "r3")
 
@@ -424,8 +424,8 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 		}
 	}
 
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CheckServing("k2", r2))
-	planned := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", apitest.PlanTaskServing("t2", r2))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.CheckServing("k2", r2))
+	planned := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "plan.md", apitest.PlanTaskServing("t2", r2))
 	check := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k2")
 	task := refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+planned.Artifact.Slug, "t2")
 	requireServed := func(when string, served int, gaps []string) {
@@ -449,7 +449,7 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 		t.Errorf("with r2's check settled the approval request's answer %q still names %q", answer.Coverage, documents.NoCheckGapForTest("r2"))
 	}
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "The cache is shared by every pod.", "with": "Each pod keeps a cache of its own."}},
 		"summary": "Rewrite the overtaken requirement",
 	}, "alice")
@@ -510,7 +510,7 @@ func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.No
 	if err := rig.Database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, rig.Issue).Scan(&specID); err != nil {
 		t.Fatalf("read the spec's id: %v", err)
 	}
-	edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+specID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+specID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "An opening paragraph.", "with": "A rewritten opening paragraph."}},
 		"summary": "Rewrite the opening paragraph",
 	}, "alice")

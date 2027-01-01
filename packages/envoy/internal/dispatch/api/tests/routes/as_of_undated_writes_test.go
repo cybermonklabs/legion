@@ -626,7 +626,7 @@ func TestAPastListOfCommentsIsSentAgainWhenItLeavesOutAnotherMember(t *testing.T
 	t.Parallel()
 	w := newClearedAnchorWorld(t, "TAGS", "A list of comments that leaves out a member")
 	document := testserver.UploadProjectDocument(t, w.handler, "TAGS", "Notes.md", clearedAnchorSpec)
-	noted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments",
+	noted := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+document+"/comments",
 		map[string]any{"body": "On Alpha.", "anchor": map[string]any{"artifact": document, "quote": "Alpha"}}, "alice")
 	comments := []model.Comment{
 		w.comment(t, "Alpha"),

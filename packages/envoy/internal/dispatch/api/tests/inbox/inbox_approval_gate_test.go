@@ -72,7 +72,7 @@ func seedGateIssue(t *testing.T, handler http.Handler, seed gateSeed, title stri
 	verification := document(model.GatedStepCriteria, "verification.md", seed.verification)
 	primary := document(model.GatedStepSpec, "", seed.spec)
 	if seed.spec == "awaiting" {
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", map[string]any{
 			"actor": apitest.SessionActor(), "summary": "The spec is ready to read.", "include_verification": seed.verification == "awaiting",
 		})
 		apitest.RequireGateStatus(t, response, http.StatusCreated)

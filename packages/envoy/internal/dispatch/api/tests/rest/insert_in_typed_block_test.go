@@ -53,7 +53,7 @@ func TestAnInsertAnchoredInsideATypedBlockLandsInsideIt(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			handler := testserver.NewTestHandler(t)
 			issue := apitest.CreateInteractionIssue(t, handler, "TYPED", "Insert into a typed block", apitest.TypedInsertSpec)
-			verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 				apitest.CheckServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")+"\n"+
 					":::check{#k2 serves=\"dispatch://"+issue.Key+"/spec#b-r1\" surface=\"api\" run=\"go test ./x\"}\nThe read returns 200.\n:::\n")
 			artifactID := issue.PrimaryArtifactID
@@ -127,7 +127,7 @@ func TestAnInsertAnchoredOnATopLevelBlockLandsBesideIt(t *testing.T) {
 	if status, code, refusal := insertAfter(t, handler, issue.PrimaryArtifactID, "After.", "Closing."); status != http.StatusOK {
 		t.Fatalf("insert after a top-level paragraph: status=%d code=%q error=%q, want 200", status, code, refusal)
 	}
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]any{{"op": "insert", "after": "block:r1", "markdown": "Beside the requirement."}},
 		"actor": apitest.SessionActor(),
 	})

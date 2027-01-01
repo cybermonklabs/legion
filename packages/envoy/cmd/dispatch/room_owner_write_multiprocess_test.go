@@ -329,17 +329,17 @@ func TestAnHTTPUploadsRebuildRefusesTheOwnersRemoteBrowser(t *testing.T) {
 		"name": "spec.md", "content": next, "precondition": map[string]string{"document": token},
 	})
 	requireFixture("just before the HTTP upload")
-	answer := pair.b.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", body, asUser(dispatchTestLogin))
+	answer := pair.b.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", body, asUser(dispatchTestLogin))
 	var refusal struct{ Code, Error string }
 	if err := json.Unmarshal(answer.body, &refusal); err != nil {
 		t.Errorf("decode the refused upload: %v: %s", err, answer.body)
 	}
 	t.Logf("HTTP upload result: status=%d code=%s history-unchanged=%t", answer.status, refusal.Code, stored() == before)
-	if answer.status != http.StatusRequestEntityTooLarge || refusal.Code != "CAP_EXCEEDED" ||
+	if answer.status != http.StatusRequestEntityTooLarge || refusal.Code != "REQUEST_TOO_LARGE" ||
 		!strings.Contains(refusal.Error, fmt.Sprintf("past the %d items ygo decodes in one update", docs.MaxUpdateItems())) ||
 		!strings.Contains(refusal.Error, "is open in another Dispatch process") ||
 		!strings.Contains(refusal.Error, "Close it in every browser, then upload again after two minutes") {
-		t.Errorf("upload through B with only C's browser: %s, want 413 CAP_EXCEEDED naming the remote browser and the close-then-upload advice", answer)
+		t.Errorf("upload through B with only C's browser: %s, want 413 REQUEST_TOO_LARGE naming the remote browser and the close-then-upload advice", answer)
 	}
 	if after := stored(); after != before {
 		t.Error("the refused HTTP upload changed stored updates, snapshots, versions, checkpoints, retired clients, or room head/generation/owner")

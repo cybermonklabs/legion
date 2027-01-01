@@ -125,7 +125,7 @@ func (rig planHolderRig) send(t *testing.T, method, path string, body any) <-cha
 
 func (rig planHolderRig) upload(t *testing.T, text string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.send(t, http.MethodPost, "/api/v1/issues/"+rig.Issue.Key+"/artifacts", map[string]any{
+	return rig.send(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/artifacts", map[string]any{
 		"name": "plan.md", "content": text + "\n", "precondition": apitest.UploadBase(t, rig.Handler, rig.plan.ID),
 	})
 }
@@ -170,7 +170,7 @@ func TestAPlanHoldersWritesWaitForTheHoldersIssueWithNoConnection(t *testing.T) 
 	holder := rig.team(t, "The plan's holder")
 	rig.take(t, holder)
 
-	document := "/api/v1/artifacts/" + rig.plan.ID
+	document := "/api/v2/artifacts/" + rig.plan.ID
 	for _, test := range []struct {
 		name, method, path string
 		body               map[string]any
@@ -184,7 +184,7 @@ func TestAPlanHoldersWritesWaitForTheHoldersIssueWithNoConnection(t *testing.T) 
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "An edit."}},
 		}, http.StatusOK, "An edit.", ""},
 		{"a named version", http.MethodPost, document + "/versions", map[string]any{"summary": "A version"}, http.StatusCreated, "", ""},
-		{"an upload", http.MethodPost, "/api/v1/issues/" + rig.Issue.Key + "/artifacts", map[string]any{
+		{"an upload", http.MethodPost, "/api/v2/issues/" + rig.Issue.Key + "/artifacts", map[string]any{
 			"name": "plan.md", "content": "An uploaded plan.\n",
 		}, http.StatusCreated, "An uploaded plan.", ""},
 	} {
@@ -309,11 +309,11 @@ func TestAPlanUploadFollowsTheHolderThatItFindsAfterItsWait(t *testing.T) {
 			func(t *testing.T, rig planHolderRig, _ planHolder, _ string, _ pgx.Tx) {
 				apitest.SeedExec(t, rig.Database, "close the plan's issue", `update issues set status = 'done', closed_at = now() where key = $1`, rig.Issue.Key)
 			}},
-		{"and is refused where the holder gave the plan back", "Written after the plan went back.", "STATE_STALE", http.StatusConflict,
+		{"and is refused where the holder gave the plan back", "Written after the plan went back.", "RUN_REPORT_CONFLICT", http.StatusConflict,
 			func(t *testing.T, rig planHolderRig, holder planHolder, attempt string, _ pgx.Tx) {
 				rig.giveBack(t, holder, attempt)
 			}},
-		{"and is refused where another session became the holder's architect", "Written by an architect who was replaced.", "ROLE_HOLDER_FORBIDDEN", http.StatusForbidden,
+		{"and is refused where another session became the holder's architect", "Written by an architect who was replaced.", "RUN_REPORT_FORBIDDEN", http.StatusForbidden,
 			func(t *testing.T, _ planHolderRig, holder planHolder, _ string, held pgx.Tx) {
 				if _, err := held.Exec(testwait.Context(t), `update issue_role_session_holders set session = 'session-architect-new'
 					where issue_key = $1 and role = 'architect'`, holder.issue); err != nil {

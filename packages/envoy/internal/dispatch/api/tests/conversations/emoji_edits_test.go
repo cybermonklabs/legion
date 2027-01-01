@@ -9,12 +9,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func applyEdits(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) {
 	t.Helper()
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{"ops": ops}, "alice")
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
+		"ops": ops, "precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, artifactID).Token},
+	}, "alice")
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit: status=%d body=%s", edited.Code, edited.Body.String())
 	}
@@ -45,7 +46,7 @@ func TestDocumentEditsKeepEmojiWhenRowsAreReplacedInPlace(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Emoji table rows", emojiTable)
 
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	table := apitest.TableBlockOf(t, blocks).ID
 	applyEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
 		{"op": "delete_row", "block": table, "index": 4},
@@ -70,7 +71,7 @@ func TestDocumentEditsKeepEmojiInRowsNoOperationNames(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Emoji shifted rows", emojiTable)
 
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	table := apitest.TableBlockOf(t, blocks).ID
 	applyEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
 		{"op": "delete_row", "block": table, "index": 1},

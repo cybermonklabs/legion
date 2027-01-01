@@ -53,7 +53,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		carries func(pass int) []string
 	}{
 		"POST /api/v2/issues/{key}/comments 201":        {repeat("comment"), always("comment")},
-		"POST /api/v1/artifacts/{id}/comments 201":      {repeat("document"), always("document")},
+		"POST /api/v2/artifacts/{id}/comments 201":      {repeat("document"), always("document")},
 		"POST /api/v2/comments/{id}/replies 201":        {repeat("callback"), always("callback")},
 		"POST /api/v2/comments/{id}/replies 200":        {repeat("callback again"), always("callback")},
 		"POST /api/v2/issues/{key}/messages 201":        {repeat("message"), always("message")},
@@ -62,7 +62,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		"POST /api/v2/agents/{session_id}/messages 201": {repeat("direct"), always("direct")},
 		"GET /api/v2/comments/{id} 200":                 {get("/api/v2/comments/" + reply("comment")), always("comment")},
 		"GET /api/v2/issues/{key}/comments 200":         {get(issueComments), always("comment", "callback")},
-		"GET /api/v1/artifacts/{id}/comments 200":       {get("/api/v1/artifacts/" + f.document + "/comments"), always("document")},
+		"GET /api/v2/artifacts/{id}/comments 200":       {get("/api/v2/artifacts/" + f.document + "/comments"), always("document")},
 		"GET /api/v2/issues/{key}/messages 200":         {get(issueMessages), always("message", "session")},
 		"GET /api/v1/issues/{key}/messages/{id} 200":    {get("/api/v1/issues/" + f.issue + "/messages/" + reply("message")), always("message")},
 		"GET /api/v2/messages/{id} 200":                 {get("/api/v2/messages/" + reply("direct")), always("direct")},

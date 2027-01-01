@@ -27,8 +27,8 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
-	first := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nThe first draft.\n")
+	artifacts := "/api/v2/issues/" + issue.Key + "/artifacts"
+	first := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "notes.md", "# Notes\n\nThe first draft.\n")
 	secondDraft := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nThe second draft, which says a good deal more than the first.\n",
 		"precondition": apitest.UploadBase(t, handler, first.Artifact.ID),
@@ -133,7 +133,7 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		t.Errorf("the closure's member carries versions[], which GET /api/v2/artifacts/{id}/versions lists")
 	}
 
-	citation := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citation.md",
+	citation := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "citation.md",
 		"# Citation\n\nSee dispatch://"+issue.Key+"/artifact/unversioned-bin for the file.\n").Artifact.ID
 	out := apitest.DecodeBody[core.PageForTest[struct {
 		Artifact map[string]json.RawMessage `json:"artifact"`
@@ -175,7 +175,7 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 	for index := range asked {
-		for _, owner := range []string{"/api/v1/issues/" + issue.Key + "/asks", "/api/v1/artifacts/" + document.ID + "/asks"} {
+		for _, owner := range []string{"/api/v1/issues/" + issue.Key + "/asks", "/api/v2/artifacts/" + document.ID + "/asks"} {
 			created := apitest.DispatchRequest(t, handler, http.MethodPost, owner, map[string]any{"question": "Which way, " + strconv.Itoa(index) + "?"}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("POST %s: %d %s", owner, created.Code, created.Body.String())
@@ -268,8 +268,7 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	v1Uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
-	first := apitest.MultipartRequest(t, handler, v1Uploads, map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("The log's first day.\n"), "alice")
+	first := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "log.txt"}, "log.txt", "text/plain", []byte("The log's first day.\n"), "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("upload the log: %d %s", first.Code, first.Body.String())
 	}
@@ -314,7 +313,7 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 	if versions, events := stored(t); versions != 1 || events != 0 {
 		t.Fatalf("the failed upload left the log %d versions and %d version events, want 1 and 0", versions, events)
 	}
-	if control := apitest.MultipartRequest(t, handler, v1Uploads, map[string]string{"name": "other.txt"}, "other.txt", "text/plain",
+	if control := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "other.txt"}, "other.txt", "text/plain",
 		[]byte("Another log.\n"), "alice"); control.Code != http.StatusCreated {
 		t.Fatalf("the /api/v1 upload, which reads nothing back, under the same trigger: %d %s, want 201", control.Code, control.Body.String())
 	}

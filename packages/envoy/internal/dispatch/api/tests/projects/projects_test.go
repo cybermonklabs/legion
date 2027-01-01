@@ -513,13 +513,13 @@ func TestListProjectsCountsOpenAsksOnIssuesAndDocuments(t *testing.T) {
 		t.Fatalf("create issue ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 	document := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
-	openDocumentAsk := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	openDocumentAsk := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Document ask", "actor": apitest.SessionActor(),
 	})
 	if openDocumentAsk.Code != http.StatusCreated {
 		t.Fatalf("create document ask: status=%d body=%s", openDocumentAsk.Code, openDocumentAsk.Body.String())
 	}
-	answeredDocumentAsk := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	answeredDocumentAsk := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Answered document ask", "actor": apitest.SessionActor(),
 	})
 	if answeredDocumentAsk.Code != http.StatusCreated {

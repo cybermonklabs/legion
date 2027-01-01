@@ -208,8 +208,13 @@ func headingSection(t *testing.T, p goneRequests, document, heading, last string
 	t.Helper()
 	var read struct {
 		Markdown string `json:"markdown"`
+		Blocks   []struct {
+			ID   string `json:"id"`
+			From int    `json:"from"`
+			To   int    `json:"to"`
+		} `json:"blocks"`
 	}
-	path := "/api/v1/artifacts/" + document + "/text"
+	path := "/api/v2/artifacts/" + document + "?include=text,blocks"
 	answer := p.send(t, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
 	if answer.status != http.StatusOK {
 		t.Fatalf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)
@@ -217,16 +222,8 @@ func headingSection(t *testing.T, p goneRequests, document, heading, last string
 	if err := json.Unmarshal(answer.body, &read); err != nil {
 		t.Fatalf("decode the text of %s: %v", document, err)
 	}
-	var blocks []struct {
-		ID   string `json:"id"`
-		From int    `json:"from"`
-		To   int    `json:"to"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", "", http.StatusOK), &blocks); err != nil {
-		t.Fatalf("decode the blocks of %s: %v", document, err)
-	}
 	headingID, start, end := "", -1, -1
-	for _, block := range blocks {
+	for _, block := range read.Blocks {
 		switch read.Markdown[block.From:block.To] {
 		case heading:
 			headingID, start = block.ID, block.From
@@ -242,11 +239,11 @@ func headingSection(t *testing.T, p goneRequests, document, heading, last string
 
 func keepAnswer(t *testing.T, p goneRequests, document, block, sum string) httpAnswer {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"text_sha256": sum})
+	body, err := json.Marshal(map[string]string{"state": "kept", "text_sha256": sum})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p.send(t, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", string(body), asUser(dispatchTestLogin))
+	return p.send(t, http.MethodPut, "/api/v2/artifacts/"+document+"/decisions/"+block+"/state", string(body), asUser(dispatchTestLogin))
 }
 
 // The base release is older than every baseline, so from an empty database it and this build would
@@ -416,13 +413,15 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if node, stands, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database, graphstore.KindArtifact, refKey); err != nil || !stands || node.State != graphstore.StateGone {
 		t.Fatalf("after the conversion the document's node is held %t in state %q (%v), want gone", stands, node.State, err)
 	}
-	var listing []struct {
-		ID string `json:"id"`
+	var listing struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
 	}
-	if err := json.Unmarshal(current.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts", "", http.StatusOK), &listing); err != nil {
+	if err := json.Unmarshal(current.call(t, http.MethodGet, "/api/v2/issues/"+issue+"/artifacts", "", http.StatusOK), &listing); err != nil {
 		t.Fatalf("decode the document list: %v", err)
 	}
-	for _, document := range listing {
+	for _, document := range listing.Items {
 		if document.ID == decisions {
 			t.Fatalf("after the conversion the issue's document list still holds the decisions document %s", decisions)
 		}
@@ -432,7 +431,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		t.Fatalf("the retired document holds %d versions (%v)", versions, err)
 	}
 	for number := 1; number <= versions; number++ {
-		current.call(t, http.MethodGet, "/api/v1/artifacts/"+decisions+"/versions/"+strconv.Itoa(number), "", http.StatusOK)
+		current.call(t, http.MethodGet, "/api/v2/artifacts/"+decisions+"/versions/"+strconv.Itoa(number), "", http.StatusOK)
 	}
 	if a, b := storedSteps(t, ctx, database, "GSA"), storedSteps(t, ctx, database, "GSB"); !slices.Equal(a, []string{"criteria", "spec"}) || !slices.Equal(b, []string{"spec"}) {
 		t.Fatalf("after the step the stored steps read %v and %v, want [criteria spec] and [spec]", a, b)
@@ -464,8 +463,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	stopProcess(t, current)
 	afterRoutes, _ := heldGoneRoutes(t, migrated)
-	if retiredKeep := keepAnswer(t, afterRoutes, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "TARGET_NOT_FOUND" {
-		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 TARGET_NOT_FOUND", retiredKeep)
+	if retiredKeep := keepAnswer(t, afterRoutes, decisions, linkedHeadingID, decisionread.TextSum(linkedSection)); retiredKeep.status != http.StatusNotFound || retiredKeep.code() != "BLOCK_NOT_FOUND" {
+		t.Fatalf("a Keep on a heading of the retired document answered %s, want 404 BLOCK_NOT_FOUND", retiredKeep)
 	}
 	if nodeKeep := keepAnswer(t, afterRoutes, keptNodeDocument, keptNodeBlock, keptNodeSum); nodeKeep.status != http.StatusOK {
 		t.Fatalf("a Keep on the decision node answered %s, want 200", nodeKeep)
@@ -475,14 +474,14 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	for _, target := range []string{issue, bare} {
 		for _, name := range []string{"decisions.md", "decisions-md"} {
 			body, _ := json.Marshal(map[string]string{"name": name, "content": "# Decisions\n\nOne.\n"})
-			refused := afterRoutes.send(t, http.MethodPost, "/api/v1/issues/"+target+"/artifacts", string(body), asUser(dispatchTestLogin))
+			refused := afterRoutes.send(t, http.MethodPost, "/api/v2/issues/"+target+"/artifacts", string(body), asUser(dispatchTestLogin))
 			if refused.status != http.StatusConflict || refused.code() != "DECISIONS_ARE_NODES" ||
 				!strings.Contains(string(refused.body), "`decision` block") || !strings.Contains(string(refused.body), "spec") {
 				t.Fatalf("a new document named %s on %s answered %s, want 409 DECISIONS_ARE_NODES saying to write a `decision` block in the spec", name, target, refused)
 			}
 		}
 	}
-	afterRoutes.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`, http.StatusCreated)
+	afterRoutes.call(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", `{"name":"notes.md","content":"# Notes\n\nOne.\n"}`, http.StatusCreated)
 
 	compat := readGoneDecisions(t, afterRoutes, issue)
 	var specRefKey string

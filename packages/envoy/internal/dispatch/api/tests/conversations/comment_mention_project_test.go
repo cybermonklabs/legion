@@ -92,7 +92,7 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	}
 	document := func(project string) mentionRow {
 		id := testserver.CreateProjectDocument(t, handler, project, "Runbook", "# Runbook\n\nStep one.\n").ID
-		return mentionRow{project: project, path: "/api/v1/artifacts/" + id + "/comments", document: id}
+		return mentionRow{project: project, path: "/api/v2/artifacts/" + id + "/comments", document: id}
 	}
 	issue := testserver.CreateTestIssue(t, handler, "TASK", "Runbook")
 	rows := map[string]mentionRow{

@@ -42,7 +42,7 @@ const notesSlug = "notes-md"
 
 func aSlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(t *testing.T, routes []core.ApiRouteForTest) {
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
-	notes := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Private.Issue+"/artifacts",
+	notes := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Private.Issue+"/artifacts",
 		map[string]any{"name": "notes.md", "content": "# Notes\n\nThe notes of " + rig.Private.Issue + ".\n"}, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "upload "+rig.Private.Issue+"'s notes", notes, http.StatusCreated)
 	if slug := apitest.DecodeBody[struct {

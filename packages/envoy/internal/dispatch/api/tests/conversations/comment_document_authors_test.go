@@ -119,10 +119,10 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}
 	}
 
-	issueDocument := upload(t, "/api/v1/issues/"+issue.Key+"/artifacts", "design.md", "We ship the design on Friday.\n", writer)
-	projectDocument := upload(t, "/api/v1/projects/DOCS/artifacts", "plan.md", "The plan ships on Friday.\n", writer)
-	upload(t, "/api/v1/projects/DOCS/artifacts", "plan.md", "The plan ships on Friday, after the review.\n", editor)
-	humanDocument := upload(t, "/api/v1/projects/DOCS/artifacts", "notes.md", "Notes only people wrote.\n", "alice")
+	issueDocument := upload(t, "/api/v2/issues/"+issue.Key+"/artifacts", "design.md", "We ship the design on Friday.\n", writer)
+	projectDocument := upload(t, "/api/v2/projects/DOCS/artifacts", "plan.md", "The plan ships on Friday.\n", writer)
+	upload(t, "/api/v2/projects/DOCS/artifacts", "plan.md", "The plan ships on Friday, after the review.\n", editor)
+	humanDocument := upload(t, "/api/v2/projects/DOCS/artifacts", "notes.md", "Notes only people wrote.\n", "alice")
 
 	t.Run("a person's comment on a passage of an issue's document reaches the session that wrote it", func(t *testing.T) {
 		id := comment(t, "/api/v2/issues/"+issue.Key+"/comments",
@@ -130,45 +130,45 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		expect(t, id, true, contracts.LegacyAgentSubject("session-writer"))
 	})
 	t.Run("a person's comment on a project document reaches each session that wrote it once", func(t *testing.T) {
-		id := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments",
+		id := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments",
 			map[string]any{"body": "Which review?", "anchor": passage(projectDocument, "after the review")}, "alice")
 		expect(t, id, true, contracts.LegacyAgentSubject("session-writer"), contracts.LegacyAgentSubject("session-editor"))
 	})
 	t.Run("a person's suggestion on a project document reaches each session that wrote it", func(t *testing.T) {
-		id := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments", map[string]any{
+		id := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments", map[string]any{
 			"body": "Name the day.", "anchor": passage(projectDocument, "on Friday"),
 			"suggestion": map[string]any{"replace_with": "on Thursday"},
 		}, "alice")
 		expect(t, id, true, contracts.LegacyAgentSubject("session-writer"), contracts.LegacyAgentSubject("session-editor"))
 	})
 	t.Run("a person's comment on a whole project document reaches each session that wrote it", func(t *testing.T) {
-		id := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments", map[string]any{"body": "Looks right."}, "alice")
+		id := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments", map[string]any{"body": "Looks right."}, "alice")
 		expect(t, id, true, contracts.LegacyAgentSubject("session-writer"), contracts.LegacyAgentSubject("session-editor"))
 	})
 	t.Run("a document only people wrote reaches no session", func(t *testing.T) {
-		id := comment(t, "/api/v1/artifacts/"+humanDocument+"/comments",
+		id := comment(t, "/api/v2/artifacts/"+humanDocument+"/comments",
 			map[string]any{"body": "Agreed.", "anchor": passage(humanDocument, "people wrote")}, "bob")
 		expect(t, id, true)
 	})
 	t.Run("an agent's comment reaches no author, the commenting author included", func(t *testing.T) {
-		own := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments",
+		own := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments",
 			map[string]any{"body": "I will name the day.", "anchor": passage(projectDocument, "on Friday")}, writer)
 		expect(t, own, false)
-		other := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments",
+		other := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments",
 			map[string]any{"body": "A second look.", "anchor": passage(projectDocument, "the review")}, reviewer)
 		expect(t, other, false)
 	})
 	t.Run("a reply reaches its thread's author and the document's writers", func(t *testing.T) {
-		root := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments",
+		root := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments",
 			map[string]any{"body": "Is Friday firm?", "anchor": passage(projectDocument, "ships on Friday")}, reviewer)
 		expect(t, root, false)
-		reply := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments",
+		reply := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments",
 			map[string]any{"body": "Yes, Friday.", "reply_to": root}, "alice")
 		expect(t, reply, true, contracts.LegacyAgentSubject("session-reviewer"),
 			contracts.LegacyAgentSubject("session-writer"), contracts.LegacyAgentSubject("session-editor"))
 	})
 	t.Run("an author the comment mentions hears it once, from the mention", func(t *testing.T) {
-		id := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments", map[string]any{
+		id := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments", map[string]any{
 			"body": "@writer, is the day firm?", "anchor": passage(projectDocument, "The plan"),
 			"mentions": []map[string]any{{"target": "session:session-writer"}},
 		}, "alice")
@@ -181,10 +181,10 @@ func TestAPersonsCommentOnADocumentReachesTheSessionsThatWroteIt(t *testing.T) {
 		}
 	})
 	t.Run("a session a reply mentions hears it once, from the mention", func(t *testing.T) {
-		root := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments",
+		root := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments",
 			map[string]any{"body": "Which day?", "anchor": passage(projectDocument, "Friday, after")}, reviewer)
 		expect(t, root, false)
-		reply := comment(t, "/api/v1/artifacts/"+projectDocument+"/comments", map[string]any{
+		reply := comment(t, "/api/v2/artifacts/"+projectDocument+"/comments", map[string]any{
 			"body": "@editor, is the day firm?", "reply_to": root,
 			"mentions": []map[string]any{{"target": "session:session-editor"}},
 		}, "alice")

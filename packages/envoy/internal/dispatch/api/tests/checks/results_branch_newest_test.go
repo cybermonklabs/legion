@@ -311,7 +311,7 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	github.Carry("main", apitest.HeadCommit)
 	rig := testserver.NewBrokerTokenRigOn(t, options)
 	issue := testserver.IssueInRepository(t, rig.Handler, apitest.BrokerTestProject, "acme/widgets", "Independent result review")
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", branchNewestChecks)
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+issue.Key, "verification.md", branchNewestChecks)
 	earlier := apitest.RecordResultAsSession(t, rig.Handler, issue.Key, "ses-earlier",
 		apitest.ResultBody("c9", "fail", apitest.HeadCommit, map[string]any{"failed": 1, "run_branch": "main"}))
 

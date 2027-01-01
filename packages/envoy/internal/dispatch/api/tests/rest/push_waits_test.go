@@ -145,7 +145,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		t.Errorf("issue ask projection = %+v", pair)
 	}
 
-	approvalPath := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/approval-requests"
+	approvalPath := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/approval-requests"
 	approval := func(summary string) string {
 		t.Helper()
 		return apitest.DecodeBody[struct{ Ask model.Ask }](t, agentWrite(approvalPath, map[string]any{"summary": summary})).Ask.ID
@@ -156,7 +156,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 		model.Actor{Kind: "session", ID: apitest.SessionActor()["id"].(string)}); err != nil {
 		t.Fatalf("revise the document under review: %v", err)
 	}
-	personRequest(http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+	personRequest(http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]any{"summary": "Revised"}, "alice", http.StatusCreated)
 	check("ask.edited from a new approval version", approvalID, "")
 	if got := approval("Adds the rollback budget."); got != approvalID {
@@ -233,7 +233,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 	check("settings.project_default_assignee.updated", defaultAsk, "bob")
 
 	document := testserver.CreateProjectDocument(t, handler, project, "Runbook", "# Runbook\n\nStep one.\n")
-	docAsk := apitest.DecodeBody[model.Ask](t, agentWrite("/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	docAsk := apitest.DecodeBody[model.Ask](t, agentWrite("/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Does step one still hold?",
 	})).ID
 	if pair := check("ask on a project document", docAsk, "bob"); pair.ProjectKey != project ||

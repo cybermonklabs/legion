@@ -35,6 +35,11 @@ func EveryRow[T any](t testing.TB, handler http.Handler, target, login string) [
 // DocumentBlocks is every block of the live document, in the order of the document.
 func DocumentBlocks(t testing.TB, handler http.Handler, artifactID, login string) []model.ArtifactBlock {
 	t.Helper()
-	return *answered(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=blocks", nil, login, http.StatusOK,
-		func(read core.ArtifactV2) bool { return read.ID == artifactID && read.Blocks != nil }).Blocks
+	path := "/api/v2/artifacts/" + artifactID + "?include=blocks"
+	response := DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+	read := DecodeBody[core.ArtifactV2](t, response)
+	if response.Code != http.StatusOK || read.ID != artifactID || read.Blocks == nil {
+		t.Fatalf("GET %s: status=%d body=%s, want 200 with the document and its blocks", path, response.Code, response.Body.String())
+	}
+	return *read.Blocks
 }

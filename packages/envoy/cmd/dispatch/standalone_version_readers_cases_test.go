@@ -71,7 +71,7 @@ func (arm *standaloneReaderArm) checkDisplayReadCensus(t *testing.T) {
 			case "json-empty":
 				fault = exists && row.Served == "markdown" && row.Error == nil && row.Texts != nil && len(row.Texts) == 0
 			case "bytes":
-				fault = exists && row.Served == "" && len(row.Texts) == 0 && row.Error != nil && standaloneJSONError(*row.Error) && strings.Contains(*row.Error, standaloneVersionPath(spec.id, 1))
+				fault = exists && row.Served == "" && len(row.Texts) == 0 && row.Error != nil && standaloneJSONError(*row.Error) && strings.Contains(*row.Error, "/api/v1/artifacts/"+spec.id+"/versions/1")
 			}
 			return standaloneReaderObservation{positive: positive, fault: fault, detail: fmt.Sprintf("unit=%s record=%s", unit, encodeJSON(t, row))}
 		})

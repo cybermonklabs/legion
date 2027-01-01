@@ -306,7 +306,7 @@ func (r *writersRig) uploadBase(t *testing.T, artifact string) map[string]string
 	t.Helper()
 	document := decoded[struct {
 		Token string `json:"token"`
-	}](t, r.request(t, http.MethodGet, "/api/v1/artifacts/"+artifact+"/text", nil, "alice", http.StatusOK))
+	}](t, r.request(t, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text", nil, "alice", http.StatusOK))
 	if document.Token == "" {
 		t.Fatalf("the document %s answers no token", artifact)
 	}

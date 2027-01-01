@@ -106,9 +106,9 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		switch {
 		case item.kind == "issue":
 		case item.kind == "document":
-			owner := "/api/v1/projects/" + project
+			owner := "/api/v2/projects/" + project
 			if item.issue != "" {
-				owner = "/api/v1/issues/" + item.issue
+				owner = "/api/v2/issues/" + item.issue
 			}
 			item.id = document(owner, item.word+".md", item.word)
 			if item.renamed {
@@ -121,7 +121,7 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				map[string]any{"body": text(item.word)}, "alice")).ID
 		case item.onDocument:
 			item.document = handbook
-			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments",
+			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v2/artifacts/"+handbook+"/comments",
 				map[string]any{"body": text(item.word)}, "alice")).ID
 		default:
 			item.id = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/comments",
@@ -166,8 +166,8 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
 	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
-	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
-	apitest.AsOfUpload(t, w.handler, "/api/v1/projects/"+project, names[named["the document versioned after the cut"].id], "# Notes\n\nThe tides are charted again.\n")
+	apitest.AsOfWrite(t, w.handler, http.MethodPatch, "/api/v2/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
+	apitest.AsOfUpload(t, w.handler, "/api/v2/projects/"+project, names[named["the document versioned after the cut"].id], "# Notes\n\nThe tides are charted again.\n")
 	w.Edit(t, "/api/v1/comments/"+named["the comment edited after the cut"].id, text("seawall"))
 	apitest.AsOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+named["the comment deleted after the cut"].id, nil, "alice")
 	for _, name := range []string{"the comment resolved after the cut", "the document's comment resolved after the cut"} {

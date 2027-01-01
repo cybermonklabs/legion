@@ -139,7 +139,7 @@ func TestAPersonsTokenActsForNoSessionOfAnotherPerson(t *testing.T) {
 	apitest.WantStatus(t, "bob's token answers naming a session no broker token proved",
 		apitest.AnswerAsToken(t, handler, other, bob.Token, apitest.SessionPersonUnprovedID, map[string]any{"selected": []string{"No"}}), http.StatusOK)
 
-	reviews := "/api/v1/artifacts/" + p.artifact + "/reviews"
+	reviews := "/api/v2/artifacts/" + p.artifact + "/reviews"
 	review := map[string]any{"state": "approved", "actor": apitest.NamedSession(apitest.BrokerTestSession)}
 	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token reviews naming alice's session in the body",
 		apitest.AgentRequest(t, handler, http.MethodPost, reviews, review, bob.Token))

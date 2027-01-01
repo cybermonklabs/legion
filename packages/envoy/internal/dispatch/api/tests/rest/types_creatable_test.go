@@ -77,7 +77,7 @@ func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 		"::::decision{#d1" + shaped + "}\nREST for every service.\n\n" +
 		":::reading{#g1}\nThe agent reads the answer as REST for every service.\n:::\n::::\n"
 	before := apitest.LatestVersion(t, database, spec.Id).Number
-	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": content, "precondition": apitest.UploadBase(t, handler, spec.Id),
 	}), http.StatusCreated)
 	written := apitest.LatestVersion(t, database, spec.Id).Number

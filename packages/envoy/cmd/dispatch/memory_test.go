@@ -101,7 +101,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 
 	reader := memory.start(t)
 	peak := reader.peakAboveIdle(t, func() {
-		reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
+		reader.get(t, "/api/v2/artifacts/"+artifactID+"?include=text")
 	})
 	reader.kill(t)
 	t.Logf("%s: %d durable updates, cold text peak %d MiB above idle", shape.name, updates, peak>>20)
@@ -293,7 +293,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}
 	read := func(ids []string) {
 		for _, artifactID := range ids {
-			reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
+			reader.get(t, "/api/v2/artifacts/"+artifactID+"?include=text")
 		}
 	}
 	firstPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[:perFill]) })
@@ -416,7 +416,7 @@ func TestEveryQuoteAtTheCapStaysWithinTheMemoryBound(t *testing.T) {
 		path func(createdIssue) string
 		body func(quote string) map[string]any
 	}{
-		{"an edit's find", func(issue createdIssue) string { return "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/edits" }, func(quote string) map[string]any {
+		{"an edit's find", func(issue createdIssue) string { return "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/edits" }, func(quote string) map[string]any {
 			return map[string]any{"ops": []map[string]any{{"op": "replace", "find": quote, "with": "x"}}}
 		}},
 		{"a comment's quote", func(issue createdIssue) string { return "/api/v1/issues/" + issue.Key + "/comments" }, func(quote string) map[string]any {
@@ -520,16 +520,16 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 				t.Logf("insert %d: %d, %d MiB above idle with what earlier inserts left: %.200s", index+1, answer.status, peak>>20, answer.body)
 				switch {
 				case answer.status == http.StatusOK && !refused:
-				case refusedWithAdvice(answer):
+				case refusedWithAdvice(answer, "REQUEST_TOO_LARGE"):
 					refused = true
 				default:
-					t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
+					t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 REQUEST_TOO_LARGE saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
 				}
 			}
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}
-			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			server.get(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
 			if shape.byBytes {
 				if fill := documentCap - len(text) - 64; fill > 0 {
@@ -545,7 +545,7 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 				op   map[string]any
 				want func(response) bool
 			}{
-				{"a refused insert", insert, refusedWithAdvice},
+				{"a refused insert", insert, func(answer response) bool { return refusedWithAdvice(answer, "REQUEST_TOO_LARGE") }},
 				{"a one-word edit", map[string]any{"op": "replace", "find": "sentinel", "with": "marker"}, func(answer response) bool { return answer.status == http.StatusOK }},
 			} {
 				cold := memory.start(t)
@@ -576,8 +576,8 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 	}
 }
 
-func refusedWithAdvice(answer response) bool {
-	return answer.status == http.StatusRequestEntityTooLarge && strings.Contains(string(answer.body), `"code":"CAP_EXCEEDED"`) &&
+func refusedWithAdvice(answer response, code string) bool {
+	return answer.status == http.StatusRequestEntityTooLarge && strings.Contains(string(answer.body), `"code":"`+code+`"`) &&
 		strings.Contains(string(answer.body), "shorten the change, or split the document")
 }
 
@@ -617,7 +617,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 				t.Logf("write %d: %d, %d MiB above idle with what earlier writes left: %.200s", index+1, answer.status, peak>>20, answer.body)
 				switch {
 				case answer.status == http.StatusOK && !refused:
-				case route.refuses && refusedWithAdvice(answer):
+				case route.refuses && refusedWithAdvice(answer, "CAP_EXCEEDED"):
 					refused = true
 				case route.refuses:
 					t.Errorf("write %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
@@ -628,7 +628,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 			if route.refuses && !refused {
 				t.Errorf("all %d writes were taken, want the document's growth refused", asks)
 			}
-			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			server.get(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
 			server.stop(t)
 			if len(text) > documentCap {
@@ -1095,10 +1095,10 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 
 	next := lead + "\n\n" + strings.Repeat("z\n\n", 8191) + "z\n"
 	refused := upload(next)
-	if refused.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(refused.body), `"code":"CAP_EXCEEDED"`) ||
+	if refused.status != http.StatusRequestEntityTooLarge || !strings.Contains(string(refused.body), `"code":"REQUEST_TOO_LARGE"`) ||
 		!strings.Contains(string(refused.body), fmt.Sprintf("past the %d items ygo decodes in one update", docs.MaxUpdateItems())) ||
 		!strings.Contains(string(refused.body), "Close it in every browser, then upload again after two minutes") {
-		t.Fatalf("upload with the room open: status %d body %.500s, want 413 CAP_EXCEEDED advising the reader to close the room", refused.status, refused.body)
+		t.Fatalf("upload with the room open: status %d body %.500s, want 413 REQUEST_TOO_LARGE advising the reader to close the room", refused.status, refused.body)
 	}
 	if versions, updates := stored(); !slices.Equal(versions, beforeVersions) || !slices.Equal(updates, beforeUpdates) {
 		t.Fatalf("the refused upload changed the saved versions or stored updates (versions %d → %d, updates %d → %d)", len(beforeVersions), len(versions), len(beforeUpdates), len(updates))

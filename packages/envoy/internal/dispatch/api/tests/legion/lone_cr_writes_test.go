@@ -43,7 +43,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 	}
 	upload := func(t *testing.T, key, content string) string {
 		t.Helper()
-		path := "/api/v1/issues/" + key + "/artifacts"
+		path := "/api/v2/issues/" + key + "/artifacts"
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 			"name": "notes.md", "content": content, "precondition": apitest.UploadBaseNamed(t, handler, path, "notes.md"),
 		}, "alice")
@@ -76,14 +76,14 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 		}},
 		{"an insert", func(t *testing.T) (string, string) {
 			_, artifactID := issue(t, "Intro.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": document}},
 			}, "alice"), "insert")
 			return artifactID, "Intro.\n\n" + document
 		}},
 		{"a replace in text", func(t *testing.T) (string, string) {
 			_, artifactID := issue(t, "Intro.\n\nBody.\n")
-			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Body.", "with": "x&#13;y"}},
 			}, "alice"), "replace")
 			return artifactID, "Intro.\n\nx&#13;y\n"
@@ -99,7 +99,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 		blockID := "carriage-" + strings.ToLower(key)
 		block := ":::ask{#" + blockID + " urgency=\"high\" multiple=\"false\"}\nWhich a&#13;b?\n\n" +
 			"- REST: c&#13;d\n- gRPC: Adds streaming\n:::\n"
-		ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		ok(t, apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(),
 			"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": block}},
 		}), "write the ask block")
@@ -239,7 +239,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	lens := func(t *testing.T, body map[string]any) issues.LensInvokedForTest {
 		t.Helper()
 		body["on"] = rig.Spec
-		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
+		return apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", body, "invoke a lens"))
 	}
 	findingText := func(t *testing.T, id string) string {
 		t.Helper()
@@ -264,7 +264,7 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	recordReading := func(t *testing.T, prefix string) {
 		key, _ := issue(t)
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, handler, "/api/v2/issues/"+key, "verification.md", apitest.TwoChecks)
 		body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"observed": sent})
 		delete(body, "role")
 		recorded := apitest.DecodeBody[apitest.RecordedResult](t, post(t, prefix+"/issues/"+key+"/results", body, "record the result"))

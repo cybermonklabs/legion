@@ -107,7 +107,7 @@ func newDecisionFixture(t *testing.T) *decisionFixture {
 
 func decisionProjectDocument(t *testing.T, handler http.Handler, project string) string {
 	t.Helper()
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/"+project+"/artifacts", map[string]any{
 		"name": "plan.md", "content": "# Plan\n\nbefore\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -147,11 +147,11 @@ func (f *decisionFixture) Stored(t *testing.T) storedByTheWritePaths {
 	}
 	stored := storedByTheWritePaths{
 		IssueComments:    count("/api/v1/issues/" + f.issue + "/comments"),
-		DocumentComments: count("/api/v1/artifacts/" + f.document + "/comments"),
+		DocumentComments: len(apitest.EveryRow[json.RawMessage](t, f.handler, "/api/v2/artifacts/"+f.document+"/comments", "alice")),
 		IssueMessages:    count("/api/v1/issues/" + f.issue + "/messages"),
 		SessionMessages:  count("/api/v1/agents/" + decisionSession + "/messages"),
 		Broadcasts:       count("/api/v1/broadcasts"),
-		SpecReviews:      count("/api/v1/artifacts/" + f.spec + "/reviews"),
+		SpecReviews:      len(apitest.EveryRow[json.RawMessage](t, f.handler, "/api/v2/artifacts/"+f.spec+"/reviews", "alice")),
 	}
 	if err := f.database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from comments), (select count(*) from messages),
@@ -184,12 +184,12 @@ func decisionWrites() []decisionWrite {
 			return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments",
 				map[string]any{"body": body, "ask_id": f.ask}, "alice")
 		}},
-		{"POST /api/v1/artifacts/{id}/comments", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.document+"/comments",
+		{"POST /api/v2/artifacts/{id}/comments", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.document+"/comments",
 				map[string]any{"body": body}, "alice")
 		}},
-		{"POST /api/v1/artifacts/{id}/comments", "an agent", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
-			return apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.document+"/comments",
+		{"POST /api/v2/artifacts/{id}/comments", "an agent", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
+			return apitest.SessionRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.document+"/comments",
 				map[string]any{"body": body, "actor": decisionSessionActor()})
 		}},
 		{"PATCH /api/v1/comments/{id}", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
@@ -386,7 +386,7 @@ func TestAReviewReasonHoldingADecisionBlockIsStored(t *testing.T) {
 	answering := "Answering the request.\n\n" + apitest.TheDecisionBlock
 	write := func(reason string) {
 		t.Helper()
-		written := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+f.spec+"/reviews",
+		written := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+f.spec+"/reviews",
 			map[string]any{"state": "changes_requested", "reason": reason}, "alice")
 		if written.Code != http.StatusCreated {
 			t.Fatalf("the review answered %d %s, want the reason stored", written.Code, written.Body.String())
@@ -394,13 +394,12 @@ func TestAReviewReasonHoldingADecisionBlockIsStored(t *testing.T) {
 	}
 	write(withNoRequest)
 	requested := apitest.SessionRequest(t, f.handler, http.MethodPost,
-		"/api/v1/artifacts/"+f.spec+"/approval-requests", map[string]any{"actor": decisionSessionActor()})
+		"/api/v2/artifacts/"+f.spec+"/approval-requests", map[string]any{"actor": decisionSessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("requesting approval answered %d %s, want the request open", requested.Code, requested.Body.String())
 	}
 	write(answering)
-	reviews := apitest.DecodeBody[[]model.ArtifactReview](t, apitest.DispatchRequest(t, f.handler,
-		http.MethodGet, "/api/v1/artifacts/"+f.spec+"/reviews", nil, "alice"))
+	reviews := apitest.EveryRow[model.ArtifactReview](t, f.handler, "/api/v2/artifacts/"+f.spec+"/reviews", "alice")
 	stored := make([]string, 0, len(reviews))
 	for _, review := range reviews {
 		if review.Reason != nil {
@@ -421,7 +420,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 	issue := apitest.CreateInteractionIssue(t, handler, "DOCASK", "Ask blocks in documents", "before")
 	content := "# Plan\n\n" + apitest.TheDecisionBlock + "\n"
 
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/DOCASK/artifacts",
 		map[string]any{"name": "plan.md", "content": content}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("the document write answered %d %s, want the ask block stored",
@@ -430,7 +429,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice").Body.String()
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice").Body.String()
 	if !strings.Contains(text, ":::ask{") || !strings.Contains(text, "Which transport should we expose?") {
 		t.Fatalf("the document reads back %q, want the ask block it was written with", text)
 	}
@@ -440,7 +439,7 @@ func TestADocumentWriteStillTakesADecisionBlockTheBodyRoutesRefuse(t *testing.T)
 		map[string]any{"body": content}, "alice"), decisionRefusal(2, "ask"))
 
 	html := slices.IndexFunc(decisionRefusedParse, func(row struct{ name, body string }) bool { return row.name == "a block of HTML" })
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/DOCASK/artifacts",
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/DOCASK/artifacts",
 		map[string]any{"name": "refused.md", "content": decisionRefusedParse[html].body}, "alice")
 	body := apitest.DecodeBody[apitest.ApiErrorBody](t, refused)
 	if refused.Code != http.StatusBadRequest || body.Code == "DECISION_BLOCK_IN_BODY" {

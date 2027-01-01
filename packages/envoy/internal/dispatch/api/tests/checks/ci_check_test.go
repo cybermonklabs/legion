@@ -80,7 +80,7 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIC", "CI checks", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID
 	before := testserver.DocumentMarkdown(t, handler, id)
 
@@ -91,7 +91,7 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 		apitest.ExpectRefusal(t, "an issue whose spec holds it", apitest.CreateIssueRequest(t, handler, map[string]any{
 			"project": "CIC", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown),
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-		apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 			"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
 		}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 		apitest.ExpectRefusal(t, "a replacement adding it", apitest.UploadVerification(t, handler, issue.Key, added),
@@ -103,7 +103,7 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 			"op": "retype", "block": "c1", "type": "check", "attributes": attributes,
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
 		broken.FailNextLoad(id)
-		apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+		apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 			map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 		if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 			t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -139,7 +139,7 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIOK", "CI checks naming ci-ok", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID
 	before := testserver.DocumentMarkdown(t, handler, id)
 	const rule = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
@@ -152,7 +152,7 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 			apitest.ExpectRefusal(t, "an issue whose spec holds it", apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": "CIOK", "title": "Refused", "spec": apitest.CiCheckBlock("c2", markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 				"name": "other.md", "content": apitest.CiCheckBlock("c2", markdown),
 			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			apitest.ExpectRefusal(t, "a replacement adding it", apitest.UploadVerification(t, handler, issue.Key, added),
@@ -165,7 +165,7 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 				"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": ciOK},
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
 			broken.FailNextLoad(id)
-			apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -182,7 +182,7 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIR", "CI checks", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID
 	if recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c1", "pass", apitest.HeadCommit, nil)); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result against c1: status=%d body=%s", recorded.Code, recorded.Body.String())
@@ -197,7 +197,7 @@ func TestACICheckOnACheckHoldingAResultIsRefused(t *testing.T) {
 		"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": apitest.CiCheckRun},
 	}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 	broken.FailNextLoad(id)
-	apitest.ExpectRefusal(t, "a rebuild giving it a ci_check", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+	apitest.ExpectRefusal(t, "a rebuild giving it a ci_check", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 		map[string]any{"markdown": apitest.CiCheckBlock("c1", apitest.CiCheckKept)}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 	if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 		t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -227,7 +227,7 @@ func TestAnEditBesideABrokenCICheckIsNotRefused(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIB", "CI checks", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "Intro.\n\n"+apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", "Intro.\n\n"+apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID
 	apitest.WriteBrowserDocument(t, documents, id, "Intro.\n\n"+apitest.CiCheckBlock("c1", ciCheckBreaks[0].markdown))
 
@@ -257,7 +257,7 @@ func TestACheckWithNeitherCICheckNorRunStoresAsToday(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "CIN", "Ordinary checks", "A spec\n")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		":::check{#c1}\nThe server builds at the head.\n:::\n\n"+apitest.CiCheckBlock("c2", `run="go test ./..." ci_check=" "`)+"\n"+
 			apitest.CiCheckBlock("c3", `run="  go test ./...  " negative_control=" Break it. "`))
 	read := apitest.ReadResults(t, handler, issue.Key)
@@ -310,7 +310,7 @@ func TestSettlementRefusesEachBrokenCICheckABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIS", "CI checks", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID
 	if recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c1", "pass", apitest.HeadCommit, nil)); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result against c1: status=%d body=%s", recorded.Code, recorded.Body.String())
@@ -403,7 +403,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	handler, _, broken := testserver.NewBrokenTestServer(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIP", "CI repositories", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID
 	before := testserver.DocumentMarkdown(t, handler, id)
 
@@ -414,7 +414,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 			apitest.ExpectRefusal(t, "an issue whose spec holds it", apitest.CreateIssueRequest(t, handler, map[string]any{
 				"project": "CIP", "title": "Refused", "spec": apitest.CiCheckBlock("c2", test.markdown),
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", want)
-			apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.ExpectRefusal(t, "a new document holding it", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 				"name": "other.md", "content": apitest.CiCheckBlock("c2", test.markdown),
 			}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			apitest.ExpectRefusal(t, "a replacement adding it", apitest.UploadVerification(t, handler, issue.Key, added),
@@ -426,7 +426,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 				"op": "retype", "block": "c1", "type": "check", "attributes": test.attributes,
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c1", test.repo, test.rule))
 			broken.FailNextLoad(id)
-			apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			apitest.ExpectRefusal(t, "a rebuild from markdown", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -452,7 +452,7 @@ func TestThisBuildHoldsTheCIRepoRulesInADocumentThatHoldsOne(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "CIT", "Check repositories", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		"Intro.\n\n"+apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	id := verification.Artifact.ID
 	before := testserver.DocumentMarkdown(t, handler, id)
@@ -490,7 +490,7 @@ func TestSettlementRefusesEachBrokenCIRepoABrowserPeerWrites(t *testing.T) {
 	t.Parallel()
 	documents, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CIU", "CI repositories", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
+	verification := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	id := verification.Artifact.ID
 	want := []ciCheckRefusalEvent{
 		{BlockID: "c2", Reason: ciRepoRuleRepository, BlockType: "check"},

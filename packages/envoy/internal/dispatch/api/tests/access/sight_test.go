@@ -275,7 +275,7 @@ func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	}
 	before := files()
 	upload := func(session, login string) *httptest.ResponseRecorder {
-		return apitest.MultipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
+		return apitest.MultipartRequest(t, handler, "/api/v2/agents/"+session+"/artifacts", map[string]string{"name": "shot.png"},
 			"shot.png", "image/png", apitest.PngBytes("a shot"), login)
 	}
 	hidden, missing := upload(apitest.SightHiddenSession, apitest.SightOutsider), upload("session-nobody-has-used-0001", apitest.SightOutsider)
@@ -650,7 +650,7 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 	answer.Person = apitest.UnlistedPerson
 	rig.Broker.Says(personScoped, answer)
 	issue := "/api/v1/issues/" + rig.Private.Issue
-	comments := "/api/v1/artifacts/" + rig.Private.Document + "/comments"
+	comments := "/api/v2/artifacts/" + rig.Private.Document + "/comments"
 	rename := map[string]any{"title": "Renamed by whoever may"}
 	note := map[string]any{"body": "A note on the handbook."}
 	keyed := func(request *http.Request) *http.Request {
@@ -665,9 +665,9 @@ func TestAProjectScopedCredentialsWriteIsTheProjectChecksAndEveryOtherRequestThe
 		request     *http.Request
 		ran, status int
 	}{
-		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
+		{"the unlisted person's token naming the private project comments on its document by id", "POST /api/v2/artifacts/{id}/comments",
 			sign(http.MethodPost, comments, unlisted, note), 0, http.StatusForbidden},
-		{"the owner's token naming the private project comments on its document by id", "POST /api/v1/artifacts/{id}/comments",
+		{"the owner's token naming the private project comments on its document by id", "POST /api/v2/artifacts/{id}/comments",
 			sign(http.MethodPost, comments, apitest.NamingToken, note), 1, http.StatusNoContent},
 		{"the unlisted person's token naming the private project reads its issue", "GET /api/v1/issues/{key}",
 			sign(http.MethodGet, issue, unlisted, nil), 0, http.StatusNotFound},

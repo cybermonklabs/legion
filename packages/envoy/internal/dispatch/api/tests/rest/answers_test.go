@@ -173,7 +173,7 @@ func TestListMyAnswersIncludesDocumentAnswers(t *testing.T) {
 		t.Fatalf("create project: status=%d body=%s", created.Code, created.Body.String())
 	}
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Document question",
 		"actor":    apitest.SessionActor(),
 	})
@@ -206,8 +206,9 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("answer block ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
-	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+	if deleted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+		"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token},
 	}, "bob"); deleted.Code != http.StatusOK {
 		t.Fatalf("delete answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
@@ -222,7 +223,7 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	`, askID); err != nil {
 		t.Fatalf("seed legacy settlement retraction: %v", err)
 	}
-	if restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	if restored := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 	}, "bob"); restored.Code != http.StatusOK {
 		t.Fatalf("restore answered block: status=%d body=%s", restored.Code, restored.Body.String())
@@ -331,7 +332,7 @@ func newAnswerFilterFixture(t *testing.T) answerFilterFixture {
 		f.asks = append(f.asks, ask)
 	}
 	document := testserver.CreateProjectDocument(t, handler, "OTHER", "Filter document", "# Filter document\n")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{"question": "Document filter question", "actor": apitest.SessionActor()})
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{"question": "Document filter question", "actor": apitest.SessionActor()})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("document ask: %d %s", created.Code, created.Body)
 	}

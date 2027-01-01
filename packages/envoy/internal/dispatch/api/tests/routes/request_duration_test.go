@@ -175,19 +175,19 @@ func TestThePrioritiesRoutesRecordEachForm(t *testing.T) {
 // One pattern answers both kinds, and the response decides: a document version's JSON is a reply,
 // timed to the end of its last write, and a file version's bytes stream, timed to their first
 // byte, a file stored as application/json too, since every file version is an attachment. All
-// three are observed under the one route label, GET /api/v1/artifacts/{id}/versions/{number}.
+// three are observed under the one route label, GET /api/v2/artifacts/{id}/versions/{number}.
 // If this test fails because it is brittle, delete it.
 func TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte(t *testing.T) {
 	t.Parallel()
 	rig := newDurationRig(t)
-	owner := "/api/v1/issues/" + testserver.FileIssue(t, rig.handler)
-	const route = "/api/v1/artifacts/{id}/versions/{number}"
+	owner := "/api/v2/issues/" + testserver.FileIssue(t, rig.handler)
+	const route = "/api/v2/artifacts/{id}/versions/{number}"
 	document := testserver.UploadVersions(t, rig.handler, owner, "notes.md", "text/markdown", []byte("# Notes\n\nA document."))
 	file := testserver.UploadVersions(t, rig.handler, owner, "picture.png", "image/png", []byte("\x89PNG not really"))
 	jsonFile := testserver.UploadVersions(t, rig.handler, owner, "data.json", "application/json", []byte(`{"stored":"as a file"}`))
-	rig.requireTimedAtItsLastWrite(t, route, "2xx", "/api/v1/artifacts/"+document.ID+"/versions/1", "alice")
-	rig.requireTimedAtItsFirstByte(t, route, "2xx", "/api/v1/artifacts/"+file.ID+"/versions/1", "alice")
-	rig.requireTimedAtItsFirstByte(t, route, "2xx", "/api/v1/artifacts/"+jsonFile.ID+"/versions/1", "alice")
+	rig.requireTimedAtItsLastWrite(t, route, "2xx", "/api/v2/artifacts/"+document.ID+"/versions/1", "alice")
+	rig.requireTimedAtItsFirstByte(t, route, "2xx", "/api/v2/artifacts/"+file.ID+"/versions/1", "alice")
+	rig.requireTimedAtItsFirstByte(t, route, "2xx", "/api/v2/artifacts/"+jsonFile.ID+"/versions/1", "alice")
 }
 
 type streamingCase func(t *testing.T, rig durationRig, route string)
@@ -197,7 +197,7 @@ type streamingCase func(t *testing.T, rig durationRig, route string)
 // response that streams, each observed at its own boundary: the reply at the end of its last
 // write, the stream at its first byte, an upgrade at its 101 while its socket is still open.
 // TestAVersionRouteTimesItsJSONAtTheLastWriteAndItsFileAtTheFirstByte drives
-// GET /api/v1/artifacts/{id}/versions/{number}.
+// GET /api/v2/artifacts/{id}/versions/{number}.
 func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	t.Parallel()
 	versions := func(owner func(t *testing.T, rig durationRig) string, version func(owner string, artifact model.Artifact) string) streamingCase {
@@ -293,7 +293,7 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			return "/ws/live?" + url.Values{contracts.LiveSocketWebBuildParam: {"/assets/index-test.js"}}.Encode()
 		}),
 		"GET /ws/doc/{room}": upgrade(func(t *testing.T, rig durationRig) string {
-			document := testserver.UploadVersions(t, rig.handler, "/api/v1/issues/"+testserver.FileIssue(t, rig.handler), "notes.md", "text/markdown", []byte("# Notes"))
+			document := testserver.UploadVersions(t, rig.handler, "/api/v2/issues/"+testserver.FileIssue(t, rig.handler), "notes.md", "text/markdown", []byte("# Notes"))
 			return "/ws/doc/" + document.ID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 		}),
 	}

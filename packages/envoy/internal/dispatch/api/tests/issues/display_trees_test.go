@@ -130,6 +130,8 @@ func TestEveryReadCarriesItsDisplayTreesOnlyUnderTheHeader(t *testing.T) {
 			"/api/v1/me/replies", "rows.0.subject", "rows.0.subject_tree"},
 		{"a document's text", "/api/v1/artifacts/{id}/text",
 			"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text", "markdown", "markdown_tree"},
+		{"a document's text under /api/v2", "/api/v2/artifacts/{id}",
+			"/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text", "markdown", "markdown_tree"},
 		{"a project's architecture", "/api/v1/projects/{key}/architecture", "", "", "components.0.prose_tree"},
 		{"a node's own text", "/api/v1/references", "", "", "node.text_tree"},
 		{"the text a reference pinned", "/api/v1/references", "", "", "node.pin.text_tree"},
@@ -456,13 +458,13 @@ func TestAnArtifactPayloadCarriesNoApprovalTreeThoughItsReadDoes(t *testing.T) {
 	const reason = "The **rollback** step is missing."
 	issue := apitest.CreateInteractionIssue(t, handler, "PAYL", "Payload trees", "# Spec\n\nThe plan.\n")
 	document := testserver.UploadIssueDocument(t, handler, issue.Key, "Rollout plan.md", "# Rollout\n\nFirst.\n")
-	review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/reviews",
+	review := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": reason}, "alice")
 	if review.Code != http.StatusCreated && review.Code != http.StatusOK {
 		t.Fatalf("request changes: status=%d body=%s", review.Code, review.Body.String())
 	}
 
-	apitest.RequireDisplayTree(t, handler, "/api/v1/artifacts/"+document.ID,
+	apitest.RequireDisplayTree(t, handler, "/api/v2/artifacts/"+document.ID,
 		"approval.reason", "approval.reason_tree")
 
 	target := "/api/v1/issues/" + issue.Key + "/events"

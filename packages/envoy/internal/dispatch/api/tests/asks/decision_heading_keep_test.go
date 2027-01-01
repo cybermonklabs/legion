@@ -47,8 +47,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 	}
 	kept := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		kept <- apitest.DispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
-			map[string]any{"text_sha256": section.TextSHA256}, "alice")
+		kept <- apitest.KeepDecision(t, keepHandler, decisions, headingID, section.TextSHA256, "alice")
 	}()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
 		t.Fatalf("the Keep answered %d before it queued behind the retirement: %s", answer.Code, answer.Body.String())
@@ -57,8 +56,8 @@ func TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound(t *testing.T) {
 		t.Fatalf("commit the retirement: %v", err)
 	}
 	response := testwait.Receive(t, "the Keep to answer after the retirement committed", kept)
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
-		t.Fatalf("the Keep that waited behind the retirement answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "BLOCK_NOT_FOUND") {
+		t.Fatalf("the Keep that waited behind the retirement answers status=%d body=%s, want 404 BLOCK_NOT_FOUND", response.Code, response.Body.String())
 	}
 	var rows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1::uuid`, decisions).Scan(&rows); err != nil || rows != 0 {
@@ -98,10 +97,9 @@ func TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound(t *testing.T
 		t.Fatalf("the decisions step owes the retired document %t (%v), want true", owed, err)
 	}
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
-		map[string]any{"text_sha256": section.TextSHA256}, "alice")
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
-		t.Errorf("the Keep answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
+	response := apitest.KeepDecision(t, handler, decisions, headingID, section.TextSHA256, "alice")
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "BLOCK_NOT_FOUND") {
+		t.Errorf("the Keep answers status=%d body=%s, want 404 BLOCK_NOT_FOUND", response.Code, response.Body.String())
 	}
 	var rows, events int
 	if err := database.Pool.QueryRow(ctx, `
@@ -167,8 +165,7 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 	apitest.WaitForDatabaseLocks(t, holder, 1)
 	kept := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		kept <- apitest.DispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+decisions+"/blocks/"+headingID+"/keep",
-			map[string]any{"text_sha256": section.TextSHA256}, "alice")
+		kept <- apitest.KeepDecision(t, keepHandler, decisions, headingID, section.TextSHA256, "alice")
 	}()
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
 		t.Fatalf("the Keep answered %d before it queued behind the step's conversion: %s", answer.Code, answer.Body.String())
@@ -181,8 +178,8 @@ func TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound(t *
 		t.Fatalf("the pass did %+v, %+v, %v, want the heading's section a decision, the ask's section converted and the document retired", result.done, result.failed, result.err)
 	}
 	response := testwait.Receive(t, "the Keep to answer after the pass committed", kept)
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "TARGET_NOT_FOUND") {
-		t.Fatalf("the Keep that waited behind the conversion of its section answers status=%d body=%s, want 404 TARGET_NOT_FOUND", response.Code, response.Body.String())
+	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), "BLOCK_NOT_FOUND") {
+		t.Fatalf("the Keep that waited behind the conversion of its section answers status=%d body=%s, want 404 BLOCK_NOT_FOUND", response.Code, response.Body.String())
 	}
 	var rows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from decision_keeps where artifact_id = $1::uuid`, decisions).Scan(&rows); err != nil || rows != 0 {

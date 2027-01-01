@@ -844,7 +844,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	})
 	apitest.RequireGateStatus(t, anchored, http.StatusCreated)
 	plainAsk := apitest.CreateIssueAsk(t, handler, plain.Key, "Is the plain issue ready?")
-	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Is step one current?")
+	documentAsk := apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+document.ID+"/asks", "Is step one current?")
 	asks := map[string]bool{plainAsk: true, apitest.DecodeBody[model.Ask](t, anchored).ID: true, documentAsk: false}
 	thread := func(path string, root map[string]any) string {
 		opened := apitest.OwnDismissComment(t, handler, path, root, "alice")
@@ -855,7 +855,7 @@ func TestTheInboxReadsNameTheirGatedAndQuotedRows(t *testing.T) {
 	quotedThread := thread("/api/v1/issues/"+quoted.Key+"/comments", map[string]any{
 		"body": "Which dog is lazy?", "anchor": map[string]any{"artifact": "spec", "quote": "lazy dog"},
 	})
-	documentThread := thread("/api/v1/artifacts/"+document.ID+"/comments", map[string]any{"body": "Does step one still hold?"})
+	documentThread := thread("/api/v2/artifacts/"+document.ID+"/comments", map[string]any{"body": "Does step one still hold?"})
 	type threadRow struct{ gated, quoted bool }
 	threads := map[string]threadRow{plainThread: {gated: true}, quotedThread: {gated: true, quoted: true}, documentThread: {}}
 

@@ -59,7 +59,7 @@ func fillRoundTripCorpus(t *testing.T, handler http.Handler, served *api.ServerF
 	ask := apitest.CreatePartAsk(t, handler, heavy, body("question", 0), map[string]string{"label": "Yes"})
 	heavyComments := "/api/v1/issues/" + heavy + "/comments"
 	issueComments := "/api/v1/issues/" + issue + "/comments"
-	artifactPath := "/api/v1/artifacts/" + artifact.ID
+	artifactPath := "/api/v2/artifacts/" + artifact.ID
 	comment := apitest.CreateThreadComment(t, handler, heavy, map[string]any{"body": body("root", 0)}, "bob")
 	block, _ := apitest.CommentBlockLayout(t, database, comment.ID)
 	if block == "" {
@@ -254,7 +254,7 @@ func requireRoundTripListedAsksHold(t *testing.T, handler http.Handler, c thread
 		}
 		apitest.RequireSeedCount(t, "replies in issue ask "+ask.ID, len(ask.Thread.Replies), 2)
 	}
-	document := apitest.RoundTripSeedRead[[]model.Ask](t, handler, at("/api/v1/artifacts/"+c.artifact+"/asks"))
+	document := apitest.EveryRow[model.Ask](t, handler, at("/api/v2/artifacts/"+c.artifact+"/asks"), "alice")
 	apitest.RequireSeedCount(t, "unlinked document asks", len(document), n)
 }
 
@@ -272,7 +272,7 @@ func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
 	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RDOC", "name": "RDOC project"}, "alice")
 	apitest.RequireRoundTripSeedResponse(t, project, http.StatusCreated, "create the project of a document ask alone")
 	document := testserver.CreateProjectDocument(t, handler, "RDOC", "Document with an ask alone", "No issue.\n")
-	createRoundTripAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	createRoundTripAsk(t, handler, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": question, "actor": apitest.SessionActor(), "anchor": map[string]any{"artifact": document.ID, "quote": "No issue."},
 	})
 	inbox := apitest.RoundTripSeedRead[[]core.InboxAskForTest](t, handler, "/api/v1/inbox?project=RDOC")

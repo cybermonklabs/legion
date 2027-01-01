@@ -48,7 +48,7 @@ func TestADocumentWritesReadOfItsWritersGrantsIsInItsObservedAuthTime(t *testing
 			parent := apitest.CreateSpecIssue(t, handler, "CORE", "# Scope")
 			child := apitest.CreateChildIssue(t, handler, "CORE", parent.Key, "# Part")
 			for _, issue := range []model.Issue{parent, child} {
-				path := "/api/v1/issues/" + issue.Key + "/artifacts"
+				path := "/api/v2/issues/" + issue.Key + "/artifacts"
 				if response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 					"name": "plan.md", "precondition": apitest.UploadBaseNamed(t, handler, path, "plan.md"),
 					"content": ":::plan_task{#build}\nBuild the part.\n:::\n",

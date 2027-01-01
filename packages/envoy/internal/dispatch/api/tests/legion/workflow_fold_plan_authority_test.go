@@ -73,7 +73,7 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 			edit := func(text string) *httptest.ResponseRecorder {
 				t.Helper()
 				return source.Serve(source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
-					Method: http.MethodPost, Pattern: "/api/v1/artifacts/" + document.ID + "/edits",
+					Method: http.MethodPost, Pattern: "/api/v2/artifacts/" + document.ID + "/edits",
 				}}), testserver.TourRequest{As: architect, Body: map[string]any{
 					"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": text}},
 				}}, ""))
@@ -119,7 +119,7 @@ func TestReopeningFoldedIssuePreservesPlanGrantOwnership(t *testing.T) {
 			}
 			refuse("the revoked exact grant selects a new plan", selectPlan(holder.Daemon, 2, custody.Attempt, "old-grant-write"), "RUN_REPORT_CONFLICT")
 			refuse("the source daemon falls back to legacy selection", selectPlan(source.Daemon, 3, "", "fallback-write"), "RUN_REPORT_CONFLICT")
-			refuse("the old architect edits the still-protected plan document", edit("A new edit after the fold."), "STATE_STALE")
+			refuse("the old architect edits the still-protected plan document", edit("A new edit after the fold."), "RUN_REPORT_CONFLICT")
 			if after := read(); !reflect.DeepEqual(before.Plan, after.Plan) {
 				t.Errorf("a refused selection changed the original plan: before=%+v after=%+v", before.Plan, after.Plan)
 			}

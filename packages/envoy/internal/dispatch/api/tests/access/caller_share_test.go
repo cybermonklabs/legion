@@ -589,7 +589,7 @@ func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) 
 		{"a person query", http.MethodGet, "/api/v2/me/reviews?session=" + apitest.BrokerTestSession, nil, bob},
 		{"a person body", http.MethodPut, "/api/v1/me/issues/" + p.key + "/state",
 			map[string]any{"pinned": true, "actor": apitest.NamedSession(apitest.BrokerTestSession)}, bob},
-		{"a review body", http.MethodPost, "/api/v1/artifacts/" + p.artifact + "/reviews",
+		{"a review body", http.MethodPost, "/api/v2/artifacts/" + p.artifact + "/reviews",
 			map[string]any{"state": "approved", "actor": apitest.NamedSession(apitest.BrokerTestSession)}, bob},
 		{"a fallback query", http.MethodPost, "/api/v1/asks/" + asked + "/resolve?session=" + apitest.BrokerTestSession,
 			map[string]any{"kind": "resolved", "reason": "Finished.", "actor": apitest.NamedSession(apitest.SessionPersonUnprovedID)}, bob},

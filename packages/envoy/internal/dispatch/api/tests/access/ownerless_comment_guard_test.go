@@ -194,7 +194,7 @@ func (thread ownerlessThread) ownerlessRows(t *testing.T) map[string]string {
 
 func (thread ownerlessThread) commentOnDocument(t *testing.T, input map[string]any) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, thread.handler, http.MethodPost, "/api/v1/artifacts/"+thread.documentID+"/comments", input, "alice")
+	created := apitest.DispatchRequest(t, thread.handler, http.MethodPost, "/api/v2/artifacts/"+thread.documentID+"/comments", input, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("comment on the project document: status=%d body=%s", created.Code, created.Body.String())
 	}

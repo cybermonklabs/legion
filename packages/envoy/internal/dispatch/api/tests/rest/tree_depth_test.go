@@ -59,12 +59,12 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 				t.Fatalf("settlement left %d versions of a tree %d levels deep, want %d", versions, test.depth, test.versions)
 			}
 
-			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")
-			blocks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice")
+			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")
+			blocks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=blocks", nil, "alice")
 			for _, read := range []struct {
 				route    string
 				response *httptest.ResponseRecorder
-			}{{"GET /text", text}, {"GET /blocks", blocks}} {
+			}{{"GET ?include=text", text}, {"GET ?include=blocks", blocks}} {
 				if read.response.Code != test.status {
 					t.Fatalf("%s of a tree %d levels deep: status=%d body=%.300s, want %d", read.route, test.depth, read.response.Code, read.response.Body.String(), test.status)
 				}

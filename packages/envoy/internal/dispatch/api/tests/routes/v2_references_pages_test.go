@@ -42,7 +42,7 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "OPS")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	other := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
-	otherOwner := "/api/v1/issues/" + other.Key
+	otherOwner := "/api/v2/issues/" + other.Key
 	want := map[string]map[[2]string]bool{
 		"members":     {},
 		"links":       {{"issue", other.Key}: false},

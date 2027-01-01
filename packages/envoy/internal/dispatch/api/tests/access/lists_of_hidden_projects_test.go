@@ -116,7 +116,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 	f := testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
 		for _, of := range []apitest.ProjectFixture{f.Seen, f.Hidden} {
 			seedArchitectureSource(t, rig.Database, of.Key)
-			testserver.SeededID(t, rig, "comment", "/api/v1/artifacts/"+of.Document+"/comments", map[string]any{"body": "A remark on " + of.Key + "'s document."})
+			testserver.SeededID(t, rig, "comment", "/api/v2/artifacts/"+of.Document+"/comments", map[string]any{"body": "A remark on " + of.Key + "'s document."})
 			apitest.RequireTaken(t, "write "+of.Key+"'s constraint", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+of.Issue+"/constraints",
 				map[string]any{"standard": of.Key + "'s rule", "reference": of.Key + "'s notes"}), http.StatusCreated)
 			apitest.RequireTaken(t, "write "+of.Key+"'s second constraint", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+of.Issue+"/constraints",

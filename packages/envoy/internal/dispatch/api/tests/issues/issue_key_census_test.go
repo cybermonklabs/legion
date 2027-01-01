@@ -1136,7 +1136,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		t.Helper()
 		project, request := issueBase(t, tour, route)
 		key := request.Path["key"]
-		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+key+"/lenses",
+		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+key+"/lenses",
 			map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}, "alice")
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())

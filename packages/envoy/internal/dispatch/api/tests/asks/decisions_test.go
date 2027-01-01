@@ -137,9 +137,7 @@ func TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt(t *testing.T) {
 
 func keepBlock(t *testing.T, handler http.Handler, artifactID, blockID, sum string) model.DecisionKeep {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+artifactID+"/blocks/"+blockID+"/keep",
-		map[string]any{"text_sha256": sum}, "alice")
+	response := apitest.KeepDecision(t, handler, artifactID, blockID, sum, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("keep %s: status=%d body=%s", blockID, response.Code, response.Body.String())
 	}
@@ -318,7 +316,7 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 	if transport == "" || files == "" || paragraph == "" {
 		t.Fatalf("the decisions document's blocks = %v, want the two headings and the paragraph", blocks)
 	}
-	keepPath := func(block string) string { return "/api/v1/artifacts/" + decisions + "/blocks/" + block + "/keep" }
+
 	keeps := func() int {
 		t.Helper()
 		var count int
@@ -329,7 +327,7 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 	}
 	sum := decisionread.TextSum("## Transport\n\nHTTP it is.")
 
-	changed := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": decisionread.TextSum("## Transport\n\nHTTP/2 it is.")}, "alice")
+	changed := apitest.KeepDecision(t, handler, decisions, transport, decisionread.TextSum("## Transport\n\nHTTP/2 it is."), "alice")
 	if changed.Code != http.StatusConflict || apitest.DecodeBody[core.ErrorBodyForTest](t, changed).Code != "DECISION_CHANGED" || keeps() != 0 {
 		t.Fatalf("a Keep of words the section does not hold: status=%d body=%s, %d Keeps; want 409 DECISION_CHANGED and none written",
 			changed.Code, changed.Body.String(), keeps())
@@ -357,20 +355,21 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		{"a heading under `## Replaced`", files},
 		{"a block that opens no section", paragraph},
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(refusal.block), map[string]any{"text_sha256": sum}, "alice")
-		if response.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "TARGET_NOT_FOUND" {
-			t.Fatalf("a Keep on %s: status=%d body=%s, want 404 TARGET_NOT_FOUND", refusal.what, response.Code, response.Body.String())
+		response := apitest.KeepDecision(t, handler, decisions, refusal.block, sum, "alice")
+		if response.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code != "BLOCK_NOT_FOUND" {
+			t.Fatalf("a Keep on %s: status=%d body=%s, want 404 BLOCK_NOT_FOUND", refusal.what, response.Code, response.Body.String())
 		}
 	}
-	bearer := apitest.SessionRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum, "actor": apitest.SessionActor()})
-	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
-		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	bearer := apitest.SessionRequest(t, handler, http.MethodPut, "/api/v2/artifacts/"+decisions+"/decisions/"+transport+"/state",
+		map[string]any{"state": "kept", "text_sha256": sum, "actor": apitest.SessionActor()})
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("a bearer's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.Name())
 	}
 
 	apitest.RetireTestDocument(t, database, decisions)
-	retired := apitest.DispatchRequest(t, handler, http.MethodPost, keepPath(transport), map[string]any{"text_sha256": sum}, "alice")
-	if retired.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, retired).Code != "TARGET_NOT_FOUND" {
-		t.Fatalf("a Keep on a heading of the retired document: status=%d body=%s, want 404 TARGET_NOT_FOUND",
+	retired := apitest.KeepDecision(t, handler, decisions, transport, sum, "alice")
+	if retired.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, retired).Code != "BLOCK_NOT_FOUND" {
+		t.Fatalf("a Keep on a heading of the retired document: status=%d body=%s, want 404 BLOCK_NOT_FOUND",
 			retired.Code, retired.Body.String())
 	}
 }

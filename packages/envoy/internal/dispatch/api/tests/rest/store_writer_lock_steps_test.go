@@ -93,7 +93,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 	for _, writer := range []apitest.StoreWriter{
 		rig.CommentCreate("createCommentFor on an issue", "/api/v1/issues/"+rig.Issue+"/comments",
 			apitest.OwnerLockStep(store.IssueOwner(rig.Issue))),
-		rig.CommentCreate("createCommentFor on a project document", "/api/v1/artifacts/"+rig.Document+"/comments",
+		rig.CommentCreate("createCommentFor on a project document", "/api/v2/artifacts/"+rig.Document+"/comments",
 			apitest.OwnerLockStep(store.ArtifactOwner(rig.Document))),
 		rig.MentionReply(), rig.RelayIntentSettle(),
 		rig.GoingRecord(), rig.GoingFrame(), rig.GoingFrameOfARunWithNoNode(), rig.GoingRunGone(),

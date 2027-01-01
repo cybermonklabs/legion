@@ -179,15 +179,17 @@ func (run *defectsRun) awaitSpecSettled(when string) {
 
 func (run *defectsRun) latestSpecVersion(when string) int {
 	run.t.Helper()
-	answer, err := run.process.trySend(http.MethodGet, "/api/v1/artifacts/"+run.specID, "", asUser(dispatchTestLogin))
+	answer, err := run.process.trySend(http.MethodGet, "/api/v2/artifacts/"+run.specID, "", asUser(dispatchTestLogin))
 	if err != nil || answer.status != http.StatusOK {
-		run.t.Fatalf("reaching the spec %s failed: GET /api/v1/artifacts/%s answered %s (%v), want 200", when, run.specID, answer, err)
+		run.t.Fatalf("reaching the spec %s failed: GET /api/v2/artifacts/%s answered %s (%v), want 200", when, run.specID, answer, err)
 	}
-	var artifact model.Artifact
-	if err := json.Unmarshal(answer.body, &artifact); err != nil || len(artifact.Versions) == 0 {
-		run.t.Fatalf("reaching the spec %s failed: GET /api/v1/artifacts/%s answered no version (%v): %s", when, run.specID, err, answer.body)
+	var artifact struct {
+		LatestVersion *int `json:"latest_version"`
 	}
-	return artifact.Versions[len(artifact.Versions)-1].Number
+	if err := json.Unmarshal(answer.body, &artifact); err != nil || artifact.LatestVersion == nil {
+		run.t.Fatalf("reaching the spec %s failed: GET /api/v2/artifacts/%s answered no version (%v): %s", when, run.specID, err, answer.body)
+	}
+	return *artifact.LatestVersion
 }
 
 func (run *defectsRun) writtenVersion(what string, body []byte) int {
@@ -316,7 +318,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		`{"selected":["REST"],"text":"Plain HTTP for now.","expected_edited_at":null}`, asUser("bob"), http.StatusOK)
 	held := map[string]string{ask: "the answered ask a1 of its spec"}
 	if base == "" {
-		run.seed("the agent's decision", http.MethodPost, "/api/v1/issues/"+run.issue+"/artifacts", censusBody(t, map[string]any{
+		run.seed("the agent's decision", http.MethodPost, "/api/v2/issues/"+run.issue+"/artifacts", censusBody(t, map[string]any{
 			"name":    "choices.md",
 			"content": ":::decision{#d1 shaped=\"dispatch://" + run.issue + "/spec#b-r2\"}\nREST for every service this quarter.\n:::\n",
 			"actor":   map[string]any{"kind": "session", "id": defectsAgentSession},
@@ -360,7 +362,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		t.Fatalf("setting up the tie failed: before any write ties the ask, GET %s answers %s on the entry of %s, so no read can show that write tying it",
 			run.path(), before.shaped(), ask)
 	}
-	text := run.seed("reading the spec's text", http.MethodGet, "/api/v1/artifacts/"+run.specID+"/text", "", asReaderOfAsks(dispatchTestLogin), http.StatusOK)
+	text := run.seed("reading the spec's text", http.MethodGet, "/api/v2/artifacts/"+run.specID+"?include=text", "", asReaderOfAsks(dispatchTestLogin), http.StatusOK)
 	var spec struct {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`
@@ -370,7 +372,7 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 			defectsAskOpener, strings.Count(spec.Markdown, defectsAskOpener), spec.Token, err, spec.Markdown)
 	}
 	tie := run.writtenVersion("the write that ties the ask to the first requirement", run.seed("the write that ties the ask to the first requirement",
-		http.MethodPost, "/api/v1/issues/"+run.issue+"/artifacts", censusBody(t, map[string]any{
+		http.MethodPost, "/api/v2/issues/"+run.issue+"/artifacts", censusBody(t, map[string]any{
 			"name":         "spec.md",
 			"content":      strings.Replace(spec.Markdown, defectsAskOpener, defectsAskOpener+` shaped="`+pointer+`"`, 1),
 			"summary":      "the answered ask shaped the first requirement",

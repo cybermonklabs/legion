@@ -65,11 +65,11 @@ func TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
 				map[string]any{"project": apitest.BrokerTestProject, "title": row.name, "spec": "The first text.\n", "force": true}, http.StatusCreated))
 			key = issue.Key
 			if row.approved {
-				serve("approve its document", browser, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
+				serve("approve its document", browser, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews",
 					map[string]any{"state": "approved"}, http.StatusCreated)
 			}
 			if row.requested {
-				serve("ask for its document's approval", session, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+				serve("ask for its document's approval", session, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 					map[string]any{"summary": "The first text is ready."}, http.StatusCreated)
 			}
 			serve("close it", browser, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, http.StatusOK)

@@ -29,9 +29,10 @@ func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Pinned result", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded+"\nOnly the document changed here.\n")
+	documents := "/api/v2/issues/" + issue.Key
+	apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecksReworded)
+	apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecksReworded+"\nOnly the document changed here.\n")
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1"
 
 	readRows := func(t *testing.T) (count, version int) {
@@ -170,7 +171,7 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 				apitest.LinkPullRequests(t, rig.Handler, parent, "https://github.com/"+linkedRepo+"/pull/7")
 			}
 			child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
-			owner := "/api/v1/issues/" + parent
+			owner := "/api/v2/issues/" + parent
 			document := apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecks).Artifact.ID
 			var checkReads *heldCheckReads
 			if unpinnedRetry {
@@ -292,7 +293,7 @@ func TestAResultWriteRechecksProjectAccessUnderOwnerLocks(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: read})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the check", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+parent, "verification.md", siblingChecks)
 	path := "/api/v1/issues/" + child + "/results"
 	body := apitest.ResultBody("dispatch://"+parent+"/artifact/verification-md#b-k1@v1", "pass", apitest.HeadCommit, nil)
 	request := rig.Caller.Presenting(t, http.MethodPost, path, apitest.ScopedToken, body).
@@ -315,7 +316,7 @@ func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: locks})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the changing check", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
-	owner := "/api/v1/issues/" + parent
+	owner := "/api/v2/issues/" + parent
 	document := apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecks).Artifact.ID
 	path := "/api/v1/issues/" + child + "/results"
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
@@ -343,7 +344,7 @@ func TestAResultPinUsesFreshProjectGrantsOnInitialRead(t *testing.T) {
 	apitest.SeedSnapshotReader(t, rig.Database)
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the check", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
-	owner := "/api/v1/issues/" + parent
+	owner := "/api/v2/issues/" + parent
 	document := apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecks).Artifact.ID
 	rig.MakePrivate(t)
 	grantPath := "/api/v2/projects/" + apitest.PrivateTestProject + "/access/persons/" + apitest.SnapshotReader
@@ -416,8 +417,9 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 	handler, database, deps := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Pinned result waits for the index", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
-	apitest.UploadDocument(t, handler, owner, "verification.md",
+	documents := "/api/v2/issues/" + issue.Key
+	document := apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecks).Artifact.ID
+	apitest.UploadDocument(t, handler, documents, "verification.md",
 		siblingChecksReworded+"\n:::check{#k9}\nThe new check runs.\n:::\n\n"+strings.Repeat("- A list item.\n", blockBound))
 	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
@@ -433,12 +435,12 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 		apitest.RequireIndexedAt(t, database, document, 2)
 		clock.Set(retryAt)
 	} else {
-		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
+		apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecks)
 		apitest.RequireIndexedAt(t, database, document, 3)
 		read.armed.Store(true)
 		clock.Set(retryAt)
 		testwait.Receive(t, "the retry to read the current document version", read.held)
-		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
+		apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecksReworded)
 		apitest.RequireIndexedAt(t, database, document, 4)
 		wantVersion = 4
 		close(read.release)
@@ -464,7 +466,7 @@ func TestCapabilityDefersAnOwedResultIndexUntilTheWriteRetries(t *testing.T) {
 			clock := newResultRetryClock()
 			rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
 			caller := rig.Class(t, "browser")
-			owner := "/api/v1/issues/" + apitest.CapabilityTitled
+			owner := "/api/v2/issues/" + apitest.CapabilityTitled
 			documents := make(map[*testserver.BrokerTokenRig]string)
 			for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 				uploads := resultIndexUploadHandler(t, twin, caller)
@@ -543,7 +545,7 @@ func TestCapabilityDeniesAHiddenCheckWithAnOwedIndex(t *testing.T) {
 		testserver.SeedMember(t, twin.Database, twin.Deps, apitest.UnlistedPerson, string(model.MemberFull), "")
 		apitest.SeedExec(t, twin.Database, "the recording issue's private parent",
 			`update issues set parent_key = $2 where key = $1`, apitest.CapabilityTitled, apitest.CapabilityPrivateIssue)
-		owner := "/api/v1/issues/" + apitest.CapabilityPrivateIssue
+		owner := "/api/v2/issues/" + apitest.CapabilityPrivateIssue
 		uploads := resultIndexUploadHandler(t, twin, browser)
 		document := apitest.UploadDocument(t, uploads, owner, "verification.md", siblingChecks).Artifact.ID
 		apitest.RequireIndexedAt(t, twin.Database, document, 1)
@@ -675,11 +677,12 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Check words indexed in one pass", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
+	documents := "/api/v2/issues/" + issue.Key
+	document := apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecks).Artifact.ID
 	large := siblingChecksReworded + "\n" + strings.Repeat("- A list item.\n", blockBound)
-	apitest.UploadDocument(t, handler, owner, "verification.md", large)
-	apitest.UploadDocument(t, handler, owner, "verification.md", large+"\nOnly the document changed here.\n")
-	apitest.UploadDocument(t, handler, owner, "verification.md", large+"\nAnother edit outside the check.\n")
+	apitest.UploadDocument(t, handler, documents, "verification.md", large)
+	apitest.UploadDocument(t, handler, documents, "verification.md", large+"\nOnly the document changed here.\n")
+	apitest.UploadDocument(t, handler, documents, "verification.md", large+"\nAnother edit outside the check.\n")
 	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
@@ -720,7 +723,7 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 		}
 	}
 	retyped := ":::requirement{#k1}\nA requirement now holds this ID.\n:::\n\n" + strings.Repeat("- A list item.\n", blockBound)
-	apitest.UploadDocument(t, handler, owner, "verification.md", retyped)
+	apitest.UploadDocument(t, handler, documents, "verification.md", retyped)
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v5"
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results/dry-run", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
@@ -733,8 +736,9 @@ func TestAResultPinStillMatchesAfterOnlyTheChecksBranchesChange(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Branches changed", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
-	apitest.UploadDocument(t, handler, owner, "verification.md",
+	documents := "/api/v2/issues/" + issue.Key
+	apitest.UploadDocument(t, handler, documents, "verification.md", siblingChecks)
+	apitest.UploadDocument(t, handler, documents, "verification.md",
 		strings.Replace(siblingChecks, `surface="cli"`, `surface="cli"`+wordsMovedBranch, 1))
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")

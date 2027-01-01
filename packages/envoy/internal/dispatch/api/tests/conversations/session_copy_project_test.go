@@ -65,7 +65,7 @@ func TestEachPostForASessionIsSentWithTheProjectOfItsEvent(t *testing.T) {
 			if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 			}
-			return "/api/v1/artifacts/" + testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n").ID + "/comments"
+			return "/api/v2/artifacts/" + testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n").ID + "/comments"
 		})},
 		{name: "a message on an issue", want: "TEST", onMessage: true, post: func(t *testing.T, handler http.Handler) string {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A message", "before")

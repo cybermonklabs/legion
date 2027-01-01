@@ -55,7 +55,7 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"artifact"`
 		}
-		answer := process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), http.StatusCreated)
+		answer := process.call(t, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", string(body), http.StatusCreated)
 		if err := json.Unmarshal(answer, &uploaded); err != nil || uploaded.Artifact.ID == "" {
 			t.Fatalf("upload notes.md: %s (%v), want the document's id", answer, err)
 		}
@@ -83,7 +83,7 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 		t.Fatalf("the repair wrote artifact %s, want the document %s", repaired, notes)
 	}
 	counted(second, "a repair", 0, 1)
-	if text := second.call(t, http.MethodGet, "/api/v1/artifacts/"+notes+"/text", "", http.StatusOK); !strings.Contains(string(text), `"markdown":"repaired\n"`) {
+	if text := second.call(t, http.MethodGet, "/api/v2/artifacts/"+notes+"?include=text", "", http.StatusOK); !strings.Contains(string(text), `"markdown":"repaired\n"`) {
 		t.Errorf("the repaired document reads %s, want the markdown repaired", text)
 	}
 	second.awaitLinesQueuedSoFar(t)

@@ -99,7 +99,7 @@ func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit of a pending question", "Context\n")
 			artifact := issue.PrimaryArtifactID
 			service := testserver.DocumentServiceIn(t, deps.Docs)
-			seeded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+			seeded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 				"actor": apitest.SessionActor(),
 				"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 			})

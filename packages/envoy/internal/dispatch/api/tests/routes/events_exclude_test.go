@@ -152,7 +152,7 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateAdviceProject(t, handler, "EXCLA")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLA", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, "/api/v2/projects/EXCLA", "notes.md", "# Notes\n\nOne.\n")
 	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/artifacts/{id}/events")
 	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)},
 		"comment.created", model.PlanRecorded.Type(), "comment.edited", "comment.created", model.PlanRecorded.Type(),
@@ -201,7 +201,7 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "EXCLB", "Bad excluded types", "A spec")
 	apitest.CreateAdviceProject(t, handler, "EXCLC")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLC", "notes.md", "# Notes\n\nOne.\n")
+	document := apitest.UploadDocument(t, handler, "/api/v2/projects/EXCLC", "notes.md", "# Notes\n\nOne.\n")
 	repeated := func(count int) string {
 		return strings.TrimSuffix(strings.Repeat("comment.created,", count), ",")
 	}
@@ -243,21 +243,20 @@ func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "EXCLG", "Excluded group changes", "A spec")
 	apitest.CreateAdviceProject(t, handler, "EXCLH")
-	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLH", "notes.md", "# Notes\n\nOne.\n")
-	for _, feed := range []string{
-		"/api/v1/issues/" + issue.Key + "/events",
-		"/api/v1/artifacts/" + document.Artifact.ID + "/events",
-	} {
-		target := feed + "?exclude_types=access_group.changed"
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Errorf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
-			continue
-		}
-		got, whole := apitest.PagedEventsOf(apitest.DecodeBody[[]core.ScopedEvent](t, response)), apitest.ReadFeed(t, handler, feed)
-		if !slices.Equal(got, whole) {
-			t.Errorf("GET %s answers\n\t%+v\nwant the whole feed:\n\t%+v", target, got, whole)
-		}
+	document := apitest.UploadDocument(t, handler, "/api/v2/projects/EXCLH", "notes.md", "# Notes\n\nOne.\n")
+	const query = "?exclude_types=access_group.changed"
+	feed := "/api/v1/issues/" + issue.Key + "/events"
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, feed+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s%s: status=%d body=%s, want 200", feed, query, response.Code, response.Body.String())
+	}
+	if got, whole := apitest.PagedEventsOf(apitest.DecodeBody[[]core.ScopedEvent](t, response)), apitest.ReadFeed(t, handler, feed); !slices.Equal(got, whole) {
+		t.Errorf("GET %s%s answers\n\t%+v\nwant the whole feed:\n\t%+v", feed, query, got, whole)
+	}
+	documentFeed := "/api/v2/artifacts/" + document.Artifact.ID + "/events"
+	got := apitest.PagedEventsOf(apitest.EveryRow[core.ScopedEvent](t, handler, documentFeed+query, "alice"))
+	if whole := apitest.PagedEventsOf(apitest.EveryRow[core.ScopedEvent](t, handler, documentFeed, "alice")); len(whole) == 0 || !slices.Equal(got, whole) {
+		t.Errorf("GET %s%s answers\n\t%+v\nwant the whole feed:\n\t%+v", documentFeed, query, got, whole)
 	}
 }
 

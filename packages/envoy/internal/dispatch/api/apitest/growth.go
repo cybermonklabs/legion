@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const AnswerRoomHeadroom = 2000
@@ -38,5 +39,9 @@ func RefusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode the refusal %.300s: %v", response.Body.String(), err)
 	}
-	return body.Code == "CAP_EXCEEDED" && strings.HasPrefix(body.Error, "document too large to store: ")
+	code := apicode.CapExceededTooLarge.V1Name()
+	if strings.HasPrefix(response.Header().Get("Content-Type"), "application/problem+json") {
+		code = apicode.CapExceededTooLarge.Name()
+	}
+	return body.Code == code && strings.HasPrefix(body.Error, "document too large to store: ")
 }

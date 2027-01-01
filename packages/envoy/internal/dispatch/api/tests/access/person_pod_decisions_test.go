@@ -118,7 +118,7 @@ func TestPersonPodKeepsItsSessionsOwnCloses(t *testing.T) {
 			ask := ""
 			switch c.opened {
 			case ownApproval:
-				requested := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", "pod-token", map[string]any{}))
+				requested := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", "pod-token", map[string]any{}))
 				if requested.Code != http.StatusCreated {
 					t.Fatalf("the pod's own session requests approval = %d %s; want 201", requested.Code, requested.Body.String())
 				}

@@ -26,8 +26,8 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAsOfRig(t)
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASDF", "Documents listed at a cut", "The spec.\n").Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe notes.\n")
-	handbook := apitest.UploadDocument(t, rig.Handler, "/api/v1/projects/ASDF", "handbook.md", "# Handbook\n").Artifact.ID
+	apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+issue, "notes.md", "# Notes\n\nThe notes.\n")
+	handbook := apitest.UploadDocument(t, rig.Handler, "/api/v2/projects/ASDF", "handbook.md", "# Handbook\n").Artifact.ID
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
@@ -124,14 +124,15 @@ func TestAPIV2GivesAtACutEachFactOfAnOldDocumentRead(t *testing.T) {
 	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
 	handler := world.Handler
 	issue, inProject := "/api/v1/issues/"+world.Issue, "/api/v1/projects/"+project
-	apitest.AsOfUpload(t, handler, issue, "notes.md", notesAtTheCut)
-	notes := apitest.AsOfUpload(t, handler, issue, "notes.md", notesAtTheCut+"\nThe second version.\n")
-	handbook := apitest.AsOfUpload(t, handler, inProject, "handbook.md", "# Handbook\n\n"+apitest.WaveAsk)
+	v2 := func(path string) string { return strings.Replace(path, "/api/v1/", "/api/v2/", 1) }
+	apitest.AsOfUpload(t, handler, v2(issue), "notes.md", notesAtTheCut)
+	notes := apitest.AsOfUpload(t, handler, v2(issue), "notes.md", notesAtTheCut+"\nThe second version.\n")
+	handbook := apitest.AsOfUpload(t, handler, v2(inProject), "handbook.md", "# Handbook\n\n"+apitest.WaveAsk)
 	apitest.AwaitIndexedAskBlock(t, handler, handbook.ID, "wave", "How many regions take the first wave?")
 	agent := "/api/v1/agents/" + apitest.AsOfAgentSession + "/artifacts"
 	sendBrief := func(content string) model.Artifact {
 		t.Helper()
-		sent := apitest.MultipartRequest(t, handler, agent, map[string]string{"name": "brief.txt"}, "brief.txt", "text/plain", []byte(content), "alice")
+		sent := apitest.MultipartRequest(t, handler, v2(agent), map[string]string{"name": "brief.txt"}, "brief.txt", "text/plain", []byte(content), "alice")
 		if sent.Code != http.StatusCreated {
 			t.Fatalf("send the agent's brief: status=%d body=%s", sent.Code, sent.Body.String())
 		}
@@ -141,11 +142,11 @@ func TestAPIV2GivesAtACutEachFactOfAnOldDocumentRead(t *testing.T) {
 	brief := sendBrief("The brief as sent again before the cut.")
 	remark := func(body map[string]any) string {
 		t.Helper()
-		return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook.ID+"/comments", body, "alice")).ID
+		return apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+handbook.ID+"/comments", body, "alice")).ID
 	}
 	ask := func(question string) string {
 		t.Helper()
-		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook.ID+"/asks",
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+handbook.ID+"/asks",
 			map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}})).ID
 	}
 	answer := func(id string) {
@@ -169,8 +170,8 @@ func TestAPIV2GivesAtACutEachFactOfAnOldDocumentRead(t *testing.T) {
 	remark(map[string]any{"body": "A remark made after the cut."})
 	answer(open)
 	ask("Is an ask made after the cut seen at it?")
-	apitest.AsOfUpload(t, handler, issue, "notes.md", "# Notes\n\nThe notes after the cut.\n")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+handbook.ID+"/edits", map[string]any{
+	apitest.AsOfUpload(t, handler, v2(issue), "notes.md", "# Notes\n\nThe notes after the cut.\n")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+handbook.ID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "The handbook after the cut.\n"}},
 	}, "alice")
 	sendBrief("The brief as sent after the cut.")
@@ -220,7 +221,6 @@ func TestAPIV2GivesAtACutEachFactOfAnOldDocumentRead(t *testing.T) {
 			return document["blocks"], absent
 		}
 	}
-	v2 := func(path string) string { return strings.Replace(path, "/api/v1/", "/api/v2/", 1) }
 	of := func(document model.Artifact) string { return "/api/v2/artifacts/" + document.ID }
 	for _, old := range []struct {
 		target string
@@ -301,14 +301,14 @@ func TestAnAPIV2ListAtACutPagesAtOneInstant(t *testing.T) {
 	const project = "ASDG"
 	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
 	handler := world.Handler
-	handbook := "/artifacts/" + apitest.AsOfUpload(t, handler, "/api/v1/projects/"+project, "handbook.md", "# Handbook\n").ID
+	handbook := "/artifacts/" + apitest.AsOfUpload(t, handler, "/api/v2/projects/"+project, "handbook.md", "# Handbook\n").ID
 	written := 0
 	write := func() {
 		t.Helper()
 		written++
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1"+handbook+"/comments", map[string]any{"body": fmt.Sprintf("Remark %d.", written)}, "alice")
-		apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1"+handbook+"/asks", map[string]any{"question": fmt.Sprintf("Question %d?", written)})
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1"+handbook+"/edits", map[string]any{
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2"+handbook+"/comments", map[string]any{"body": fmt.Sprintf("Remark %d.", written)}, "alice")
+		apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v2"+handbook+"/asks", map[string]any{"question": fmt.Sprintf("Question %d?", written)})
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2"+handbook+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": fmt.Sprintf("Paragraph %d.\n", written)}},
 		}, "alice")
 	}
@@ -408,7 +408,7 @@ func TestAFileThatAnUploadMadeThePlanReadsAsThatFileAtACutBefore(t *testing.T) {
 	testserver.SettleServed(t, served)
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
-	apitest.WantStatus(t, "the upload that makes the file the plan", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+	apitest.WantStatus(t, "the upload that makes the file the plan", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts",
 		map[string]string{"name": "plan.md", "content": "# Plan\n\n" + apitest.PlanTaskServing("t1", "dispatch://"+issue+"/spec#b-r1")}, "alice"), http.StatusCreated)
 	for target, want := range targets {
 		if got := facts(target); got != plan {
@@ -425,7 +425,7 @@ func TestAPastETagOfADocumentsCommentsDoesNotKeepAWithdrawnOne(t *testing.T) {
 	const project = "ASDE"
 	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
 	handler := world.Handler
-	target := "/api/v2/artifacts/" + apitest.AsOfUpload(t, handler, "/api/v1/projects/"+project, "handbook.md", "# Handbook\n").ID + "/comments"
+	target := "/api/v2/artifacts/" + apitest.AsOfUpload(t, handler, "/api/v2/projects/"+project, "handbook.md", "# Handbook\n").ID + "/comments"
 	withdrawn := apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, target, map[string]any{"body": "A remark its author withdraws later: walrus."}, "alice")).ID
 	cut := takeCut()
 	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(world.Served).Store, cut.Time())

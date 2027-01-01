@@ -463,7 +463,8 @@ func (b *costBuildEvent) requireStored(t *testing.T, issue string, head costHead
 func (b *costBuildEvent) loadDocuments(t *testing.T) {
 	t.Helper()
 	for _, issue := range append([]string{b.proved, b.none, b.fallback, b.setting}, b.unmarked...) {
-		b.server.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/verification.md/text", "", http.StatusOK)
+		document := b.server.process.documentNamed(t, "/api/v2/issues/"+issue+"/artifacts", "verification.md")
+		b.server.process.call(t, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", "", http.StatusOK)
 	}
 }
 

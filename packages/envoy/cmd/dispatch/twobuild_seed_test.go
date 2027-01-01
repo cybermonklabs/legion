@@ -32,12 +32,12 @@ var seededTables = []seededTable{
 	{"projects", "POST /api/v1/projects"},
 	{"people", "the test's person, whom the earlier build records at its first request (header identity)"},
 	{"issues", "POST /api/v1/issues, twice"},
-	{"artifacts", "each issue's spec, and the project's own document (POST /api/v1/projects/{key}/artifacts)"},
+	{"artifacts", "each issue's spec, and the project's own document (POST /api/v2/projects/{key}/artifacts)"},
 	{"artifact_versions", "the first version of each of those documents"},
 	{"document_blocks", "the blocks of each of those documents"},
 	{"block_refs", "the blocks of one issue's spec that cite the other issue and its spec"},
 	{"refs", "the references of one issue's spec to the other issue and its spec"},
-	{"comments", "POST /api/v1/issues/{key}/comments as a person and as a session, and POST /api/v1/artifacts/{id}/comments"},
+	{"comments", "POST /api/v1/issues/{key}/comments as a person and as a session, and POST /api/v2/artifacts/{id}/comments"},
 	{"asks", "POST /api/v1/issues/{key}/asks"},
 	{"ask_followers", "the session that opens the ask, and PUT /api/v1/asks/{id}/followers/{session_id}"},
 	{"events", "every write, the change of an issue's status (PATCH /api/v1/issues/{key}) among them"},
@@ -78,7 +78,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) (i
 		"actor": seedSession(seedFollower),
 	}, http.StatusNoContent)
 	notes := seedProjectDocument(t, p, "upgrade-notes.md", "# Notes\n\nA document of the project's own, which no issue holds.\n")
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/comments",
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/comments",
 		jsonBody(t, map[string]string{"body": "A comment a person wrote on the project's own document."}), http.StatusCreated)
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
 
@@ -159,7 +159,7 @@ func seedAgentCall(t *testing.T, p *dispatchProcess, method, path string, body a
 
 func seedProjectDocument(t *testing.T, p *dispatchProcess, name, markdown string) string {
 	t.Helper()
-	answer := p.call(t, http.MethodPost, "/api/v1/projects/"+seedProject+"/artifacts",
+	answer := p.call(t, http.MethodPost, "/api/v2/projects/"+seedProject+"/artifacts",
 		jsonBody(t, map[string]string{"name": name, "content": markdown}), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {

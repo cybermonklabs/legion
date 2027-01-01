@@ -307,7 +307,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("record alice's earlier run: %v", err)
 	}
 	const notes = "run-notes.md"
-	made := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]any{"name": notes}, alice, earlier.ID)
+	made := apitest.RequestForRun(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]any{"name": notes}, alice, earlier.ID)
 	if made.Code != http.StatusCreated {
 		t.Fatalf("make the document under the earlier run %s's header: status=%d body=%s", earlier.ID, made.Code, made.Body.String())
 	}
@@ -322,7 +322,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("before the removal the node artifact/%s is %s and states the changed_by_run %+v, want it live and stating one, to the earlier run %s",
 			removed.RefKey, state, held, earlier.ID)
 	}
-	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, run.ID)
+	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v2/artifacts/"+removed.ID, nil, alice, run.ID)
 	if removal.Code != http.StatusNoContent {
 		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, run.ID, removal.Code, removal.Body.String())
 	}
@@ -581,7 +581,7 @@ func TestAKeptKeyRepeatedAfterItsRunEndedAnswersAsAnIDNoRowHoldsOnceItsCallerNoL
 	server := testserver.DirectServer(deps)
 	ctx := context.Background()
 	issue := testserver.CreateTestIssue(t, handler, "RUK", "Rows a run writes under kept keys")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue, "verification.md", apitest.TwoChecks)
 	created := func(what, path string, body map[string]any) string {
 		t.Helper()
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice")

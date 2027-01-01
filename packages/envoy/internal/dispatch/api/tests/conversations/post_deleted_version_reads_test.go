@@ -35,7 +35,7 @@ func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedI
 	notes := accepted{"zarquonledgerversion", `Accepted suggestion: "kilo" → "november"`}
 	specComment := testserver.AcceptSuggestion(t, handler, "/api/v2/issues/"+issue.Key+"/comments", "spec",
 		"Say this instead, "+spec.phrase+".", "quick", "slow")
-	ledgerComment := testserver.AcceptSuggestion(t, handler, "/api/v1/artifacts/"+ledger.ID+"/comments", ledger.Slug,
+	ledgerComment := testserver.AcceptSuggestion(t, handler, "/api/v2/artifacts/"+ledger.ID+"/comments", ledger.Slug,
 		"Say this instead, "+notes.phrase+".", "kilo", "november")
 	specVersion := strconv.Itoa(versionNamed(t, documentVersionNames(t, handler, issue.PrimaryArtifactID), spec.phrase))
 	ledgerVersion := strconv.Itoa(versionNamed(t, documentVersionNames(t, handler, ledger.ID), notes.phrase))
@@ -52,6 +52,8 @@ func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedI
 		{"6.6 GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/" + specVersion, spec},
 		{"6.6 GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}", "/api/v1/issues/" + issue.Key + "/artifacts/spec/versions/" + specVersion, spec},
 		{"6.6 GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}", "/api/v1/projects/TEST/artifacts/" + ledger.Slug + "/versions/" + ledgerVersion, notes},
+		{"6.6 GET /api/v2/artifacts/{id}/versions", "/api/v2/artifacts/" + ledger.ID + "/versions", notes},
+		{"6.6 GET /api/v2/artifacts/{id}/versions/{number}", "/api/v2/artifacts/" + ledger.ID + "/versions/" + ledgerVersion, notes},
 		{"6.7 GET /api/v1/artifacts/{id}/references, a cited document's versions", "/api/v1/artifacts/" + citer.ID + "/references", notes},
 	}
 	for _, row := range rows {

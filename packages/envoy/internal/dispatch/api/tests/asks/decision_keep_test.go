@@ -42,7 +42,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
-	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
@@ -60,7 +60,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	}
 	keep := func(login, sum string) model.DecisionKeep {
 		t.Helper()
-		kept := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": sum}, login)
+		kept := apitest.KeepDecision(t, handler, choices.Id, "d1", sum, login)
 		if kept.Code != http.StatusOK {
 			t.Fatalf("%s keeps d1: status=%d body=%s", login, kept.Code, kept.Body.String())
 		}
@@ -131,7 +131,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	edit := func(find, with string) {
 		t.Helper()
 		next := apitest.LatestVersion(t, database, choices.Id).Number + 1
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/edits", map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+choices.Id+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(find, with)},
 		})
 		testserver.AdviceFromResponse(t, response.Code, response.Body.String())
@@ -173,8 +173,7 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("d1 after its words changed = %+v, want a new sum and waiting for review again", reworded)
 	}
 	keptEventsHeld := len(keptEvents())
-	stale := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": before.TextSHA256}, "alice")
+	stale := apitest.KeepDecision(t, handler, choices.Id, "d1", before.TextSHA256, "alice")
 	if stale.Code != http.StatusConflict || apitest.DecodeBody[core.ErrorBodyForTest](t, stale).Code != "DECISION_CHANGED" {
 		t.Fatalf("a Keep of the sum d1 had before its words changed: status=%d body=%s, want 409 DECISION_CHANGED", stale.Code, stale.Body.String())
 	}
@@ -183,10 +182,10 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 			len(keptEvents()), row(), kept)
 	}
 
-	bearer := apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256})
-	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.V1Name() {
-		t.Fatalf("a session's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	bearer := apitest.SessionRequest(t, handler, http.MethodPut,
+		"/api/v2/artifacts/"+choices.Id+"/decisions/d1/state", map[string]any{"state": "kept", "text_sha256": reworded.TextSHA256})
+	if bearer.Code != http.StatusForbidden || apitest.DecodeBody[core.ErrorBodyForTest](t, bearer).Code != apicode.OAuthScopeRequired.Name() {
+		t.Fatalf("a session's Keep: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.Name())
 	}
 
 	keep("bob", reworded.TextSHA256)
@@ -198,10 +197,9 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	if !replaced.Replaced || replaced.WaitingReview || replaced.Kept != nil {
 		t.Fatalf("the replaced d2 = %+v, want replaced and waiting for no review", replaced)
 	}
-	retired := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+choices.Id+"/blocks/d2/keep", map[string]any{"text_sha256": replaced.TextSHA256}, "alice")
-	if retired.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, retired).Code != "TARGET_NOT_FOUND" {
-		t.Fatalf("a Keep of the replaced d2: status=%d body=%s, want 404 TARGET_NOT_FOUND", retired.Code, retired.Body.String())
+	retired := apitest.KeepDecision(t, handler, choices.Id, "d2", replaced.TextSHA256, "alice")
+	if retired.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, retired).Code != "BLOCK_NOT_FOUND" {
+		t.Fatalf("a Keep of the replaced d2: status=%d body=%s, want 404 BLOCK_NOT_FOUND", retired.Code, retired.Body.String())
 	}
 }
 
@@ -219,7 +217,7 @@ const holdAgentVersionEvents = `
 // then takes the issue's owner lock, which an agent's write of the decision's document takes too.
 // A write that commits while the Keep waits for that lock changes what the Keep would record, so
 // the Keep reads the decision again under it: an edit of its words is 409 DECISION_CHANGED, and a
-// version that marks it replaced is 404 TARGET_NOT_FOUND, each with no kept_by, no kept_text_sum,
+// version that marks it replaced is 404 BLOCK_NOT_FOUND, each with no kept_by, no kept_text_sum,
 // no decision_keeps row and no decision.kept written.
 //
 // The agent's write stops at its artifact.version, holding the issue's owner lock, behind a
@@ -236,7 +234,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	owner := "/api/v2/issues/" + issue.Key + "/artifacts"
 	apitest.RequireAgentWrite(t, "the agent's decisions", apitest.SessionRequest(t, handler, http.MethodPost, owner, map[string]any{
 		"name": "choices.md", "content": apitest.KeptDocument, "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
@@ -269,7 +267,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		{
 			what: "an edit of its words",
 			request: func() (string, map[string]any) {
-				return "/api/v1/artifacts/" + choices.Id + "/edits", map[string]any{
+				return "/api/v2/artifacts/" + choices.Id + "/edits", map[string]any{
 					"actor": apitest.SessionActor(), "ops": []map[string]string{apitest.ReplaceOp(apitest.KeptWords, "We ship gRPC first.")},
 				}
 			},
@@ -284,7 +282,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 						":::decision{#d2 replaced=\"true\"}\nWe shipped gRPC first.\n:::\n",
 				}
 			},
-			status: http.StatusNotFound, code: "TARGET_NOT_FOUND", want: http.StatusCreated,
+			status: http.StatusNotFound, code: "BLOCK_NOT_FOUND", want: http.StatusCreated,
 		},
 	} {
 		testserver.AwaitSettledDocuments(t, database)
@@ -305,10 +303,7 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 		go func() { written <- apitest.SessionRequest(t, handler, http.MethodPost, path, body) }()
 		apitest.WaitForDatabaseLocks(t, holder, 1)
 		kept := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			kept <- apitest.DispatchRequest(t, keepHandler, http.MethodPost, "/api/v1/artifacts/"+choices.Id+"/blocks/d1/keep",
-				map[string]any{"text_sha256": before.TextSHA256}, "alice")
-		}()
+		go func() { kept <- apitest.KeepDecision(t, keepHandler, choices.Id, "d1", before.TextSHA256, "alice") }()
 		if answer, early := storetest.WaitForQueuedBehind(t, holder, keepPID, kept); early {
 			t.Fatalf("the Keep answered %d before it queued behind %s: %s", answer.Code, race.what, answer.Body.String())
 		}

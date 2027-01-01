@@ -1548,7 +1548,7 @@ func newStoreFailureRig(t *testing.T, appKey string, pulls func(issue string) st
 
 func (r *discoveryRig) Upload(t *testing.T, verification string) {
 	t.Helper()
-	apitest.UploadDocument(t, r.stack.rig.Handler, "/api/v1/issues/"+r.issue, "verification.md", verification)
+	apitest.UploadDocument(t, r.stack.rig.Handler, "/api/v2/issues/"+r.issue, "verification.md", verification)
 }
 
 func (r *discoveryRig) Record(t *testing.T, name, check, verdict, commit string) {

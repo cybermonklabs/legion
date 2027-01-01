@@ -69,9 +69,9 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			withdraw := commented(t, match, phrase)
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+asker+"/asks", map[string]any{"question": asked(match)}), withdraw
 		}},
-		{route: "POST /api/v1/artifacts/{id}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+		{route: "POST /api/v2/artifacts/{id}/asks", recovered: true, carries: true, advisedAnew: true, write: func(t *testing.T, _, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
-			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/asks", map[string]any{"question": asked(match)}), withdraw
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/asks", map[string]any{"question": asked(match)}), withdraw
 		}},
 		{route: "POST /api/v1/artifacts/{id}/edits", write: func(t *testing.T, letter, match, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			withdraw := commented(t, match, phrase)
@@ -104,7 +104,7 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 		{route: "POST /api/v1/projects/{key}/artifacts, to an existing document", recovered: true, carries: true, upload: true, write: func(t *testing.T, letter, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
 			name := "Ledger " + letter
 			document := testserver.CreateProjectDocument(t, handler, "TEST", name, "# Ledger\n\nkilo lima mike\n")
-			comment := testserver.AcceptSuggestion(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", document.Slug, "Say this instead, "+phrase+".", "kilo", "november")
+			comment := testserver.AcceptSuggestion(t, handler, "/api/v2/artifacts/"+document.ID+"/comments", document.Slug, "Say this instead, "+phrase+".", "kilo", "november")
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{"name": name, "content": "# Ledger\n\nkilo lima mike oscar\n", "precondition": apitest.UploadBase(t, handler, document.ID)}),
 				func(*httptest.ResponseRecorder) { apitest.DeleteThreadComment(t, handler, comment, "alice") }
 		}},
@@ -128,8 +128,8 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/issues/"+holder.Key+"/comments", map[string]any{"body": "An answer.", "reply_to": parent.ID, "reply_to_block": "b1"}),
 				func(*httptest.ResponseRecorder) { apitest.DeleteThreadComment(t, handler, parent.ID, "alice") }
 		}},
-		{route: "POST /api/v1/artifacts/{id}/comments", recovered: true, write: func(t *testing.T, _, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
-			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/comments", map[string]any{"body": "A census document comment, " + phrase + "."}),
+		{route: "POST /api/v2/artifacts/{id}/comments", recovered: true, write: func(t *testing.T, _, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/comments", map[string]any{"body": "A census document comment, " + phrase + "."}),
 				withdrawCreated(t, "/api/v1/comments/")
 		}},
 		{route: "POST /api/v1/issues/{key}/messages", recovered: true, carries: true, write: func(t *testing.T, _, _, phrase string) (func(string) *httptest.ResponseRecorder, func(*httptest.ResponseRecorder)) {
@@ -323,9 +323,9 @@ func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) 
 			comment := apitest.CreateThreadComment(t, handler, holder.Key, map[string]any{"body": "A listed comment, " + phrase + "."}, "alice")
 			return "/api/v1/issues/" + holder.Key + "/comments", func() { apitest.DeleteThreadComment(t, handler, comment.ID, "alice") }
 		}},
-		{"GET /api/v1/artifacts/{id}/comments", func(t *testing.T, letter, phrase string) (string, func()) {
+		{"GET /api/v2/artifacts/{id}/comments", func(t *testing.T, letter, phrase string) (string, func()) {
 			document := testserver.CreateProjectDocument(t, handler, "TEST", "Listed "+letter, "# Listed\n\nkilo lima mike\n")
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments",
 				map[string]any{"body": "A listed document comment, " + phrase + "."}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("comment on %s: status=%d body=%s", document.Name, created.Code, created.Body.String())
@@ -333,7 +333,7 @@ func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) 
 			id := apitest.DecodeBody[struct {
 				ID string `json:"id"`
 			}](t, created).ID
-			return "/api/v1/artifacts/" + document.ID + "/comments", func() { apitest.DeleteThreadComment(t, handler, id, "alice") }
+			return "/api/v2/artifacts/" + document.ID + "/comments", func() { apitest.DeleteThreadComment(t, handler, id, "alice") }
 		}},
 		{"GET /api/v1/issues/{key}/events", func(t *testing.T, _, phrase string) (string, func()) {
 			issue := testserver.CreateProjectIssue(t, handler, "TEST", "A feed of its own", "golf hotel india")
@@ -406,7 +406,7 @@ func TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName(t *testing
 				t.Fatalf("the read under its own ETag before the rename: status=%d body=%s, want 304", unchanged.Code, unchanged.Body.String())
 			}
 
-			if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": renamed}, "alice"); response.Code != http.StatusOK {
+			if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": renamed}, "alice"); response.Code != http.StatusOK {
 				t.Fatalf("rename %s to %s: status=%d body=%s", name, renamed, response.Code, response.Body.String())
 			}
 
@@ -465,18 +465,18 @@ func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 			return apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": "Writes beside a deleted comment, " + letter}),
 				issue.PrimaryArtifactID, comment.ID
 		}},
-		{"POST /api/v1/markdown/round-trip, of a text citing the deleted comment", func(t *testing.T, _ string) (func(string) *httptest.ResponseRecorder, string, string) {
+		{"POST /api/v2/markdown-round-trips, of a text citing the deleted comment", func(t *testing.T, _ string) (func(string) *httptest.ResponseRecorder, string, string) {
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A cited comment."}, "alice")
-			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
+			return apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/markdown-round-trips", map[string]any{
 				"markdown": "See dispatch://" + issue.Key + "/comment/" + comment.ID + " for the reason.\n",
 			}), comment.ID, comment.ID
 		}},
-		{"PATCH /api/v1/artifacts/{id}, of a document a deleted plain comment was anchored on", func(t *testing.T, letter string) (func(string) *httptest.ResponseRecorder, string, string) {
+		{"PATCH /api/v2/artifacts/{id}, of a document a deleted plain comment was anchored on", func(t *testing.T, letter string) (func(string) *httptest.ResponseRecorder, string, string) {
 			document := testserver.UploadIssueDocument(t, handler, issue.Key, "plain-"+letter+".md", "alpha bravo charlie")
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "A plain comment on the document.", "anchor": map[string]any{"artifact": document.Slug, "quote": "bravo"},
 			}, "alice")
-			return apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v1/artifacts/"+document.ID, map[string]any{"name": "plain-" + letter + "-renamed.md"}),
+			return apitest.KeyedSend(t, handler, http.MethodPatch, "/api/v2/artifacts/"+document.ID, map[string]any{"name": "plain-" + letter + "-renamed.md"}),
 				document.ID, comment.ID
 		}},
 	}
@@ -515,9 +515,9 @@ func TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted(t *testing.T) {
 			map[string]any{"title": "alpha calibration", "keywords_only": true}, false},
 		{"POST /api/v1/projects/{key}/related", http.MethodPost, "/api/v1/projects/TEST/related",
 			map[string]any{"title": "alpha calibration", "text": "bravo charlie"}, false},
-		{"POST /api/v1/markdown/round-trip", http.MethodPost, "/api/v1/markdown/round-trip",
+		{"POST /api/v2/markdown-round-trips", http.MethodPost, "/api/v2/markdown-round-trips",
 			map[string]any{"markdown": "1. alpha\n1. bravo\n"}, false},
-		{"PATCH /api/v1/artifacts/{id}, the control", http.MethodPatch, "/api/v1/artifacts/" + document.ID,
+		{"PATCH /api/v2/artifacts/{id}, the control", http.MethodPatch, "/api/v2/artifacts/" + document.ID,
 			map[string]any{"name": "measured-renamed.md"}, true},
 	} {
 		t.Run(row.route, func(t *testing.T) {
@@ -536,6 +536,7 @@ func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 	t.Parallel()
 	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Answers a delete ends", "alpha bravo charlie")
+	notes := testserver.CreateProjectDocument(t, handler, "TEST", "Sentence notes", "# Sentence notes\n\nGolf hotel india.\n")
 	rows := []struct {
 		sentence string
 		wrote    bool
@@ -547,6 +548,16 @@ func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 			return func(key string) *httptest.ResponseRecorder {
 					return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/related",
 						map[string]any{"title": match + " calibration", "keywords_only": true}, "alice", key)
+				}, func() {
+					apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
+				}
+		}},
+		{"wrote: an edit whose ask finds the deleted comment", true, func(t *testing.T, letter, phrase string) (func(string) *httptest.ResponseRecorder, func()) {
+			match := "quokkasentence" + letter
+			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": match + " calibration drifted, " + phrase + "."}, "alice")
+			return func(key string) *httptest.ResponseRecorder {
+					return apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits",
+						apitest.InsertAtEnd(":::ask{#sentence-"+letter+"}\nShould the "+match+" calibration change?\n:::"), "alice", key)
 				}, func() {
 					apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 				}

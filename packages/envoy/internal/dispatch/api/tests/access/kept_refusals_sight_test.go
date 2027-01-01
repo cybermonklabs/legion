@@ -103,7 +103,7 @@ func TestAKeptApprovalRequestNamesNoRootThatItsReaderDoesNotSee(t *testing.T) {
 	says.Person, says.Session, says.Projects = apitest.SightControl, "ses-"+uuid.NewString(), []string{apitest.SightSeen}
 	f.Rig.Broker.Says(token, says)
 
-	path, key := "/api/v1/artifacts/"+under.PrimaryArtifactID+"/approval-requests", uuid.NewString()
+	path, key := "/api/v2/artifacts/"+under.PrimaryArtifactID+"/approval-requests", uuid.NewString()
 	first := apitest.KeyedRequest(t, f.Rig.Handler, http.MethodPost, path, map[string]any{}, apitest.SightControl, key)
 	apitest.RequireTaken(t, "ask for the approval", first, http.StatusCreated)
 	if !strings.Contains(first.Body.String(), `"spec_form"`) || !strings.Contains(first.Body.String(), root) {

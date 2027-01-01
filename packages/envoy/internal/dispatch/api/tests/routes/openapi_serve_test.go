@@ -434,7 +434,7 @@ func TestPrivateHTTPCachesKeepEachRequestsCallerOnFilesAndOpenAPI(t *testing.T) 
 			})
 			issue := testserver.FileIssue(t, fixture)
 			content := []byte("the same private-cache file bytes")
-			artifact := testserver.UploadVersions(t, fixture, "/api/v1/issues/"+issue, "cache.txt", "text/plain", content)
+			artifact := testserver.UploadVersions(t, fixture, "/api/v2/issues/"+issue, "cache.txt", "text/plain", content)
 			token := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson, model.ScopeApprove)
 			other := testserver.PersonalTokenOwnedBy(t, database, "bob", model.ScopePerson)
 			credentials := []struct {

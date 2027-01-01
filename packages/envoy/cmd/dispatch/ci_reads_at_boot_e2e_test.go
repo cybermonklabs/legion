@@ -557,7 +557,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	t := s.t
 	t.Helper()
 	key := bootReadsPulls[0].issue
-	s.process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	s.process.call(t, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
 	s.readsBeforeResults = s.repairReads()
 	for _, path := range []string{"/api/v1/issues/" + key + "/results", "/api/v2/issues/" + key + "/checks"} {

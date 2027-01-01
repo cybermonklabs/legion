@@ -162,12 +162,12 @@ func (f *fixture) title(t *testing.T, key, title string) {
 
 func (f *fixture) upload(t *testing.T, key, name, body string) {
 	t.Helper()
-	f.request(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": body}, http.StatusCreated)
+	f.request(t, http.MethodPost, "/api/v2/issues/"+key+"/artifacts", map[string]any{"name": name, "content": body}, http.StatusCreated)
 }
 
 func (f *fixture) named(t *testing.T, issue model.Issue) {
 	t.Helper()
-	f.request(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Checkpoint"}, http.StatusCreated)
+	f.request(t, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Checkpoint"}, http.StatusCreated)
 }
 
 func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {

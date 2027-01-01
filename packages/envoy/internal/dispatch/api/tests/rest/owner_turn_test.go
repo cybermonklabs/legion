@@ -44,7 +44,7 @@ func turnIssueDocument(t *testing.T, handler http.Handler, issue, name, content 
 	t.Helper()
 	return apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.Created(t, "add document "+name, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+	}](t, apitest.Created(t, "add document "+name, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts",
 		map[string]any{"name": name, "content": content}, "alice"))).Artifact.ID
 }
 

@@ -67,7 +67,7 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	process := s.start("staged CI")
 	bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	key := bootReadsPulls[0].issue
-	process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
+	process.call(t, http.MethodPost, "/api/v2/issues/"+key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
 	wantResults := func(conclusion string) {
 		t.Helper()
@@ -265,7 +265,7 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 
 	t.Run("before serve", func(t *testing.T) {
 		record(t)
-		process.call(t, http.MethodPost, "/api/v1/issues/"+pull.issue+"/artifacts",
+		process.call(t, http.MethodPost, "/api/v2/issues/"+pull.issue+"/artifacts",
 			encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
 		awaitState(t, "yes")
 		awaitExpiry(t)

@@ -584,7 +584,7 @@ func TestAnchorsCaptureAnUnnamedVersionWhenLiveTextChanged(t *testing.T) {
 	if ask.Anchor.Version != 2 || ask.Anchor.MarkID == "" || ask.Anchor.Quote != "brown" {
 		t.Fatalf("anchor against changed document = %#v; want brown mark at version 2", ask.Anchor)
 	}
-	version := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
+	version := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
 	if version.Code != http.StatusOK || !strings.Contains(version.Body.String(), `"markdown":"The clever brown fox\n"`) || !strings.Contains(version.Body.String(), `"named":false`) {
 		t.Fatalf("unnamed anchor version: status=%d body=%s", version.Code, version.Body.String())
 	}
@@ -606,19 +606,19 @@ func TestDocumentEditMapsMissingAndAmbiguousTargets(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Document edits", "same same")
-	ambiguous := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	ambiguous := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "same", "with": "changed"}},
 	}, "alice")
 	if ambiguous.Code != http.StatusConflict || !strings.Contains(ambiguous.Body.String(), `"code":"TARGET_AMBIGUOUS"`) {
 		t.Fatalf("ambiguous edit: status=%d body=%s", ambiguous.Code, ambiguous.Body.String())
 	}
-	missing := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	missing := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "missing", "with": "changed"}},
 	}, "alice")
 	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
 		t.Fatalf("missing edit: status=%d body=%s", missing.Code, missing.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"same same\n"`) {
 		t.Fatalf("failed edit changed document: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -628,7 +628,7 @@ func TestDocumentEditExtendsTableAfterCellAnchor(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table document edit", "| Key | Value |\n| --- | --- |\n| A10 | old |\n")
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":       "insert",
 			"after":    "A10",
@@ -638,7 +638,7 @@ func TestDocumentEditExtendsTableAfterCellAnchor(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("insert table row: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read edited table: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -655,7 +655,7 @@ func TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor(t *testing.T
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table paragraph insertion", "| Key | Value |\n| --- | --- |\n| A10 | old |\n\nAfter.\n")
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":       "insert",
 			"after":    "A10",
@@ -665,7 +665,7 @@ func TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor(t *testing.T
 	if edited.Code != http.StatusOK {
 		t.Fatalf("insert paragraph: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read edited table: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -682,7 +682,7 @@ func TestDocumentEditRejectsTableRowWiderThanContainingTable(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table width", "| Key | Value |\n| --- | --- |\n| A10 | old |\n")
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":       "insert",
 			"after":    "A10",
@@ -698,7 +698,7 @@ func TestDocumentEditRejectsTargetSpanningTextblocks(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Target spans textblocks", "one\n\ntwo\n")
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":   "replace",
 			"find": "one two",
@@ -720,7 +720,7 @@ func TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: documentClock})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unnamed document edit", "before")
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": apitest.SessionActor(),
 	})
 	if response.Code != http.StatusOK {
@@ -767,7 +767,7 @@ func TestAnchorsKeepCleanDocumentAtExistingVersion(t *testing.T) {
 		t.Fatalf("create ask against unchanged document: status=%d body=%s", created.Code, created.Body.String())
 	}
 	apitest.SettleArmed(t, "the settlement the ask's mark armed to run", documentClock)
-	version := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
+	version := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions/2", nil, "alice")
 	if version.Code != http.StatusNotFound {
 		t.Fatalf("unexpected snapshot for unchanged document: status=%d body=%s", version.Code, version.Body.String())
 	}
@@ -1302,7 +1302,7 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 		t.Fatalf("accept suggestion: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
 
-	next := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	next := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "after", "with": "next"}},
 		"summary": "Next version",
 		"actor":   apitest.SessionActor(),
@@ -1361,7 +1361,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	}
 	peer.CloseAndWait(t)
 	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, nextNumber+1)
-	version := apitest.DecodeBody[model.Version](t, apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", issue.PrimaryArtifactID, nextNumber+1), nil, "alice"))
+	version := apitest.DecodeBody[model.Version](t, apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", issue.PrimaryArtifactID, nextNumber+1), nil, "alice"))
 	if len(version.Authors) != 1 || version.Authors[0] != alice {
 		t.Fatalf("version %d authors = %#v, want alice, whose browser edit it holds", nextNumber+1, version.Authors)
 	}
@@ -1395,7 +1395,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			issue := apitest.CreateInteractionIssue(t, handler, test.project, "Overwritten author", "before")
-			path := "/api/v1/issues/" + issue.Key + "/artifacts"
+			path := "/api/v2/issues/" + issue.Key + "/artifacts"
 			upload := func(content string, precondition map[string]string) model.Artifact {
 				t.Helper()
 				response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
@@ -1418,7 +1418,7 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 			browser.Barrier(t)
 			upload(test.replacement, apitest.UploadBase(t, handler, notes.ID))
 
-			next := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
+			next := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits", map[string]any{
 				"ops":     []map[string]string{{"op": "replace", "find": test.find, "with": "next"}},
 				"summary": "Next version",
 				"actor":   apitest.SessionActor(),
@@ -1443,7 +1443,7 @@ func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Uploaded author", "before")
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
+	path := "/api/v2/issues/" + issue.Key + "/artifacts"
 	upload := func(content string) {
 		t.Helper()
 		if response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
@@ -1454,15 +1454,14 @@ func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
 		}
 	}
 	upload("before\n")
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	var notes model.Artifact
-	for _, artifact := range apitest.DecodeBody[[]model.Artifact](t, listed) {
+	for _, artifact := range apitest.EveryRow[model.Artifact](t, handler, path, "alice") {
 		if artifact.Name == "notes.md" {
 			notes = artifact
 		}
 	}
 	if notes.ID == "" {
-		t.Fatalf("uploaded document missing from %s", listed.Body.String())
+		t.Fatalf("uploaded document missing from GET %s", path)
 	}
 	browser := apitest.ConnectBrowserPeer(t, documentService, notes.ID)
 	testcleanup.Add(t, browser.Close)
@@ -1470,7 +1469,7 @@ func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
 	browser.Barrier(t)
 	upload("after\n")
 
-	next := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
+	next := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "after", "with": "next"}},
 		"summary": "Next version",
 		"actor":   apitest.SessionActor(),
@@ -1926,7 +1925,7 @@ func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	}); later.Code != http.StatusCreated {
 		t.Fatalf("message after done: status=%d body=%s, want 201", later.Code, later.Body.String())
 	}
-	assertClosed("upload", apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	assertClosed("upload", apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "later.md",
 	}, "later.md", "text/markdown", []byte("later"), "alice"))
 	assertClosed("document edit", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
@@ -1963,7 +1962,7 @@ func TestEditArtifactCreatesNamedVersion(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Edit version", "before")
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 		"summary": "Change opening",
 		"actor":   apitest.SessionActor(),
@@ -1987,7 +1986,7 @@ func TestEditArtifactCreatesNamedVersion(t *testing.T) {
 	if current := apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID); result.Token != current.Token {
 		t.Fatalf("edit token = %q, want the document's own token %q", result.Token, current.Token)
 	}
-	unchanged := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	unchanged := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{}, "actor": apitest.SessionActor(),
 	})
 	if unchanged.Code != http.StatusOK || !strings.Contains(unchanged.Body.String(), `"applied":0`) || !strings.Contains(unchanged.Body.String(), `"version":null`) {
@@ -2004,7 +2003,7 @@ func TestEditArtifactWithoutSummaryReturnsUnnamedVersion(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unversioned edit", "before")
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 		"actor": apitest.SessionActor(),
 	})
@@ -2046,7 +2045,7 @@ func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 			documentClock := clocktest.New(time.Now())
 			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{DocumentClock: documentClock})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unchanged edit", "before")
-			edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", test.request)
+			edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", test.request)
 			if edited.Code != http.StatusOK {
 				t.Fatalf("edit document: status=%d body=%s", edited.Code, edited.Body.String())
 			}
@@ -2063,10 +2062,8 @@ func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 				t.Fatalf("unchanged operations = %v, want [0]", result.UnchangedOps)
 			}
 			apitest.SettleArmed(t, "the settlement the edit armed to run", documentClock)
-			read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil)
-			artifact := apitest.DecodeBody[model.Artifact](t, read)
-			if len(artifact.Versions) != 1 {
-				t.Fatalf("versions after an unchanged edit = %d, want the creating version only", len(artifact.Versions))
+			if versions := apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID); len(versions) != 1 {
+				t.Fatalf("versions after an unchanged edit = %d, want the creating version only", len(versions))
 			}
 		})
 	}
@@ -2078,7 +2075,7 @@ func TestArtifactTextReportsTheLatestVersion(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Text version", "before")
 	readVersion := func() *int {
 		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil)
+		response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil)
 		if response.Code != http.StatusOK {
 			t.Fatalf("read text: status=%d body=%s", response.Code, response.Body.String())
 		}
@@ -2089,7 +2086,7 @@ func TestArtifactTextReportsTheLatestVersion(t *testing.T) {
 	if got := readVersion(); got == nil || *got != 1 {
 		t.Fatalf("text version after creation = %v, want 1", got)
 	}
-	if edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	if edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 		"actor": apitest.SessionActor(),
 	}); edited.Code != http.StatusOK {
@@ -2155,7 +2152,7 @@ func TestDocumentEditRefusalsReachTheResponseNamingTheirOperation(t *testing.T) 
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": test.ops, "actor": apitest.SessionActor(),
 			})
 			body := apitest.DecodeBody[struct {
@@ -2200,7 +2197,7 @@ func TestNamedArtifactVersionEventCarriesUnifiedDiff(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Version diff", "before")
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 		"summary": "Change opening",
 		"actor":   apitest.SessionActor(),

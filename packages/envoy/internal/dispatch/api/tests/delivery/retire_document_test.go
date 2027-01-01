@@ -94,10 +94,10 @@ func TestRetireDocument(t *testing.T) {
 	}
 
 	if state := apitest.ApprovalStateOf(t, handler, verification.ID); state == "approved" || state != "stale" {
-		t.Fatalf("GET /api/v1/artifacts/%s reads the retired document's approval %q, want it stale and not approved", verification.ID, state)
+		t.Fatalf("GET /api/v2/artifacts/%s reads the retired document's approval %q, want it stale and not approved", verification.ID, state)
 	}
 	for number := 1; number <= 2; number++ {
-		path := "/api/v1/artifacts/" + verification.ID + "/versions/" + strconv.Itoa(number)
+		path := "/api/v2/artifacts/" + verification.ID + "/versions/" + strconv.Itoa(number)
 		if response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s, want the retired document's version", path, response.Code, response.Body.String())
 		}
@@ -174,10 +174,10 @@ func TestAWriteToARetiredDocumentIsRefused(t *testing.T) {
 		}
 	}
 	for _, name := range []string{notes.Name, notes.Slug} {
-		refused("an upload under "+name, apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts",
+		refused("an upload under "+name, apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts",
 			map[string]string{"name": name}, name, "text/markdown", []byte("New text.\n"), "alice"))
 	}
-	refused("a create under its name", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": notes.Name}, "alice"))
+	refused("a create under its name", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{"name": notes.Name}, "alice"))
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
 	refused("an edit at /api/v2", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/edits", ops, "alice"))
 	refused("an edit at /api/v1", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", ops, "alice"))
@@ -195,7 +195,7 @@ func TestACommentsMarkOnARetiredDocumentIsRefusedAsItsEditIs(t *testing.T) {
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 	apitest.RetireTestDocument(t, database, design.ID)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+design.ID+"/comments", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+design.ID+"/comments", map[string]any{
 		"body": "Use Plan.", "anchor": map[string]string{"artifact": design.Slug, "quote": "notes"},
 	}, "alice")
 	body := response.Body.String()

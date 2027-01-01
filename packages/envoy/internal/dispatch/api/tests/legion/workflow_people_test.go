@@ -579,7 +579,7 @@ func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
 
 func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T) {
 	f := newPeopleReviewFixture(t)
-	document := apitest.UploadDocument(t, f.Tour.Handler, "/api/v1/issues/"+f.Issue.Key, "notes.md", "# Notes\n\nA reviewable note.\n").Artifact
+	document := apitest.UploadDocument(t, f.Tour.Handler, "/api/v2/issues/"+f.Issue.Key, "notes.md", "# Notes\n\nA reviewable note.\n").Artifact
 	apitest.RequestApproval(t, f.Tour.Handler, document.ID)
 	apitest.ReviewDocument(t, f.Tour.Handler, document.ID, "alice", "approved", "")
 	before := testserver.ReadPeopleSnapshot(t, f.Tour, f.Issue, f.Person).People.Approvals

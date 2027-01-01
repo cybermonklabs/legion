@@ -97,7 +97,7 @@ func TestAnUnchangedApprovalRenewalThatAddsAFollowerRecordsIt(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approval followers", "A spec")
 	request := func(session string) int {
-		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+		return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 			map[string]any{"actor": map[string]any{"kind": "session", "id": session}}).Code
 	}
 	if code := request("s-architect"); code != http.StatusCreated {

@@ -699,14 +699,14 @@ func TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead(t *tes
 	if accepted.Code != http.StatusOK {
 		t.Fatalf("accept: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	if before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"); !strings.Contains(before.Body.String(), phrase) {
+	if before := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", nil, "alice"); !strings.Contains(before.Body.String(), phrase) {
 		t.Fatalf("the document read before the delete holds no %q, so this row cannot fail: %s", phrase, before.Body.String())
 	}
 
 	apitest.DeleteThreadComment(t, handler, comment.ID, "alice")
 
-	if after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"); strings.Contains(after.Body.String(), phrase) {
-		t.Fatalf("GET /api/v1/artifacts/%s after the delete still gives the deleted comment's text %q: %s",
+	if after := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", nil, "alice"); after.Code != http.StatusOK || strings.Contains(after.Body.String(), phrase) {
+		t.Fatalf("GET /api/v2/artifacts/%s/versions after the delete still gives the deleted comment's text %q: %s",
 			issue.PrimaryArtifactID, phrase, after.Body.String())
 	}
 }
@@ -758,7 +758,7 @@ func TestAKeyedDocumentRenameRepeatedAfterTheDeleteGivesNoVersionNamedAfterTheBo
 	_, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rename a document an accepted suggestion named", "The quick brown fox")
 	const phrase = "zarquonrenamedversion"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
 		map[string]any{"name": "notes.md", "content": "alpha bravo charlie"}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload notes.md: status=%d body=%s", uploaded.Code, uploaded.Body.String())

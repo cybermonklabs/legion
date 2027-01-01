@@ -813,7 +813,7 @@ func TestReadApprovalGate(t *testing.T) {
 	}, alice))
 	key, _ := issue["key"].(string)
 	document, _ := issue["primary_artifact_id"].(string)
-	requested := send(t, s.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/approval-requests", map[string]any{"actor": sessionActor}, "")
+	requested := send(t, s.handler, http.MethodPost, "/api/v2/artifacts/"+document+"/approval-requests", map[string]any{"actor": sessionActor}, "")
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}

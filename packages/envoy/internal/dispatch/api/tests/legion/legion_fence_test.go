@@ -1965,7 +1965,7 @@ func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 }
 
 // TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack: FENCEA's daemon edits a document
-// with a precondition at FENCEA/2 (POST /api/v1/artifacts/{id}/edits). Held after the first check,
+// with a precondition at FENCEA/2 (POST /api/v2/artifacts/{id}/edits). Held after the first check,
 // the fence is raised from 2 to 3, so the edit's one transaction, which has its turn at the
 // document, is refused at its step: the edit answers 409 STALE_EPOCH and the document is as it
 // was. An edit of the same document at 3 is then stored, which waits for ever behind a refused
@@ -1974,9 +1974,9 @@ func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	t.Parallel()
 	rig := newFenceRigOn(t, testserver.TestServerOptions{Settle: time.Hour})
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
-	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
+	notes := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
 	edit := func(epoch int64, with string) *http.Request {
-		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
+		return rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/edits", epoch, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
 			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
 			"actor":        apitest.DaemonSessionOf(fenceTestProject),
@@ -2273,7 +2273,7 @@ func TestARefusedDocumentWriteLeavesItsRoom(t *testing.T) {
 	t.Parallel()
 	rig := newRefusedWriteRig(t)
 	issue := rig.issues[fenceTestProject]
-	issuePath := "/api/v1/issues/" + issue
+	issuePath := "/api/v2/issues/" + issue
 	notes := apitest.UploadDocument(t, rig.Handler, issuePath, "notes.md", "Written before the refusal.\n").Artifact.ID
 	upload := func(t *testing.T, epoch int64, content string) *http.Request {
 		t.Helper()
@@ -2515,7 +2515,7 @@ func TestARefusedCloseSettlementLeavesOrReloadsItsRoom(t *testing.T) {
 			t.Parallel()
 			rig := newRefusedWriteRig(t)
 			issue := rig.issues[fenceTestProject]
-			notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "Written before the close.\n").Artifact.ID
+			notes := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+issue, "notes.md", "Written before the close.\n").Artifact.ID
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, notes)
 			seeded := rig.history(t, notes, issue)
 			typeParagraph(t, peer, "Typed before the close.", !row.stamps)

@@ -79,7 +79,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CIREC", repo, "Record tests when the named job did not run")
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Break the published version." ci_check="runme"`)+
 			apitest.CiCheckBlock("ci-failed", `negative_control="Break the readiness response." ci_check="other"`))
 	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-ci-tester")
@@ -300,7 +300,7 @@ func TestVerifiedCIAbsenceRecordsWithoutARolloutSetting(t *testing.T) {
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 	issue := testserver.IssueInRepository(t, handler, "CIREADY", repo, "Record a result once the listener verifies job absence")
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
 	response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
@@ -352,7 +352,7 @@ func TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository(t *testing
 	issue := testserver.IssueInRepository(t, handler, "CIREWORD", repo, "Reword a check while writing a result")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
 	const controls = `negative_control="Make the fixture fail."`
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock(block, controls+` ci_check="runme"`))
 	writes := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -399,7 +399,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIEVICT", repo, "Keep CI authority after an old head leaves the bucket")
 			apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			post := func() *httptest.ResponseRecorder {
 				return testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": row.role}))
@@ -521,7 +521,7 @@ func TestBranchOnlyEditPreservesFallbackAndItsCISupersession(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("fixture", attrs))
 	post := func() *httptest.ResponseRecorder {
 		return testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
@@ -584,7 +584,7 @@ func TestAFreshFallbackReadFindsUnloadedHistoricalCIMarkers(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, repo, 70, partRef); err != nil {
 				t.Fatal(err)
 			}
-			owner := "/api/v1/issues/" + issue.Key
+			owner := "/api/v2/issues/" + issue.Key
 			apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("fixture", attrs))
 			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
 			if response.Code != http.StatusCreated {
@@ -672,7 +672,7 @@ func testCIRunLeavesTheAgentResultInCharge(t *testing.T, repo string) {
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CIROLLUP", repo, "Record the check's own result when the whole-suite job ran")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="ci"`))
 	testserver.HoldRole(t, handler, issue.Key, "tester", "ses-ci-rollup-tester")
 	run := cirecord.Check{Name: "ci", CheckRunID: 23, Status: "completed", Conclusion: "success",
@@ -766,7 +766,7 @@ func TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded(t *testing.T) {
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "CISKIP", repo, "An ordinary check still has a skipped CI verdict")
 	apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture")
 	if check.CI == nil || check.CI.Case != "skipped" {
@@ -793,7 +793,7 @@ func TestReadOnlyResultsReportAFailureWithoutStoringSupersession(t *testing.T) {
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: listener, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIRO", repo, "Read-only access must not supersede a stored result")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
 			if response.Code != http.StatusCreated {
@@ -886,7 +886,7 @@ func TestSparseRetainedCIAtAMergedHeadReadsUnreadAfterEviction(t *testing.T) {
 			handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{CiRecords: f, StagedCI: true})
 			issue := testserver.IssueInRepository(t, handler, "CIMERGE", repo, "Judge a final merged head after CI retention expires")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
 			if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
 				t.Fatalf("record at an absent job: %d %s", response.Code, response.Body.String())
@@ -951,7 +951,7 @@ func TestFallbackReadsEveryPullRequestSharingTheCommit(t *testing.T) {
 	apitest.WriteHeadOf(t, database, repo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 	apitest.WriteHeadOf(t, database, repo, 71, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
 	apitest.WriteHeadOf(t, database, repo, 71, issue.Key, apitest.PushOf(apitest.HeadCommit, apitest.NewHeadCommit, 1))
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`)+
 			apitest.CiCheckBlock("ci-failed", `negative_control="Make the other fail." ci_check="other"`))
 	if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
@@ -1181,7 +1181,7 @@ func TestLegacyListedRunSupersedesAnAbsentJobResult(t *testing.T) {
 			apitest.StoreCIChecksMapWith(t, database, repo, apitest.CiMapCommit, nil, nil, mapping, workflows)
 			issue := testserver.IssueInRepository(t, handler, "CILIST", repo, "Preserve the listed evidence at a fallback head")
 			apitest.WriteHead(t, database, repo, 70, apitest.HeadCommit, "open", issue.Key)
-			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="`+row.job+`"`)+
 					apitest.CiCheckBlock("ordinary", `negative_control="Make the other fail." ci_check="other"`))
 			if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {

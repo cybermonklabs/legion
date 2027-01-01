@@ -16,9 +16,9 @@ func makeTypedDocument(t *testing.T, p *dispatchProcess, built, issue, title str
 	if err != nil {
 		t.Fatalf("encode the create of %q: %v", title, err)
 	}
-	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", string(body), asUser(dispatchTestLogin))
+	answer := p.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", string(body), asUser(dispatchTestLogin))
 	if answer.status != http.StatusCreated {
-		t.Fatalf("%s: POST /api/v1/issues/%s/artifacts of %q answers %s, want 201", built, issue, title, answer)
+		t.Fatalf("%s: POST /api/v2/issues/%s/artifacts of %q answers %s, want 201", built, issue, title, answer)
 	}
 	var made struct {
 		Artifact struct {
@@ -35,9 +35,9 @@ func makeTypedDocument(t *testing.T, p *dispatchProcess, built, issue, title str
 
 func removeTypedDocument(t *testing.T, p *dispatchProcess, built string, document typedDocument) {
 	t.Helper()
-	answer := p.send(t, http.MethodDelete, "/api/v1/artifacts/"+document.id, "", asUser(dispatchTestLogin))
+	answer := p.send(t, http.MethodDelete, "/api/v2/artifacts/"+document.id, "", asUser(dispatchTestLogin))
 	if answer.status != http.StatusNoContent {
-		t.Fatalf("%s: DELETE /api/v1/artifacts/%s answers %s, want 204", built, document.id, answer)
+		t.Fatalf("%s: DELETE /api/v2/artifacts/%s answers %s, want 204", built, document.id, answer)
 	}
 	t.Logf("%s removed %s (%s)", built, document.id, document.ref)
 }

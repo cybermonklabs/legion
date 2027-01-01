@@ -24,7 +24,7 @@ import (
 func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T) {
 	files := &apitest.AgentUploadRepeatFiles{Memory: filestest.NewMemory()}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Files: files})
-	mounted := api.V1RouteForTest(served, testserver.KeyedRigRoute("/api/v1/projects/{key}/artifacts"))
+	mounted := api.V1RouteForTest(served, testserver.KeyedRigRoute("/api/v2/projects/{key}/artifacts"))
 	wildcards := core.PatternWildcards(mounted.Pattern)
 	content := strings.Repeat("x", api.KeyedBodyInMemoryForTest+1)
 	if int64(len(content)) > mounted.BodyLimit.Bytes {
@@ -38,7 +38,7 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 	beforeFiles, beforePuts := files.Len(), files.Puts.Load()
 	request := func(t *testing.T, key string, body io.Reader) *http.Request {
 		t.Helper()
-		r := httptest.NewRequest(http.MethodPost, "/api/v1/projects/TEST/artifacts", body)
+		r := httptest.NewRequest(http.MethodPost, "/api/v2/projects/TEST/artifacts", body)
 		r.ContentLength = int64(len(content))
 		r.SetPathValue("key", "TEST")
 		r.Header.Set("Content-Type", "application/octet-stream")

@@ -113,7 +113,7 @@ func addressedWrites() []addressedWrite {
 		{
 			kind: "project key", method: http.MethodPost,
 			path: func(p apitest.ProjectFixture, _ func(string) string) string {
-				return "/api/v1/projects/" + p.Key + "/artifacts"
+				return "/api/v2/projects/" + p.Key + "/artifacts"
 			},
 			body:          map[string]any{"name": "scoped.md", "content": "# Written by a scoped token"},
 			handlerAnswer: http.StatusCreated,
@@ -121,7 +121,7 @@ func addressedWrites() []addressedWrite {
 		{
 			kind: "artifact id", method: http.MethodPost,
 			path: func(p apitest.ProjectFixture, spell func(string) string) string {
-				return "/api/v1/artifacts/" + spell(p.Document) + "/asks"
+				return "/api/v2/artifacts/" + spell(p.Document) + "/asks"
 			},
 			body:          map[string]any{"question": "Is this document right?"},
 			handlerAnswer: http.StatusCreated,
@@ -243,8 +243,8 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 		"an issue nobody has":   {http.MethodPatch, "/api/v1/issues/NONE-1", map[string]any{"title": "x"}},
 		"an ask nobody has":     {http.MethodPost, "/api/v1/asks/" + unknownUUID + "/resolve", map[string]any{"kind": "resolved", "reason": "x"}},
 		"an id that is no uuid": {http.MethodPost, "/api/v1/comments/not-a-uuid/resolve", map[string]any{}},
-		"a project nobody has":  {http.MethodPost, "/api/v1/projects/NONE/artifacts", map[string]any{"name": "n.md", "content": "# N"}},
-		"a document nobody has": {http.MethodPost, "/api/v1/artifacts/" + unknownUUID + "/asks", map[string]any{"question": "?"}},
+		"a project nobody has":  {http.MethodPost, "/api/v2/projects/NONE/artifacts", map[string]any{"name": "n.md", "content": "# N"}},
+		"a document nobody has": {http.MethodPost, "/api/v2/artifacts/" + unknownUUID + "/asks", map[string]any{"question": "?"}},
 		"a message nobody has":  {http.MethodPost, "/api/v1/messages/" + unknownUUID + "/deliveries", map[string]any{"delivery": "btw"}},
 		"a comment nobody has, spelled with hyphens every four digits": {
 			http.MethodPost, "/api/v1/comments/" + apitest.HyphenatedEveryFour(unknownUUID) + "/resolve", map[string]any{},

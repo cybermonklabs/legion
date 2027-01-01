@@ -16,7 +16,7 @@ func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningResto
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, apitest.PastTheRun)
 	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Closing beside an unloadable document", "Context\n")
-	uploaded := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "notes.md", "content": "Notes\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {

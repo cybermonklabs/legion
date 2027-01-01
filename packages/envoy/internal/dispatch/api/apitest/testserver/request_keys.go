@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -75,9 +76,14 @@ func (rig *KeyedRig) V2Answers(answers func(route core.ApiRouteForTest) http.Han
 
 func KeyedRigRoute(pattern string) core.RouteDeclForTest {
 	route := core.RouteDeclForTest{Method: http.MethodPost, Pattern: pattern, Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}}
-	if declared, held := core.DeclaredRouteForTest(http.MethodPost + " " + pattern); held {
-		route.BodyLimit, route.Reread = declared.BodyLimit, declared.Reread
-		route.AnswerHoldsSecret, route.RefusesClosedOwner = declared.AnswerHoldsSecret, declared.RefusesClosedOwner
+	if !strings.HasPrefix(pattern, "/api/") {
+		return route
+	}
+	for _, served := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+		if served.Method == route.Method && served.Pattern == pattern {
+			route.BodyLimit, route.Reread = served.BodyLimitForAPI(), served.Reread
+			route.AnswerHoldsSecret, route.RefusesClosedOwner = served.AnswerHoldsSecret, served.RefusesClosedOwner
+		}
 	}
 	return route
 }

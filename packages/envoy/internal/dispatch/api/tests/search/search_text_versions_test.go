@@ -86,7 +86,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	history.keep("a reply to the issue message")
 
 	apitest.WantStatus(t, "write an ask block into the primary document", apitest.SessionRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "insert", "after": "end", "markdown": apitest.TransportAsk}},
 		}), http.StatusOK)
 	keywordSettleUntilIndexed(t, handler, documents, issue.PrimaryArtifactID, "decision")
@@ -102,8 +102,9 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}, "alice"), http.StatusOK)
 	history.keep("the ask's answer")
 	apitest.WantStatus(t, "delete the answered ask's block", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-			"ops": []map[string]string{{"op": "delete", "block": "decision"}},
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			"ops":          []map[string]string{{"op": "delete", "block": "decision"}},
+			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, handler, issue.PrimaryArtifactID).Token},
 		}, "bob"), http.StatusOK)
 	keywordSettleDocument(t, handler, documents, issue.PrimaryArtifactID, "after-delete")
 	history.keep("the answered ask's block leaves the document")
@@ -116,7 +117,7 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 		t.Fatalf("write the retraction an older build's settlement wrote: %v", err)
 	}
 	apitest.WantStatus(t, "write the answered ask's block back", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 			"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": strings.Replace(apitest.TransportAsk,
 				"Which transport?", "Which transport ships first?", 1)}},
 		}, "bob"), http.StatusOK)
@@ -134,11 +135,11 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 
 	document := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nPage the on-call engineer first.\n")
 	documentComment := apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, "comment on the project document",
-		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments",
+		apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/comments",
 			map[string]any{"body": "Name the pager rotation here."}, "alice"), http.StatusCreated))
 	history.keep("a comment on a project document")
 	documentAsk := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "ask on the project document",
-		apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks",
+		apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks",
 			map[string]any{"question": "Who owns the pager rotation?", "actor": apitest.SessionActor()}), http.StatusCreated))
 	history.keep("an ask on a project document")
 	if documentComment.IssueKey != nil || documentAsk.IssueKey != nil {
@@ -657,7 +658,7 @@ func keywordSettleUntilIndexed(t *testing.T, handler http.Handler, documents *cl
 
 func keywordSettleDocument(t *testing.T, handler http.Handler, documents *clocktest.Fake, artifactID, marker string) {
 	t.Helper()
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{
 			"op":       "insert",
 			"after":    "end",

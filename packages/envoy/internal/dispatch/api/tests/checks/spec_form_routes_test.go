@@ -165,9 +165,9 @@ func TestARequestForChangesIsNotGated(t *testing.T) {
 		if review.AskID != nil || review.Reason == nil || *review.Reason != reason {
 			t.Fatalf("review = %#v, want no ask and the reason %q", review, reason)
 		}
-		listed := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews", nil, "alice")
-		if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), jsonString(t, reason)) {
-			t.Fatalf("the document's reviews: status=%d body=%s, want the reason", listed.Code, listed.Body.String())
+		listed := apitest.EveryRow[model.ArtifactReview](t, tree.Handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", "alice")
+		if !slices.ContainsFunc(listed, func(review model.ArtifactReview) bool { return review.Reason != nil && *review.Reason == reason }) {
+			t.Fatalf("the document's reviews = %+v, want the reason", listed)
 		}
 		var payload string
 		if err := tree.Database.Pool.QueryRow(context.Background(), `
@@ -395,10 +395,10 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	if read.InScope || read.Scope != "outside" || read.RefusesApproval || !reflect.DeepEqual(read.Findings, fault.Findings(uncovered, 1)) {
 		t.Fatalf("an uncovered document's read = %#v, want out of scope with its finding listed", read)
 	}
-	if response := apitest.SessionRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil); response.Code != http.StatusOK {
+	if response := apitest.SessionRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil); response.Code != http.StatusOK {
 		t.Fatalf("an agent's read: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, ""); response.Code != http.StatusUnauthorized {
+	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, ""); response.Code != http.StatusUnauthorized {
 		t.Fatalf("a read with no credential: status=%d body=%s, want 401", response.Code, response.Body.String())
 	}
 
@@ -413,7 +413,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 			t.Errorf("GET /api/v1%s%s links %q, want %q", path, query, link, want)
 		}
 	}
-	attachment := apitest.MultipartRequest(t, tree.Handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "log.txt"},
+	attachment := apitest.MultipartRequest(t, tree.Handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "log.txt"},
 		"log.txt", "text/plain", []byte("A log line.\n"), "alice")
 	if attachment.Code != http.StatusCreated {
 		t.Fatalf("upload a file: status=%d body=%s", attachment.Code, attachment.Body.String())

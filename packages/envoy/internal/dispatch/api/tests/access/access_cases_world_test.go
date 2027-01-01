@@ -234,11 +234,11 @@ func (world *accessCaseWorld) seedItems(t *testing.T, place testserver.DocumentP
 		comment: apitest.CreateThreadComment(t, world.Handler, place.Issue, map[string]any{"body": "A remark on " + place.Project + "."}, apitest.BrokerTestPerson).ID,
 		message: apitest.CreateIssueMessage(t, world.Handler, place.Issue, map[string]any{"body": "A note on " + place.Project + "."}, apitest.BrokerTestPerson).ID,
 	}
-	written := apitest.DispatchRequest(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+place.Document+"/comments",
+	written := apitest.DispatchRequest(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+place.Document+"/comments",
 		map[string]any{"body": "A note on the handbook of " + place.Project + "."}, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "comment on "+place.Project+"'s handbook", written, http.StatusCreated)
 	seeded.documentComment = apitest.DecodeBody[model.Comment](t, written).ID
-	asked := apitest.DispatchRequest(t, world.Handler, http.MethodPost, "/api/v1/artifacts/"+place.Document+"/asks", map[string]any{
+	asked := apitest.DispatchRequest(t, world.Handler, http.MethodPost, "/api/v2/artifacts/"+place.Document+"/asks", map[string]any{
 		"question": fmt.Sprintf(accessCaseDocumentAskQuestion, place.Project), "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
 	}, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "open an ask on "+place.Project+"'s handbook", asked, http.StatusCreated)
@@ -272,9 +272,9 @@ func (world *accessCaseWorld) seedThreads(t *testing.T) {
 	}
 	visibility(model.ProjectPublic)
 	world.hidden.thread = thread("/api/v1/issues/" + world.hidden.issue + "/comments")
-	world.hidden.documentThread = thread("/api/v1/artifacts/" + world.hidden.document + "/comments")
+	world.hidden.documentThread = thread("/api/v2/artifacts/" + world.hidden.document + "/comments")
 	world.shown.thread = thread("/api/v1/issues/" + world.shown.issue + "/comments")
-	world.shown.documentThread = thread("/api/v1/artifacts/" + world.shown.document + "/comments")
+	world.shown.documentThread = thread("/api/v2/artifacts/" + world.shown.document + "/comments")
 	visibility(model.ProjectPrivate)
 }
 
@@ -417,7 +417,7 @@ func (world *accessCaseWorld) seedLens(t *testing.T) {
 func (world *accessCaseWorld) writeVersion(t *testing.T, document, secret, summary string) {
 	t.Helper()
 	apitest.RequireTaken(t, "write a version of document "+document, apitest.DispatchRequest(t, world.Handler, http.MethodPost,
-		"/api/v1/artifacts/"+document+"/edits", map[string]any{
+		"/api/v2/artifacts/"+document+"/edits", map[string]any{
 			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": secret + "\n"}},
 			"summary": summary,
 		}, apitest.BrokerTestPerson), http.StatusOK)

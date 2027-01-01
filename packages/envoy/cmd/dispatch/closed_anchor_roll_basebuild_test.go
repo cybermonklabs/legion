@@ -54,7 +54,7 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 	current.call(t, http.MethodPost, "/api/v1/asks/"+ask.id+"/resolve",
 		`{"kind":"resolved","reason":"Decided elsewhere."}`, http.StatusOK)
 
-	previous.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
+	previous.call(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits",
 		fmt.Sprintf(`{"ops":[{"op":"delete","block":%q}]}`, held), http.StatusOK)
 	for _, row := range []struct{ table, id string }{{"comments", comment.id}, {"asks", ask.id}} {
 		if block := rollAnchorBlockID(t, ctx, database, row.table, row.id); block != held {
@@ -63,7 +63,7 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 		}
 	}
 
-	current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
+	current.call(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits",
 		`{"ops":[{"op":"replace","find":"Intro.","with":"Intro, revised."}]}`, http.StatusOK)
 	for _, row := range []struct{ table, id string }{{"comments", comment.id}, {"asks", ask.id}} {
 		if block := rollAnchorBlockID(t, ctx, database, row.table, row.id); block != "" {
@@ -76,7 +76,7 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 		}
 	}
 
-	current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
+	current.call(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits",
 		fmt.Sprintf(`{"ops":[{"op":"insert","markdown":%q,"after":"end"}]}`,
 			":::callout{#"+held+" kind=\"note\" title=\"T\"}\nbeta\n:::"), http.StatusOK)
 	if block := rollReadAnchorBlock(t, current, "/api/v1/comments/"+comment.id, "comment"); block != "" {

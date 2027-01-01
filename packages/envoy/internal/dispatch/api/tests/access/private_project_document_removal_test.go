@@ -57,7 +57,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
 	open := rig.Issue(t, apitest.PrivateTestProject, "The documents a removal names", nil)
 	closing := rig.Issue(t, apitest.PrivateTestProject, "A closed issue's documents", nil)
-	written := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+open, "Written notes", "# Written\n\nWritten in.\n").Artifact
+	written := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+open, "Written notes", "# Written\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, rig.Handler, open, "Untouched notes")
 	closed := apitest.EmptyDocument(t, rig.Handler, closing, "Closed notes")
 	apitest.CloseIssue(t, rig.Handler, closing)
@@ -112,10 +112,10 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 		if caller.Anonymous {
 			continue
 		}
-		if shown := rig.Answer(caller, http.MethodGet, "/api/v1/artifacts/"+rig.Public.Document, "", ""); shown.Code != http.StatusOK {
+		if shown := rig.Answer(caller, http.MethodGet, "/api/v2/artifacts/"+rig.Public.Document, "", ""); shown.Code != http.StatusOK {
 			t.Fatalf("%s's read of the public project's document: status=%d body=%s, want 200", caller.Name, shown.Code, shown.Body.String())
 		}
-		if hidden := rig.Answer(caller, http.MethodGet, "/api/v1/artifacts/"+rig.Private.Document, "", ""); hidden.Code != http.StatusNotFound {
+		if hidden := rig.Answer(caller, http.MethodGet, "/api/v2/artifacts/"+rig.Private.Document, "", ""); hidden.Code != http.StatusNotFound {
 			t.Fatalf("%s's read of the private project's document: status=%d body=%s, want 404", caller.Name, hidden.Code, hidden.Body.String())
 		}
 	}
@@ -213,7 +213,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			}
 		}
 	}
-	if read := rig.Answer(owner, http.MethodGet, "/api/v1/artifacts/"+prefix, "", ""); read.Code != http.StatusConflict ||
+	if read := rig.Answer(owner, http.MethodGet, "/api/v2/artifacts/"+prefix, "", ""); read.Code != http.StatusConflict ||
 		!strings.Contains(read.Body.String(), rig.Private.Document) || !strings.Contains(read.Body.String(), twin) {
 		t.Errorf("the owner's read by the short id %s: status=%d body=%s, want 409 ID_AMBIGUOUS listing the private handbook and its twin",
 			prefix, read.Code, read.Body.String())
