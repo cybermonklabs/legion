@@ -1000,22 +1000,20 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				assertCarries("after the fresh version 2 gate", joinHead, 0, nil)
 				return
 			}
+			learnBranch := func(stage string, wantOwed int) {
+				t.Helper()
+				if err := delivery.RecordRepositoryBranchForTest(ctx, pool, nil, repo, "main", time.Now()); err != nil {
+					t.Fatalf("%s: %v", stage, err)
+				}
+				if marks := dueMarks(); len(marks) != wantOwed {
+					t.Errorf("%s: the issue owes check settlement for marks %v, want %d", stage, marks, wantOwed)
+				}
+			}
 			if tc.outsideWindow {
 				h.Exec(`delete from merge_window_repositories where repo = $1`, repo)
 				h.Exec(`delete from repository_default_branches where repo = $1`, repo)
 				clearMarks("before Dispatch learns the default branch outside the merge window")
-				learnBranch := func(stage string, wantOwed int) {
-					t.Helper()
-					if err := delivery.RecordRepositoryBranchForTest(ctx, pool, nil, repo, "main", time.Now()); err != nil {
-						t.Fatalf("%s: %v", stage, err)
-					}
-					if marks := dueMarks(); len(marks) != wantOwed {
-						t.Errorf("%s: the issue owes check settlement for marks %v, want %d", stage, marks, wantOwed)
-					}
-				}
 				learnBranch("learn the default branch of a repository outside the merge window", 1)
-				clearMarks("after Dispatch learned the default branch")
-				learnBranch("read the same default branch again", 0)
 			}
 			apiComparisons := transport.Comparisons(joinHead, apiHead)
 			runnerComparisons := transport.Comparisons(joinHead, runnerHead)
@@ -1095,6 +1093,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					currentBase = head
 				}
 				recordedTip("after the settle outside the merge window", base)
+				clearMarks("after the settle outside the merge window")
+				learnBranch("read the same default branch again", 0)
 				moveMain(h.Origin.Commit(t, work, currentBase, "Advance main outside the merge window", map[string]string{"main-only-content.txt": "main\n"}))
 				setPreview(joinHead)
 				assertCarries("after main moved on GitHub alone", joinHead, tc.wantCarries, nil)
