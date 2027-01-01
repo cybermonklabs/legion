@@ -1074,6 +1074,7 @@ A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics
 pages and the files of this build's web app write no request line, so they are not timed. A request
 under `/assets/` for a file that this build does not have writes one, under the route `/assets/`,
 when Dispatch looks for the file among those of other builds.
+A read of a script's source map writes one under the route `/assets/{chunk}.js.map`.
 
 `envoy_dispatch_priorities_request_duration_seconds` times each priorities read in the same way,
 labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the handler chose) and
@@ -1562,9 +1563,14 @@ What a reader sees while two servers are serving:
   A database that refuses the write, or a file over 8 MiB, fails `migrate` or that start, and the earlier version keeps serving.
   Storing a version already stored writes no file again.
   Publication includes the `.br` and `.gz` copies and each chunk's source map.
-  Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`;
-  a signed-in caller reads one at `GET /api/v2/source-maps/{file}`
-  ([HTTP API](/legion/dispatch/reference/api/)).
+  Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`.
+  A signed-in caller reads the map of the script `/assets/<chunk>.js` at `/assets/<chunk>.js.map`, with a browser's sign-in or a bearer token, whichever stored version the script is from.
+  A person gives that address to the browser's developer tools as the script's source map.
+  A caller that is not signed in gets `401` there, while the script itself needs no sign-in.
+  A name that no stored version has a map for answers `404 SOURCE_MAP_NOT_FOUND`.
+  A server reads at most 4 maps at once: a read that cannot start within 3 seconds, or whose read of the database does not end within 3 seconds, answers `503 SOURCE_MAPS_BUSY` with `Retry-After: 1`.
+  The answer carries `Cache-Control: private, no-cache`, and the scripts beside it `public`.
+  So a cache in front of Dispatch must keep to that header: a rule that stores everything below `/assets/` would give the maps to callers that are not signed in.
   After storing them, Dispatch deletes the files no version still needs: it keeps every version a running server serves and the 20 versions most recently stored or started.
   A failed deletion fails `migrate`; a start with the step off logs it and goes on.
   A server registers only once its version's files are all stored. When an older server's deletion removes them first, the server waits for them to be stored again, and, with the step on, `/readyz` names `assets` meanwhile.
