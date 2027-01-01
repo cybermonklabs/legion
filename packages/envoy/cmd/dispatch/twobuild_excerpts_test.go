@@ -1487,8 +1487,41 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		wantExcerptText: "behind.md",
 	})
 
+	t.Cleanup(func() {
+		for _, row := range []struct {
+			side    string
+			process *dispatchProcess
+		}{
+			{"previous", prev.process},
+			{"current", curr.process},
+		} {
+			for _, event := range []struct {
+				kind string
+				want lineWant
+			}{
+				{"pass", logLine(excerptLeaseRan, "lease", docs.ReferenceExcerptLease)},
+				{"skipped", logLine("dispatch duty: leased pass skipped", "lease", docs.ReferenceExcerptLease)},
+				{"marked", logLine("dispatch: marked stale reference excerpts owed")},
+				{"reconciled", logLine("dispatch: reconciled reference excerpts")},
+				{"reconcile-error", logLine("dispatch: reconcile reference excerpts")},
+				{"mark-error", logLine("dispatch: mark stale reference excerpts")},
+			} {
+				lines := row.process.linesMatching(event.want)
+				t.Logf("REFERENCES_RESTART_COUNT side=%s event=%s count=%d", row.side, event.kind, len(lines))
+				for _, line := range lines {
+					stamp, _ := line.Field("time")
+					documents, _ := line.Field("documents")
+					t.Logf("REFERENCES_RESTART_EVENT side=%s event=%s time=%q documents=%q", row.side, event.kind, stamp, documents)
+				}
+			}
+		}
+	})
+	previousWakeBegan := time.Now().UTC()
 	clearBackoffAndNotify(t, prev.name, prev.database, behindPrev.ID)
+	t.Logf("REFERENCES_RESTART_WAKE side=previous artifact=%s began=%s ended=%s", behindPrev.ID, previousWakeBegan.Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+	currentWakeBegan := time.Now().UTC()
 	clearBackoffAndNotify(t, curr.name, curr.database, behindCurr.ID)
+	t.Logf("REFERENCES_RESTART_WAKE side=current artifact=%s began=%s ended=%s", behindCurr.ID, currentWakeBegan.Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
 	waitForExcerptSettlement(t, prev.name, prev.database, nil, prev.process)
 	waitForExcerptSettlement(t, curr.name, curr.database, nil, curr.process)
 
