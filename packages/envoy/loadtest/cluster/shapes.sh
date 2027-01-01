@@ -131,6 +131,8 @@ cmd_shape() {
     SHAPE_DUMP_SNAPSHOT=$(jq -er '.source.snapshot_time | strings' "$reuse" 2>/dev/null) && f=$(date -u -d "$SHAPE_DUMP_SNAPSHOT" +%s 2>/dev/null) ||
       die "shape: --reuse-copy '$reuse' names no source.snapshot_time: the dump's snapshot, 24 hours after which no replay may start"
     SHAPE_DUMP_DEADLINE_S=$((f + 86400))
+    [ -n "${OPT[start-by]:-}" ] || ! jq -e '.source.accepted_dump' "$reuse" >/dev/null ||
+      die "shape: --reuse-copy '$reuse' is a copy of a dump accepted past its 24 hours, which end no wait of this run, so give --start-by"
   fi
   replay_mix_validate_arms
   shape_hub_claim

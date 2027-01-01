@@ -1965,7 +1965,7 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 		if cp.Role != campaignRolePrepare || cp.Dead != "" {
 			continue
 		}
-		if c.job(cp.Job) == nil && d.SeedManifest == "" && c.now().After(by) {
+		if c.job(cp.Job) == nil && d.SeedManifest == "" && d.AcceptReason == "" && c.now().After(by) {
 			if err := c.copyDied(d, cp, fmt.Sprintf("void: its restore would start at %s, past %s, 24 hours after the dump's snapshot", stampUTC(c.now()), stampUTC(by))); err != nil {
 				return err
 			}
@@ -8803,6 +8803,14 @@ A common defect stays held until -first-passed.`)
 		}
 		last := st.Dumps[len(st.Dumps)-1]
 		newDump := given["dump-snapshot"] && !snapshot.Equal(last.Snapshot)
+		if given["dump-snapshot"] && !newDump {
+			if *dumpClaim != last.Claim || *dumpManifestSHA256 != last.ManifestSHA {
+				return fmt.Errorf("-dump-claim %q with -dump-manifest-sha256 %q is another dump of dump %d's snapshot %s, whose claim is %q and SHA-256 %q", *dumpClaim, *dumpManifestSHA256, last.Index, stampUTC(last.Snapshot), last.Claim, last.ManifestSHA)
+			}
+			if given["accept-dump-reason"] {
+				last.AcceptReason = *acceptDumpReason
+			}
+		}
 		newHead := given["server-commit"] || given["base-commit"] || given["dispatch-image"]
 		reopened := false
 		if *taken != "" {
