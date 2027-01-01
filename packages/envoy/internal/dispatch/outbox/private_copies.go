@@ -25,6 +25,7 @@ func (s *chainSend) askedSession() string {
 
 func askThenPublish(
 	ctx context.Context, deps Deps, sender bus.Sender, session, project, subject string, item contracts.Envelope,
+	busAnswer *<-chan error,
 ) <-chan error {
 	answer := make(chan error, 1)
 	go func() {
@@ -35,7 +36,8 @@ func askThenPublish(
 		case refusal != "":
 			answer <- privateCopyRefused(refusal)
 		default:
-			answer <- <-publishCopy(sender, subject, item)
+			*busAnswer = publishCopy(sender, subject, item)
+			answer <- <-*busAnswer
 		}
 	}()
 	return answer

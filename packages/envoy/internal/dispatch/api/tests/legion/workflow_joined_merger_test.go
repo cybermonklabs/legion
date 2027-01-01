@@ -2005,8 +2005,8 @@ func requireJoinedProtectedReadiness(t *testing.T, h *mergewindowtest.Harness, n
 
 func recordJoinedVerification(t *testing.T, f testserver.TaskSettlementFixture, check, head, verdict, observed string) string {
 	t.Helper()
-	response := testserver.RecordResult(t, f.Handler, f.Issue.Key, apitest.ResultBody(check, verdict, head,
-		map[string]any{"role": "", "observed": observed}))
+	response := testserver.RecordResultAsRole(t, f.Handler, f.Issue.Key, "", apitest.ResultBody(check, verdict, head,
+		map[string]any{"observed": observed}))
 	result := apitest.DecodeBody[apitest.RecordedResult](t, apitest.WantStatus(t, "record the exact Verification result", response, http.StatusCreated)).Result
 	if result.ID == "" || result.CommitSHA != head || result.Verdict != verdict {
 		t.Fatalf("recorded Verification result at %s: %+v", head, result)

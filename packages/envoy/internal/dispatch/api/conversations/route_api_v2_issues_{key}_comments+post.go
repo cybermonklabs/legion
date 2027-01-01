@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK " +
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +
 			"the write, 404 ISSUE_NOT_FOUND. " + core.BlockRangeAnchorDescription + core.CommentQuoteDescription(),
-		Handler:  (&Server{Server: s}).createIssueCommentV2,
+		Recovery: core.RecoverableWrite[core.CommentRecovery]{Write: (&Server{Server: s}).createIssueCommentV2, Replay: conversationkit.Of(s).ReplayComment}.On(s),
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
 		Shape: core.RouteShape{
@@ -36,7 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Delegation: routing.DelegationIssueComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Replay: core.ReplayRecovered(s, conversationkit.Of(s).ReplayComment),
 		Refusals: conversationkit.CommentWriteRefusals(
 			documentkit.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
 			documentkit.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal, commentDocumentMissingRefusal, core.AnchorBlockChangedRefusal,

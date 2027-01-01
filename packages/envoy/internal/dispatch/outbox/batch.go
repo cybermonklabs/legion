@@ -136,8 +136,9 @@ type batchEvent struct {
 	sends      []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
-	held    []blocker
-	outcome outcome
+	held             []blocker
+	outcome          outcome
+	accountedIntents []string
 }
 
 func newBatchEvent(pending pendingEvent, copyForm subjectnames.SessionCopyForm) *batchEvent {
@@ -230,6 +231,8 @@ type chainSend struct {
 	event              *batchEvent
 	dest               destination
 	answer             <-chan error
+	busAnswer          <-chan error
+	relayedAt          time.Time
 	state              sendState
 	err                error
 	fenced, connection bool
@@ -494,7 +497,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				return
 			}
 			send.turn = model.NewSendTurn(c.sends[k-1].turn)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			send.launchedAhead = true
 		}
 	}
@@ -518,7 +521,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		if send.dest.intent != nil {
 			send.turn = model.NewSendTurn(nil)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			inflight = append(inflight, c)
 			launchAhead(c)
 			return
@@ -571,9 +574,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		case forward == nil:
 			send.published = plainSendKind(send.dest.subject)
 			if session := send.askedSession(); session != "" && send.standIn == nil {
-				send.answer = askThenPublish(ctx, deps, sender, session, send.event.project(), send.dest.subject, routed)
+				send.answer = askThenPublish(ctx, deps, sender, session, send.event.project(), send.dest.subject, routed, &send.busAnswer)
 			} else {
 				send.answer = publishCopy(sender, send.dest.subject, routed)
+				send.busAnswer = send.answer
 			}
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
