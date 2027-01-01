@@ -375,6 +375,19 @@ func (m *sessionDelivery) noteLostTopics(ctx context.Context, sessionID string, 
 	}
 }
 
+func (m *sessionDelivery) followedBefore(ctx context.Context, d *listenerDeps, sessionID string, steps []bus.SessionConsumerStep, planned, follows []string) []string {
+	if !slices.ContainsFunc(steps, func(step bus.SessionConsumerStep) bool {
+		return slices.ContainsFunc(step.LostTopics(follows, follows), func(topic string) bool { return !slices.Contains(planned, topic) })
+	}) {
+		return planned
+	}
+	row, err := d.registry.ReadInterestFromLeader(ctx, sessionID)
+	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		return follows
+	}
+	return sessionConsumerFilter(sessionID, row.Topics)
+}
+
 func (m *sessionDelivery) mayHavePassed(ctx context.Context, found bus.SessionConsumerStep, topics []string) bool {
 	if found.Passed {
 		return true
@@ -993,7 +1006,8 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	prepare := func() (err error) {
 		start, create, err = m.prepareFor(ctx, d, body.SessionID, plan.Topics, filter, startSeq, kept.start, plan.WasStopped, asked)
 		look = &consumerLook{by: lookRegistration, steps: start.Steps}
-		m.noteLostTopics(ctx, body.SessionID, start.Steps, held, filter)
+		locked := bus.WithLockHeld(ctx)
+		m.noteLostTopics(locked, body.SessionID, start.Steps, m.followedBefore(locked, d, body.SessionID, start.Steps, held, filter), filter)
 		if err != nil {
 			m.unregistered(body.SessionID, look)
 		}

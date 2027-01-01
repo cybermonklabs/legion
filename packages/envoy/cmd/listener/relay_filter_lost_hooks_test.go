@@ -5,8 +5,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -16,8 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -120,6 +126,15 @@ func (r *filterLostRig) losesTheTopic(t *testing.T, before string) {
 	}
 }
 
+func (r *filterLostRig) restartFindsTheTopic(t *testing.T) {
+	t.Helper()
+	r.relays.registered(filterLostSession, true, r.deps.consumers.mark(), relayConsumerFloor{})
+	testwait.Until(t, "the restart to put the topic back", func() ([]string, bool) {
+		filters := r.filters(t, filterLostSession)
+		return filters, slices.Contains(filters, heldAdded)
+	})
+}
+
 // A write that lands late, or that carries an older list, takes a topic that the session follows off its
 // consumer, and a message on the topic goes by. Whoever finds that puts the topic back, and the session
 // hears once that messages may be missing, also where the consumer has delivered nothing, so that the
@@ -136,6 +151,10 @@ func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 			{name: "a registration", finds: func(t *testing.T, r *filterLostRig) bool {
 				return r.registers(t, heldAdded, filterLostOther, "notifications.team.filter-lost-further")
 			}},
+			{name: "a registration of a client that confirms gaps", finds: func(t *testing.T, r *filterLostRig) bool {
+				answer := r.subscribe(t, confirmingRegistration(t, filterLostSession, nil))
+				return answer.Delivery != nil && answer.Delivery.Gap != nil && *answer.Delivery.Gap
+			}},
 			{name: "an unsubscribe of another topic", finds: func(t *testing.T, r *filterLostRig) bool {
 				r.post(t, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, filterLostSession, filterLostOther))
 				return false
@@ -149,15 +168,15 @@ func TestAFilterThatLostATopicTellsAGap(t *testing.T) {
 				return false
 			}},
 			{name: "the relay's restart", finds: func(t *testing.T, r *filterLostRig) bool {
-				r.relays.registered(filterLostSession, true, r.deps.consumers.mark(), relayConsumerFloor{})
-				testwait.Until(t, "the restart to put the topic back", func() ([]string, bool) {
-					filters := r.filters(t, filterLostSession)
-					return filters, slices.Contains(filters, heldAdded)
-				})
+				r.restartFindsTheTopic(t)
 				return false
 			}},
 		} {
-			for _, before := range []string{filterLostDelivered, filterLostNothing, filterLostRemoved} {
+			histories := []string{filterLostDelivered}
+			if row.name == "a registration" {
+				histories = append(histories, filterLostNothing, filterLostRemoved)
+			}
+			for _, before := range histories {
 				t.Run(fmt.Sprintf("%s names, %s, found by %s", mode, before, row.name), func(t *testing.T) {
 					t.Parallel()
 					r := newFilterLostRig(t, mode, heldAdded, filterLostOther)
@@ -283,6 +302,199 @@ func TestALostTopicThatAnotherListenerPutsBackTellsAGap(t *testing.T) {
 			r.fake.Advance(relayRetryFirst)
 			if !r.hearsOfAGap(t, heldAddedMessage) {
 				t.Error("the relay had found the topic off the consumer, and the session heard of no gap")
+			}
+			if r.hearsOfAGap(t, heldAddedMessage) {
+				t.Error("the session heard of the same gap again")
+			}
+		})
+	}
+}
+
+// A frame that reaches nobody tells nobody, so the gap of a lost topic that it carried is still owed when
+// the session comes back. Control: take the gap for told once the frame is published.
+func TestALostTopicsGapThatReachedNobodyIsToldWhenTheSessionReturns(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
+		for _, framed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s names, a frame while the session is away: %t", mode, framed), func(t *testing.T) {
+				t.Parallel()
+				r := newFilterLostRig(t, mode, heldAdded, filterLostOther)
+				r.losesTheTopic(t, filterLostDelivered)
+				r.standIn.close()
+				r.restartFindsTheTopic(t)
+				if framed {
+					wire := make(chan *natsgo.Msg, 16)
+					watch := testnats.Connect(t, r.url)
+					if _, err := watch.ChanSubscribe(bus.DeliverSubject(filterLostSession), wire); err != nil {
+						t.Fatalf("watch the session's subject: %v", err)
+					}
+					if err := watch.Flush(); err != nil {
+						t.Fatalf("flush the watch: %v", err)
+					}
+					storeAs(t, r.relayRig, filterLostSession, "done-")
+					if sent := testwait.Receive(t, "the frame that reaches nobody", wire); sent.Header.Get(bus.RelayHeaderGap) != "true" {
+						t.Fatalf("the plant did not take: the frame carries %v, want the gap", sent.Header)
+					}
+				}
+				r.standIn = startSessionStandIn(t, r.url, filterLostSession, answerByPrefix)
+				answer := r.subscribe(t, consumerRegistration(filterLostSession, "epoch-2", heldAdded, filterLostOther))
+				told := answer.Delivery != nil && answer.Delivery.Gap != nil && *answer.Delivery.Gap
+				if framed {
+					told = r.standIn.receive(t, 1)[0].msg.Header.Get(bus.RelayHeaderGap) == "true" || told
+				}
+				if !told && !r.hearsOfAGap(t, heldAddedMessage) {
+					t.Error("a message on the lost topic went by, and the session that came back heard of no gap")
+				}
+			})
+		}
+	}
+}
+
+// The session's receipt of the frame that carried a lost topic's gap settles the gap. A nak settles
+// nothing, since a client that is closed sends it before it tells its host of the gap, and neither does a
+// relay socket that withholds the frame and answers for the session. Controls: take a nak, and a socket's
+// answer, for a receipt.
+func TestTheAnswerToTheFrameDecidesWhetherALostTopicsGapWasTold(t *testing.T) {
+	t.Parallel()
+	withheld := map[string]string{relayHeaderAnswer: relayAnswerWithheld, relayHeaderAnswerReason: withheldProjectNotHeld, relayHeaderWithheld: "true"}
+	for _, row := range []struct {
+		name, reply string
+		marks       map[string]string
+		told        bool
+	}{
+		{"the session received it", bus.RelayReplyReceived, nil, true},
+		{"the session works on it", bus.RelayReplyProgress, nil, true},
+		{"the session is done with it", bus.RelayReplyDone, nil, true},
+		{"the session refused it", bus.RelayReplyNak, nil, false},
+		{"a socket withheld it and gives it back", bus.RelayReplyNak, withheld, false},
+		{"a socket withheld it for good", bus.RelayReplyDone, withheld, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newEdgeOutcomeRig(t)
+			rig.relays.setOwned(endlessTerm())
+			standIn := startSessionStandIn(t, rig.url, filterLostSession, answerByPrefix)
+			rig.register(t, filterLostSession)
+			rig.awaitStarted(t, filterLostSession)
+			rig.relays.gaps.oweTopicGap(filterLostSession)
+			message, _ := storeAs(t, rig.relayRig, filterLostSession, "silent-")
+			frame := standIn.next(t, message)
+			requireFrameGap(t, frame, true)
+			standIn.replyMarked(t, frame, row.reply, row.marks)
+			testwait.Until(t, "the relay to take the answer", func() (gapAccount, bool) {
+				rig.relays.gaps.mu.Lock()
+				defer rig.relays.gaps.mu.Unlock()
+				account := rig.relays.gaps.sessions[filterLostSession]
+				return account, account.topicFrame == nil
+			})
+			storeAs(t, rig.relayRig, filterLostSession, "done-")
+			requireFrameGap(t, standIn.receive(t, 1)[0], !row.told)
+		})
+	}
+}
+
+// A restart forgets the frame that carried a lost topic's gap. Where the session had received the frame,
+// the restart owes the gap no second time. Control: owe the gap again for each frame that a restart
+// forgets.
+func TestARestartAfterTheSessionReceivedALostTopicsGapTellsItNoSecondTime(t *testing.T) {
+	t.Parallel()
+	r := newFilterLostRig(t, consumernames.ModeFixed, heldAdded, filterLostOther)
+	r.losesTheTopic(t, filterLostDelivered)
+	r.restartFindsTheTopic(t)
+	message, _ := storeAs(t, r.relayRig, filterLostSession, "open-")
+	heard := r.standIn.next(t, message)
+	requireFrameGap(t, heard, true)
+	requireAnswerGap(t, r.subscribe(t, consumerRegistration(filterLostSession, "epoch-2", heldAdded, filterLostOther)), false)
+	again := r.standIn.receive(t, 1)[0]
+	if again.seq != heard.seq || again.msg.Reply == heard.msg.Reply {
+		t.Fatalf("the plant did not take: the frame after the restart is %d on %s, want the restart's copy of %d", again.seq, again.msg.Reply, heard.seq)
+	}
+	if again.msg.Header.Get(bus.RelayHeaderGap) == "true" || r.hearsOfAGap(t, heldAddedMessage) {
+		t.Error("the session had received the frame with the gap, and heard of the same gap again")
+	}
+}
+
+// A probe sends its frame again without the gap where the session has confirmed the key beside it since.
+// An answer to that copy does not show that the session heard of the lost topic, so the listener owes its
+// gap from then on. Control: leave the gap with the probe's frame.
+func TestAProbeThatTakesTheGapOffLeavesALostTopicsGapOwed(t *testing.T) {
+	t.Parallel()
+	rig := newNoticeOutcomeRig(t, newNoticeAckWindow(t), nil)
+	standIn := startSessionStandIn(t, rig.url, filterLostSession, nil)
+	registerPastItsStartAs(t, rig.relayRig, confirmingRegistration(t, filterLostSession, nil))
+	rig.relays.gaps.oweTopicGap(filterLostSession)
+	rig.relays.setOwned(endlessTerm())
+	message, _ := storeAs(t, rig.relayRig, filterLostSession, "silent-")
+	first := standIn.next(t, message)
+	requireFrameGap(t, first, true)
+	sequence, err := strconv.ParseUint(first.msg.Header.Get(bus.RelayHeaderGapStreamSeq), 10, 64)
+	if err != nil || rig.relays.gaps.owesTopicGap(filterLostSession) {
+		t.Fatalf("the plant did not take: the frame carries %v (%v), want both gaps on it", first.msg.Header, err)
+	}
+	key := &listenerwire.GapKey{StreamID: first.msg.Header.Get(bus.RelayHeaderGapStreamID), Sequence: sequence}
+	expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
+	requireAnswerGap(t, rig.subscribe(t, confirmingRegistration(t, filterLostSession, key)), false)
+	probe := standIn.next(t, message)
+	if probe.msg.Reply != first.msg.Reply {
+		t.Fatalf("the plant did not take: the copy after the pause came on %s, want the probe's on %s", probe.msg.Reply, first.msg.Reply)
+	}
+	requireFrameGap(t, probe, false)
+	if !rig.relays.gaps.owesTopicGap(filterLostSession) {
+		t.Error("the probe went out without the gap of the lost topic, and the listener does not owe it")
+	}
+}
+
+// A listener whose copy of the session's row is behind puts a lost topic back because the session asks for
+// it, and plans it as a topic that the session starts to follow. The stored row says that the session
+// followed it before, so the session hears of the gap, also from its next registration where this one is
+// never answered. Controls: judge by the planned row, and take a stored row that cannot be read for one
+// without the topic.
+func TestARegistrationPlannedFromAnOlderRowTellsALostTopicsGap(t *testing.T) {
+	t.Parallel()
+	registration := func() string { return consumerRegistration(filterLostSession, "epoch-1", heldAdded, filterLostOther) }
+	for _, row := range []struct {
+		name  string
+		first func(t *testing.T, r *filterLostRig)
+	}{
+		{"the registration is answered", func(*testing.T, *filterLostRig) {}},
+		{"its client gives up before the row is stored", func(t *testing.T, r *filterLostRig) {
+			waits, givesUp := context.WithCancel(testwait.Context(t))
+			r.deps.consumers.afterRegisterFilter = givesUp
+			r.mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(registration())).WithContext(waits))
+			r.deps.consumers.afterRegisterFilter = nil
+			if waits.Err() == nil {
+				t.Fatal("the plant did not take: the registration ended before it set the consumer's filter")
+			}
+		}},
+		{"the first read of the stored row fails", func(t *testing.T, r *filterLostRig) {
+			var failed atomic.Bool
+			swapRegistryInterestHandle(t, r.deps.registry, func(current bus.KeyValue) bus.KeyValue {
+				return leaderReadsFail(current, func(key string) bool { return key == filterLostSession && failed.CompareAndSwap(false, true) })
+			})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFilterLostRig(t, consumernames.ModeFixed, filterLostOther)
+			r.deps.registry.StopWatch()
+			elsewhere, err := store.Open(t.Context(), r.harness.client.Conn, store.WithReplicas(1))
+			if err != nil {
+				t.Fatalf("open another listener's registry: %v", err)
+			}
+			t.Cleanup(elsewhere.StopWatch)
+			if _, err := elsewhere.Upsert(store.Interest{SessionID: filterLostSession}, []string{heldAdded}); err != nil {
+				t.Fatalf("follow the topic at another listener: %v", err)
+			}
+			if copied, err := r.deps.registry.Get(testwait.Context(t), filterLostSession); err != nil || slices.Contains(copied.Topics, heldAdded) {
+				t.Fatalf("the plant did not take: this listener's copy of the row is %+v (%v), want it without %s", copied, err, heldAdded)
+			}
+			r.losesTheTopic(t, filterLostDelivered)
+			row.first(t, r)
+			if answer := r.subscribe(t, registration()); answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+				t.Errorf("a message on the followed topic went by, and the registration was answered %s, want a gap", answer.raw)
+			}
+			if filters := r.filters(t, filterLostSession); !slices.Contains(filters, heldAdded) {
+				t.Fatalf("the consumer follows %v, want the topic %s back", filters, heldAdded)
 			}
 			if r.hearsOfAGap(t, heldAddedMessage) {
 				t.Error("the session heard of the same gap again")

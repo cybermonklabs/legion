@@ -24,11 +24,12 @@ type gapNotices struct {
 }
 
 type gapAccount struct {
-	attempt  gapAttempt
-	topic    bool
-	rejects  bool
-	rejected uint64
-	pair     *gapPair
+	attempt    gapAttempt
+	topic      bool
+	topicFrame *relayFrame
+	rejects    bool
+	rejected   uint64
+	pair       *gapPair
 }
 
 type gapPair struct {
@@ -49,7 +50,7 @@ func (n *gapNotices) bindEpoch() uint64 {
 }
 
 func (n *gapNotices) setLocked(sessionID string, account gapAccount) {
-	if account.attempt == gapNoAttempt && account.pair == nil && !account.topic {
+	if account.attempt == gapNoAttempt && account.pair == nil && !account.topic && account.topicFrame == nil {
 		delete(n.sessions, sessionID)
 		return
 	}
@@ -66,7 +67,7 @@ func (n *gapNotices) registrationBegins(sessionID string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	account := n.sessions[sessionID]
-	n.setLocked(sessionID, gapAccount{attempt: gapAttemptOpen, topic: account.topic, pair: account.pair})
+	n.setLocked(sessionID, gapAccount{attempt: gapAttemptOpen, topic: account.topic, topicFrame: account.topicFrame, pair: account.pair})
 }
 
 func (n *gapNotices) registrationEnds(sessionID string, told bool, revision uint64) {
@@ -82,10 +83,12 @@ func (n *gapNotices) registrationEnds(sessionID string, told bool, revision uint
 			account.pair = &gapPair{revision: revision, epoch: n.bindEpoch()}
 		}
 	}
-	owed := account.topic && !told
-	n.setLocked(sessionID, gapAccount{topic: owed, pair: account.pair})
+	if told {
+		account.topic, account.topicFrame = false, nil
+	}
+	n.setLocked(sessionID, gapAccount{topic: account.topic, topicFrame: account.topicFrame, pair: account.pair})
 	n.mu.Unlock()
-	if owed && n.delivery != nil {
+	if account.topic && n.delivery != nil {
 		n.delivery.registrations.mark(sessionID)
 	}
 	if counts {
@@ -113,15 +116,36 @@ func (n *gapNotices) owesTopicGap(sessionID string) bool {
 	return n.sessions[sessionID].topic
 }
 
-func (n *gapNotices) topicGapTold(sessionID string) {
+func (n *gapNotices) topicGapGoesWith(sessionID string, frame *relayFrame) {
 	if n == nil {
 		return
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	account := n.sessions[sessionID]
-	account.topic = false
+	if !account.topic {
+		return
+	}
+	account.topic, account.topicFrame = false, frame
 	n.setLocked(sessionID, account)
+}
+
+func (n *gapNotices) topicGapLeaves(sessionID string, frame *relayFrame, heard bool) bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	account := n.sessions[sessionID]
+	if account.topicFrame != frame {
+		return false
+	}
+	account.topic, account.topicFrame = account.topic || !heard, nil
+	n.setLocked(sessionID, account)
+	if !heard && n.delivery != nil {
+		n.delivery.registrations.mark(sessionID)
+	}
+	return true
 }
 
 func (n *gapNotices) notWanted(sessionID string, why relayCancelReason, revision uint64) {
@@ -134,7 +158,9 @@ func (n *gapNotices) notWanted(sessionID string, why relayCancelReason, revision
 	if account.pair != nil && account.pair.revision <= revision {
 		account.pair = nil
 	}
-	account.topic = account.topic && why != relayCancelSessionGone
+	if why == relayCancelSessionGone {
+		account.topic, account.topicFrame = false, nil
+	}
 	account.rejects, account.rejected = true, max(account.rejected, revision)
 	n.setLocked(sessionID, account)
 }
