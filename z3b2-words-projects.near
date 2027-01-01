@@ -1,0 +1,10 @@
+file words-projects.sql 45f0816e31a086ac3c78bb2560c53008d9491e19908f61cd02fa00858773cfd0
+file words.py 5cf44c10308c0805516a37f8d2bd3fe8ae4948cbe783b7b494fd263511961ae5
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+step sql words-projects.sql z_fill_a
+step script words.py answersb db=z_fill_a places=yes table=z_places.documents final=b more=VFG forms=AV lists=ACD skip=lanes big=2 made=2 behind=2000
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_copied
+step script words.py memoryb db=z_fill_a places=yes table=z_places.documents final=b more=VFHG forms=AWVFHG skip=lists,made aims=29000 five=3
+step script words.py diskb db=z_fill_a places=yes table=z_places.documents final=b more=VFHG forms=WVFHG skip=lists,made aims=29000 five=2 empty=yes
