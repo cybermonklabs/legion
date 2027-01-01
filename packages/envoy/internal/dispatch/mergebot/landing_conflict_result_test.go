@@ -777,6 +777,7 @@ func TestAMemberThatGitHubRefusesAndThenNeverAnswersForLeaves(t *testing.T) {
 	if got := w.g.check("head-1"); got != "failure" {
 		t.Fatalf("merge-bot on the refused head is %q, want failure; calls=%v", got, w.g.calls)
 	}
+	w.nextGroup(t, 2, 3)
 	w.stepAfter(t, mergebot.LandingWaitLimit)
 	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1")
 }
@@ -797,6 +798,7 @@ func TestAMemberThatGitHubRefusesTwiceAndThenNeverAnswersForLeaves(t *testing.T)
 	if got := w.g.check("head-1"); got != "failure" {
 		t.Fatalf("merge-bot on the refused head is %q, want failure; calls=%v", got, w.g.calls)
 	}
+	w.nextGroup(t, 2)
 	w.step(t)
 	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
 	w.requireOpen(t, "before the limit")

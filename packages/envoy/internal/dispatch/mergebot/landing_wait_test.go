@@ -156,11 +156,8 @@ func (w *waitingLanding) requireLeft(t *testing.T, number int, want string) {
 	}
 }
 
-// Whatever a landing waits for, it keeps its tested staging, and each LandingWaitLimit without a merge
-// it warns of the reason. A member that it waits for leaves alone where the bot's next group goes on
-// without that member, and the others merge with no new test. Where GitHub answers another member and
-// not that one, it leaves at the first limit, whatever the next group takes
-// (dispatch://INFRA-7964/spec#b-r-land).
+// TestAMemberThatALandingWaitsForLeavesAlone checks that the next group can go on
+// without a waiting member before it leaves, including where GitHub answers for a peer.
 func TestAMemberThatALandingWaitsForLeavesAlone(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -208,6 +205,10 @@ func TestAMemberThatALandingWaitsForLeavesAlone(t *testing.T) {
 			t.Parallel()
 			w := newWaitingLanding(t, 3)
 			row.hold(w)
+			others := slices.DeleteFunc([]int{1, 2, 3}, func(number int) bool { return number == row.member })
+			if row.unanswered {
+				w.nextGroup(t, others...)
+			}
 			w.step(t)
 			w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
 			if w.warnings("") != 0 {
@@ -226,7 +227,6 @@ func TestAMemberThatALandingWaitsForLeavesAlone(t *testing.T) {
 			if row.member == 0 {
 				return
 			}
-			others := slices.DeleteFunc([]int{1, 2, 3}, func(number int) bool { return number == row.member })
 			w.nextGroup(t, others...)
 			w.step(t)
 			w.requireLeft(t, row.member, "no merge for 10 minutes: "+row.reason)
@@ -504,6 +504,7 @@ func TestALandingWaitsForEachMemberWhileGitHubAnswersNone(t *testing.T) {
 	w := newWaitingLanding(t, 3)
 	pulls := maps.Clone(w.g.pulls)
 	clear(w.g.pulls)
+	w.nextGroup(t, 2, 3)
 	w.step(t)
 	w.stepAfter(t, mergebot.LandingWaitLimit)
 	w.requireOpen(t, "while GitHub answers for nobody")
@@ -566,6 +567,7 @@ func TestALandingKeepsGitHubSilenceAcrossARepositoryWait(t *testing.T) {
 func TestALandingTimesOutASilentLayerAndItsUpperLayers(t *testing.T) {
 	w := newWaitingLanding(t, 3, 1, 2)
 	delete(w.g.pulls, 1)
+	w.nextGroup(t, 3)
 	w.step(t)
 	w.stepAfter(t, 10*time.Minute)
 	left := departures(t, w.stagingRig, w.staging)
@@ -583,6 +585,8 @@ func TestALandingsLastMemberTimesOutWhenAFormerMemberAnswers(t *testing.T) {
 	w.pull(2).GitHubReadiness = nil
 	w.readiness.Snapshot.PullRequests = slices.DeleteFunc(w.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })
 	w.landSteps(t, w.g, 1)
+	w.group.BaseSHA, w.group.Members = w.g.main, []mergebot.Member{{Number: 3, Head: "head-3"}}
+	w.recordGroup(t)
 	w.stepAfter(t, 10*time.Minute)
 	left := departures(t, w.stagingRig, w.staging)
 	if !landed(t, w.stagingRig) || len(left) != 1 || left[2].reason != mergebot.LeftNotReady || !slices.Equal(w.g.applied, []int{1}) {
@@ -667,6 +671,7 @@ func TestAMemberLeavesForAFactThatGitHubGivesForAnotherAlone(t *testing.T) {
 			t.Parallel()
 			w := newWaitingLanding(t, 3)
 			row.hold(w, 1)
+			w.nextGroup(t, 2, 3)
 			w.step(t)
 			w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
 			w.requireOpen(t, "before the limit")
@@ -678,6 +683,7 @@ func TestAMemberLeavesForAFactThatGitHubGivesForAnotherAlone(t *testing.T) {
 			w := newWaitingLanding(t, 3)
 			kept := slices.Clone(w.readiness.Snapshot.PullRequests)
 			row.hold(w, 1, 2, 3)
+			w.nextGroup(t, 2, 3)
 			w.step(t)
 			for range 3 {
 				w.stepAfter(t, mergebot.LandingWaitLimit)
@@ -716,6 +722,7 @@ func TestOneUnansweredReadAfterALongWaitTakesNobodyOut(t *testing.T) {
 			t.Parallel()
 			w := newWaitingLanding(t, 3)
 			hold(w, true)
+			w.nextGroup(t, 2, 3)
 			w.step(t)
 			w.stepAfter(t, mergebot.LandingWaitLimit+time.Minute)
 			hold(w, false)
@@ -801,6 +808,7 @@ func TestEachMemberThatGitHubDidNotAnswerForLeavesInOneStep(t *testing.T) {
 	w := newWaitingLanding(t, 4)
 	delete(w.g.pulls, 1)
 	delete(w.g.pulls, 2)
+	w.nextGroup(t, 4)
 	w.step(t)
 	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
 	w.requireOpen(t, "before the limit")
@@ -817,9 +825,8 @@ func TestEachMemberThatGitHubDidNotAnswerForLeavesInOneStep(t *testing.T) {
 	}
 }
 
-// GitHub's answers for the members that merged are answers for the others too. So the last member,
-// whose reads GitHub has left unanswered for 10 minutes, leaves, and the bot warns once, naming it,
-// that the landing stands still. Where GitHub answers none of them, the member stays and the bot warns.
+// TestTheLastMemberLeavesWhereGitHubAnswersTheMembersThatMerged checks that merged peers
+// supply the needed GitHub answer when the next group goes on without the silent member.
 func TestTheLastMemberLeavesWhereGitHubAnswersTheMembersThatMerged(t *testing.T) {
 	const reason = "GitHub does not answer the merge bot's read of #3"
 	for _, row := range []struct {
@@ -844,6 +851,8 @@ func TestTheLastMemberLeavesWhereGitHubAnswersTheMembersThatMerged(t *testing.T)
 			}
 			row.after(w)
 			w.landSteps(t, w.g, 1)
+			w.group.BaseSHA, w.group.Members = w.g.main, []mergebot.Member{{Number: 4, Head: "head-4"}}
+			w.recordGroup(t)
 			w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
 			w.requireOpen(t, "before the limit")
 			w.stepAfter(t, time.Second)
@@ -902,6 +911,7 @@ func TestAMemberWhoseFactCameBackOnceBeginsItsSilenceAgain(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newWaitingLanding(t, 3, row.stack...)
+			w.nextGroup(t, 3)
 			row.lacks(w, row.silent, true)
 			w.step(t)
 			for range 9 {
@@ -1085,6 +1095,7 @@ func TestAReadThatHangsHidesNoAnswerForAnotherMember(t *testing.T) {
 	free := make(chan struct{})
 	reads := &hangingRead{landingGitHub: w.g, hangs: 2, frees: 3, free: free, freed: sync.OnceFunc(func() { close(free) })}
 	w.b.StagingGitHub = reads
+	w.nextGroup(t, 3)
 	w.step(t)
 	w.stepAfter(t, mergebot.LandingWaitLimit)
 	if left := departures(t, w.stagingRig, w.staging); len(left) != 2 || left[1].reason != mergebot.LeftNotReady || left[2].reason != mergebot.LeftNotReady {
