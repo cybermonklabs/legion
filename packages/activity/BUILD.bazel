@@ -3,7 +3,8 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":bun_tests.bzl", "OUTPUTS", "activity_bun_tests", "bun_test_files")
 load(":preview.bzl", "activity_preview_targets")
 
-# The read pool's rows run in two targets, so each stays under half its time limit.
+# The read pool's rows run in three targets (these three lists), so each stays under half its time
+# limit.
 _POOL_TESTS = ["server/read-pool.test.ts"]
 
 _POOL_WORKER_TESTS = ["server/read-pool-workers.test.ts"]

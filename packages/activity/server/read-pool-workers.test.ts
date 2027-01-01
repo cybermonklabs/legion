@@ -382,9 +382,10 @@ processRow(
       // Two sentinel timers race the pool's own real kill timer for the queued read in this event
       // loop, and the kill must fire before each. Timers of one event loop fire in the order they
       // are due, however late they all run, so these orders hold under any load.
-      // - "leave", armed as the pool kills the first stuck read's worker (the moment the queued
-      //   read leaves the queue), is due 10 ms before a kill timer that counted the deadline and
-      //   the grace from that moment. The pool's timer counts from the read's arrival, so it is due
+      // - "leave", armed as the pool kills the first stuck read's worker (the queued read leaves
+      //   the queue a little after that), is due 10 ms before a kill timer that counted the
+      //   deadline and the grace from that kill, so it is due before one counted from the queued
+      //   read's leaving too. The pool's timer counts from the read's arrival, so it is due
       //   sooner by the time the read waited in the queue: about 1.1 s, less the time from the
       //   first stuck read's arrival to the second's. The row needs that wait to exceed 10 ms.
       // - "late", armed as the queued read arrives, is due 100 ms after the pool's kill, both

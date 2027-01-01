@@ -4,12 +4,14 @@ import { join } from "node:path";
 import { bunTestExtensions, bunTestForms, everyFile, outputs, root } from "./package-files.fixture";
 
 // A Starlark file of the package without its comments, each string in double quotes and each
-// docstring empty. A string that this cannot write so (one that holds a double quote, or a single
-// line string that does not end on its line) stops the test, so each `"` below starts or ends a
-// string.
+// docstring empty. A string that this cannot write so stops the test: one that holds a double
+// quote, a single line string that does not end on its line, or a triple-quoted string that is not
+// a docstring (a statement alone on its lines, outside any bracket). So each `"` below starts or
+// ends a string, and a text that this writes as "" has no value that code reads.
 function source(name: string): string {
   const text = readFileSync(join(root, name), "utf8");
   let out = "";
+  let depth = 0;
   for (let index = 0; index < text.length; index++) {
     const char = text[index] ?? "";
     if (char === "#") {
@@ -22,13 +24,22 @@ function source(name: string): string {
       while (end < text.length && !text.startsWith(quote, end) && (triple || text[end] !== "\n"))
         end += text[end] === "\\" ? 2 : 1;
       const item = text.slice(index + quote.length, end);
-      if (!text.startsWith(quote, end) || (!triple && item.includes('"')))
+      const lineEnd = text.indexOf("\n", end + quote.length);
+      const docstring =
+        depth === 0 &&
+        text.slice(text.lastIndexOf("\n", index - 1) + 1, index).trim() === "" &&
+        text.slice(end + quote.length, lineEnd < 0 ? text.length : lineEnd).trim() === "";
+      if (!text.startsWith(quote, end) || (triple ? !docstring : item.includes('"')))
         throw new Error(
           `${name} has a string this test cannot read: ${text.slice(index, index + 40)}`
         );
       out += triple ? '""' : `"${item}"`;
       index = end + quote.length - 1;
-    } else out += char;
+    } else {
+      if ("([{".includes(char)) depth++;
+      else if (")]}".includes(char)) depth--;
+      out += char;
+    }
   }
   return out;
 }
