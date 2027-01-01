@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,34 @@ func TestRowsGivesEachRowAndMarkOfTheSlice(t *testing.T) {
 	}
 	if read, err := readRows(ctx, s, 1); err != nil || len(read) != 0 {
 		t.Errorf("empty slice gave %v, %v", read, err)
+	}
+}
+
+func TestRowsGivesTheNewFormOfARowWrittenDuringThePass(t *testing.T) {
+	t.Parallel()
+	s, _, js := clusterState(t)
+	ctx := testwait.Context(t)
+	rowsReader(t, js, 0, "newest", "behind")
+	first, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
+	if err != nil || first.Outcome != Stored {
+		t.Fatalf("first form: %+v, %v", first, err)
+	}
+	awaitPending(t, js, 0, 1)
+	var second Answer
+	var read []uint64
+	for entry, err := range s.Rows(ctx, 0) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read = append(read, entry.Revision); len(read) > 1 {
+			continue
+		}
+		if second, err = s.WriteRow(ctx, 0, "session", copyRow(), first.Seq); err != nil || second.Outcome != Stored {
+			t.Fatalf("second form: %+v, %v", second, err)
+		}
+	}
+	if want := []uint64{first.Seq, second.Seq}; !slices.Equal(read, want) {
+		t.Errorf("the pass gave the row at numbers %d, want %d: the count that came with the first form knew nothing of the second", read, want)
 	}
 }
 

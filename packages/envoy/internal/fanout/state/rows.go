@@ -57,7 +57,9 @@ type Entry struct {
 
 // Rows gives every row, behind mark and end of a mark of slice in one pass of the slice's provisioned
 // reader (topology.FanoutRowsReaderName), which it first sets back to the bucket's first number. The pass
-// is complete only where the sequence ends without an error: it then gave every key that the leader lists.
+// is complete only where the sequence ends without an error: it then reached the newest number that the
+// leader names for the rows and for the marks, and gave every key that the leader lists. The reader's own
+// count of what is left can be wrong, so it only sizes a pull.
 // A pass that ends early gives its error last, with a zero Entry. A key that is written during the pass
 // can come twice, and its higher revision counts. Only a reader's leader answers its reset, so a reader
 // that is not there, or has no leader now, answers nothing and the pass ends at its wait of five seconds.
@@ -111,15 +113,25 @@ func (s *State) pass(ctx context.Context, slice int, take func(Entry) bool) erro
 		return fmt.Errorf("state: pull from the reader %s: %w", reader, err)
 	}
 	defer func() { _ = pulls.Unsubscribe() }()
-	for p.pending = reset.NumPending; p.pending > 0; {
-		err := p.pull(ctx, pulls, s.readWait)
-		switch {
-		case errors.Is(err, errPassStopped):
+	p.pending = reset.NumPending
+	for {
+		newest, err := s.newestOf(ctx, p.rows, p.marks)
+		if err != nil {
 			return err
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case err != nil:
-			return fmt.Errorf("%w: reader %s with %d keys left: %w", ErrReadCutShort, reader, p.pending, err)
+		}
+		if p.last >= newest {
+			break
+		}
+		for p.last < newest {
+			err := p.pull(ctx, pulls, s.readWait)
+			switch {
+			case errors.Is(err, errPassStopped):
+				return err
+			case ctx.Err() != nil:
+				return ctx.Err()
+			case err != nil:
+				return fmt.Errorf("%w: reader %s at number %d of %d: %w", ErrReadCutShort, reader, p.last, newest, err)
+			}
 		}
 	}
 	for _, prefix := range []string{p.rows, p.marks} {
@@ -138,10 +150,22 @@ func (s *State) pass(ctx context.Context, slice int, take func(Entry) bool) erro
 	return nil
 }
 
+func (s *State) newestOf(ctx context.Context, prefixes ...string) (uint64, error) {
+	var newest uint64
+	for _, prefix := range prefixes {
+		last, err := s.kv.LastRevisionFromLeader(ctx, strings.TrimPrefix(prefix, s.subject(""))+">")
+		if err != nil {
+			return 0, err
+		}
+		newest = max(newest, last)
+	}
+	return newest, nil
+}
+
 func (p *pass) pull(ctx context.Context, pulls *nats.Subscription, wait time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	batch, err := pulls.FetchBatch(int(min(p.pending, pullMessages)), nats.Context(ctx), nats.PullMaxBytes(pullBytes))
+	batch, err := pulls.FetchBatch(int(min(max(p.pending, 1), pullMessages)), nats.Context(ctx), nats.PullMaxBytes(pullBytes))
 	if err != nil {
 		return err
 	}

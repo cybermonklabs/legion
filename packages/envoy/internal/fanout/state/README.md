@@ -60,7 +60,8 @@ A place without a readable `began` is returned without an error and with `Began`
 
 `Rows` gives every row, mark and end of a slice in one pass of the provisioned reader `topology.FanoutRowsReaderName`, which it sets back to the bucket's first number.
 The reader must filter the slice's `newest` and `behind` keys, confirm nothing and deliver from the first number.
-The pass is complete only where it ends without an error: the deliveries then came one after another, and no key that the leader lists is missing.
+The pass is complete only where it ends without an error: the deliveries then came one after another up to the newest number that the leader names for the rows and for the marks, and no key that the leader lists is missing.
+The reader's own count of what is left can be wrong, so it only says how much one pull asks for.
 `ErrReadCutShort` means that the caller drops what the pass gave and starts another.
 A value that does not decode comes with its error, session and revision, and does not end the pass.
 Only a reader's leader answers its set-back, so where the reader is missing or has no leader, the pass ends with `context.DeadlineExceeded` after five seconds.
