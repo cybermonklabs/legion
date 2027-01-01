@@ -211,7 +211,7 @@ else
 fi
 comment="$(session proxy POST "/api/v1/issues/$issue/comments" '{"body":"A comment the approve placeholder must not write."}')"
 mint="$(session proxy POST /api/v2/me/agent-tokens '{"name":"from-the-proxy","scopes":["person","approve"]}')"
-change="$(session proxy PATCH /api/v2/me/agent-tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
+change="$(session proxy PATCH /api/v2/tokens/5f070414-1a7c-43a3-8818-cf76eded9806 '{"scopes":["person","approve"]}')"
 comments="$(session comments | body_count comments)"
 tokens="$(session agent-tokens | body_count items)"
 for step in "1c comment:$comment" "1d token mint:$mint" "1d token change:$change"; do

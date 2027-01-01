@@ -784,7 +784,7 @@ async function tokenSequence() {
       "clients-api-v2",
       201
     );
-  const removed = await person("PATCH", `/api/v2/me/agent-tokens/${token.id}`, { scopes: [] });
+  const removed = await person("PATCH", `/api/v2/tokens/${token.id}`, { scopes: [] });
   await storedToken(token.id, [], "api-v2-remove-stored", removed);
   for (const issueVersion of ["v1", "v2"])
     await create(
@@ -795,7 +795,7 @@ async function tokenSequence() {
       403,
       { code: "ISSUE_CREATE_SCOPE_REQUIRED" }
     );
-  const restored = await person("PATCH", `/api/v2/me/agent-tokens/${token.id}`, {
+  const restored = await person("PATCH", `/api/v2/tokens/${token.id}`, {
     scopes: ["issue-create"],
   });
   await storedToken(token.id, ["issue-create"], "api-v2-restore-stored", restored);
