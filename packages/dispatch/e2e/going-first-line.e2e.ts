@@ -5,7 +5,7 @@ import { deciderRequests, setDecisions } from "./fake-decider-helpers";
 import { modelRequests } from "./fake-model-helpers";
 import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { searchable } from "./search";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const LINES = "/api/v2/going-lines";
 
