@@ -54,6 +54,23 @@ var acceptedMigrations = []acceptedMigration{{
 		"INFRA-8609 no longer changes this migration's SQL; #19038 (INFRA-6759) changed only the comment on line 10. " +
 		"No release and no staging database has this migration: STAGE checked both staging databases on 2026-12-30. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270101051500,
+	path:       daemon + "/internal/store/migrations/20270101051500_decisions_step_gone.up.sql",
+	fileSHA256: "94648aa2f99fd94d478c0bf9fbe6f1d7e2d24fb3393a45557c5a4a2c390c31c8",
+	previous: []string{
+		"4f379cece97a052efffb896fd667cc54f8d84016", "a2ce8e9a73cfafd1d0c033bc0190cd841fd06939", "c9cbaba8667c190af0f686ff1338d479b91ae654",
+		"712f0b70d2f5163b016e99a09138731380f24da5", "9ecc572bde9258c9fee60d950b83428654b2832a",
+	},
+	findings: []string{"DO sha256:c6dda234214e2aa10e307733373a0e0dd5419d43f5e38107f363032d6e972c01"},
+	reason: "the DO block writes rows alone, and only those of the design-gate step decisions. " +
+		"It deletes them from design_gates and readmitted_approvals, takes the step out of payload in outbox rows of the kind design_gates_publish, " +
+		"and sets the nullable ready_pending_step and ready_pending_version of issues to null together. " +
+		"It runs no DDL and no dynamic SQL, calls built-in functions alone, and sets no setting, search path, default or constraint. " +
+		"The triggers of these tables that it fires are legion_tree_fence, which checks nothing outside a fenced transaction, " +
+		"issues_hold_reason_follows_hold, which clears hold_reason where the issue is not held, and the marks of the selected claim states. " +
+		"Each release from 49.0.0 (4f379cec) to 49.1.3 (9ecc572b) writes no row of the step and passes over one that it reads, " +
+		"and none names the two columns of issues outside its migrations.",
 }}
 
 type recordMatch struct {
