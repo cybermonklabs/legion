@@ -76,12 +76,17 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 		return task, nil, err
 	}
 	waits := false
+	var refusedKey error
 	var newest *workflowstore.SessionTaskLaunch
 	for i := range launches {
 		launch := &launches[i]
 		if sees, err := s.ReadsRow(r.Context(), routing.ProjectPathIssue, core.StepPath{"key": launch.Issue}); err != nil {
 			return task, nil, err
 		} else if !sees {
+			continue
+		}
+		if err := core.AuthorizeTaskWorkerKey(writer, launch.WorkerKey); err != nil {
+			refusedKey = err
 			continue
 		}
 		if newest == nil || launch.BoundAt != nil && (newest.BoundAt == nil || launch.BoundAt.After(*newest.BoundAt)) {
@@ -102,6 +107,9 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
 			return task, nil, err
 		}
 	}
+	if newest == nil && refusedKey != nil {
+		return task, nil, refusedKey
+	}
 	if waits || newest == nil || newest.Reported {
 		return task, nil, errNoTaskReady
 	}
@@ -119,6 +127,16 @@ func readLaunchTask(write *runReportWrite, launch *workflowstore.SessionTaskLaun
 	attempt := workflow.Attempt(write.Run)
 	if attempt == nil {
 		return nil, legionkit.ErrReportMissing
+	}
+	stored, err := workflowstore.ReadTaskLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, legionkit.ErrReportMissing
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := core.AuthorizeTaskWorkerKey(write.writer, stored.WorkerKey); err != nil {
+		return nil, err
 	}
 	ready, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, launch.Number, attempt.TaskKey, write.writer, http.Header{})
 	if err != nil {

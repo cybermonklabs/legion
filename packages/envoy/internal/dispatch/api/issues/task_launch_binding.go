@@ -2,6 +2,7 @@ package issues
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"strings"
 
@@ -62,6 +63,12 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 		input.AgentKey != "" && !contracts.StepAgentTextHolds(input.AgentKey) {
 		return nil, core.Errorf(apicode.RunReportInput, "the task launch has an invalid session, agent, or legacy start ordinal")
 	}
+	if input.WorkerKey != nil {
+		thumbprint, err := base64.RawURLEncoding.Strict().DecodeString(*input.WorkerKey)
+		if err != nil || len(thumbprint) != 32 || len(*input.WorkerKey) != 43 || input.Session == "" {
+			return nil, core.Errorf(apicode.RunReportInput, "a task launch's worker key requires a session and a valid thumbprint")
+		}
+	}
 	turn, err := workflow.LaunchTurn(ctx, write.tx, a, number)
 	if err != nil {
 		return nil, err
@@ -120,7 +127,7 @@ func bindTaskLaunch(write *runReportWrite, input report.Binding, number int64, b
 	}
 	agent := workflowstore.TaskLaunchAgent(input, a.Definition)
 	launch := workflowstore.RunLaunch{Run: a.ID, Number: number, BindingID: binding, Session: input.Session, AgentKey: agent,
-		Placement: placement, ReadinessRevision: slot.ReadinessRevision,
+		Placement: placement, ReadinessRevision: slot.ReadinessRevision, WorkerKey: input.WorkerKey,
 		DurableReports: core.V2Query[runLaunchBindingQuery](write.request).ReportWriteRoute != nil}
 	confirmation, err := workflow.ConfirmTaskLaunch(ctx, write.tx, a, launch, turn, write.review.comparison, write.review.comparisonSupported)
 	if err != nil {

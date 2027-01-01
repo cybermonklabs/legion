@@ -1206,6 +1206,7 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_plan_cancellation_answers":     {Class: RowSecurityOpen},
 	"workflow_review_checks_owed":            {Class: RowSecurityOpen, View: true},
 	"workflow_run_report_acceptances":        {Class: RowSecurityOpen},
+	"workflow_run_report_notices":            {Class: RowSecurityServer, Holds: "the issue whose saved report needs an architect notice", Requests: true},
 	"workflow_run_report_refusals":           {Class: RowSecurityOpen},
 	"workflow_step_counts":                   {Class: RowSecurityOpen, View: true},
 	"workflow_step_fill":                     {Class: RowSecurityOpen},
