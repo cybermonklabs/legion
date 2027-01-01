@@ -1185,7 +1185,9 @@ So is a list whose own answer is the first word on that removal.
 The notice that all follows are gone takes every topic out for the same reason, and keeps the list's number.
 In the running program it counts as an empty list of the stay that the last `no_list` named, also where the host had saved none, so a topic that the service has after all is told.
 A topic that another program ended stays with that program's list, which already lacks it.
-The session's own names, those of its subagents included, are told neither as taken on nor as taken off (`session-names.ts`), since the service leaves them out of each list without a word: a follow of one is answered, and that is all.
+The session's own names are told neither as taken on nor as taken off (`session-names.ts`), since the service leaves them out of each list without a word: a follow of one is answered, and that is all.
+They are its direct name and those of its subagents, and its own lanes of Dispatch, merge states, Envoy's notices and the broker's wakes.
+A limited member is refused its own merge states, and the host hears that as any other refusal.
 
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
 Its `origin_subject` is handed on as it was stored, and a subject of a private project begins with `private.<KEY>.`.
@@ -1686,6 +1688,7 @@ From each new state all faults but one are healed, without a new connection wher
 Its judge (`test/native/session-judge/`) sees the calls, the answers, the host's words, the clock and that service, and nothing of the state of the library.
 It counts the row of the lists by the calls and the answers, and the open saves and the host's wishes say when that row ends.
 From the third answer of a row on, the next list may wait for the row's pause, and at most a quarter longer.
+Where a pause of the library can have caused a delay, the judge counts it as one, so it can miss a list that goes late after a slow save.
 By itself the test plays single events, and `bun_test_native_session_events` does so in shares with each change.
 `LEGION_TEST_SESSION_DEPTH=2` plays every order of two.
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`, `bun_test_native_session_long` and `bun_test_native_session_search`.

@@ -514,6 +514,11 @@
       "name": "outbox_task_check_failure",
       "sha256": "e8905b552c23ab8df16d91c65cff50ad835de7c84d34238d4b3b3620a67233d8",
       "effect": "adds"
+    },
+    {
+      "name": "task_return_basis",
+      "sha256": "b12ce4083cb4cdd1eb6abc68be28e9d0eab8d7c01e064b04d2b82bde6c90b3f3",
+      "effect": "adds"
     }
   ],
   "maps": {
