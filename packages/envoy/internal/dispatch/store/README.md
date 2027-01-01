@@ -1078,10 +1078,11 @@ Keep the two apart when you change either.
 
 A comment that Dispatch makes from a message takes what the message knows about its writer and its agent, also while both wait for the key fill.
 That shows the comment to nobody.
-Before a release lets somebody edit a direct post, the stamp has to take the keys from the edit, and the older texts in `comment_block_texts` have to keep theirs.
 The release pass `moved-post-writers-copy` does the same for the comments from before, and writes the row `moved_post_writers` in `key_fills`.
 Its `done_at` says that nothing was left when the pass ran.
 What the key fill teaches a message after that comes to its comment in the step `comments`.
+
+Before a release lets somebody edit a direct post, the stamp has to take the keys from the edit, and the older texts in `comment_block_texts` have to keep theirs.
 
 The steps `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts` come after the walks over the tables.
 They stamp each row again that took its keys while the post had none, because a walk passes by a row that looks whole.
@@ -1090,7 +1091,13 @@ The row of `direct_posts` says that every direct post, and every row that takes 
 A row takes no keys from a row that has none yet.
 So the key fill walks over a table after the tables in `takesKeysFrom`, and leaves it out of a round that could not finish one of them.
 When a change gives a table a new source, a fill that is under way can have passed the table already.
-The change's migration then begins that step again unless the step of the source has ended, as `20270101140100_direct_posts_fill` does.
+The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
+
+That file pauses each fill of which it begins a step again.
+The server of the release before goes on with a fill until the release has replaced it, and past the comments it does not come back to them.
+So let the fill go on with `update key_fill_control set paused = false;` once no such server runs.
+One that comes to `comments` stops the fill by itself, because it does not know the stamp of direct posts.
+Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop` comes before the update.
 
 Before you drop the message tables:
 
