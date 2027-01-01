@@ -150,6 +150,17 @@ class PlanTest(InRepository):
         self.repo.git("reset", "-q", "--hard", self.base)
         self.repo.git("rm", "-q", CI)
         self.assertEqual((True, True), self.plan({}))
+        # The same doubled or missing step at the base and at the merge: equal, but not one step, so it counts as
+        # changed and ci's wait, which runs the base's copy, needs the plan job that refuses it.
+        other = ("bazel test //...", "bazel test //... --keep_going")
+        for case, text in {"doubled at both": CI_TEXT + f"      - name: {WAIT_STEP}\n        run: true\n",
+                           "missing at both": self.ci_yaml(f"      - name: {WAIT_STEP}", "      - name: Other")}.items():
+            with self.subTest(case=case):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                self.assertIn(other[0], text)
+                base = self.repo.commit({CI: text})
+                merge = self.repo.commit({CI: text.replace(*other)})
+                self.assertEqual((True, True), rollback.plan(base, merge)[:2])
 
     def test_a_blob_none_clone_fetches_ci_yaml_at_both_commits_in_one_request(self):
         # The plan job reads a blob:none clone, where git fetches each missing file by itself, about a second
@@ -376,6 +387,12 @@ class WaitTest(InRepository):
             "an if: of another form": (edited("if: needs.plan.outputs.migrations == 'true'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20",
                                               "if: needs.plan.outputs.migrations != 'false'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20"),
                                        "job static's if: is not"),
+            # The gate and more: the whole if: must be the gate, not only its start.
+            "the gate with a condition after it": (
+                edited("if: needs.plan.outputs.migrations == 'true'\n    runs-on: ubuntu-24.04\n    timeout-minutes: 20",
+                       "if: needs.plan.outputs.migrations == 'true' && github.event_name == 'push'\n"
+                       "    runs-on: ubuntu-24.04\n    timeout-minutes: 20"),
+                "job static's if: is not"),
             "a key the base's plan does not give": (edited("needs.plan.outputs.templates == 'true'",
                                                            "needs.plan.outputs.fixtures == 'true'"),
                                                     "gated by the plan output 'fixtures'"),
