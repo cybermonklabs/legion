@@ -172,6 +172,7 @@ type Bot struct {
 	swept    map[string]bool
 
 	landingClocks map[string]*landingClock
+	stagingClaims map[string]time.Time
 	startHolds    map[string]*startHold
 	compareAfter  map[string]time.Time
 	comparedLast  map[string]map[string]bool
@@ -404,11 +405,31 @@ func (b *Bot) Step(ctx context.Context) {
 			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.stagingPace(repo))
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
-			} else if claimed {
+			} else if b.keepStagingClaim(repo, claimed) {
 				b.stageStep(ctx, repo)
 			}
 		}
 	}
+}
+
+// keepStagingClaim keeps the claim of repo's staging step that the bot made, and answers whether it
+// took the step. Where the claim that stood before it is not the one the bot wrote last, another
+// process held the staging step since, and may have stepped the landing: the bot then drops its
+// landing clock of repo, which holds only what this process saw, and its next landing step goes on
+// from the wait that the staging stored (landing.newClock). A claim that the bot's own last claim
+// refuses keeps the clock.
+func (b *Bot) keepStagingClaim(repo string, claim StagingClaim) bool {
+	if !claim.Prior.Equal(b.stagingClaims[repo]) {
+		delete(b.landingClocks, repo)
+	}
+	if !claim.Won {
+		return false
+	}
+	if b.stagingClaims == nil {
+		b.stagingClaims = map[string]time.Time{}
+	}
+	b.stagingClaims[repo] = claim.At
+	return true
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unreadResults bool, err error) {

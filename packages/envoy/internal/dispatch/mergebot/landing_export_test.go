@@ -1,9 +1,21 @@
 package mergebot
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 func RestartForTest(b *Bot) {
-	b.swept, b.sweep, b.landingClocks, b.startHolds, b.compareAfter, b.comparedLast = nil, nil, nil, nil, nil, nil
+	b.swept, b.sweep, b.landingClocks, b.stagingClaims, b.startHolds, b.compareAfter, b.comparedLast = nil, nil, nil, nil, nil, nil, nil
+}
+
+// StagingClaimForTest makes at the claim of repo's staging step that b wrote last, for a test that moves
+// b's own claim back in time.
+func StagingClaimForTest(b *Bot, repo string, at time.Time) {
+	if b.stagingClaims == nil {
+		b.stagingClaims = map[string]time.Time{}
+	}
+	b.stagingClaims[repo] = at
 }
 
 // SweptForTest marks the start sweep of repo as done.

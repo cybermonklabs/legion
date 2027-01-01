@@ -1051,7 +1051,8 @@ A member leaves:
   (`mergebot.GitHubAskLimit`) lacks the fact. The count is for one fact, and all the GitHub facts that
   Dispatch stores of a pull request, such as its review decision and its checks, share one count: it
   begins again where the member had the fact in between, or where the landing waits for something
-  else. It is also the process's own: a restart begins it again. The delivery
+  else. It is also the process's own: a restart begins it again, and so does a staging step that
+  another process took, as two processes can beside a deploy. The delivery
   rank, the results of the issue and the own `ci` of a pull request are no such facts, since Dispatch
   judges them: for these only the bot's next group counts. A member does not leave by this rule before
   the second call of its merge, and it does not leave once the journal holds its merge: the landing then
@@ -1087,7 +1088,9 @@ The bot logs the same line, with no group, where it can start no staging, and
 also where a passed staging is open in a mode in which the bot does nothing. From one minute on,
 `GET /api/v2/merge-bot/staging` shows the wait as `landing_wait`, with its reason, its pull request
 where it waits for one, and the time of the last merge or departure, or of the pass. A bot that
-restarts goes on from that time, and counts the minute after a refusal from the refusal. A reader who
+restarts goes on from that time, and counts the minute after a refusal from the refusal. So does a
+process after another process held the staging step of the repository, which the claim of the step
+shows: it keeps no part of the wait in memory past the other process's step. A reader who
 misses a project sees that there is a wait, and not its words.
 
 A failed check post or a plain merge whose outcome is unknown stops that step. The bot clears

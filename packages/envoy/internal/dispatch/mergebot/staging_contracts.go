@@ -61,5 +61,13 @@ type StagingStore interface {
 	UntoldLeft(ctx context.Context, repo string, limit int) ([]StagingLeft, error)
 	StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]Staging, error)
 	RecordStagingRefsDeleted(ctx context.Context, repo string, id uuid.UUID) error
-	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error)
+	ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (StagingClaim, error)
+}
+
+// StagingClaim is one claim of a repository's staging step. Won is whether the claim took the step,
+// and At the claim time that it wrote (zero where it did not win). Prior is the time of the claim that
+// stood when it was made (zero where none stood): the claim that it replaced, or the one that refused it.
+type StagingClaim struct {
+	Won       bool
+	At, Prior time.Time
 }
