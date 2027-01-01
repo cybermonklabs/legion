@@ -678,6 +678,7 @@ func takeAttestationTask(r *tasksRig, client *dispatch.HTTPClient, id string, ro
 					c.endTurn()
 					continue
 				}
+				body, _, _ = strings.Cut(body, "\n")
 				var identity reportTaskIdentity
 				if err := json.Unmarshal([]byte(body), &identity); err != nil || identity.Run == "" ||
 					identity.Launch == 0 || identity.BindingID != p.DeliveryID {
@@ -979,6 +980,12 @@ func newConfiguredAttestationRig(t *testing.T, configure func(*tasksRig), dispat
 		_, _ = fmt.Fprint(w, out)
 	})
 	r.githubURL = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet {
+			if suffix, found := strings.CutPrefix(req.URL.Path, repository+"/pulls/"); found && !strings.Contains(suffix, "/") {
+				r.pullAnswers(w, req)
+				return
+			}
+		}
 		if r.repo.Handler(w, req) {
 			return
 		}
