@@ -148,7 +148,7 @@ export async function readSettingsFile(env: HomeEnvironment): Promise<ReadonlyMa
     start = end < 0 ? data.length : end + 1;
   }
   for (const [index, bytes] of lines.entries()) {
-    const n = index + 1;
+    const n = index;
     if (bytes.length + 1 > MAX_LINE_BYTES) {
       throw refuse(
         `read the settings file ${path}: bufio.Scanner: token too long`,
