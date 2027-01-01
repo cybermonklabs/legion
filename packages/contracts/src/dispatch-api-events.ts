@@ -716,7 +716,6 @@ export const DispatchEventSchema = /* @__PURE__ */ lazySchema("DispatchEventSche
     project: z.string().optional(),
     type: z.string(),
     actor: z.object({ kind: z.string(), id: z.string().optional() }).passthrough(),
-    created_at: z.string().optional().catch(undefined),
     payload: z.object({}).passthrough(),
   })
 );

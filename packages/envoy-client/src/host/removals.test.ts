@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
 import {
   EnvoyApiError,
@@ -960,6 +961,7 @@ test.each([
   ["Dispatch's own time", "2026-12-30T11:00:00.250Z", ASKED - HOUR_MS + 250],
   ["the frame's stored time where Dispatch names none", undefined, ASKED],
   ["the frame's stored time where Dispatch's cannot be read", "yesterday", ASKED],
+  ["the frame's stored time where Dispatch's is Go's empty time", "0001-01-01T00:00:00Z", ASKED],
 ] as const)("a removal event was asked at %s", (_, created_at, askedAt) => {
   const data = JSON.stringify({
     event_id: "dispatch-7",
@@ -1343,7 +1345,7 @@ describe("a role's hand-back", () => {
     const settling = handBacks.settle("CORE.reviewer", "ses_a").then(() => {
       isSettled = true;
     });
-    await Bun.sleep(1);
+    await turn();
     expect(isSettled).toBe(false);
     expect(handBacks.isUnanswered("CORE.reviewer", "ses_a")).toBe(true);
     if (answer === undefined) open.resolve();

@@ -86,8 +86,10 @@ export function subscriptionRemoval(
   const parsedPayload = SubscriptionRemovedEventPayloadSchema.safeParse(parsedEvent.data.payload);
   if (!parsedPayload.success || parsedPayload.data.session_id !== sessionID) return undefined;
   if (parsedPayload.data.reported === true) return undefined;
+  const { created_at: created } = event as { created_at?: unknown };
+  const askedAt = typeof created === "string" ? rfc3339Millis(created) : undefined;
   return {
     topics: parsedPayload.data.topics ?? [],
-    askedAt: rfc3339Millis(parsedEvent.data.created_at ?? ""),
+    askedAt: askedAt !== undefined && askedAt > 0 ? askedAt : undefined,
   };
 }
