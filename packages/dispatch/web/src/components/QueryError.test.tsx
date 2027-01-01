@@ -7,6 +7,7 @@ import { type ReactNode, useState } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
+import { ApiError, NetworkError, notOfferedYetError } from "../api/client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { pressArmed } from "./focus-place";
 import { QueryError } from "./QueryError";
@@ -21,6 +22,7 @@ function Read({
   const query = useQuery({ queryFn: read, queryKey: ["read"] });
   return query.isError ? (
     <QueryError
+      error={query.error}
       message="References unavailable"
       onRetry={retry ?? (() => query.refetch())}
       retrying={query.isFetching}
@@ -275,5 +277,87 @@ test.each([
     disarm();
     view.unmount();
     stopFocusFixup();
+  }
+});
+
+const answers: readonly (readonly [what: string, error: unknown, offered: boolean])[] = [
+  ["no answer", new NetworkError("/api/v1/issues/CORE-1", new Error("lost")), true],
+  ["a failure the caller does not name", undefined, true],
+  ["the 404 of a route that a release still brings", notOfferedYetError(), true],
+  ...[401, 408, 429, 500, 502, 503, 504].map(
+    (status) => [`a ${status}`, new ApiError(status, { error: "no" }), true] as const
+  ),
+  ...[400, 403, 404, 409, 410, 422].map(
+    (status) => [`a ${status}`, new ApiError(status, { error: "no" }), false] as const
+  ),
+];
+
+test.each(answers)("after %s the line says so, and offers Retry where it can help", (...row) => {
+  const [, error, offered] = row;
+  const view = render(
+    <QueryError error={error} message="References unavailable" onRetry={() => undefined}>
+      <button type="button">Discard</button>
+    </QueryError>
+  );
+  try {
+    expect(screen.getByRole("alert")).toHaveTextContent("References unavailable");
+    expect(screen.queryAllByRole("button").map((button) => button.textContent)).toEqual(
+      offered ? ["Retry", "Discard"] : ["Discard"]
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Retry stays away while a refused read is sent again, and comes with an answer it can help", () => {
+  const line = (error: unknown, retrying: boolean): ReactNode => (
+    <QueryError
+      error={error}
+      message="References unavailable"
+      onRetry={() => undefined}
+      retrying={retrying}
+    />
+  );
+  const view = render(line(new ApiError(404, { error: "no" }), false));
+  const retry = () => screen.queryByRole("button", { name: "Retry" });
+  try {
+    expect(retry()).toBeNull();
+    view.rerender(line(null, true));
+    expect(retry()).toBeNull();
+    view.rerender(line(new ApiError(503, { error: "no" }), false));
+    expect(retry()).not.toBeNull();
+    view.rerender(line(null, true));
+    expect(retry()).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("Retry hands the focus on when the read it sent is refused", async () => {
+  let reads = 0;
+  const read = async (): Promise<string> => {
+    reads += 1;
+    if (reads === 1) return "One reference";
+    throw new ApiError(reads === 2 ? 503 : 404, { error: "no" });
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const view = renderRead(client, read);
+  try {
+    await screen.findByText("One reference");
+    await act(() => client.refetchQueries());
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(reads).toBe(3);
+    expect(screen.getByRole("alert")).toHaveTextContent("References unavailable");
+    expect(retry).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+    client.clear();
   }
 });

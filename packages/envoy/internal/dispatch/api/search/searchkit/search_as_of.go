@@ -2,8 +2,10 @@ package searchkit
 
 import (
 	"context"
-
+	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -256,12 +258,35 @@ text_kept as materialized (
 )`
 }
 
-func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (RankedWords, error) {
-	var words RankedWords
+type rankedWords struct{ standing, bounds, documents, others json.RawMessage }
+
+func (w rankedWords) with(other rankedWords) rankedWords {
+	return rankedWords{joinedJSON(w.standing, other.standing), joinedJSON(w.bounds, other.bounds), joinedJSON(w.documents, other.documents), joinedJSON(w.others, other.others)}
+}
+
+func (w rankedWords) encoded() json.RawMessage {
+	return slices.Concat([]byte(`{"standing":`), w.standing, []byte(`,"bounds":`), w.bounds, []byte(`,"documents":`), w.documents, []byte(`,"others":`), w.others, []byte(`}`))
+}
+
+func joinedJSON(a, b json.RawMessage) json.RawMessage {
+	const empty = len(`[]`)
+	switch {
+	case b == nil:
+		return a
+	case len(a) <= empty:
+		return b
+	case len(b) <= empty:
+		return a
+	}
+	return slices.Concat(a[:len(a)-1], []byte(","), b[1:])
+}
+
+func (s *Server) rankWordsAtACut(ctx context.Context, tx pgx.Tx, parameters SearchParameters, kinds SearchKinds) (rankedWords, error) {
+	var words rankedWords
 	batch := &pgx.Batch{}
 	batch.Queue(SearchWordsMemory)
 	batch.Queue(searchAsOfWordsQuery(*parameters.Versions, kinds), searchAsOfWordsArguments(parameters)...).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
+		return row.Scan(&words.standing, &words.bounds, &words.documents, &words.others)
 	})
 	batch.Queue(SearchWordsMemoryReset)
 	err := s.SendInOneTrip(ctx, tx, batch).Close()
@@ -536,12 +561,8 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 func searchAsOfVisibleItem(kind, id string, seen int) string {
 	return id + ` not in (
                    select item_node.id from graph_nodes item_node
-                    where ` + searchAsOfHiddenNode(kind, seen) + `)`
-}
-
-func searchAsOfHiddenNode(kind string, seen int) string {
-	return `item_node.kind = '` + kind + `' and ` + refs.MayBeRefusedRow(kind, "item_node") + `
-                      and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
+                    where item_node.kind = '` + kind + `' and ` + refs.MayBeRefusedRow(kind, "item_node") + `
+                      and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen)) + `)`
 }
 
 const searchAsOfEntryIssue = `(entry.kept->>'issue_key')`
@@ -621,19 +642,43 @@ var searchAskBlocksMovedStatement = `select k.id::text from ` + askrows.Judged(a
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *AsksAtTheCut {
-	read := &AsksAtTheCut{}
+type asksAtTheCut struct {
+	moved, wordingUnknown map[string]bool
+}
+
+func (r *asksAtTheCut) leaveOut(ctx context.Context, results []displaymodel.SearchResult, asks []string, trees bool) {
+	for index, result := range results {
+		if result.Kind != "ask" {
+			continue
+		}
+		place := "/results/" + strconv.Itoa(index)
+		lost := !slices.Contains(asks, result.ID)
+		if lost || r.moved[result.ID] {
+			asof.LeaveOut(ctx, place+"/href")
+		}
+		if lost || r.wordingUnknown[result.ID] {
+			asof.LeaveOut(ctx, place+"/snippet")
+			if trees {
+				asof.LeaveOut(ctx, place+"/snippet_tree")
+				asof.LeaveOut(ctx, place+"/snippet_tree_task_comments")
+			}
+		}
+	}
+}
+
+func queueAsksAtTheCut(batch *pgx.Batch, asks []string, cut asof.Cut) *asksAtTheCut {
+	read := &asksAtTheCut{}
 	batch.Queue(searchAskBlocksMovedStatement, asks).Query(func(rows pgx.Rows) error {
 		moved, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			return fmt.Errorf("read which asks' block documents changed after the cut: %w", err)
 		}
-		read.Moved = map[string]bool{}
+		read.moved = map[string]bool{}
 		for _, id := range moved {
-			read.Moved[id] = true
+			read.moved[id] = true
 		}
 		return nil
 	})
-	asof.QueueIDsAt(batch, asof.AsksWordingUnknownStatement, asks, cut, &read.WordingUnknown)
+	asof.QueueIDsAt(batch, asof.AsksWordingUnknownStatement, asks, cut, &read.wordingUnknown)
 	return read
 }

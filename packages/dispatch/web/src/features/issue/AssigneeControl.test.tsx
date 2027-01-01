@@ -13,15 +13,15 @@ import {
 } from "../../__tests__/commits";
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectDefaultAssigneesQuery } from "../../api/queries";
 import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedWriteNote } from "../writes/keyed-write";
 import { AssigneeControl } from "./AssigneeControl";
 
 beforeAll(async () => {
@@ -460,27 +460,30 @@ test("the issue header's Assignee list says the people could not be loaded when 
   }
 });
 
-test("an assignee the reader stopped says Retry asks again under its key, not a message's words", async () => {
-  const patchIssue = answerIssuePatches().mockRejectedValue(
-    new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
-  );
-  const { queryClient, unmount, user } = renderControl();
-  try {
-    const list = await openList(user, ASSIGNEE);
-    await waitFor(() => expect(rows(list)).toEqual(["Unassigned", "✓alice", "bob"]));
-    jest.useFakeTimers();
-    await userOnFakeClock().click(within(list).getByRole("option", { name: /^bob\b/ }));
-    await stopTheLateWrite(queryClient);
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("the assignee of CORE-1", "saved", {
-        method: "PATCH",
-        stopped: new SendStoppedError(),
-      })
+test.each(lateEndings)(
+  "an assignee pick %s says it may have been saved and what Retry does",
+  async (_ending, { end, stopped }) => {
+    const patchIssue = answerIssuePatches().mockRejectedValue(
+      new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
     );
-  } finally {
-    realClock();
-    unmount();
-    queryClient.clear();
-    patchIssue.mockRestore();
+    const { queryClient, unmount, user } = renderControl();
+    try {
+      const list = await openList(user, ASSIGNEE);
+      await waitFor(() => expect(rows(list)).toEqual(["Unassigned", "✓alice", "bob"]));
+      jest.useFakeTimers();
+      await userOnFakeClock().click(within(list).getByRole("option", { name: /^bob\b/ }));
+      await end(queryClient, patchIssue);
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("the assignee of CORE-1", "saved", {
+          method: "PATCH",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      unmount();
+      queryClient.clear();
+      patchIssue.mockRestore();
+    }
   }
-});
+);

@@ -927,8 +927,8 @@ func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *tes
 					stored++
 					continue
 				}
-				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "PRECONDITION_REQUIRED" {
-					t.Fatalf("concurrent upload: status=%d body=%s, want 201 or the 400 PRECONDITION_REQUIRED of one that names no version", response.Code, response.Body.String())
+				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusPreconditionRequired || code != "PRECONDITION_REQUIRED" {
+					t.Fatalf("concurrent upload: status=%d body=%s, want 201 or the %d PRECONDITION_REQUIRED of one that names no version", response.Code, response.Body.String(), http.StatusPreconditionRequired)
 				}
 			}
 			var created int

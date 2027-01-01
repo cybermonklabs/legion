@@ -72,6 +72,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_catchup_build_refused`, `envoy_catchup_store_settings` | `sum(increase(envoy_catchup_cases_total{case="…"}[90s])) > ${cases}`, with the rule's name after `envoy_catchup_` as the `case` | `1m` | `cases`: 0 | One refusal can come from a reconnect or from the topology step at work; a session that is refused asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 | `envoy_catchup_newest_not_there` | `sum(increase(envoy_catchup_cases_total{case="newest_not_there"}[90s])) > ${cases}` | `1m` | `cases`: 0 | The service can have read a mailbox that was behind the row for a moment; a session whose page waits asks again after at most 38 seconds, so a fault that lasts is counted anew in at least every second scrape, and a single count shows for 30 seconds only |
 | `envoy_catchup_server_not_asked` | The same with `case="server_not_asked"` | `2m` | `cases`: 0 | A server that starts again is back within 2 minutes, and after 10 minutes the copy counts as lost |
+| `envoy_catchup_reader_silent` | The same with `case="reader_silent"` | `2m` | `cases`: 0 | A server that starts again, or a consumer whose lead moves, is back within 2 minutes, and the replica that reads old mail asks at least every 30 seconds whether the consumer is there |
 
 In the table, `young_or_increase(c[5m])` stands for `sum(last_over_time(c[5m]) unless c offset 5m or increase(c[5m]))`.
 A series that did not exist 5 minutes ago counts from 0 there, since `increase()` sees nothing of what its first sample holds: a replica can count a case, or refuse a whole wave of sign-ins, before its first scrape.
@@ -172,6 +173,7 @@ The series of a listener that has ended also counts for 5 minutes, so a move rig
 Meanwhile it answers each claim, release, send and lookup for a role of the group with "try again".
 `envoy_role_group_listeners_differ` can stay silent then, since it compares numbers and not whether a record counts.
 A listener that serves every role itself does not fire it: on a hub without the role service's stores, and before their installation is finished, the gauge is 0, and with a fixed key of the hub it has no sample.
+The gauge stays 0 while the meta leader of a hub without those stores is silent, but a listener that starts in that time has never heard that there are none, and fires the alert until the leader is back.
 The alert names no cause, because the series of a cause that has ended would hold it for 5 minutes more.
 Three places name the cause:
 
@@ -187,7 +189,7 @@ What ends it depends on the cause, and `cmd/role-service/README.md`, "The two bu
 
 - `newer_version` ends with the release that wrote the record.
 
-- `key_unreadable` and `stores_lost` end once a bucket answers with a record again.
+- `key_unreadable` and `stores_lost` end once a bucket answers with a record again, and on a hub without a role service once NATS's meta leader answers.
 
 While a group is on the service and its stores are gone, restart no listener.
 
@@ -425,6 +427,16 @@ The log names one session a minute for each replica, and in `left_out` how many 
 The leader has no readable copy, and another server that can have one gives no answer.
 Look at the servers that hold `ENVOY_MAILBOXES`, and bring back the one that is away.
 10 minutes after the first question the copy counts as lost, the session is told, and [its own alert](#envoy_catchup_copy_damaged) fires.
+
+### envoy_catchup_reader_silent
+
+The log has the reason in `error`, and in `left_out` how many findings had no line since the last one.
+The replica that reads old mail got no answer from the consumer `catchup-old-mail` of `ENVOY_MAILBOXES`, or that consumer is not there.
+Or another replica had no word from the one that reads: `error` then begins with `ask the replica that reads old mail`. Where the hub refuses that question, bring the auth service to a release that knows it.
+Where no replica has `ENVOY_CATCHUP_OLD_MAIL_GIB`, none reads: each says so in one line at its start, and [the order of the rollout](../cmd/catchup/README.md#order-of-the-rollout) names what comes before that setting.
+Sessions with old mail hear that they have to ask again. All newer mail goes on, and nothing is lost.
+Where the consumer is missing, run the topology step, which makes it.
+Else look at the servers that hold `ENVOY_MAILBOXES`: without two of the three the consumer has no lead.
 
 ## The rule tests
 
