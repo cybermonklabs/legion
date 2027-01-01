@@ -520,6 +520,120 @@ func TestADeadTestersStartRowWhoseLaunchThePacingHoldsStartsOnce(t *testing.T) {
 	}
 }
 
+// A by-command start row of a reported tester whose process died starts the tester exactly once, also when the
+// daemon restarts while the wake pacing holds the launch of its start (round-6 review I). The process dies for a
+// missing checkout, so the death is a failed launch (taskProcessDied, finishTaskLaunchFailure): it queues the tester
+// over its ended process with no death charged. The row asks the task roster for the start, the roster's pass hands it
+// back, and the machine writes the tester launching while the pacing holds the launch (waitOnMachine). The wake and
+// the handed-back start live in the machine's memory, so the restart drops them: the restored tester is launching over
+// its ended process, and nothing makes its launch. Boot relaunch takes it neither as an unfinished launch (the claim
+// records a process) nor as a recorded death (no death is charged). The restored machine's boot timer looks at the
+// ended process and queues the tester for the roster again. The row must stay open until then, and its next run must
+// ask for the start again. The row runs before that timer here. The control is the same row with no restart. The test
+// fails while the row's run after the restart finishes the row.
+func TestADeadTestersStartRowWhosePacedLaunchADaemonRestartDropsStartsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		restart bool
+	}{
+		{name: "the daemon restarts while the pacing holds the launch", restart: true},
+		{name: "control: no restart"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var byCommand atomic.Bool
+			rig, asks := newRosterAsksRig(t, false, func(deps *supervise.Deps) {
+				deps.TaskByCommand = func(supervise.Claim) bool { return byCommand.Load() }
+				limiter := wakepace.New(1, 1, func(time.Duration) time.Duration { return 0 })
+				deps.WakePace = supervise.WakePace{Rate: 1, Burst: 1}
+				deps.WakePace.Pacer, deps.WakePace.Interval = supervise.NewPacer(limiter, deps.Clock), limiter.Interval()
+			})
+			token := rig.token
+			asks.restored = func(deps *supervise.Deps) {
+				deps.TaskByCommand = func(c supervise.Claim) bool { return c.Token == token }
+			}
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			running := rig.claim()
+			if running.Locator == nil || running.Pending != nil {
+				t.Fatalf("the premise: the reported tester is %s over %+v holding %+v; want its process running and no task",
+					running.State, running.Locator, running.Pending)
+			}
+			ctx := context.Background()
+			// The runtime holds the process no more, so a later look at it finds it gone, as a look finds a dead process.
+			if err := rig.rt.Stop(ctx, *running.Locator); err != nil {
+				t.Fatalf("end the tester's process in the runtime: %v", err)
+			}
+			if err := rig.machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+				Locator: *running.Locator, Kind: runtime.Gone, At: rig.sup.deps.Clock.Now(),
+				Cause: runtime.DeathCause{Kind: runtime.DeathMissingCheckout}}}); err != nil {
+				t.Logf("the death: %v", err)
+			}
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", rig.machine.Wait)
+			down := rig.claim()
+			if down.State != supervise.StateQueued || down.Pending != nil || down.ProcessEndedAt().IsZero() || down.DeathCharged {
+				t.Fatalf("the premise: the tester is %s over %+v, its process ended at %s, holding %+v, its death charged %t; want it queued over "+
+					"its ended process, holding no task, with no death charged\n%s", down.State, down.Locator, down.ProcessEndedAt(), down.Pending,
+					down.DeathCharged, asks.log())
+			}
+			byCommand.Store(true)
+			before := rig.starts()
+			const text = "Check the release notes of LEGION-208, also after a restart."
+			row := enqueueStartRow(t, rig, text)
+			runStartRow(t, rig, row)
+			if _, errs := asks.answerFailing(rig, "the roster pass that answers the row's ask"); len(errs) > 0 {
+				t.Logf("the answers: %v", errs)
+			}
+			runStartRow(t, rig, row)
+			held := rig.claim()
+			if rig.starts() != before || rig.machine.View().WakeWaiting == nil || held.State != supervise.StateLaunching || held.ProcessEndedAt().IsZero() ||
+				startRowState(t, rig, row.ID) == "" {
+				t.Fatalf("the premise: after the pass that answered the row's ask the tester made %d launch attempts, its wake is %+v, it is %s, its "+
+					"process ended at %s, and the row is %q; want no launch yet, the pacing holding it, the tester launching over its ended process, "+
+					"and the row open\n%s", rig.starts()-before, rig.machine.View().WakeWaiting, held.State, held.ProcessEndedAt(),
+					startRowState(t, rig, row.ID), asks.log())
+			}
+			if tc.restart {
+				restartTester(t, rig, asks)
+				restored := rig.claim()
+				if restored.State != supervise.StateLaunching || restored.ProcessEndedAt().IsZero() || rig.machine.View().WakeWaiting != nil ||
+					rig.machine.TaskStartWait() != nil {
+					t.Fatalf("the premise: after the restart the tester is %s, its process ended at %s, its wake is %+v, and TaskStartWait is %v; "+
+						"want it launching over its ended process with no wake and no ask: the restart dropped both\n%s", restored.State,
+						restored.ProcessEndedAt(), rig.machine.View().WakeWaiting, rig.machine.TaskStartWait(), asks.log())
+				}
+			}
+			booted := false
+			for step := 1; step <= 8; step++ {
+				// The row runs first at each step: after the restart it runs before the restored machine's timers fire.
+				if startRowState(t, rig, row.ID) != "" {
+					runStartRow(t, rig, row)
+				}
+				fired := passTimersDueWithin(t, rig, 2*time.Minute)
+				if _, errs := asks.answerFailing(rig, fmt.Sprintf("step %d", step)); len(errs) > 0 {
+					t.Logf("step %d: the answers: %v", step, errs)
+				}
+				if c := rig.claim(); !booted && c.Locator != nil && c.ProcessEndedAt().IsZero() {
+					rig.boot()
+					booted = true
+				}
+				c := rig.claim()
+				t.Logf("step %d: %d timers fired; %d launch attempts; the tester is %s over %+v, its wake %+v; the row %q; words %d",
+					step, fired, rig.starts()-before, c.State, c.Locator, rig.machine.View().WakeWaiting, startRowState(t, rig, row.ID),
+					startWordsOf(t, rig, text))
+			}
+			c, left, words := rig.claim(), startRowState(t, rig, row.ID), startWordsOf(t, rig, text)
+			if rig.starts()-before != 1 || c.Locator == nil || !c.ProcessEndedAt().IsZero() || left != "" || words != 1 {
+				t.Fatalf("the start row of the tester whose process died (a restart while the pacing held its launch: %t) made %d launch attempts, "+
+					"the tester is %s over %+v, the row is %q, and %d messages of its start words are queued; want exactly one launch, a running "+
+					"process, the row finished and its words queued once\n%s", tc.restart, rig.starts()-before, c.State, c.Locator, left, words,
+					asks.log())
+			}
+		})
+	}
+}
+
 // passTimersDueWithin passes every timer of the rig's clock that is due within window from now, and returns how many
 // it passed once the tester's machine has made the decisions they started.
 func passTimersDueWithin(t *testing.T, rig *readyWorkerRig, window time.Duration) int {
