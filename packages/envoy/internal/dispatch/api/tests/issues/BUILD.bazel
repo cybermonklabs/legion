@@ -88,6 +88,7 @@ go_test(
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/legion",

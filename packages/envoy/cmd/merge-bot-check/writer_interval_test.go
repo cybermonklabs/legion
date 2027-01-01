@@ -278,6 +278,58 @@ func TestWriterIntervalFlags(t *testing.T) {
 	}
 }
 
+func TestWriterReplayIntervalSelectors(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fixture, flag, supplied string
+		recorded                      []string
+	}{
+		{"day", "interval-pass", "--day", "2026-12-22", []string{"2026-12-22T01:00:00Z", "2026-12-23T01:00:00Z"}},
+		{"from", "interval-pass", "--from", "2026-12-22T02:00:00Z", []string{"2026-12-22T01:00:00Z"}},
+		{"until", "interval-pass", "--until", "2026-12-23T02:00:00Z", []string{"2026-12-23T01:00:00Z"}},
+		{"legacy day", "day-pass", "--day", "2026-12-21", []string{"2026-12-22"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := readFixture[writerRecord](t, "writer", tc.fixture)
+			code, output := runWriter(t, record, tc.flag, tc.supplied)
+			t.Logf("exit %d: %s", code, output)
+			checkResult(t, fixtureCase{tc.name, 3, "UNKNOWN: " + tc.flag}, code, output)
+			for _, want := range append(tc.recorded, tc.supplied) {
+				if !strings.Contains(output, want) {
+					t.Errorf("exit %d, output omits %q: %s", code, want, output)
+				}
+			}
+		})
+	}
+	t.Run("recorded interval", func(t *testing.T) {
+		record := readFixture[writerRecord](t, "writer", "interval-pass")
+		code, output := runWriter(t, record, "--from", "2026-12-22T02:00:00+01:00", "--until", "2026-12-23T01:00:00Z")
+		checkResult(t, fixtureCase{"recorded interval", 0, "PASS: writer"}, code, output)
+	})
+	t.Run("recorded day", func(t *testing.T) {
+		record := readFixture[writerRecord](t, "writer", "day-pass")
+		code, output := runWriter(t, record, "--day", "2026-12-22")
+		checkResult(t, fixtureCase{"recorded day", 0, "PASS: writer"}, code, output)
+		code, output = runWriter(t, record, "--from", "2026-12-22T00:00:00Z", "--until", "2026-12-23T00:00:00Z")
+		checkResult(t, fixtureCase{"recorded day as interval", 0, "PASS: writer"}, code, output)
+	})
+}
+
+func TestWriterReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	fixture := readFixture[writerRecord](t, "writer", "day-pass")
+	for _, arg := range []string{
+		"--day=", "--from=", "--until=", "--main-ref=", "--branch=", "--merge-bot-check=", "--bot-login=",
+		"--ruleset-id=0", "--merge-bot-app-id=0", "--bot-user-id=0",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			code, text := runWriter(t, fixture, arg)
+			checkReplayUsage(t, name, code, text)
+		})
+	}
+}
+
 func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 	dir, commits := writerRepo(t, "2026-12-08T10:00:00Z", "2026-12-09T06:00:00Z", "2026-12-09T23:30:00Z", "2026-12-10T01:00:00Z")
 	base, push, agent, merge := commits[0], commits[1], commits[2], commits[3]

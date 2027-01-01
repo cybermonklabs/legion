@@ -1,6 +1,7 @@
 # nats-hub-file-without-the-reloader: no server of a hub with accounts has the config reloader, so none takes a renewed certificate in.
 # package: ./infra/gcp/
 # must fail: TestTheHubsFileIsTheOneThatTheChartMounts/with_accounts
+# must fail: TestHubFileCertificate
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
 @@ -372,6 +372,7 @@

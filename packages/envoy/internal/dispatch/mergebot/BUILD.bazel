@@ -142,6 +142,7 @@ go_test(
         "judgement_identity_test.go",
         "just_in_time_check_test.go",
         "land_guard_test.go",
+        "landed_regroup_test.go",
         "landing_conflict_result_test.go",
         "landing_export_test.go",
         "landing_fence_test.go",
