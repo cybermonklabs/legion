@@ -13,6 +13,7 @@ go_library(
         "role_send_ids.go",
         "rooms.go",
         "session_access.go",
+        "session_send_ids.go",
         "sessions.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
@@ -20,6 +21,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
