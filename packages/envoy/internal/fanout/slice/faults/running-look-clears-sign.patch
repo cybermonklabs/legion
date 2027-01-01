@@ -1,20 +1,20 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -75,7 +75,7 @@
+@@ -88,7 +88,7 @@
  	c.watching = true
  	p, at := c.front.place(), c.front.m
- 	stood, last := c.placedMessage, c.lastRead
+ 	stood, known := c.placedMessage, c.reads.now()
 -	placed, noted := c.placedAt(), c.noted
 +	placed := c.placedAt()
  	c.workers.Add(1)
  	go func() {
  		defer c.workers.Done()
-@@ -83,7 +83,6 @@
+@@ -96,7 +96,6 @@
  		defer cancel()
- 		found := c.lookAgain(ctx, placed, stood, last)
+ 		found := c.lookAgain(ctx, placed, stood, known)
  		c.r.queue.put(func() {
 -			found.signs = found.signs || c.noting || c.noted != noted
- 			c.watchEnds(p, at, found)
+ 			c.watchEnds(p, at, found, known)
  		})
  	}()

@@ -37,6 +37,7 @@ type session struct {
 	settling  bool
 	tell      bool
 	seen      []seenCopy
+	late      []lateCopy
 	heldBack  bool
 
 	judged, judging bool
@@ -287,8 +288,9 @@ func (c *core) noneCanLand(s *session) {
 }
 
 func (c *core) settle(s *session) {
+	known := s.row.Copy
 	c.work(func(ctx context.Context) func() {
-		newest, err := c.newestCopy(ctx, s.name)
+		newest, err := c.newestCopy(ctx, s.name, known)
 		if err != nil {
 			slog.WarnContext(ctx, "fanout: a session's newest copy is not readable", "slice", c.cfg.Slice, "session", s.name, "error", err)
 			return func() { c.later(func() { c.settle(s) }) }
@@ -308,13 +310,12 @@ type storedEntry struct {
 	copywrite.Result
 	below *copywrite.Result
 	gaps  []copywrite.Result
+	named []readMessage
 }
 
 func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result) (storedEntry, error) {
-	entry := storedEntry{Result: c.sourceUnderPresent(r)}
-	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) {
-		return c.mail.At(ctx, seq)
-	})
+	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID)}
+	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return c.entries.at(ctx, seq) })
 	entry.gaps = gaps
 	if err == nil && floor != nil && floor.Header.Kind == native.SessionLiveGap {
 		var below []copywrite.Result
@@ -325,7 +326,7 @@ func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywri
 		return entry, err
 	}
 	below := c.sourceUnderPresent(*floor)
-	entry.below = &below
+	entry.below, entry.named = &below, append(entry.named, namedBy(*floor, nil, c.logID)...)
 	return entry, nil
 }
 
@@ -333,7 +334,7 @@ func (c *core) gapsBelow(ctx context.Context, gap copywrite.Result) ([]copywrite
 	var gaps []copywrite.Result
 	stay := native.FanoutRow{LogID: gap.Header.LogID, Change: gap.Header.Change}
 	for r := gap; r.Before != 0 && r.Before < r.Answer.Seq; {
-		raw, err := c.mail.At(ctx, r.Before)
+		raw, err := c.entries.at(ctx, r.Before)
 		if errors.Is(err, nats.ErrMsgNotFound) {
 			return gaps, nil
 		}
@@ -353,8 +354,8 @@ func (c *core) gapsBelow(ctx context.Context, gap copywrite.Result) ([]copywrite
 	return gaps, nil
 }
 
-func (c *core) newestCopy(ctx context.Context, name string) (storedEntry, error) {
-	raw, err := c.mail.Newest(ctx, name)
+func (c *core) newestCopy(ctx context.Context, name string, known uint64) (storedEntry, error) {
+	raw, err := c.entries.mail.Newest(ctx, name)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return storedEntry{}, nil
 	}
@@ -365,7 +366,11 @@ func (c *core) newestCopy(ctx context.Context, name string) (storedEntry, error)
 	if err != nil {
 		return storedEntry{}, err
 	}
-	return c.withSource(ctx, raw, r)
+	entry, err := c.withSource(ctx, raw, r)
+	if err == nil && r.Answer.Seq > max(known, c.compared) {
+		err = c.compareNamed(ctx, entry.named)
+	}
+	return entry, err
 }
 
 func (c *core) served(s *session, copy uint64, d due) {
