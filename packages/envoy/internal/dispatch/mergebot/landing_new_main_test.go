@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -88,13 +89,90 @@ func outsidePush(g *landingGitHub) string {
 	return sha
 }
 
-// A change of main during or after the test stops nothing (spec R6): the bot waits until the merge
-// window judged the main it finds, has git merge each unit's tested head into that main just before
-// the unit's merge, and lands on it with no new test.
+// movesMain has GitHub's stand-in move main after the test, and again after the first merge. It
+// answers where main moved to after that merge, once it did.
+func movesMain(g *landingGitHub) *string {
+	g.pushMain()
+	moved := new(string)
+	g.onMerge = func() {
+		if *moved == "" {
+			*moved = outsidePush(g)
+		}
+	}
+	return moved
+}
+
+// landAfter moves the bot's clock on by d and takes one step, once the merge window judged the main
+// that the step finds.
+func (w *waitingLanding) landAfter(t *testing.T, d time.Duration) {
+	t.Helper()
+	w.now = w.now.Add(d)
+	w.landSteps(t, w.g, 1)
+}
+
+// untestedTreeAlarm is the message of the bot's ERROR line for a tree difference. The alarm that pages
+// for it matches this message at severity ERROR (infra/aws/rendering/metricfilters.go).
+const untestedTreeAlarm = "dispatch: merge bot: a merge gave an untested tree"
+
+// treeErrors answers the lines of logs that the tree difference alarm matches, and that hold each of
+// parts.
+func treeErrors(logs string, parts ...string) []string {
+	return logLines(logs, append([]string{"level=ERROR", `msg="` + untestedTreeAlarm + `"`}, parts...)...)
+}
+
+// changedLanding is a landing of four members on a main that moves after the test and after the first
+// merge. GitHub's squash of #2 gives partial-2, where git's merge of #2's tested head on the same parent
+// gives tested-change-2. Each other merge gives its tested change.
+func changedLanding(t *testing.T) (*stagingRig, *landingGitHub) {
+	t.Helper()
+	r, g := newLandingRig(t)
+	movesMain(g)
+	r.builder.changeOn = func(base string) string {
+		if tree := g.treeOn(base); tree != "partial-2" {
+			return tree
+		}
+		return "tested-change-2"
+	}
+	return r, g
+}
+
+// landAndCompare lands r with the merge calls want, and takes the steps that compare the last merge
+// and tell the owners.
+func landAndCompare(t *testing.T, r *stagingRig, g *landingGitHub, want ...string) {
+	t.Helper()
+	landUntilLanded(t, r, g, 8)
+	requireLanded(t, r, g, want...)
+	r.step(t)
+	r.step(t)
+}
+
+// confirmedLayers answers the layers of each merge that the journal of r's staging confirmed, by number.
+func confirmedLayers(t *testing.T, r *stagingRig) map[int]mergebot.MergeLayer {
+	t.Helper()
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	layers := map[int]mergebot.MergeLayer{}
+	for _, a := range rows {
+		if !a.ConfirmedAt.IsZero() {
+			for _, layer := range a.Layers {
+				layers[layer.Number] = layer
+			}
+		}
+	}
+	return layers
+}
+
+// TestMergeBotLandsOnTheNewMain holds the cases of check c-tree (dispatch://INFRA-7964/spec#b-r-land).
+// A GitHub stand-in moves main after the test and between merges. A change of main stops nothing
+// (spec R6): the bot waits until the merge window judged the main it finds, has git merge each unit's
+// tested head into that main just before the unit's merge, and lands on it with no new test.
 func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 	t.Parallel()
 	all := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
-	t.Run("main moved before the first merge", func(t *testing.T) {
+	t.Run("main_moved_before_first_merge", func(t *testing.T) {
+		t.Parallel()
 		r, g := newLandingRig(t)
 		withLandingGit(r, g)
 		pushes := sentPushes(r)
@@ -119,7 +197,8 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		}
 		requireOneStaging(t, r, pushes)
 	})
-	t.Run("main moved between merges", func(t *testing.T) {
+	t.Run("main_moved_between_merges", func(t *testing.T) {
+		t.Parallel()
 		r, g := newLandingRig(t)
 		withLandingGit(r, g)
 		pushes := sentPushes(r)
@@ -140,10 +219,12 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		}
 		requireOneStaging(t, r, pushes)
 	})
-	t.Run("a member that conflicts with the moved main leaves and the others merge", func(t *testing.T) {
-		r, g := newLandingRig(t)
+	t.Run("member_conflict_leaves_with_layers_above", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t, 2, 3)
 		withLandingGit(r, g)
 		pushes := sentPushes(r)
+		g.pushMain()
 		var moved string
 		g.onMerge = func() {
 			if moved == "" {
@@ -154,20 +235,120 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 			}
 		}
 		landUntilLanded(t, r, g, 6)
-		requireLanded(t, r, g, "merge #1 head-1", "merge #3 head-3", "merge #4 head-4")
+		requireLanded(t, r, g, "merge #1 head-1", "merge #4 head-4")
 		requireDeparture(t, r, 2, mergebot.LeftConflict, "pkg/x.go")
-		if d := departures(t, r, r.first(t).ID); len(d) != 1 {
-			t.Fatalf("departures = %+v; want #2 alone", d)
+		requireDeparture(t, r, 3, mergebot.LeftLayerBelow, "#2")
+		if d := departures(t, r, r.first(t).ID); len(d) != 2 {
+			t.Fatalf("departures = %+v; want #2 and the layer above it alone", d)
 		}
-		if callIndex(g.calls, "git check #2 on "+moved, 0) < 0 {
-			t.Fatalf("calls = %v; want git to check #2 on the moved main %s", g.calls, moved)
+		if callIndex(g.calls, "git check #2,#3 on "+moved, 0) < 0 {
+			t.Fatalf("calls = %v; want git to check the stack of #2 on the moved main %s", g.calls, moved)
 		}
 		if lines := logLines(r.logs.String(), "dispatch: merge bot", "#2 conflicts with main"); len(lines) == 0 {
 			t.Fatalf("no merge bot line says that #2 conflicts with main:\n%s", r.logs.String())
 		}
 		requireOneStaging(t, r, pushes)
 	})
-	t.Run("a merge found done after main moved counts", func(t *testing.T) {
+	// GitHub refuses the stack of #2 and #3 for its own reason, once and again a minute later. Git
+	// checks the stack on the moved main before each call. #2 leaves in GitHub's words, with #3 above it.
+	t.Run("refused_member_leaves_with_layers_above", func(t *testing.T) {
+		t.Parallel()
+		const call = "merge-async #3 head-3"
+		w := newWaitingLanding(t, 4, 2, 3)
+		withLandingGit(w.stagingRig, w.g)
+		pushes := sentPushes(w.stagingRig)
+		moved := movesMain(w.g)
+		w.b.Writes = refusedStackAnswer{w.g}
+		w.landSteps(t, w.g, 2)
+		w.requireMerges(t, "at the first refusal", "merge #1 head-1", call)
+		w.requireOpen(t, "after one refusal")
+		w.landAfter(t, mergebot.MergeCallWait)
+		w.requireMerges(t, "a minute after the refusal", "merge #1 head-1", call, call)
+		landUntilLanded(t, w.stagingRig, w.g, 3)
+		requireLanded(t, w.stagingRig, w.g, "merge #1 head-1", call, call, "merge #4 head-4")
+		requireDeparture(t, w.stagingRig, 2, mergebot.LeftNotReady, "GitHub refused the merge of #3: stack is no longer mergeable")
+		requireDeparture(t, w.stagingRig, 3, mergebot.LeftLayerBelow, "#2")
+		if d := departures(t, w.stagingRig, w.staging); len(d) != 2 {
+			t.Fatalf("departures = %+v; want #2 and the layer above it alone", d)
+		}
+		check, first := "git check #2,#3 on "+*moved, callIndex(w.g.calls, call, 0)
+		second := callIndex(w.g.calls, call, first+1)
+		if c := callIndex(w.g.calls, check, 0); c < 0 || c > first {
+			t.Fatalf("calls = %v; want git to check the stack on the moved main %s before the first call", w.g.calls, *moved)
+		}
+		if c := callIndex(w.g.calls, check, first+1); c < 0 || c > second {
+			t.Fatalf("calls = %v; want git to check the stack on the moved main %s again before the second call", w.g.calls, *moved)
+		}
+		requireOneStaging(t, w.stagingRig, pushes)
+	})
+	// GitHub faults at #2's merge call twice. After each fault the bot reads whether #2 merged, and it
+	// calls again after 1 minute, then after 2.
+	t.Run("github_fault_read_then_retried", func(t *testing.T) {
+		t.Parallel()
+		w := newWaitingLanding(t, 4)
+		moved := movesMain(w.g)
+		w.g.onPullRead = func(number int) { w.g.record("read #%d", number) }
+		w.g.fail[2] = true
+		w.landSteps(t, w.g, 2)
+		calls := []string{all[0], all[1]}
+		w.requireMerges(t, "at the first fault", calls...)
+		for i, wait := range []time.Duration{mergebot.MergeCallWait, 2 * mergebot.MergeCallWait} {
+			faulted := -1
+			for at, c := range w.g.calls {
+				if c == all[1] {
+					faulted = at
+				}
+			}
+			if callIndex(w.g.calls, "read #2", faulted) < 0 {
+				t.Fatalf("calls = %v; want the bot to read whether #2 merged after fault %d", w.g.calls, i+1)
+			}
+			rows, err := w.s.Merges(t.Context(), stagingRepo, w.staging)
+			if err != nil || len(rows) == 0 || rows[len(rows)-1].Layers[0].Number != 2 {
+				t.Fatalf("setup: journal = %+v (%v); want #2's call last", rows, err)
+			}
+			sent := rows[len(rows)-1].IntendedAt
+			w.g.fail[2] = i == 0
+			w.now = sent.Add(wait - time.Second)
+			w.landSteps(t, w.g, 1)
+			w.requireMerges(t, fmt.Sprintf("less than %s after fault %d", wait, i+1), calls...)
+			w.now = sent.Add(wait)
+			w.landSteps(t, w.g, 1)
+			calls = append(calls, all[1])
+			w.requireMerges(t, fmt.Sprintf("%s after fault %d", wait, i+1), calls...)
+		}
+		landUntilLanded(t, w.stagingRig, w.g, 4)
+		requireLanded(t, w.stagingRig, w.g, append(calls, all[2], all[3])...)
+		if squash := w.g.commits[w.g.pulls[2].mergeCommit]; len(squash.Parents) != 1 || squash.Parents[0] != *moved {
+			t.Fatalf("#2's squash = %+v; want it on the moved main %s", squash, *moved)
+		}
+	})
+	// GitHub merges #2 and loses the answer, then does not answer the read of #2 for two limits. The bot
+	// starts no merge of #3 until a read shows #2 merged.
+	t.Run("unknown_answer_settled_before_next_merge", func(t *testing.T) {
+		t.Parallel()
+		w := newWaitingLanding(t, 4)
+		movesMain(w.g)
+		w.g.onPullRead = func(number int) { w.g.record("read #%d", number) }
+		w.g.lose[2] = true
+		unread := &unreadAfterRefusal{landingGitHub: w.g, kept: map[int]*landingPull{}}
+		w.b.Writes = unread
+		w.landSteps(t, w.g, 2)
+		w.requireMerges(t, "at the call whose answer is lost", all[:2]...)
+		for range 2 {
+			w.landAfter(t, mergebot.LandingWaitLimit)
+		}
+		w.requireMerges(t, "while GitHub does not say whether #2 merged", all[:2]...)
+		w.requireOpen(t, "while GitHub does not say whether #2 merged")
+		unread.answer()
+		from := len(w.g.calls)
+		landUntilLanded(t, w.stagingRig, w.g, 4)
+		requireLanded(t, w.stagingRig, w.g, all...)
+		if read, next := callIndex(w.g.calls, "read #2", from), callIndex(w.g.calls, all[2], 0); read < 0 || read > next {
+			t.Fatalf("calls = %v; want the read that shows #2 merged before #3's merge", w.g.calls)
+		}
+	})
+	t.Run("found_merged_at_tested_head", func(t *testing.T) {
+		t.Parallel()
 		r, g := newLandingRig(t)
 		withLandingGit(r, g)
 		g.lose[2] = true
@@ -183,6 +364,149 @@ func TestMergeBotLandsOnTheNewMain(t *testing.T) {
 		if err != nil || len(actions) != 4 || actions[1].ConfirmedAt.IsZero() || actions[1].Layers[0].Commit != g.pulls[2].mergeCommit {
 			t.Fatalf("journal = %+v, %v; want #2's merge at its tested head confirmed as the bot's", actions, err)
 		}
+	})
+	// GitHub merges #2 at a head that the group did not test, after a push to main. That merge is not
+	// the bot's.
+	t.Run("found_merged_at_other_head", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t)
+		g.pushMain()
+		g.onMerge = func() {
+			g.onMerge = nil
+			outsidePush(g)
+			g.pulls[2].head = "pushed-before-the-merge"
+			g.apply(2)
+		}
+		for range 4 {
+			if landed(t, r) || landingFailure(t, r) != "" {
+				break
+			}
+			r.landSteps(t, g, 1)
+		}
+		if slices.Contains(g.merges(), all[1]) {
+			t.Fatalf("merges = %v; want no call for #2, which GitHub merged at another head", g.merges())
+		}
+		requireDeparture(t, r, 2, mergebot.LeftNotReady, "#2 merged outside the landing, or at another head than head-2")
+		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || slices.ContainsFunc(actions, func(a mergebot.MergeAction) bool { return a.Layers[0].Number == 2 && !a.ConfirmedAt.IsZero() }) {
+			t.Fatalf("journal = %+v, %v; want no merge of #2 counted as the bot's", actions, err)
+		}
+	})
+	// GitHub's last squash gives another tree than git's merge of #4's tested head on the same parent.
+	// The bot records both trees in the journal, logs the difference, and the landing ends as landed.
+	t.Run("tree_difference_recorded", func(t *testing.T) {
+		t.Parallel()
+		r, g := newLandingRig(t)
+		movesMain(g)
+		g.wrongTree = true
+		r.builder.changeOn = func(base string) string {
+			if tree := g.treeOn(base); tree != "another-tree" {
+				return tree
+			}
+			return "tree"
+		}
+		landAndCompare(t, r, g, all...)
+		if last := confirmedLayers(t, r)[4]; last.Tree != "another-tree" || last.TestedTree != "tree" {
+			t.Fatalf("#4's merge = %+v; want tree another-tree and tested tree tree recorded", last)
+		}
+		if got := treeErrors(r.logs.String(), "member=4", "tree=another-tree", "tested=tree"); len(got) != 1 || len(treeErrors(r.logs.String())) != 1 {
+			t.Fatalf("want one error of #4's difference and no other:\n%s", r.logs.String())
+		}
+		requireActualMainIntent(t, r, g, g.main)
+	})
+	t.Run("tree_difference_logged_paged_and_owner_told", func(t *testing.T) {
+		t.Parallel()
+		r, g := changedLanding(t)
+		landAndCompare(t, r, g, all...)
+		if got := treeErrors(r.logs.String()); len(got) != 1 || !strings.Contains(got[0], "member=2") {
+			t.Fatalf("want one line that the paging alarm matches, of #2:\n%s", r.logs.String())
+		}
+		if len(r.told) != 1 || r.told[0].Number != 2 || r.told[0].Head != "head-2" || r.told[0].Commit != g.pulls[2].mergeCommit ||
+			r.told[0].Tree != "partial-2" || r.told[0].TestedTree != "tested-change-2" {
+			t.Fatalf("told = %+v; want one notice to #2's owner, with its commit and both trees", r.told)
+		}
+	})
+	// Where main moved outside the bot, the staging commits never reach main, so the bot compares each
+	// merge's change with git's merge of the member's tested head on the same parent. Each merge made
+	// its tested change here, though no squash gives the tree of its staging commit: nothing differs.
+	t.Run("change_compared_after_main_moved", func(t *testing.T) {
+		t.Parallel()
+		w := newTreeLanding(t, "tested-1", "tested-2", "tested-3", "tested-4")
+		movesMain(w.g)
+		landAndCompare(t, w.stagingRig, w.g, all...)
+		if got := logLines(w.logs.String(), untestedTreeAlarm); len(got) != 0 || len(w.told) != 0 {
+			t.Fatalf("told = %+v; want no difference where each merge made its tested change:\n%s", w.told, w.logs.String())
+		}
+		layers := confirmedLayers(t, w.stagingRig)
+		for number := 1; number <= 4; number++ {
+			layer := layers[number]
+			if squash := w.g.commits[w.g.pulls[number].mergeCommit]; layer.Parent != squash.Parents[0] || layer.TestedTree != squash.Tree {
+				t.Fatalf("#%d's merge = %+v; want it compared with git's merge of its tested head on %s, tree %s", number, layer, squash.Parents[0], squash.Tree)
+			}
+		}
+	})
+	// After #2 leaves, #3 merges on #1's squash, with no move of main before it, and is compared by its
+	// change. Main moves after #3's merge, and #4 is compared by its change too.
+	t.Run("change_compared_after_departure", func(t *testing.T) {
+		t.Parallel()
+		w := newTreeLanding(t, "partial-1", "tested-2", "tested-3", "tested-4")
+		w.g.refuse[2] = notMergeable
+		var moved string
+		w.g.onMerge = func() {
+			if moved == "" && w.g.applied[len(w.g.applied)-1] == 3 {
+				moved = outsidePush(w.g)
+			}
+		}
+		w.landSteps(t, w.g, 2)
+		w.landAfter(t, mergebot.MergeCallWait)
+		calls := []string{all[0], all[1], all[1], all[2], all[3]}
+		landAndCompare(t, w.stagingRig, w.g, calls...)
+		if left := departures(t, w.stagingRig, w.staging); len(left) != 1 || left[2].reason != mergebot.LeftNotReady {
+			t.Fatalf("left %+v; want #2 alone", left)
+		}
+		if got := logLines(w.logs.String(), untestedTreeAlarm); len(got) != 0 || len(w.told) != 0 {
+			t.Fatalf("told = %+v; want no difference where each merge made its tested change:\n%s", w.told, w.logs.String())
+		}
+		layers := confirmedLayers(t, w.stagingRig)
+		if first := layers[1]; first.TestedTree != "partial-1" {
+			t.Fatalf("#1's merge = %+v; want it compared with its staging commit", first)
+		}
+		if third := layers[3]; third.Parent != w.g.pulls[1].mergeCommit || third.TestedTree != "partial-2" {
+			t.Fatalf("#3's merge = %+v; want it on #1's squash %s, compared with its change partial-2 and not its staging commit's tested-3", third, w.g.pulls[1].mergeCommit)
+		}
+		if fourth := layers[4]; moved == "" || fourth.Parent != moved || fourth.TestedTree != fourth.Tree {
+			t.Fatalf("#4's merge = %+v; want it on the moved main %q, compared with its change", fourth, moved)
+		}
+	})
+	t.Run("difference_line_names_member_and_trees", func(t *testing.T) {
+		t.Parallel()
+		r, g := changedLanding(t)
+		landAndCompare(t, r, g, all...)
+		named := treeErrors(r.logs.String(), "staging="+r.first(t).ID.String(), "member=2", "commit="+g.pulls[2].mergeCommit, "tree=partial-2", "tested=tested-change-2")
+		if len(named) != 1 || len(treeErrors(r.logs.String())) != 1 {
+			t.Fatalf("want one error line that names the staging, #2, its commit and both trees:\n%s", r.logs.String())
+		}
+	})
+	// The bot finds #2's difference while #4 is still to merge. The landing goes on from its staging.
+	t.Run("difference_stops_nothing", func(t *testing.T) {
+		t.Parallel()
+		r, g := changedLanding(t)
+		pushes := sentPushes(r)
+		for range 8 {
+			if len(treeErrors(r.logs.String(), "member=2")) != 0 || landed(t, r) {
+				break
+			}
+			r.landSteps(t, g, 1)
+		}
+		if len(treeErrors(r.logs.String(), "member=2")) != 1 || landed(t, r) || landingFailure(t, r) != "" || slices.Contains(g.merges(), all[3]) {
+			t.Fatalf("merges = %v, failure = %q; want #2's difference found while #4 is still to merge:\n%s", g.merges(), landingFailure(t, r), r.logs.String())
+		}
+		landUntilLanded(t, r, g, 6)
+		requireLanded(t, r, g, all...)
+		if d := departures(t, r, r.first(t).ID); len(d) != 0 {
+			t.Fatalf("departures = %+v; want none for a difference", d)
+		}
+		requireOneStaging(t, r, pushes)
 	})
 }
 
