@@ -17,7 +17,7 @@ type issueCommentsQuery struct {
 	Limit    int    `query:"limit"`
 	Before   string `query:"before"`
 	Author   string `query:"author"`
-	Person   string `query:"person" enum:"in"`
+	Person   string `query:"person" enum:"in,none"`
 	// AS_OF_NOT_SERVED: a page of threads is answered at the present only (refuseThreadPageAtCut).
 	AsOf string `query:"as_of"`
 }

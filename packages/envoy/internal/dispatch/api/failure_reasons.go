@@ -22,13 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func answersAny(route core.ApiRoute, types ...reflect.Type) bool {
 	shape := route.ShapeForAPI()
-	for _, answer := range append([]core.RouteAnswer{{Body: shape.Response}}, shape.Also...) {
+	for _, answer := range append([]routing.StatusBody{{Body: shape.Response}}, shape.Also...) {
 		if answer.Body == nil {
 			continue
 		}
