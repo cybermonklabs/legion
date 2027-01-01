@@ -789,8 +789,8 @@ JSON fields:
 	fs.DurationVar(&steps.clone, "clone", 0, "the time to clone the copy and set the clone's shape, at the start of each run (required)")
 	fs.DurationVar(&steps.warmup, "warmup", 0, "the measured replay's warm-up (required)")
 	fs.DurationVar(&steps.measured, "window", 0, "the measured replay's length after its warm-up, its measured hour, above 0 (required)")
-	fs.DurationVar(&steps.headroom, "headroom", 0, "the headroom steps' total, after the measured hour, in wave 1's runs where the plan keeps them; 0 for none (required)")
-	fs.DurationVar(&steps.restarts, "restarts", 0, "the restart steps' total, the last steps of each run; 0 for none (required)")
+	fs.DurationVar(&steps.headroom, "headroom", 0, "the headroom steps' total, each with its own warm-up, after the measured hour, in wave 1's runs where the plan keeps them; 0 for none (required)")
+	fs.DurationVar(&steps.restarts, "restarts", 0, "the restart steps' total, each with its own warm-up, the last steps of each run; 0 for none (required)")
 	fs.DurationVar(&steps.afterHour, "after-hour", 0, "item 2's time after a run's measured hour and before its headroom steps: its bound and the dry run's collection and restart, taken by each run at the head's build, never the base's control (default 0: none)")
 	fs.Func("connection-memory-split", "the -wave name of the run whose first run splits the memory of Dispatch's sessions, and that step's warm-up, replay and three states together, as NAME=DURATION, added after its headroom steps (default: no run)", steps.split.set)
 	var waves campaignWaves

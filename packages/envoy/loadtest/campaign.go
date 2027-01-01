@@ -3638,16 +3638,24 @@ func (c *campaign) laterSteps(shape tableShape, r campaignPlannedRun) time.Durat
 	cfg := c.st.Config
 	var d time.Duration
 	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom {
-		d += time.Duration(len(cfg.Headroom)) * time.Duration(cfg.Warmup+cfg.HeadroomDuration)
+		d += cfg.headroomTime()
 	}
 	if c.splitsMemory(r) {
 		d += c.memorySplitTime()
 	}
-	if p := c.prewarmPlan(shape, r); len(p.items) > 0 {
-		step := time.Duration(cfg.Warmup + cfg.PrewarmDuration)
-		d += max(time.Hour, step) + time.Duration(len(p.items)-1)*step
+	return d + cfg.restartTime(len(c.prewarmPlan(shape, r).items))
+}
+
+func (cfg campaignConfig) headroomTime() time.Duration {
+	return time.Duration(len(cfg.Headroom)) * time.Duration(cfg.Warmup+cfg.HeadroomDuration)
+}
+
+func (cfg campaignConfig) restartTime(steps int) time.Duration {
+	if steps == 0 {
+		return 0
 	}
-	return d
+	step := time.Duration(cfg.Warmup + cfg.PrewarmDuration)
+	return max(time.Hour, step) + time.Duration(steps-1)*step
 }
 
 // refuseShortLife refuses a run's life that ends before a shape's first run has taken its planned steps.
@@ -7003,7 +7011,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 				seventh = r.Shape
 			}
 			if s, err := c.shapeOf(r.Shape); err == nil {
-				restarts = max(restarts, time.Duration(len(s.Restarts))*time.Duration(cfg.PrewarmDuration))
+				restarts = max(restarts, cfg.restartTime(len(s.Restarts)))
 			}
 		}
 	}
@@ -7017,7 +7025,7 @@ func (c *campaign) plan(ctx context.Context, out string, snapshot, ready time.Ti
 	}
 	room := time.Duration(0)
 	if headroom && firsts {
-		room = time.Duration(len(cfg.Headroom)) * time.Duration(cfg.HeadroomDuration)
+		room = cfg.headroomTime()
 	}
 	afterHour := time.Duration(cfg.AfterHourBound + cfg.AfterHourCollection + cfg.AfterHourRestart)
 	args = append(args, "-headroom", room.String(), "-restarts", restarts.String(), "-after-hour", afterHour.String(), "-places", strconv.Itoa(places), "-seventh", seventh, "-out", out)

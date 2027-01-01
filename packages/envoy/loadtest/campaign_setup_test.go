@@ -684,6 +684,17 @@ func TestCampaignPlansEachLaterStepWithItsOwnWarmUp(t *testing.T) {
 			t.Errorf("%s's steps after its window, %d headroom steps of %s and %d restart steps of %s, each after its own warm-up of %s, are planned at %s, want %s",
 				tc.shape, headroomSteps, tc.headroom, len(shape.Restarts), tc.prewarm, tc.warmup, got, tc.want)
 		}
+		c.tools = podCampaignTools{}
+		plan, err := c.plan(t.Context(), filepath.Join(t.TempDir(), "plan.json"), testCampaignSnapshot, testCampaignSnapshot,
+			[]campaignPlannedRun{{Shape: tc.shape, Kind: shapeKindFirst}}, true, func(string) string { return "" }, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := plan.Waves[0].Runs[0]
+		if got := run.End.Sub(run.ReplayStart) - time.Duration(cfg.Warmup+cfg.Window); got != tc.want {
+			t.Errorf("campaign-plan holds %s's instance for %s after its window, want %s: %d headroom steps of %s and %d restart steps of %s, each after its own warm-up of %s",
+				tc.shape, got, tc.want, headroomSteps, tc.headroom, len(shape.Restarts), tc.prewarm, tc.warmup)
+		}
 	}
 }
 
