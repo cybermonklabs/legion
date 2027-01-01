@@ -1,10 +1,10 @@
+import { useInboxPhonePage } from "../../components/list-pane/useInboxLayout";
 import { useNavigationState, usePageAddress } from "../../lib/page-address";
-import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { inboxEntryState } from "./entry-state";
 import { parseInboxSearch } from "./inbox-route";
 
 export function useInboxFillsViewport(): boolean {
-  const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
+  const phone = useInboxPhonePage();
   const { search } = usePageAddress();
   const state = useNavigationState();
   return (
