@@ -244,7 +244,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if !open {
 		return catchUpGone, nil
 	}
-	s.countTakenUpdates(instance.resident, updates...)
+	s.countTakenUpdates(room, instance.resident, updates...)
 	if err != nil {
 		err = fmt.Errorf("apply the stored updates: %w", err)
 		s.failRoom(room, err)

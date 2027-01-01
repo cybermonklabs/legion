@@ -438,6 +438,7 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 		return err
 	}
 	content, scanned := stateContentOf(stored), int64(len(stored))
+	s.logUnreadContent(room, content)
 	content.pieces, content.writers = piecesOf(doc)
 	rooms, err := s.store.Pool.Rooms()
 	if err != nil {
@@ -658,7 +659,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 	othersMeasured := instance.cursor.othersMeasured.Load()
 	held := len(logged.Parked) > 0 || len(logged.Guarded) > 0
 	if published && held {
-		s.countTakenUpdates(instance.resident, logged.Parked, logged.Guarded)
+		s.countTakenUpdates(room, instance.resident, logged.Parked, logged.Guarded)
 	}
 	if !published && !remote && held {
 		var entries []parkedBytes
@@ -680,7 +681,7 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		state.parked = append(state.parked, entries...)
 		for _, entry := range entries {
 			state.parkedUnstored += len(entry.update)
-			s.countTakenUpdates(instance.resident, entry.update)
+			s.countTakenUpdates(room, instance.resident, entry.update)
 		}
 		s.unlockState(room, state)
 	}

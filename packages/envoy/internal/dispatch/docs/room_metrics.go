@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	runtimemetrics "runtime/metrics"
 	"sync/atomic"
 	"time"
 
@@ -14,7 +13,6 @@ const (
 	documentEditorsGauge    = "envoy_dispatch_document_editors"
 	roomResidentBytesGauge  = "envoy_dispatch_room_resident_bytes"
 	roomChargedBytesGauge   = "envoy_dispatch_room_charged_bytes"
-	liveHeapBytesGauge      = "envoy_dispatch_live_heap_bytes"
 	roomAppendQueueMaxGauge = "envoy_dispatch_room_append_queue_max_updates"
 	roomSyncSendsCounter    = "envoy_dispatch_room_sync_sends_total"
 	roomSyncDropsCounter    = "envoy_dispatch_room_sync_drops_total"
@@ -45,7 +43,6 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 	registry.NewGaugeFunc(roomChargedBytesGauge,
 		"Bytes of memory the open documents are charged against the process's limit on them, with those that pages being admitted are about to load",
 		func() int64 { return s.RoomFigures().ChargedBytes })
-	registry.NewGaugeFunc(liveHeapBytesGauge, "Bytes of Go heap that the last collection found in use, the whole process's", liveHeapBytes)
 	registry.NewGaugeFunc(roomAppendQueueMaxGauge,
 		"The most updates one room's persistence has yet to take: the longest room append queue",
 		func() int64 { return int64(s.RoomFigures().LargestAppendQueue) })
@@ -60,12 +57,6 @@ func (m *roomMetrics) register(registry *metrics.Registry, s *Service) {
 		metrics.LimitBuckets)
 	m.applied = roundTrip.Series([2]string{"outcome", roundTripApplied})
 	m.refused = roundTrip.Series([2]string{"outcome", roundTripRefused})
-}
-
-func liveHeapBytes() int64 {
-	sample := []runtimemetrics.Sample{{Name: "/gc/heap/live:bytes"}}
-	runtimemetrics.Read(sample)
-	return int64(sample[0].Value.Uint64())
 }
 
 func (s *Service) dropRoomSync(channel string, count int) {

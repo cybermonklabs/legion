@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,10 +109,6 @@ func TestRoomResidentBytesAndLargestQueue(t *testing.T) {
 	}
 	if charged := gauge(t, registry, roomChargedBytesGauge); charged <= 0 || charged != service.RoomFigures().ChargedBytes {
 		t.Errorf("the charged bytes gauge reads %d, want the %d bytes RoomFigures reads, above 0", charged, service.RoomFigures().ChargedBytes)
-	}
-	runtime.GC()
-	if live := gauge(t, registry, liveHeapBytesGauge); live <= 0 {
-		t.Errorf("the live heap gauge reads %d after a collection, want what the collection found in use", live)
 	}
 	for _, unlock := range unlocks {
 		unlock()

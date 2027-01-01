@@ -365,6 +365,9 @@ func TestTheChargeCoversDeletionsThatSplitALoadedText(t *testing.T) {
 		}
 	})
 	chargeCoversHeap(t, service, id, "after the deletions", before)
+	foldAgedRows(t, service, id)
+	rereadRooms(t, service)
+	chargeCoversHeap(t, service, id, "folded", before)
 }
 
 //nolint:paralleltest // it reads the heap of the whole process.

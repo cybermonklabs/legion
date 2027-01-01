@@ -4,12 +4,17 @@ package docs
 
 import (
 	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func anyBytesOf(values ...any) int64 {
@@ -85,7 +90,7 @@ func TestAStatesContentIsCounted(t *testing.T) {
 	}
 }
 
-func TestAnUpdateThatCannotBeReadIsPricedAsValues(t *testing.T) {
+func TestAnUpdateThatCannotBeReadIsPricedByItsBytes(t *testing.T) {
 	t.Parallel()
 	doc := crdt.New()
 	whole := docspeer.Transact(doc, limitParagraph("A paragraph."))
@@ -100,10 +105,35 @@ func TestAnUpdateThatCannotBeReadIsPricedAsValues(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if got, want := stateContentOf(update), (stateContent{valueBytes: int64(len(update))}); got != want {
+			if got, want := stateContentOf(update), (stateContent{unread: int64(len(update))}); got != want {
 				t.Errorf("the update is counted as %+v, want %+v", got, want)
 			}
 		})
+	}
+}
+
+func TestAnUpdateThatCannotBeReadIsLogged(t *testing.T) {
+	t.Parallel()
+	logs, logger := testLogger(slog.LevelInfo)
+	service := New(Deps{Logger: logger})
+	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	const line = "its charge cannot count"
+	whole := docspeer.Transact(crdt.New(), limitParagraph("A paragraph."))
+	load := &residentLoad{}
+	service.countTakenUpdates("a document", load, whole)
+	if logged := linesHolding(logs.String(), line); logged != "" {
+		t.Errorf("an update that can be read is logged as one that cannot: %s", logged)
+	}
+	charged, unread := load.charge, whole[:len(whole)/2]
+	service.countTakenUpdates("a document", load, unread)
+	if added, want := load.charge-charged, int64(len(unread))*roomHeapPerStoredByte; added != want {
+		t.Errorf("an update that cannot be read adds %d to the charge, want %d", added, want)
+	}
+	logged := linesHolding(logs.String(), line)
+	for _, want := range []string{"level=WARN", `room="a document"`, fmt.Sprintf("update_bytes=%d", len(unread))} {
+		if strings.Count(logged, want) != 1 {
+			t.Errorf("the line for an update that cannot be read, %q, does not hold %s", logged, want)
+		}
 	}
 }
 

@@ -245,7 +245,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 		state.recordRepairLocked(class)
 	}
 	state.queuedBytes += len(class.update)
-	s.countTakenUpdates(class.resident, class.update)
+	s.countTakenUpdates(room, class.resident, class.update)
 	if len(state.updateClasses) >= roomAppendBatchUpdates || state.queuedBytes >= roomAppendBatchBytes {
 		state.appendLinger.wake()
 	}
@@ -543,7 +543,7 @@ func (s *Service) roomLoadSucceeded(load *residentLoad) {
 	s.roomSlots.wakeWaitingLocked()
 }
 
-func (s *Service) countTakenUpdates(load *residentLoad, updates ...[]byte) {
+func (s *Service) countTakenUpdates(room string, load *residentLoad, updates ...[]byte) {
 	if load == nil {
 		return
 	}
@@ -555,6 +555,7 @@ func (s *Service) countTakenUpdates(load *residentLoad, updates ...[]byte) {
 		charge += price
 		content.add(taken)
 	}
+	s.logUnreadContent(room, content)
 	s.roomSlots.mu.Lock()
 	defer s.roomSlots.mu.Unlock()
 	if load.ended {
@@ -565,6 +566,13 @@ func (s *Service) countTakenUpdates(load *residentLoad, updates ...[]byte) {
 	s.residentBytes.Add(n)
 	s.roomSlots.chargeLoadLocked(load, load.uncapped+charge)
 	s.closeOverLimitLocked()
+}
+
+func (s *Service) logUnreadContent(room string, content stateContent) {
+	if content.unread > 0 {
+		s.log().Warn("dispatch: a document took an update that its charge cannot count; each byte is charged at the highest price",
+			"room", room, "update_bytes", content.unread)
+	}
 }
 
 func (s *Service) raiseCharge(load *residentLoad, by int64) {

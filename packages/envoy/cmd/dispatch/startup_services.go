@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	runtimemetrics "runtime/metrics"
 	"time"
 
 	"github.com/sjawhar/envoy/ciphertoken"
@@ -227,6 +228,11 @@ func (startup *startupState) configureRuntime() {
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_bytes", "Estimated bytes held in the question-blocks cache", func() int64 {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
+	})
+	met.NewGaugeFunc("envoy_dispatch_live_heap_bytes", "Bytes of this process's Go heap that the last collection found in use", func() int64 {
+		heap := []runtimemetrics.Sample{{Name: "/gc/heap/live:bytes"}}
+		runtimemetrics.Read(heap)
+		return int64(heap[0].Value.Uint64())
 	})
 
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })

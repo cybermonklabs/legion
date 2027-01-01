@@ -635,8 +635,7 @@ func New(deps Deps) *Service {
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
-		"charge_per_stored_byte_before_load", roomHeapPerStoredByte, "charge_per_loaded_piece", roomHeapPerPiece,
-		"charge_per_loaded_text_byte", roomHeapPerTextByte, "max_doc_connections", connectionCap)
+		"max_doc_connections", connectionCap)
 	service.metered.register(deps.Metrics, service)
 	service.blockIndexMetered.register(deps.Metrics)
 	service.scopes.register(deps.Metrics)

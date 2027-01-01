@@ -316,10 +316,15 @@ func TestAPageWhoseDocumentIsSweptBeforeItJoinsKeepsTheSpace(t *testing.T) {
 	openWithNoPage(t, service, ids[0])
 	first := dialSocketAsync(t, server.URL, ids[0])
 	testwait.Receive(t, "a page to be let in to the open document", admitted)
+	beforeLoad := storedLogOf(t, service, ids[0]).charge()
 	sweepIdleRoomsNow(service)
 	testwait.Until(t, "the idle sweep to unload the document", func() (bool, bool) {
 		loaded := service.roomLoadedHere(ids[0])
 		return loaded, !loaded
+	})
+	testwait.Until(t, "the page that loads the document again to hold the price before a load", func() (int64, bool) {
+		held := chargeOf(service, ids[0])
+		return held, held >= beforeLoad
 	})
 
 	waiting := make(chan struct{}, 1)
@@ -845,6 +850,23 @@ func TestTheChargeStaysWhenStoredEditsThatTheDocumentHoldsAreGone(t *testing.T) 
 	service.reviseRoomCharge(ctx, id)
 	if charge := chargeOf(service, id); charge != held {
 		t.Errorf("the document is charged %d for a cut history whose edits it still holds, want the %d from before", charge, held)
+	}
+}
+
+func TestAFoldRaisesAChargeThatIsTooLow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	service, server := newTestServiceInstance(t, storetest.Open(t))
+	id := createDocuments(t, service.store, 1)[0]
+	admitSocket(t, server.URL, id, "a page on the document")
+	service.reviseRoomCharge(ctx, id)
+	held := chargeOf(service, id)
+	service.roomSlots.mu.Lock()
+	service.roomSlots.chargeLoadLocked(service.instanceOf(service.srv.GetDoc(id)).resident, held/2)
+	service.roomSlots.mu.Unlock()
+	service.reviseRoomCharge(ctx, id)
+	if charge := chargeOf(service, id); charge != held {
+		t.Errorf("a document that was charged half of what it holds is charged %d after a fold, want %d", charge, held)
 	}
 }
 

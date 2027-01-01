@@ -188,6 +188,9 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	if got := metricSample(t, text, store.CIReceiptsSetAsideMetric); got != float64(scale.issues) {
 		t.Errorf("%s = %v, want %d seeded receipts", store.CIReceiptsSetAsideMetric, got, scale.issues)
 	}
+	if got := metricSample(t, text, "envoy_dispatch_live_heap_bytes"); got <= 0 {
+		t.Errorf("envoy_dispatch_live_heap_bytes = %v, want what the server's last collection found in use", got)
+	}
 	return scrapeNewSeries(t, text)
 }
 

@@ -5,7 +5,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -191,10 +190,8 @@ func TestAWaitForALoadEnds(t *testing.T) {
 	}
 }
 
-func TestTheStartLineSaysHowOpenDocumentsAreCharged(t *testing.T) {
+func TestTheStartLineSaysTheLimitOnOpenDocuments(t *testing.T) {
 	t.Parallel()
-	prices := []string{fmt.Sprintf("charge_per_stored_byte_before_load=%d ", roomHeapPerStoredByte),
-		fmt.Sprintf("charge_per_loaded_piece=%d ", roomHeapPerPiece), fmt.Sprintf("charge_per_loaded_text_byte=%d ", roomHeapPerTextByte)}
 	for set, want := range map[int64][]string{
 		8 << 30: {"open_documents_limit_bytes=8589934592 ", "open_documents_limit_set=true "},
 		0:       {"open_documents_limit_bytes=", "open_documents_limit_set=false "},
@@ -203,7 +200,7 @@ func TestTheStartLineSaysHowOpenDocumentsAreCharged(t *testing.T) {
 		service := New(Deps{Logger: logger, OpenDocumentsLimit: set})
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		line := linesHolding(logs.String(), "document rooms' limits")
-		for _, want := range append(want, prices...) {
+		for _, want := range want {
 			if strings.Count(line, want) != 1 {
 				t.Errorf("with the setting at %d, the start line %q does not hold %s", set, line, want)
 			}

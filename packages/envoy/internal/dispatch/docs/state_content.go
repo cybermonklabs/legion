@@ -12,12 +12,14 @@ type stateContent struct {
 	types      int64
 	keyed      int64
 	valueBytes int64
+	unread     int64
 }
 
 func (c *stateContent) add(other stateContent) {
 	c.types += other.types
 	c.keyed += other.keyed
 	c.valueBytes += other.valueBytes
+	c.unread += other.unread
 }
 
 func piecesOf(live *crdt.Doc) (pieces, writers int64) {
@@ -26,7 +28,7 @@ func piecesOf(live *crdt.Doc) (pieces, writers int64) {
 }
 
 func (c stateContent) charge(stored int64) int64 {
-	values := min(c.valueBytes, stored)
+	values := min(c.valueBytes+c.unread, stored)
 	return roomHeapFixed + c.writers*roomHeapPerWriter + c.pieces*roomHeapPerPiece + c.types*roomHeapPerType +
 		c.keyed*roomHeapPerKey + (stored-values)*roomHeapPerTextByte + values*roomHeapPerStoredByte
 }
@@ -81,7 +83,7 @@ func updateContentOf(update []byte) (content stateContent, deletes []byte) {
 		}
 	}
 	if r.unreadable {
-		return stateContent{valueBytes: int64(len(update))}, nil
+		return stateContent{unread: int64(len(update))}, nil
 	}
 	return content, r.rest
 }
