@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -44,7 +46,7 @@ func TestDefaultCheckLaunchUsesTheOpeningPullRequestsExactHead(t *testing.T) {
 		{name: "missing opening row", source: "default",
 			wantPlacement: report.Binding{Repository: repo, PullRequest: number}},
 		{name: "explicit binding takes precedence", source: "default", explicit: true, hasOpeningRow: true, openingHead: head,
-			wantPlacement: report.Binding{Repository: "acme/assigned", PullRequest: 17, Revision: unrelatedHead}},
+			wantPlacement: report.Binding{Repository: "acme/assigned", PullRequest: 17}},
 		{name: "authored plan", source: "owner", hasOpeningRow: true, openingHead: head},
 		{name: "default with implementation", source: "default", producesWork: true, hasOpeningRow: true, openingHead: head},
 	} {
@@ -195,20 +197,79 @@ func TestDefaultCheckDoesNotStartOnAReplacementPullAtTheSameHead(t *testing.T) {
 	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != head || calls[0].Spec.Repository.String() != renamed {
 		t.Fatalf("confirming the original pull ID produced %+v, want one launch on %s#41 at %s", calls, renamed, head)
 	}
+	if len(client.requested) != 3 || client.requested[0].Repository != "acme/widgets" ||
+		client.requested[1].Repository != "acme/widgets" || client.requested[2].Repository != renamed {
+		t.Fatalf("confirmation names = %v, want the opening name for each first confirmation and the returned name before start", client.requested)
+	}
+}
+
+func TestPlannedCheckLaunchUsesDispatchsConfirmedRenamedPull(t *testing.T) {
+	t.Parallel()
+	const original, renamed = "acme/widgets", "acme/widgets-renamed"
+	const head, replacementHead = "afc27ea4919b09d87d4eded8c9fd40ff2636f666", "a3e5818e9fa4d820128340a09f6fee2ad93594d8"
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.Specs = custodyPlacementSpecs{}
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "review", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := &openingPullConfirmationClient{
+		taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6},
+		repositoryID:               102, pullID: 785, repository: renamed, revision: head,
+	}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
+	check := dispatch.WorkflowTask{ID: "review", Role: "reviewer", Type: "review", Repository: original, PullRequest: 41}
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Plan: &dispatch.WorkflowPlan{ID: "selected", Source: "default", Tasks: []dispatch.WorkflowTask{check}},
+		PullRequests: []dispatch.WorkflowPull{
+			{Repository: original, Number: 41, Head: replacementHead, State: "open", RepositoryID: 103, PullID: 786},
+			{Repository: renamed, Number: 41, Head: head, State: "open", RepositoryID: 102, PullID: 785},
+		},
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "review", PlanID: "selected",
+			TeamRun: take.TeamRun, Definition: check, Current: true}},
+	}
+	slot := dispatch.WorkflowTaskSlot{Key: "review", Role: "reviewer", TeamRun: take.TeamRun,
+		Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.requested) != 2 || client.requested[0].Repository != original || client.requested[0].Revision != "" ||
+		client.requested[1].Repository != renamed || client.requested[1].Revision != head {
+		t.Fatalf("confirmations = %+v, want a named pull read followed by exact confirmation of the returned placement", client.requested)
+	}
+	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || calls[0].Spec.ReviewHead != head || calls[0].Spec.Repository.String() != renamed {
+		t.Fatalf("planned check start = %+v, want one launch on %s#41 at %s", calls, renamed, head)
+	}
 }
 
 type openingPullConfirmationClient struct {
 	taskConfirmationTestClient
 	repositoryID, pullID int64
-	repository           string
+	repository, revision string
+	requested            []report.Binding
 }
 
 func (c *openingPullConfirmationClient) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	c.requested = append(c.requested, binding)
+	if !strings.EqualFold(binding.Repository, "acme/widgets") && !strings.EqualFold(binding.Repository, c.repository) ||
+		c.revision != "" && binding.Revision != "" && binding.Revision != c.revision {
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+	}
 	confirmed, err := c.taskConfirmationTestClient.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
 	if err == nil {
 		confirmed.Placement.RepositoryID, confirmed.Placement.PullID = c.repositoryID, c.pullID
 		if c.repository != "" {
 			confirmed.Placement.Repository = c.repository
+		}
+		if c.revision != "" {
+			confirmed.Placement.Revision = c.revision
 		}
 	}
 	return confirmed, err

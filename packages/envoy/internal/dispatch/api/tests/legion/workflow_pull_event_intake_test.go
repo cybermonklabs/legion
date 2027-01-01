@@ -282,6 +282,7 @@ func testDefaultCheckerLaunchAfterRename(t *testing.T, attributionDue bool) {
 	const renamedAgain = "acme/widgets-final"
 	observe(renamedAgain, number, repositoryID, pullID, at.Add(4*time.Second), "edited", body)
 	requireOpen(renamedAgain, apitest.TaskWorkflowHead, repositoryID, pullID)
+	binding.Repository = p.Repository
 	replayed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the same binding under the former name",
 		rig.Call(t, http.MethodPut, path, rig.Daemon, binding), http.StatusOK))
 	if replayed.Placement == nil || *replayed.Placement != *p {
@@ -372,6 +373,118 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 	if err := pool.QueryRow(ctx, `select placement from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = 1`,
 		rig.Issue.Key, attempt).Scan(&saved); err != nil || saved != want {
 		t.Fatalf("saved checker placement = %+v, want %+v: %v", saved, want, err)
+	}
+}
+
+func TestCheckerLaunchConfirmsTheRenamedPlacementAtEachDaemonRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		planned, next, sameHead, legacy bool
+	}{
+		{name: "default opening"},
+		{name: "pull named by the plan", planned: true},
+		{name: "next launch after replacement", next: true},
+		{name: "next launch after same-head replacement", next: true, sameHead: true},
+		{name: "next launch from an older planned placement", planned: true, next: true, sameHead: true, legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const original, renamed, number = apitest.SettlementRepo, "acme/widgets-renamed", apitest.SettlementPull
+			const head = apitest.TaskWorkflowHead
+			repositoryID, pullID := apitest.TestPullIDs(original, number)
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.ServeRepositoryRead(original)
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), original)
+			observe := startSignedPullIntake(t, rig)
+			check := map[string]any{"id": "checker", "role": "tester"}
+			if tc.planned {
+				check["repository"], check["pull_request"] = original, number
+			} else {
+				apitest.SeedExec(t, rig.Database, "record the original opening pull", `update events set payload = jsonb_set(payload,
+					'{opening_github_reference}', jsonb_build_object('repository', $2::text, 'number', $3::int, 'kind', 'pull_request',
+						'repository_id', $4::bigint, 'pull_id', $5::bigint)) where issue_key = $1 and type = 'issue.created'`,
+					rig.Issue.Key, original, number, repositoryID, pullID)
+			}
+			at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+			body := "Dispatch: " + rig.Issue.Key
+			observe(original, number, repositoryID, pullID, at, "opened", body)
+			rig.SetPlan(t, check)
+			team := uuid.NewString()
+			attempt := rig.Take(t, "checker", team)
+			makeBinding := func() report.Binding {
+				return report.Binding{TeamRun: team, BindingID: uuid.NewString(),
+					Repository: original, PullRequest: number, Revision: head}
+			}
+			path := "/runs/" + attempt + "/launches/"
+			binding := makeBinding()
+			ask := func(launch int, binding report.Binding, step string, status int) report.Confirmation {
+				t.Helper()
+				binding.ReadinessRevision = rig.LaunchRevision(t, attempt)
+				answer := apitest.WantStatus(t, step, rig.Call(t, http.MethodPut,
+					fmt.Sprintf("%s%d%s", path, launch, apitest.DurableReportBind), rig.Daemon, binding), status)
+				if status != http.StatusOK {
+					return report.Confirmation{}
+				}
+				return apitest.DecodeBody[report.Confirmation](t, answer)
+			}
+			want := report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Repository: original,
+				PullRequest: number, Revision: head, RepositoryID: repositoryID, PullID: pullID}
+			requirePlacement := func(step string, got report.Confirmation) {
+				t.Helper()
+				if got.Placement == nil || *got.Placement != want {
+					t.Fatalf("%s placement = %+v, want %+v", step, got.Placement, want)
+				}
+			}
+			if tc.next {
+				binding.Session = rig.Worker(t, "session-original-checker").Token
+				requirePlacement("original placement", ask(1, binding, "confirm under the original name before rename", http.StatusOK))
+				if tc.legacy {
+					apitest.SeedExec(t, rig.Database, "restore the saved placement from before plan-bound confirmations recorded IDs", `
+						update workflow_run_launches set placement = placement - 'repository_id' - 'pull_id'
+						where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt)
+					want.RepositoryID, want.PullID = 0, 0
+					requirePlacement("older same-name replay", ask(1, binding, "replay the saved placement before its repository changes names", http.StatusOK))
+					want.RepositoryID, want.PullID = repositoryID, pullID
+				}
+			}
+			observe(renamed, number, repositoryID, pullID, at.Add(time.Second), "edited", body)
+			replacementHead := strings.Repeat("e", 40)
+			if tc.sameHead || !tc.next {
+				replacementHead = head
+			}
+			observe(original, number, repositoryID+1, pullID+1, at.Add(2*time.Second), "opened", body,
+				func(fields map[string]any) { fields["sha"] = replacementHead })
+			launch := 1
+			if tc.next {
+				if tc.legacy {
+					ask(1, binding, "refuse the unanchored placement after the name is replaced", http.StatusConflict)
+				} else {
+					requirePlacement("running process replay", ask(1, binding, "replay the active original confirmation after rename", http.StatusOK))
+				}
+				apitest.WantStatus(t, "retire the first worker", rig.Call(t, http.MethodDelete, path+"1", rig.Daemon, nil), http.StatusOK)
+				launch = 2
+				binding = makeBinding()
+			}
+			wrong := binding
+			wrong.Repository = "acme/unrelated"
+			ask(launch, wrong, "refuse an unrelated name", http.StatusConflict)
+			if tc.planned {
+				binding.Revision = ""
+			}
+			want.Repository = renamed
+			first := ask(launch, binding, "confirm using the name in the plan", http.StatusOK)
+			requirePlacement("initial confirmation", first)
+			binding.Repository, binding.Revision = first.Placement.Repository, first.Placement.Revision
+			requirePlacement("pre-start confirmation", ask(launch, binding, "reconfirm using the returned name", http.StatusOK))
+			binding.Session = rig.Worker(t, "session-restored-checker").Token
+			requirePlacement("worker attachment", ask(launch, binding, "attach the worker using its confirmed name", http.StatusOK))
+			var saved report.Placement
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+				where issue_key = $1 and run_id = $2 and launch = $3`, rig.Issue.Key, attempt, launch).Scan(&saved); err != nil || saved != want {
+				t.Fatalf("saved placement = %+v, want %+v: %v", saved, want, err)
+			}
+			binding.Repository = saved.Repository
+			requirePlacement("restarted daemon replay", ask(launch, binding, "replay using the saved name after restart", http.StatusOK))
+		})
 	}
 }
 

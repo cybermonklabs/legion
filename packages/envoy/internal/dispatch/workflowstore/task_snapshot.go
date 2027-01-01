@@ -1414,9 +1414,12 @@ func (w *TaskWorkflow) ReviewLaunchPullIdentity(ctx context.Context, q store.Que
 	case opening != nil:
 		original = ReportPullIdentity{RepositoryID: opening.RepositoryID, PullID: opening.PullID}
 	case review.Definition.PullRequest > 0:
-		err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
-			from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
-			placement.Repository, placement.PullRequest, w.Issue, review.TaskKey).Scan(&original.RepositoryID, &original.PullID)
+		repository := review.Definition.Repository
+		if repository == "" {
+			repository = placement.Repository
+		}
+		var err error
+		original, err = TaskBoundPullIdentity(ctx, q, w.Issue, review.TaskKey, repository, review.Definition.PullRequest)
 		if errors.Is(err, pgx.ErrNoRows) {
 			if review.PreparedPlacement == nil {
 				return nil, nil

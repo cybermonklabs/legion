@@ -43,6 +43,14 @@ func TaskPullBinding(ctx context.Context, q store.Queryer, repository string, nu
 	return issue, task, err
 }
 
+func TaskBoundPullIdentity(ctx context.Context, q store.Queryer, issue, task, repository string, number int) (ReportPullIdentity, error) {
+	var identity ReportPullIdentity
+	err := q.QueryRow(ctx, `select coalesce(original_repository_id, 0), coalesce(original_pull_request_id, 0)
+		from workflow_task_pull_requests where repo = $1 and number = $2 and issue_key = $3 and task_key = $4`,
+		strings.ToLower(repository), number, issue, task).Scan(&identity.RepositoryID, &identity.PullID)
+	return identity, err
+}
+
 // ReadTaskPullHead reads the original pull's current head and its repository evidence together.
 func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, number int) (TaskPullHead, error) {
 	return scanTaskPullHead(q.QueryRow(ctx, taskPullHeadFields+`,

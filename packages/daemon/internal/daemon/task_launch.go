@@ -975,7 +975,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			}
 		}
 	}
-	if binding.Revision == "" && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
+	plannedCheck := openingPullForDefaultCheck(snapshot, attempt) == nil && taskHasPlannedPullCheck(attempt)
+	if binding.Revision == "" && !plannedCheck && (binding.PullRequest != 0 || attempt.PreparedPlacement != nil) {
 		retained := false
 		if !podRuntime || podWorktrees {
 			retained, err = w.revisionlessImportedPull(ctx, snapshot, attempt, issue, launch, binding)
@@ -1094,10 +1095,15 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		return store.ErrTaskCustodyChanged
 	}
 	opening := openingPullForDefaultCheck(snapshot, attempt)
-	renamedOpening := attempt.PreparedPlacement == nil && opening != nil && opening.RepositoryID > 0 && opening.PullID > 0 &&
-		confirmed.Placement.Repository != ""
+	renamed := attempt.PreparedPlacement == nil && confirmed.Placement.Repository != "" &&
+		(opening != nil && opening.RepositoryID > 0 && opening.PullID > 0 ||
+			plannedCheck && confirmed.Placement.RepositoryID > 0 && confirmed.Placement.PullID > 0)
+	revisionMatches := confirmed.Placement.Revision == binding.Revision
+	if plannedCheck && binding.Revision == "" {
+		revisionMatches = preparedCommit(confirmed.Placement.Revision)
+	}
 	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
-		!renamedOpening && !strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
+		!renamed && !strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || !revisionMatches) {
 		return store.ErrTaskCustodyChanged
 	}
 	if opening != nil && !opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
@@ -1747,6 +1753,9 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 		b.Revision = prepared.Revision
 		return b
 	}
+	if opening == nil && taskHasPlannedPullCheck(attempt) {
+		return b
+	}
 	if pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, followRename); pull != nil {
 		b.Revision = pull.Head
 		if attempt.Definition.Type == "production" && !taskUsesReviewRange(attempt.Definition) {
@@ -1924,6 +1933,13 @@ func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunc
 		}
 	}
 	return nil
+}
+
+func taskHasPlannedPullCheck(attempt dispatch.WorkflowAttempt) bool {
+	task := attempt.Definition
+	return attempt.PreparedPlacement == nil && task.PullRequest > 0 && task.Type != "production" &&
+		(task.Role == "tester" || task.Role == "reviewer" || task.Role == "acceptance" ||
+			task.Type == "testing" || task.Type == "review" || task.Type == "reviewing")
 }
 
 func openingPullForDefaultCheck(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
