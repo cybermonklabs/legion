@@ -45,10 +45,12 @@ const (
 	BlockSupertag = "block"
 )
 
-// TupleInDocument carries a block's membership of its document: the fact `graph_edges` reads
-// off a document_blocks row, dated that row's own created_at. Beside it graphstore.TuplePartOf
-// carries the block of the same document that holds this one, which document_blocks's
-// parent_block_id projects and which is the document's own artifact address for a block no
+// TupleInDocument carries a block's membership of its document, dated its document_blocks row's own
+// created_at. The server reads the membership elsewhere: `graph_edges` and the backlink count take it from that
+// row, and the other reads from the block's address, so a block without this tuple answers as a block with it.
+// `census --store` reads the tuple: a block that stores its first live state and no join has lost the join.
+// Beside it graphstore.TuplePartOf carries the block of the same document that holds this one, which
+// document_blocks's parent_block_id projects and which is the document's own artifact address for a block no
 // block holds.
 const TupleInDocument = "in_document"
 
@@ -412,10 +414,10 @@ type BlockIndexing struct {
 	// PlanOpenedAskTies). Every other row of the document is left as it stands.
 	scope *pairScope
 	// These parallel slices project the blocks placed by this indexing pass:
-	// their authored position and their parent, nil for a top-level block.
+	// their number (numberBlocks), nil where the row keeps its own, and their parent, nil for a top-level block.
 	placedIDs       []string
 	placedParents   []*string
-	placedPositions []int32
+	placedPositions []*int32
 	// moved is what Moved answers: first the targets of the links the version inserts, deletes,
 	// retypes or rehomes, linkMoves of them, then those of the links in a block whose text it
 	// changed.
@@ -626,6 +628,7 @@ func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index 
 		indexing.stated.Tuples = append(indexing.stated.Tuples, graphstore.UncausedTuple{Tuple: tuple})
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, beside.Tuples...)
+	indexing.numberHeld(texts.held)
 	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: heldLinks, stand: index.stand.indexedAt(version.Number, rule), placed: placed}
 	return indexing, nil
 }
@@ -1167,7 +1170,7 @@ func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, 
 // two statements of that phase. Nothing writes a pointer at those blocks between the read and the
 // write phase: the pass holds the document's owner lock (store.LockOwner) from before its read,
 // and a prevented_by write takes the owner lock of its check's document before it reads that
-// document (api's lockReasoningOwners).
+// document (api's LockReasoningOwners).
 //
 // It logs how many it retracts at each block, with the block's address, and answers the number to
 // no reader: the risk a check covered may be one only its author may see, and a count served
@@ -1683,7 +1686,7 @@ const documentBlockState = `coalesce(v.version::text, '')`
 //
 // The read is of the marker, windows_owed_at (migration 20261108070000), which is the
 // question written down rather than asked of state, as the items' is (ItemsOwedWindows): the
-// version write and 0122's trigger set it, a settlement, a backfill of block IDs and a rebuild
+// version write and 0122's trigger set it, a settlement and a rebuild
 // that end without a new version set it (docs.oweDocumentWindows), rebuild-refs reaches it through the re-index, and
 // migration 20261108070100 set it once for every document whose windows were already stale
 // when the column arrived. The one statement that writes a document's windows clears it,
@@ -1856,8 +1859,8 @@ func FirstMarkerSum(markdown string, blocks []pmdoc.BlockOffset) func(sum string
 
 // storedBlock is what the document's index already holds of one block: the sha256 of its text, its
 // type, when its document_blocks row was written, which is the time a membership of the document is
-// dated from (TupleInDocument), the node that row names, "" for a row that names none, and the
-// parent that ReadBlockIndex read of the row, "" for none. The Held of an indexing has no parents
+// dated from (TupleInDocument), the node that row names, "" for a row that names none, its number
+// (numberBlocks), nil for none, and the parent that ReadBlockIndex read of the row, "" for none. The Held of an indexing has no parents
 // here, but in BlockIndex.placed.
 type storedBlock struct {
 	sum    string
@@ -1865,6 +1868,7 @@ type storedBlock struct {
 	joined time.Time
 	node   string
 	parent string
+	number *int32
 }
 
 // namedNode is the node a block's row names once a pass has written or placed it: its address
@@ -1931,7 +1935,7 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 	rows, err := q.Query(ctx, `
 		select b.block_id, b.text_sha256, b.type, coalesce(b.parent_block_id, ''), b.created_at,
 		       case when b.node_kind is not null then coalesce(b.node_address, '') else '' end,
-		       b.changed_version, v.renderer_version
+		       b.position, b.changed_version, v.renderer_version
 		from document_blocks b
 		left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
 		where b.artifact_id = $1
@@ -1947,7 +1951,7 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 		var held storedBlock
 		var changedVersion int
 		var stamp *int
-		if err := rows.Scan(&id, &held.sum, &held.typ, &held.parent, &held.joined, &held.node, &changedVersion, &stamp); err != nil {
+		if err := rows.Scan(&id, &held.sum, &held.typ, &held.parent, &held.joined, &held.node, &held.number, &changedVersion, &stamp); err != nil {
 			return nil, nil, fmt.Errorf("scan a block of %s: %w", artifactID, err)
 		}
 		stored[id] = held
@@ -2125,9 +2129,9 @@ func pointerPairs(nodes versionNodes, pointers []Pointer) ([]blockPair, map[held
 // drops out the same way, since that end resolves to no node.
 //
 // It reads no document's address and follows no document's move: it takes the two documents by
-// uuid, and a document the pre-mortem conversion retired, whose address moved to a lens
-// (api.ConvertPremortem), keeps its row, its uuid, its versions and its blocks, so the links to its
-// blocks from a third document read as they did before it was retired.
+// uuid, and a document the pre-mortem conversion retired, whose address moved to a lens, keeps
+// its row, its uuid, its versions and its blocks, so the links to its blocks from a third document
+// read as they did before it was retired.
 func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtifact, toArtifact string) ([]model.BlockLink, error) {
 	rows, err := q.Query(ctx, `
 		select r.kind, r.from_node, coalesce(t.node_id, k.id::text), case when t.node_id is null then '`+graphstore.KindAsk+`' else 'block' end,

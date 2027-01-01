@@ -173,7 +173,7 @@ def compare(head, before, defaults, problems, *, base_tests=None):
         if (
             base_tests is not None
             and label in defaults
-            and source[0] not in base_tests
+            and not runs_of(source[0]) & base_tests
             and row.cap > DEFAULT
         ):
             problems.append(
@@ -188,6 +188,21 @@ def compare(head, before, defaults, problems, *, base_tests=None):
             problems.append(
                 f"{label} {runner} {case}: removing cap {before[current].cap} raises the cap to {defaults[label]} seconds"
             )
+
+
+def compare_suite_caps(head, before, base_suites, owners, ceilings, problems):
+    for (family, runner, case), old in sorted(before.items()):
+        if runner != "go":
+            continue
+        for label in base_suites.get(family, ()):
+            owner = owners.get(label, label)
+            if owner == family or label not in ceilings:
+                continue
+            new = head.get((owner, runner, case))
+            limit = new.cap if new is not None else min(DEFAULT, ceilings[label])
+            if limit > old.cap:
+                problems.append(f"{label} {runner} {case}: leaving suite {family} raises the cap "
+                                f"from {old.cap} to {limit} seconds")
 
 
 def trusted_rows(base, files):
@@ -243,16 +258,23 @@ def route(graph, public):
     return chain
 
 
+def runs_of(label):
+    """The targets that show a test of this name runs: itself, or its first part where it is split."""
+    return {label, f"{label}_shard_1"}
+
+
 def case_owners(graph):
     capped = {
         label for label in graph.tests() if "go-case-cap" in graph.values(label, "tags")
     }
+    suites = graph.go_shard_suites()
     owners = {
         label: match[1]
         for label in capped
-        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label)) and match[1] in capped
+        if (match := re.fullmatch(r"(.+)_shard_[0-9]+", label))
+        and match[1] not in suites and capped & runs_of(match[1])
     }
-    for label, members in graph.go_shard_suites().items():
+    for label, members in suites.items():
         owners.update(dict.fromkeys(members, label))
     return owners
 
@@ -450,7 +472,7 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None):
+def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None, base_suites=None):
     try:
         adopted = bool(base and (files / CHECK_PATH).is_file())
         if adopted and not (root / EXCEPTIONS).is_file():
@@ -474,6 +496,8 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
         before, source = trusted_rows(base, files)
         if check_declarations:
             compare(head, before, defaults, problems, base_tests=base_tests)
+            if base_suites:
+                compare_suite_caps(head, before, base_suites, case_owners(graph), ceilings, problems)
         if adopted and (go_actions or central_changed):
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(

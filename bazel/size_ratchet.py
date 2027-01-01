@@ -869,10 +869,12 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             for label, budget in budgets.items()
         }
         base_tests = None
+        base_suites = {}
         if earlier is not None:
+            base_suites = previous_graph.go_shard_suites()
             base_tests = set(earlier.budgets)
             base_tests.update(
-                label for label, (first, *_) in previous_graph.go_shard_suites().items()
+                label for label, (first, *_) in base_suites.items()
                 if first in earlier.budgets
             )
         check_cases(
@@ -884,6 +886,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             case_problems,
             case_warnings,
             base_tests=base_tests,
+            base_suites=base_suites,
         )
     return CheckResult(
         base if files is not None else None,

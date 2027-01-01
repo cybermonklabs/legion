@@ -182,6 +182,9 @@ API_DOCUMENT_READERS = {
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
+# What the server's operations are declared in, and the versions of the modules that render them.
+PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
+    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -686,10 +689,32 @@ def route_tests(commit, definitions):
 
 
 def public_test(label):
-    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name>, which runs
-    shard 1, and <name>_shard_<n> from n = 2 (bazel/go/defs.bzl), so a selection that takes the test takes each
-    of its shards."""
-    return re.sub(r'_shard_(?:[2-9]|[1-9][0-9]+)$', '', label)
+    """The label of the test that label is a shard of, or label itself, so a selection that takes the test takes
+    each of its shards, <name>_shard_<n> (bazel/go/defs.bzl)."""
+    return re.sub(r'_shard_[1-9][0-9]*$', '', label)
+
+
+def expand_test_families(names, labels, suites):
+    members = set().union(*(suites.get(name, {name}) for name in names))
+    return members | {label for label in labels if (family := public_test(label)) in names and family not in suites}
+
+
+# The selector asks for these tests, or looks for them in the graph, by this label alone.
+EXACT_TESTS = {GAZELLE_TEST, NOTE_CHECK, *GRAPH_TESTS,
+               *(f'//{DISPATCH_WEB}:{name}' for names in DISPATCH_TEST_INPUTS.values() for name in names)}
+
+
+def other_name(label):
+    """The second of the two names that the first part of a split test can have, <name> and <name>_shard_1."""
+    return label.removesuffix('_shard_1') if label.endswith('_shard_1') else f'{label}_shard_1'
+
+
+def head_name(label, base_tests, head_tests):
+    """The label in the head of the test that the base or the selector calls label. Its two names are one test, unless
+    a tree has a test at both."""
+    other = other_name(label)
+    moved = label not in head_tests and other in head_tests and not {label, other} <= base_tests
+    return other if moved and label not in EXACT_TESTS else label
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_suites=None):
@@ -758,11 +783,11 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_sui
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
     labels.update(label for label, family in legacy_shards.items() if family not in suites)
     for family, members in suites.items():
-        if members and members <= small_go:
-            if family in related:
-                labels.update(members)
-            if go_suites is not None:
-                go_suites[family] = members
+        valid = bool(members) and members <= small_go
+        if valid and family in related:
+            labels.update(members)
+        if go_suites is not None:
+            go_suites[family] = members if valid else set()
     for label, tags in sorted(skipped.items()):
         print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
@@ -779,7 +804,8 @@ def base_tests(base, packages, related, extra_tests, protected):
     suites = {}
     labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
                           extra_tests=extra_tests, go_suites=suites)
-    labels |= {family for family in suites if family in related or family[2:].partition(':')[0] in packages}
+    labels |= {family for family, members in suites.items()
+               if members and (family in related or family[2:].partition(':')[0] in packages)}
     return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
 
 
@@ -1284,21 +1310,23 @@ def check_dispatch_graph(base):
         sys.exit(broken)
 
 
-def check_demotions(missing, packages, protected):
-    refuse_missing_extra_tests(missing & protected)
+def check_demotions(missing, base_tests, packages, protected):
+    """Refuse the change where a required test of the base, a key of missing, is still a rule of the head by the name
+    that missing gives it, or where the selector names it."""
+    refuse_missing_extra_tests(missing.keys() & protected)
     affected = {label[2:].partition(':')[0] for label in missing}
     present = query_labels(affected & packages, 'rules')
     refused = False
-    for label in sorted(missing):
-        if label not in present and label not in NAMED_LABELS:
+    for label, name in sorted(missing.items()):
+        if name not in present and NAMED_LABELS.isdisjoint({label, other_name(label)} - (base_tests - {label})):
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'
         else:
             refused = True
-            message = ('Required test is no longer small and nonmanual' if label in present else
+            message = ('Required test is no longer small and nonmanual' if name in present else
                        'Removed or renamed a required test that the selector names')
-        print(f'{message}: {label}', file=sys.stderr)
+        print(f'{message}: {label}' + (f', now {name}' if name != label else ''), file=sys.stderr)
     if refused:
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
                  'approved and merged separately on main, or for a label that RELATED_TESTS names, merge a selector '
@@ -1453,18 +1481,30 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        base_patterns = [name for name in compared if '*' in name]
-        renamed = {family for family, members in go_suites.items()
-                   if members <= labels and not any(fnmatch.fnmatchcase(family, name) for name in base_patterns)}
-        check_demotions(previous - labels - renamed, new_tree.keys(), triggered.keys())
+        patterns = [name for name in NAMED_LABELS if '*' in name]
         matched_patterns = {name: fnmatch.filter(labels, name) for name in related if '*' in name}
-        unlisted = {name for name in related - DEMOTION_EXCEPTIONS
-                    if not go_suites.get(name, {name}) <= labels and not matched_patterns.get(name)}
+        unmatched_related = related - {name for name, matches in matched_patterns.items() if matches}
+        affected = {label[2:].partition(':')[0] for label in (previous | unmatched_related) - labels}
+        tests_before = query_labels(affected & old_tree.keys(), 'test rules', cwd=comparison_workspace(base))
+        tests = query_labels(affected & new_tree.keys(), 'test rules')
+        covered_suites = {
+            family for family, members in go_suites.items()
+            if members and members <= labels and family not in EXACT_TESTS
+            and not {family, f'{family}_shard_1'} <= tests_before
+            and not any(fnmatch.fnmatchcase(family, pattern) for pattern in patterns)
+        }
+        missing_previous = previous - labels - covered_suites
+        missing_related = unmatched_related - labels - covered_suites
+        missing = missing_previous | missing_related
+        names = {label: label if label in go_suites else head_name(label, tests_before, tests) for label in missing}
+        check_demotions({label: names[label] for label in missing_previous if names[label] not in labels},
+                        tests_before, new_tree.keys(), triggered.keys())
+        unlisted = {label for label in missing_related - DEMOTION_EXCEPTIONS if names[label] not in labels}
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        guard_checks = set().union(*(go_suites.get(label, {label}) for label in guarded))
-        guard_checks |= {label for label in labels if public_test(label) in guarded}
-        needed = set().union(*(go_suites.get(label, {label}) for label in related | reached | extra_tests))
+        guard_checks = expand_test_families(guarded, labels, go_suites)
+        needed = expand_test_families(related | reached | extra_tests, labels, go_suites)
+        needed.update(names[label] for label in missing_related if names[label] in labels)
         needed.update(label for matches in matched_patterns.values() for label in matches)
         labels.difference_update(guard_checks - needed - set(workspace_tests))
         if removed:
