@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -788,6 +789,35 @@ func TestAnEditNoticeAnInstallOvertakesIsSentByTheNextSweep(t *testing.T) {
 	}
 	if edits := humanEdits(t, service.store, document); len(edits) != 1 {
 		t.Errorf("after the next sweep the document has %d notices, want 1", len(edits))
+	}
+}
+
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestAnEditNoticeThatAnInstallMeetsWhileItsStepWaitsIsSent(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	ctx := context.Background()
+	service, artifactID := newServiceWithEditNoticeInAnHour(t)
+	makeEditNoticeDue(t, service.store, artifactID)
+	release := storetest.HoldInTurn(t, service.store, store.IssueOwner("DOC-1"))
+	type sweep struct {
+		sent int
+		err  error
+	}
+	swept := make(chan sweep, 1)
+	go func() {
+		sent, err := service.sendDueEditNotices(ctx)
+		swept <- sweep{sent, err}
+	}()
+	if got, early := storetest.AwaitWriterInMemory(t, service.store, "the notice's step", swept); early {
+		t.Fatalf("the sweep ended with %+v while a write held the issue", got)
+	}
+	installRespellingSchema(t)
+	release()
+	if got := testwait.Receive(t, "the sweep to end once the issue is free", swept); got.err != nil || got.sent != 1 {
+		t.Errorf("the sweep ended with %d sent, %v; want the notice sent", got.sent, got.err)
+	}
+	if edits := humanEdits(t, service.store, artifactID); len(edits) != 1 {
+		t.Errorf("the document has %d notices, want 1", len(edits))
 	}
 }
 
