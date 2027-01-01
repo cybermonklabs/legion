@@ -1,6 +1,8 @@
 package telemetry_test
 
 import (
+	"context"
+	"crypto/md5"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -157,23 +159,57 @@ func TestMeasureInsertBySize(t *testing.T) {
 	t.Logf("MEASURE rows per table:\n%s", store.Query(t, telemetrytest.Admin, "SELECT table, sum(rows) FROM system.parts WHERE active AND database = 'events' GROUP BY table HAVING sum(rows) > 1000 ORDER BY 2 DESC"))
 }
 
-func TestMeasureDrain(t *testing.T) { measureDrain(t, 10000, "0", "0") }
+func TestMeasureDrain(t *testing.T) { compareDrain(t, 5*time.Minute, "0", "0", false) }
 
-func TestMeasureDrainSlow(t *testing.T) { measureDrain(t, 5000, "0.25", "0.0022") }
+func TestMeasureDrainSlow(t *testing.T) {
+	compareDrain(t, 10*time.Minute, "0.25", "0.0022", true)
+}
 
-func measureDrain(t *testing.T, backlog int, insertSeconds, rowSeconds string) {
-	const rate, steady = 63, 60 * time.Second
-	type arm struct {
-		name     string
-		batching map[string]any
+// compareLog writes the line to stderr too, so that a passing run shows it.
+func compareLog(t *testing.T, format string, args ...any) {
+	t.Helper()
+	t.Logf(format, args...)
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+type drainArm struct {
+	name     string
+	batching map[string]any
+}
+
+// compareDrain gives each reader the same messages from a store of its own: a backlog on both streams, then 45 messages a
+// second for steady, whether the backlog is gone or not. Then it compares what events.bus holds with what was published.
+func compareDrain(t *testing.T, steady time.Duration, insertSeconds, rowSeconds string, newFirst bool) {
+	arms := []drainArm{
+		{"old 100/100ms", map[string]any{"count": 100, "period": "100ms"}},
+		{"new 500/8MiB/5s", map[string]any{"count": 500, "byte_size": 8388608, "period": "5s"}},
 	}
-	arms := []arm{
-		{"100/100ms", map[string]any{"count": 100, "period": "100ms"}},
-		{"500/2s", map[string]any{"count": 500, "period": "2s"}},
-		{"500/5s", map[string]any{"count": 500, "period": "5s"}},
-		{"500/10s", map[string]any{"count": 500, "period": "10s"}},
+	if newFirst {
+		slices.Reverse(arms)
 	}
+	held := map[string]map[string]int{}
+	for _, arm := range arms {
+		t.Run(strings.Fields(arm.name)[0], func(t *testing.T) { held[arm.name] = drainArmRun(t, arm, steady, insertSeconds, rowSeconds) })
+	}
+	only := func(a, b map[string]int) (n int) {
+		for key := range a {
+			if b[key] == 0 {
+				n++
+			}
+		}
+		return n
+	}
+	a, b := held[arms[0].name], held[arms[1].name]
+	compareLog(t, "COMPARE published by both arms: %d and %d different messages, only in the first %d, only in the second %d", len(a), len(b), only(a, b), only(b, a))
+	if len(a) == 0 || only(a, b)+only(b, a) != 0 {
+		t.Error("the two arms did not get the same messages")
+	}
+}
+
+func drainArmRun(t *testing.T, arm drainArm, steady time.Duration, insertSeconds, rowSeconds string) map[string]int {
+	const backlogCI, backlogNotifications, perSecond, late = 20000, 1500, 45, time.Minute
 	store := migratedStore(t)
+	store.StopReader(t)
 	mix := loadMix(t)
 	conn := testnats.Connect(t, store.NATSURL)
 	t.Cleanup(conn.Close)
@@ -190,88 +226,255 @@ func measureDrain(t *testing.T, backlog int, insertSeconds, rowSeconds string) {
 	}
 	t.Cleanup(func() {
 		for _, statement := range []string{"DROP VIEW IF EXISTS control.slow_mv SYNC", "DROP VIEW IF EXISTS control.slow_insert_mv SYNC", "DROP TABLE IF EXISTS control.slow SYNC"} {
-			if err := admin.Exec(t.Context(), statement); err != nil {
+			if err := admin.Exec(context.Background(), statement); err != nil {
 				t.Logf("%s: %v", statement, err)
 			}
 		}
 	})
-	for _, arm := range arms {
-		store.StopReader(t)
-		publishMix(t, store, mix, backlog)
-		var lock sync.Mutex
-		acks := map[string][]time.Duration{}
-		seen, err := conn.Subscribe("$JS.ACK.>", func(message *nats.Msg) {
-			tokens := strings.Split(message.Subject, ".")
-			if len(tokens) < 9 {
-				return
-			}
-			if len(tokens) >= 12 {
-				tokens = append([]string{"$JS", "ACK"}, tokens[4:]...)
-			}
-			at, err := strconv.ParseInt(tokens[7], 10, 64)
-			if err != nil {
-				return
-			}
-			lock.Lock()
-			defer lock.Unlock()
-			acks[tokens[2]] = append(acks[tokens[2]], time.Since(time.Unix(0, at)))
-		})
+
+	type sent struct {
+		key    string
+		at     time.Time
+		future nats.PubAckFuture
+	}
+	var published []sent
+	seq := 0
+	publish := func(message telemetrytest.Message) {
+		future, err := store.JS.PublishAsync(message.Subject, message.Data)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := seen.SetPendingLimits(-1, -1); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.Flush(); err != nil {
-			t.Fatal(err)
-		}
-		report := func(phase, from string, took time.Duration, n int) {
-			if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS query_log"); err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("MEASURE drain %s %s: %d messages in %s = %.0f/s; inserts, one-row, full share, rows p50/mean, = %s", arm.name, phase, n, took.Round(time.Millisecond), float64(n)/took.Seconds(),
-				store.Query(t, telemetrytest.Admin, "SELECT count(), countIf(n = 1), round(countIf(n >= "+fmt.Sprint(arm.batching["count"])+") / count(), 2), quantileExact(0.5)(n), round(avg(n)) FROM (SELECT count() AS n FROM events.bus WHERE written_at >= toDateTime64('"+from+"', 3, 'UTC') GROUP BY written_at)"))
-			for _, kind := range []string{"Insert", "AsyncInsertFlush"} {
-				t.Logf("MEASURE drain %s %s %s ms p50/p95/max = %s", arm.name, phase, kind, store.Query(t, telemetrytest.Admin,
-					"SELECT quantileExact(0.5)(query_duration_ms), quantileExact(0.95)(query_duration_ms), max(query_duration_ms) FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = '"+kind+"' AND has(tables, 'events.bus_in') AND query_start_time_microseconds >= toDateTime64('"+from+"', 6, 'UTC')"))
-			}
-			lock.Lock()
-			defer lock.Unlock()
-			for stream, waits := range acks {
-				slices.Sort(waits)
-				at := func(q float64) time.Duration {
-					return waits[min(len(waits)-1, int(q*float64(len(waits))))].Round(10 * time.Millisecond)
+		published = append(published, sent{fmt.Sprintf("%s|%x", message.Subject, md5.Sum(message.Data)), time.Now(), future})
+	}
+	backlog := func(ci bool, n int) {
+		for n > 0 {
+			seq++
+			for _, message := range mix.message(t, ci, seq) {
+				if n == 0 {
+					break
 				}
-				t.Logf("MEASURE drain %s %s stream to acknowledged on %s: n %d p50 %s p95 %s p99 %s max %s", arm.name, phase, stream, len(waits), at(.5), at(.95), at(.99), waits[len(waits)-1].Round(10*time.Millisecond))
+				publish(message)
+				n--
 			}
-			clear(acks)
-		}
-		began, at := storeNow(t, store), time.Now()
-		store.StartReaderOn(t, batchConfig(t, arm.batching))
-		store.Settle(t)
-		report("backlog", began, time.Since(at), 2*backlog)
-
-		for _, perSecond := range []int{rate, 2} {
-			began, at = storeNow(t, store), time.Now()
-			ticker := time.NewTicker(time.Second / time.Duration(perSecond))
-			sent := 0
-			for ; time.Since(at) < steady; <-ticker.C {
-				measureSeq++
-				message := mix.message(t, sent%2 == 0, measureSeq)[0]
-				if _, err := store.JS.PublishAsync(message.Subject, message.Data); err != nil {
-					t.Fatal(err)
-				}
-				sent++
-			}
-			ticker.Stop()
-			store.Settle(t)
-			report(fmt.Sprintf("steady %d/s", perSecond), began, time.Since(at), sent)
-		}
-		if err := seen.Unsubscribe(); err != nil {
-			t.Fatal(err)
-		}
-		if n, err := seen.Dropped(); err == nil && n > 0 {
-			t.Logf("dropped %d acks", n)
 		}
 	}
+	complete := func() {
+		select {
+		case <-store.JS.PublishAsyncComplete():
+		case <-time.After(2 * time.Minute):
+			t.Fatal("publishes not acknowledged")
+		}
+	}
+
+	type acked struct {
+		at   time.Time
+		wait time.Duration
+	}
+	var lock sync.Mutex
+	acks, again, refused := map[string]map[string]acked{}, 0, 0
+	seen, err := conn.Subscribe("$JS.ACK.>", func(message *nats.Msg) {
+		now, tokens := time.Now(), strings.Split(message.Subject, ".")
+		if len(tokens) < 9 {
+			return
+		}
+		if len(tokens) >= 12 {
+			tokens = append([]string{"$JS", "ACK"}, tokens[4:]...)
+		}
+		at, err := strconv.ParseInt(tokens[7], 10, 64)
+		if err != nil {
+			return
+		}
+		lock.Lock()
+		defer lock.Unlock()
+		if body := string(message.Data); body != "" && !strings.HasPrefix(body, "+ACK") {
+			refused++
+			return
+		}
+		if tokens[4] != "1" {
+			again++
+		}
+		of := acks[tokens[2]]
+		if of == nil {
+			of = map[string]acked{}
+			acks[tokens[2]] = of
+		}
+		if _, known := of[tokens[5]]; !known {
+			of[tokens[5]] = acked{now, now.Sub(time.Unix(0, at))}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seen.SetPendingLimits(-1, -1); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	backlog(true, backlogCI)
+	backlog(false, backlogNotifications)
+	complete()
+	durables := map[string]string{"ENVOY_CI_EVENTS": "clickhouse-ci", "ENVOY_NOTIFICATIONS": "clickhouse-notifications"}
+	waiting := func(stream string) (uint64, int) {
+		info, err := store.JS.ConsumerInfo(stream, durables[stream])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.NumPending, info.NumAckPending
+	}
+	for stream := range durables {
+		pending, open := waiting(stream)
+		compareLog(t, "COMPARE %s %s: waiting at the start %d, unacknowledged %d", arm.name, stream, pending, open)
+	}
+
+	began, start := storeNow(t, store), time.Now()
+	store.StartReaderOn(t, batchConfig(t, arm.batching))
+	empty := map[string]time.Duration{}
+	var line []string
+	ticker := time.NewTicker(time.Second / perSecond)
+	defer ticker.Stop()
+	for second := 0; time.Since(start) < steady; {
+		<-ticker.C
+		// The number of messages follows from the clock, so a slow machine sends the same ones, only later.
+		for due := int(time.Since(start).Seconds() * perSecond); len(published)-backlogCI-backlogNotifications < min(due, int(steady.Seconds())*perSecond); {
+			seq++
+			publish(mix.message(t, len(published)%9 < 5, seq)[0])
+		}
+		if now := int(time.Since(start).Seconds()); now > second {
+			second = now
+			for stream := range durables {
+				pending, _ := waiting(stream)
+				if _, known := empty[stream]; !known && pending == 0 {
+					empty[stream] = time.Since(start)
+				}
+				if second%15 == 0 {
+					line = append(line, fmt.Sprintf("%ds %s=%d", second, durables[stream][11:], pending))
+				}
+			}
+		}
+	}
+	for len(published)-backlogCI-backlogNotifications < int(steady.Seconds())*perSecond {
+		seq++
+		publish(mix.message(t, len(published)%9 < 5, seq)[0])
+	}
+	complete()
+	sentAll := time.Since(start)
+	store.Settle(t)
+	settled := time.Since(start)
+	compareLog(t, "COMPARE %s waiting: %s", arm.name, strings.Join(line, ", "))
+	for stream := range durables {
+		pending, open := waiting(stream)
+		if _, known := empty[stream]; !known {
+			empty[stream] = settled
+		}
+		compareLog(t, "COMPARE %s %s: queue empty for the first time after %s; at the end %d waiting, %d unacknowledged", arm.name, stream, empty[stream].Round(time.Second), pending, open)
+		if pending != 0 || open != 0 {
+			t.Errorf("%s %s did not empty its queue", arm.name, stream)
+		}
+	}
+	compareLog(t, "COMPARE %s: last message sent after %s, everything stored after %s", arm.name, sentAll.Round(time.Second), settled.Round(time.Second))
+
+	// What was published, by the stream that took it, without what the reader's mapping leaves out.
+	want, at, perStream, left := map[string]int{}, map[string]time.Time{}, map[string]int{}, 0
+	for _, s := range published {
+		var stream string
+		select {
+		case ack := <-s.future.Ok():
+			stream = ack.Stream
+		case err := <-s.future.Err():
+			t.Fatalf("a message was not stored in its stream: %v", err)
+		case <-time.After(time.Minute):
+			t.Fatal("a publish has no answer")
+		}
+		if strings.HasPrefix(s.key, "notifications.dispatch.agent.") || strings.HasPrefix(s.key, "notifications.github._._.merge_state.") {
+			left++
+			continue
+		}
+		key := stream + "|" + s.key
+		want[key]++
+		at[key] = s.at
+		perStream[stream]++
+	}
+	got, stored, raw := map[string]int{}, map[string]int{}, map[string][]time.Duration{}
+	for _, row := range strings.Split(store.Query(t, telemetrytest.Admin, "SELECT stream, subject, lower(hex(MD5(body))), toUnixTimestamp64Milli(written_at) FROM events.bus WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC') ORDER BY written_at"), "\n") {
+		cell := strings.Split(row, "\t")
+		if len(cell) != 4 {
+			t.Fatalf("a row of events.bus has %d cells: %q", len(cell), row)
+		}
+		key := cell[0] + "|" + cell[1] + "|" + cell[2]
+		got[key]++
+		stored[cell[0]]++
+		if milli, err := strconv.ParseInt(cell[3], 10, 64); err == nil && got[key] == 1 && !at[key].IsZero() {
+			raw[cell[0]] = append(raw[cell[0]], time.UnixMilli(milli).Sub(at[key]))
+		}
+	}
+	lost, repeated, unknown, example := map[string]int{}, map[string]int{}, 0, map[string]int{}
+	for key, n := range want {
+		stream, rest, _ := strings.Cut(key, "|")
+		if d := n - got[key]; d > 0 {
+			lost[stream] += d
+			subject, _, _ := strings.Cut(rest, "|")
+			example[subject] += d
+		} else if d < 0 {
+			repeated[stream] -= d
+		}
+	}
+	for key := range got {
+		if want[key] == 0 {
+			unknown++
+		}
+	}
+	lock.Lock()
+	defer lock.Unlock()
+	quantiles := func(waits []time.Duration) string {
+		if len(waits) == 0 {
+			return "none"
+		}
+		slices.Sort(waits)
+		over, of := 0, func(q float64) time.Duration {
+			return waits[min(len(waits)-1, int(q*float64(len(waits))))].Round(10 * time.Millisecond)
+		}
+		for _, wait := range waits {
+			if wait > late {
+				over++
+			}
+		}
+		return fmt.Sprintf("n %d, p50 %s, p99 %s, longest %s, over 60 s %d", len(waits), of(.5), of(.99), waits[len(waits)-1].Round(10*time.Millisecond), over)
+	}
+	for stream := range durables {
+		var waits, steadyWaits []time.Duration
+		untilEmpty := 0
+		for _, ack := range acks[stream] {
+			waits = append(waits, ack.wait)
+			if ack.at.Add(-ack.wait).After(start) {
+				steadyWaits = append(steadyWaits, ack.wait)
+			}
+			if ack.at.Sub(start) <= empty[stream] {
+				untilEmpty++
+			}
+		}
+		compareLog(t, "COMPARE %s %s: published %d, stored %d, lost %d, repeated %d", arm.name, stream, perStream[stream], stored[stream], lost[stream], repeated[stream])
+		compareLog(t, "COMPARE %s %s: %.0f messages a second until its queue was empty", arm.name, stream, float64(untilEmpty)/empty[stream].Seconds())
+		compareLog(t, "COMPARE %s %s, accepted by the stream to acknowledged: all %s | sent after the reader's start: %s", arm.name, stream, quantiles(waits), quantiles(steadyWaits))
+		compareLog(t, "COMPARE %s %s, published to events.bus.written_at: %s", arm.name, stream, quantiles(raw[stream]))
+		if lost[stream] != 0 || repeated[stream] != 0 {
+			t.Errorf("%s %s lost %d and repeated %d", arm.name, stream, lost[stream], repeated[stream])
+		}
+	}
+	if unknown != 0 {
+		t.Errorf("%s: events.bus holds %d messages that nobody published", arm.name, unknown)
+	}
+	compareLog(t, "COMPARE %s: left out by the reader's mapping %d, lost by subject %v, delivered again %d, refused %d", arm.name, left, example, again, refused)
+	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS query_log"); err != nil {
+		t.Fatal(err)
+	}
+	compareLog(t, "COMPARE %s: inserts, of one row, rows p50, rows mean = %s", arm.name, store.Query(t, telemetrytest.Admin,
+		"SELECT count(), countIf(n = 1), quantileExact(0.5)(n), round(avg(n)) FROM (SELECT count() AS n FROM events.bus WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC') GROUP BY written_at)"))
+	compareLog(t, "COMPARE %s: inserts in ms, p50, p95, longest = %s", arm.name, store.Query(t, telemetrytest.Admin,
+		"SELECT quantileExact(0.5)(query_duration_ms), quantileExact(0.95)(query_duration_ms), max(query_duration_ms) FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'AsyncInsertFlush' AND has(tables, 'events.bus_in') AND query_start_time_microseconds >= toDateTime64('"+began+"', 6, 'UTC')"))
+	if err := seen.Unsubscribe(); err != nil {
+		t.Fatal(err)
+	}
+	return want
 }
