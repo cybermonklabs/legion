@@ -47,9 +47,6 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 	client := daemonDispatchClient(cfg, traffic, "")
 	local := openOutboxStore(t, s.pool)
 	logger := slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelDebug}))
-	w := &workflowRuntime{pool: s.pool, bootStore: local, dispatch: client, dispatchProject: project, projectID: "legion",
-		log: logger, now: time.Now, records: s.records, engine: s.engine,
-		admission: admit.New(s.records, s.engine, 10, project, logger), life: ctx}
 	if _, err := client.PutTaskPlan(ctx, s.issue, workflow.PlanID(s.issue, 1), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
 			{ID: "hold", Type: "testing", Role: "tester", Agent: "tester", Needs: []string{}, Merges: new(false)},
@@ -156,30 +153,36 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	w.issueReconcileWake = make(chan struct{}, 1)
 	putOutboxIssue(t, s.pool, s.records, record.Issue{Key: blocked, Tree: blocked, Project: project, Title: "Blocked root",
 		HandedOver: true, Phase: phase.Admitted, Status: waiting.Status, DispatchStatus: waiting.Status,
 		LastDispatchSeq: waiting.Revision, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: shown.Rank})
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-		return w.applyTaskSnapshot(ctx, snapshot, client, nil)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.taskIssues = queue
 	var missingAdmissionWakes, directWakes int
-	w.admission.UseTaskAdmission(client.WorkflowSnapshot, func(issue string) {
-		missingAdmissionWakes++
-		w.wakeIssueReconcile(issue)
-	})
-	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
-	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	var pending []string
-	w.admission.UseTaskReader(func(issue string) { pending = append(pending, issue) })
-	if err := w.readRankOrder(ctx); err != nil {
-		t.Fatal(err)
+	start := func() (*workflowRuntime, *taskIssueQueue) {
+		t.Helper()
+		w := &workflowRuntime{pool: s.pool, bootStore: local, dispatch: client, dispatchProject: project, projectID: "legion",
+			log: logger, now: time.Now, records: s.records, engine: s.engine,
+			admission: admit.New(s.records, s.engine, 10, project, logger), life: ctx, issueReconcileWake: make(chan struct{}, 1)}
+		queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+			return w.applyTaskSnapshot(ctx, snapshot, client, nil)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.taskIssues = queue
+		w.admission.UseTaskAdmission(client.WorkflowSnapshot, func(issue string) {
+			missingAdmissionWakes++
+			w.wakeIssueReconcile(issue)
+		})
+		w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+		w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+		w.admission.UseTaskReader(func(issue string) { pending = append(pending, issue) })
+		if err := w.readRankOrder(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return w, queue
 	}
-	traffic.closes, traffic.workflows = 0, 0
+	w, queue := start()
 	reload := func(issue string) {
 		t.Helper()
 		hint := intake.IssueHint{Issue: issue, Reload: true}
@@ -191,24 +194,50 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 			directWakes++
 		}
 	}
-	reload(s.issue)
-	t.Logf("first task pass: missing-admission wakes %d, direct wakes %d", missingAdmissionWakes, directWakes)
-	const passes = 4
-	for pass := range passes {
-		admissions := w.owesIssueReconcile()
-		w.reconcileOwed(ctx)
-		reads := slices.Clone(pending)
+	settle := func(when string) {
+		t.Helper()
+		traffic.closes, traffic.workflows, missingAdmissionWakes, directWakes = 0, 0, 0, 0
 		pending = nil
-		for _, issue := range reads {
-			reload(issue)
+		reload(s.issue)
+		t.Logf("%s, first task pass: missing-admission wakes %d, direct wakes %d", when, missingAdmissionWakes, directWakes)
+		const passes = 4
+		for pass := range passes {
+			admissions := w.owesIssueReconcile()
+			w.reconcileOwed(ctx)
+			reads := slices.Clone(pending)
+			pending = nil
+			for _, issue := range reads {
+				reload(issue)
+			}
+			localRoot := readIssue(t, s.pool, s.issue)
+			t.Logf("%s, pass %d: phase %s, admission %t, queued task reloads %v, workflow reads %d, closes %d, missing-admission wakes %d, direct wakes %d",
+				when, pass+1, localRoot.Phase, admissions, reads, traffic.workflows, traffic.closes, missingAdmissionWakes, directWakes)
 		}
-		localRoot := readIssue(t, s.pool, s.issue)
-		t.Logf("pass %d: phase %s, admission %t, queued task reloads %v, workflow reads %d, closes %d, missing-admission wakes %d, direct wakes %d",
-			pass+1, localRoot.Phase, admissions, reads, traffic.workflows, traffic.closes, missingAdmissionWakes, directWakes)
+		if traffic.closes != 0 || traffic.workflows != 1 || missingAdmissionWakes != 0 || directWakes != 0 ||
+			w.owesIssueReconcile() || len(pending) != 0 {
+			t.Errorf("%s, %d passes left admission owed=%t and task reloads=%v, with %d workflow reads, %d release closes, and %d admission wakes",
+				when, passes, w.owesIssueReconcile(), pending, traffic.workflows, traffic.closes, missingAdmissionWakes+directWakes)
+		}
 	}
-	if traffic.closes != 0 || w.owesIssueReconcile() || len(pending) != 0 {
-		t.Errorf("%d passes left admission owed=%t and task reloads=%v, with %d workflow reads and %d release closes",
-			passes, w.owesIssueReconcile(), pending, traffic.workflows, traffic.closes)
+	settle("first runtime")
+	w, queue = start()
+	settle("restarted runtime")
+	still := readTypedPlan(t, client, s.issue)
+	if still.Revision != before.Revision || !still.Admission.Eligible {
+		t.Fatalf("the active root changed during the unchanged passes: revision %d, admission %+v", still.Revision, still.Admission)
+	}
+	setDispatchStatus(t, s.board.base, s.issue, "backlog")
+	parked := readTypedPlan(t, client, s.issue)
+	if parked.Revision <= still.Revision {
+		t.Fatalf("parking the issue did not advance its revision from %d", still.Revision)
+	}
+	traffic.closes = 0
+	if err := w.applyTaskSnapshot(ctx, parked, client, nil); err != nil {
+		t.Fatalf("reconcile a live grant after parking: %v", err)
+	}
+	released := readTypedPlan(t, client, s.issue)
+	if made := findSlot(released, hold); traffic.closes != 1 || made.ClosedAt == nil || made.ReleaseID == "" {
+		t.Fatalf("parking sent %d release closes and left the selected task at %+v, want one successful close", traffic.closes, made)
 	}
 }
 
