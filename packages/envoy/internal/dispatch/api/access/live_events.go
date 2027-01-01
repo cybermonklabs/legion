@@ -244,7 +244,6 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, page []
 			judgedEpoch = d.epoch
 		}
 		event := page[index]
-		event.Subscribed = d.subscribed
 		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			after = event.Event.ID
 			continue
@@ -258,7 +257,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, page []
 			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
 			return false
 		}
-		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
+		if d.stream.SendWait(ctx, d.frameOf(event)) != nil {
 			return false
 		}
 		after = event.Event.ID
@@ -797,12 +796,12 @@ func liveEventFrame(sub string, event events.RelayedEvent) core.LiveEventFrame {
 	}
 }
 
-func liveEventFrameAt(sub string, event events.RelayedEvent, epoch <-chan struct{}) core.QueuedLiveEvent {
+func (d *socketEventDelivery) frameOf(event events.RelayedEvent) core.QueuedLiveEvent {
 	return core.QueuedLiveEvent{
-		Wire:       liveEventFrame(sub, event),
-		Epoch:      epoch,
+		Wire:       liveEventFrame(d.sub, event),
+		Epoch:      d.epoch,
 		Position:   event.Event.ID,
 		CreatedAt:  event.Event.CreatedAt,
-		Subscribed: event.Subscribed,
+		Subscribed: d.subscribed,
 	}
 }

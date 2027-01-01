@@ -17,8 +17,10 @@ const (
 	clusteredHubNatsConf           = "nats.conf"
 	clusteredHubNatsConfAnnotation = "envoy-infra.sjawhar.dev/nats-conf"
 
-	clusteredHubNatsConfTemplate = `{{ $config := include "nats.loadMergePatch" (merge (dict "file" "config/config.yaml" "ctx" $) .Values.config) | fromYaml }}` +
-		`{{ printf "%s\n" (include "nats.formatConfig" $config | trim) | toJson }}`
+	clusteredHubConfigRead = `{{ $config := include "nats.loadMergePatch" (merge (dict "file" "config/config.yaml" "ctx" $) .Values.config) | fromYaml }}`
+	clusteredHubConfigText = `{{ printf "%s\n" (include "nats.formatConfig" $config | trim) | toJson }}`
+
+	clusteredHubNatsConfTemplate = clusteredHubConfigRead + clusteredHubConfigText
 
 	maxConfigMapBytes = 1 << 20
 )
@@ -86,12 +88,19 @@ func clusteredHubFileVolume(s clusteredHubSettings) pulumi.Array {
 					"name":  pulumi.String(s.fileConfigMap),
 					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubAuthConf), "path": pulumi.String(clusteredHubAuthConf)}},
 				}},
-				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{
-					"path":     pulumi.String(clusteredHubNatsConf),
-					"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + clusteredHubNatsConfAnnotation + "']")},
-				}}}},
+				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{
+					annotationFile(clusteredHubNatsConf, clusteredHubNatsConfAnnotation),
+					annotationFile(clusteredHubRecoveryConf, clusteredHubRecoveryConfAnnotation),
+				}}},
 			}},
 		}},
+	}
+}
+
+func annotationFile(path, annotation string) pulumi.Map {
+	return pulumi.Map{
+		"path":     pulumi.String(path),
+		"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + annotation + "']")},
 	}
 }
 
