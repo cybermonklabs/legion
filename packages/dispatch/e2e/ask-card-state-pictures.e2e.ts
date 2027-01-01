@@ -191,6 +191,7 @@ for (const width of WIDTHS) {
     test.setTimeout(120_000);
     await seedProject();
     const seeded = await seedSurface("reading pane");
+    const answer = await holdTheAnswer(page, seeded.askId);
     await setModelRules(await rules(seeded));
     await page.setViewportSize({ height: 900, width });
     const hand = await openSurface(
@@ -217,11 +218,25 @@ for (const width of WIDTHS) {
     await expect(badge).toHaveText("Rewrite failed", { timeout: 30_000 });
     drawn.push(await draw(page, hand, "failed", width));
 
-    const answer = await holdTheAnswer(page, seeded.askId);
     try {
       await hand.card.locator("[data-ask-option]").first().click();
       const send = hand.card.getByRole("button", { exact: true, name: "Answer" });
-      if (await send.isVisible()) await send.click();
+      await expect
+        .poll(async () => answer.out() || (await send.isVisible()), {
+          message: "the first option can be answered or its answer is out",
+        })
+        .toBe(true);
+      if (!answer.out()) await send.click();
+      const edited = page.getByText(
+        "Not sent: the question was edited just as you pressed. Press again to send.",
+        { exact: true }
+      );
+      await expect
+        .poll(async () => answer.out() || (await edited.isVisible()), {
+          message: "the answer is out or the edited question requires a second press",
+        })
+        .toBe(true);
+      if (!answer.out()) await send.click();
       await expect.poll(answer.out, { message: "the answer is out" }).toBe(true);
       drawn.push(await draw(page, hand, "write out", width));
     } finally {
