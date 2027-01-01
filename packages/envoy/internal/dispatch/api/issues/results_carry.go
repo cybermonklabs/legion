@@ -239,13 +239,6 @@ func (s *Server) declaringTests(ctx context.Context, q core.Queryer, check Resol
 	return declared, nil
 }
 
-// refuseCarryByItsImplementer refuses a carry from from when the carrying session filed the accepted
-// report that delivered from to a pull request: the report of an attempt of a task that produces
-// the work (an implementer or a joiner) in the task workflow of one of issues, at from, on a pull
-// request (the one the report names, or else the one its launch was placed on). The implementer of
-// the work does not authorize reuse of a pass for its own merge. The session comes from Dispatch's
-// stored launch of that report, never from the call. A checker's report at the same commit
-// delivered nothing, so its session carries.
 func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, from, session string) error {
 	if session == "" {
 		return nil
@@ -257,13 +250,19 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 		}
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
-			if a.Report == nil || !(workflowstore.PlanTask{Role: a.Definition.Role, Type: a.Definition.Type}).ProducesWork() || a.Report.Session != session ||
-				!strings.EqualFold(a.Report.Commit, from) || workflowstore.ResultPullRequest(a) == nil {
+			if a.Report == nil || !strings.EqualFold(a.Report.Commit, from) {
+				continue
+			}
+			same, err := w.ReportAuthorMatches(ctx, q, a, session)
+			if err != nil {
+				return err
+			}
+			if !same {
 				continue
 			}
 			return core.Errorf(apicode.CarryByImplementer,
-				"session %s filed the accepted report of attempt %s of task %s that delivered %s to its pull request, so it does not carry a pass from %s to its own merge; the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base",
-				session, a.ID, a.TaskKey, from, from)
+				"session %s belongs to the agent that may have delivered %s in attempt %s of task %s, so it cannot carry a pass over that work; an independent agent decides",
+				session, from, a.ID, a.TaskKey)
 		}
 	}
 	return nil

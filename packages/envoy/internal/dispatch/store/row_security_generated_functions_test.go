@@ -282,15 +282,9 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
-	migrations, err := RowSecurityContentMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var texts []string
-	for _, migration := range migrations {
-		texts = append(texts, migration.Up)
-	}
 	for _, render := range []func() (string, error){
+		RowSecurityContentSQL,
 		RowSecurityDocumentRevisionsSQL,
 		RowSecurityErrorAuthorMarkSQL,
 		func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
@@ -304,7 +298,6 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launch_seals") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_launches") },
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
-		RowSecurityNodeChangedSQL,
 		RowSecurityLeftToFillSQL,
 		RowSecurityRoleFailedSQL,
 		RowSecurityTestReportRecordedSQL,
