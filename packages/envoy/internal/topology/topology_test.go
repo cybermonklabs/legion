@@ -1106,6 +1106,16 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "republish"}}},
+		{"a declared republish to another place", func(t *testing.T) topology.Store {
+			return withStream(rowNamed(t, measure), func(c *nats.StreamConfig) {
+				c.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "measure-copy.>"}
+			})
+		}, false, func(t *testing.T, h *hub) uint64 {
+			made := rowNamed(t, measure).Config()
+			made.RePublish = &nats.RePublish{Source: "envoy-measure.>", Destination: "elsewhere.>"}
+			h.cluster.CreateStream(t, made)
+			return 0
+		}, []changeKey{{measure, "", "republish"}}},
 		{"a mirror", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
 			h.measureMirror(t, 3)
 			return 3
