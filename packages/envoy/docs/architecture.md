@@ -4038,7 +4038,9 @@ A copy with no keep time of its own, stored more than two hours before the walk 
 A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its hour when the role's live holder does not take its delivery mode, or its next copy is too large for the bus, the walk tells Dispatch with an expiry notice instead (below).
 Nor does a copy of a role publish that names a Dispatch post and that the publish route kept: at the same ends, the walk stores the same expiry notice for Dispatch, naming the post.
 An expired one counts under `kept_by="listener"`.
-While a lane holds a copy the listener kept with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on `notifications.legion.wake` and on the wake subject of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
+While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on `notifications.legion.wake` and on the wake subject of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
+A copy that the next walk ends whoever holds the role wakes nobody: one that a walk claimed for its dead letter or its expiry notice and did not confirm, or one that the source check refuses (`keptCopyWakesItsRole`).
+A copy claimed for a forward still waits, since nobody knows that the holder got it.
 A sweep's report the bus refuses before it sends anything, while the deployed stream does not capture one of its wake subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by that sweep, and so is a report the stream did not store both copies of.
 The next sweep raises it again while the two conditions above hold, and meets a copy already stored as a duplicate (`publishSweptRoleWake`).
 `GET /v1/roles/<role>`
@@ -4248,8 +4250,9 @@ It leaves a lane with a long stretch to the next pass. The later read of a lane 
 (`retryUnreadLanes`) holds no such place and waits for a walk as any drain does. The role's wake does not
 wait for the next pass, which comes five minutes later (`roleWakeInterval`). Where the stream's leader
 changed after the sweep's walk, that walk counts for no drain. A copy that it listed still wakes its role
-if the stream holds it at the same place (`walkedCopyWakesItsRole`): the new leader can hold a message
-that the walk passed over, but none that makes this wake wrong.
+if the stream holds it at the same place and it still waits for the role's holder
+(`walkedCopyWakesItsRole`): the new leader can hold a message that the walk passed over, but none that
+makes this wake wrong.
 
 A walk asks who leads the stream at a find, at most once a second. Where another server leads, or the
 same one again, what it found counts for no drain (below), so it ends there. The drains stay set aside, and

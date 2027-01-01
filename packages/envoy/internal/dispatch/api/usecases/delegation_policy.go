@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (s *Server) delegatedWriteRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, data []byte) (decoded *core.V2Request, delivery *requestkit.DelegatedDelivery, decodeErr, refusal error) {
@@ -229,7 +228,7 @@ func (s *Server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, cov
 }
 
 func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, covers string, operation core.DelegationWriteForAPI, path core.PathValues, input core.CommentInput) error {
-	if requestkit.BodyNamesDeliveredParty(text.ExtractAt(pmdoc.LineFeeds(input.Body), s.Deps.Origins)) {
+	if requestkit.BodyNamesDeliveredParty(pmdoc.ReadBodyPartyReferences(pmdoc.LineFeeds(input.Body), s.Deps.Origins)) {
 		return core.DelegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 	}
 	if input.ReplyTo != nil {
