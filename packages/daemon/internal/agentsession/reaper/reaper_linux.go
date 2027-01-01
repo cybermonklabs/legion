@@ -825,10 +825,16 @@ type Client struct {
 const AskDeadline = 5 * time.Second
 
 // Dial reaches the reaper of generation on socket, and refuses a reaper of another generation.
+// It also refuses a socket served by a process of another user: the reaper is its executor's own
+// child and never changes its credentials, so a server running as anyone else is not it.
 func Dial(socket string, generation int64) (*Client, error) {
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		return nil, fmt.Errorf("reaper: dial: %w", err)
+	}
+	if err := samePeer(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
 	}
 	c := &Client{
 		Deadline:   AskDeadline,
@@ -842,6 +848,32 @@ func Dial(socket string, generation int64) (*Client, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// ErrPeer is a reaper socket whose server runs as another user than this process.
+var ErrPeer = errors.New("reaper: the socket's server is not this process's user")
+
+// samePeer reads the kernel's credentials for the socket's server, SO_PEERCRED, and requires its
+// user to be this process's effective one.
+func samePeer(conn *net.UnixConn) error {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("reaper: dial: %w", err)
+	}
+	var cred *unix.Ucred
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return fmt.Errorf("reaper: dial: %w", err)
+	}
+	if credErr != nil {
+		return fmt.Errorf("reaper: read the socket server's credentials: %w", credErr)
+	}
+	if want := uint32(os.Geteuid()); cred.Uid != want {
+		return fmt.Errorf("%w: uid %d, not %d", ErrPeer, cred.Uid, want)
+	}
+	return nil
 }
 
 func (c *Client) Close() error { return c.conn.Close() }

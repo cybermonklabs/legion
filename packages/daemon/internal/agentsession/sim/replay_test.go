@@ -346,6 +346,11 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			r.orphan(&heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done})
 			return r.restartDropping(st)
 		}
+		// The executor admitted the Run up to its fenced write. A Run the model refused must
+		// never get this far: every refusal the model holds is answered before the write.
+		if next.BusyCall != cmd.Call {
+			return fmt.Errorf("the model refuses Run of %s under epoch %d for %v, but the executor reached its fenced write", cmd.Call, cmd.Epoch, modelRefusals(prev, cmd))
+		}
 		r.exg.let("write/"+cmd.Call, nil)
 		if err := within(r.ctx, "the executor's Run of "+cmd.Call+" commits its tool_started or ends", func() bool {
 			if r.exg.count("started/"+cmd.Call) > 0 {
@@ -365,10 +370,13 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			r.run = &heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done}
 			return nil
 		}
+		// The model admitted the Run and commits its tool_started in this step, so the executor's
+		// Run must hold its tool after that write. Ending here, with or without an error, is a
+		// start the model has and the executor does not.
 		if runErr == nil {
 			return fmt.Errorf("Run of %s under epoch %d returned before its tool_started held", cmd.Call, cmd.Epoch)
 		}
-		return nil
+		return fmt.Errorf("the model admits Run of %s under epoch %d, but the executor ended it after its fenced write with %v", cmd.Call, cmd.Epoch, runErr)
 	case "exStart":
 		if r.run == nil {
 			return errors.New("the model starts a process, but the executor holds no Run")

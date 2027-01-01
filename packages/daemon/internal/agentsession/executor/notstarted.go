@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"syscall"
 
 	"github.com/google/uuid"
 
@@ -45,6 +48,21 @@ func (e *Executor) writeNotStarted(ctx context.Context, session uuid.UUID, call 
 // whose ready line never came, or a release that could not be confirmed, may have run, and the
 // driver must reconcile rather than settle.
 var ErrNoFork = errors.New("executor: nothing was cloned, so this call did not run")
+
+// missingWorkspace answers a workspace directory that this executor sees is definitely absent:
+// nothing is at the path, a component of it is not a directory, or the path names a file. Any
+// other failure to read it answers nil, since the helper may still enter what this executor
+// cannot read, and its own failure is then the one that counts.
+func missingWorkspace(dir string) error {
+	info, err := os.Stat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		return fmt.Errorf("workspace directory %q does not exist: %w", dir, err)
+	case err == nil && !info.IsDir():
+		return fmt.Errorf("workspace directory %q is not a directory", dir)
+	}
+	return nil
+}
 
 // refuseStart ends a call the log answered with a refusal before anything could fork.
 //

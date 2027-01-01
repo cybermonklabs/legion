@@ -262,12 +262,18 @@ func TestOneBinaryDefaultAndSplit(t *testing.T) {
 			got, ok := r.record(sid, call)
 			return got, ok && got.State == toolwrap.StateRunning
 		})
-		toolParent, _ := auditProcessRelation(t, rec.Supervisor)
+		// The session's reaper forks each tool's supervisor, and the executor starts the reaper:
+		// the process that ran the tool is the supervisor's grandparent, with the reaper between.
+		reaper, _ := auditProcessRelation(t, rec.Supervisor)
+		if comm := auditProcessName(t, reaper); comm != "legion-toolreap" {
+			t.Fatalf("the tool supervisor's parent %d is %q, not the session's reaper", reaper, comm)
+		}
+		toolOwner, _ := auditProcessRelation(t, reaper)
 		holder := r.auditHead(sid).LeaseOwner
 		same := auditOwnsListener(t, gateway.pid(), r.gatewayAddr) &&
-			strings.HasSuffix(holder, fmt.Sprintf("-%d", gateway.pid())) && toolParent == gateway.pid()
+			strings.HasSuffix(holder, fmt.Sprintf("-%d", gateway.pid())) && toolOwner == gateway.pid()
 		if m == together && !same {
-			t.Fatalf("the default run used more than one process: gateway command pid %d, lease holder %q, executor pid %d", gateway.pid(), holder, toolParent)
+			t.Fatalf("the default run used more than one process: gateway command pid %d, lease holder %q, executor pid %d (the parent of reaper %d)", gateway.pid(), holder, toolOwner, reaper)
 		}
 		if m == apart {
 			if same {
@@ -275,9 +281,9 @@ func TestOneBinaryDefaultAndSplit(t *testing.T) {
 			}
 			if !auditOwnsListener(t, gateway.pid(), r.gatewayAddr) ||
 				!strings.HasSuffix(holder, fmt.Sprintf("-%d", driver.pid())) ||
-				toolParent != executor.pid() || !auditOwnsListener(t, executor.pid(), r.executorAddr) {
-				t.Fatalf("split roles do not match the three processes: gateway %d, driver %d (lease %q), executor %d (tool supervisor parent %d)",
-					gateway.pid(), driver.pid(), holder, executor.pid(), toolParent)
+				toolOwner != executor.pid() || !auditOwnsListener(t, executor.pid(), r.executorAddr) {
+				t.Fatalf("split roles do not match the three processes: gateway %d, driver %d (lease %q), executor %d (the tool's reaper %d has parent %d)",
+					gateway.pid(), driver.pid(), holder, executor.pid(), reaper, toolOwner)
 			}
 		}
 		r.file("work/audit-transfer-go", "")

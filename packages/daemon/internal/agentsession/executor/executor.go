@@ -173,13 +173,9 @@ type Executor struct {
 	generationsMu sync.Mutex
 	generations   map[uuid.UUID]*sessionState
 
-	mu       sync.Mutex
-	sessions map[uuid.UUID]*session
-	watching map[callKey]bool
-	// collected holds the calls a follower started without a Run, at resume or by Reconcile,
-	// wrote a result for and then dropped the record of. Reconcile answers each of them once as
-	// exited: the record is gone because the call is collected, not because it was lost.
-	collected        map[callKey]struct{}
+	mu               sync.Mutex
+	sessions         map[uuid.UUID]*session
+	watching         map[callKey]bool
 	activeNamespaces map[callKey]toolwrap.Record
 	lostErr          error
 }
@@ -287,7 +283,7 @@ func newWithLocks(cfg *Config, locks []lockedDirectory) (*Executor, error) {
 	e := &Executor{
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
-		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, collected: map[callKey]struct{}{}, told: map[uuid.UUID]struct{}{},
+		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, told: map[uuid.UUID]struct{}{},
 		generations: map[uuid.UUID]*sessionState{},
 	}
 	if cfg.EnableToolNamespaces {
@@ -603,6 +599,14 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		e.removeCall(r.Session, r.Call, spec.Output)
 		return err
 	}
+	// A workspace directory that does not exist is refused here, before the log is asked for
+	// anything and before the reaper clones the helper, which enters the directory itself. The
+	// refusal then carries its proof: nothing was cloned. Anything short of a definite absence —
+	// a directory this executor may not read, for one — is left to the helper, whose failure
+	// after the clone is answered as one that may have run.
+	if err := missingWorkspace(r.Dir); err != nil {
+		return e.refuseStart(ctx, r, spec.Output, fmt.Errorf("%w: %w", ErrNoFork, err))
+	}
 	// Nothing of this session forks until the log has opened its generation, named the cgroup
 	// instance that generation's processes belong to, and granted this call's fork right. Every
 	// refusal here is definitive: the fork happens only after a granted consume, so a call
@@ -653,6 +657,12 @@ func (e *Executor) Run(ctx context.Context, r command.Run) error {
 		// never records that the tool may have run.
 		sup.abort(e.cfg.Grace)
 		e.removeCall(r.Session, r.Call, spec.Output)
+		if errors.Is(err, sessionlog.ErrFenced) {
+			// The lease moved while the tool was held, so the call is the live holder's now. A
+			// not_started written here goes through no fence and would close the call under that
+			// holder, as refuseStart explains; the tool did not run, and nothing is written.
+			return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
+		}
 		if resErr := e.writeNotStarted(ctx, r.Session, r.Call, err); resErr != nil {
 			e.cfg.Logf("executor: record that %s did not start: %v", r.Call, resErr)
 		}
@@ -698,25 +708,6 @@ func (e *Executor) markRemoved(sid uuid.UUID, call string) {
 	if _, followed := e.watching[key]; followed {
 		e.watching[key] = true
 	}
-}
-
-// markCollected notes that a follower started without a Run wrote call's result to the log and
-// then dropped its record, both under the session's lock.
-func (e *Executor) markCollected(sid uuid.UUID, call string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.collected[callKey{sid, call}] = struct{}{}
-}
-
-// takeCollected says whether markCollected noted call, and forgets it, so the set holds only
-// calls no reconciliation has asked about yet.
-func (e *Executor) takeCollected(sid uuid.UUID, call string) bool {
-	key := callKey{sid, call}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	_, ok := e.collected[key]
-	delete(e.collected, key)
-	return ok
 }
 
 type supervisor struct {
@@ -1076,14 +1067,7 @@ func (e *Executor) Reconcile(ctx context.Context, r command.Reconcile) (command.
 					return out, err
 				}
 			}
-			// A follower this executor resumed may have collected the call already: it writes
-			// the result, then drops the record under the session lock this holds. Its result is
-			// in the log, so the call exited rather than went missing.
-			if e.takeCollected(r.Session, call) {
-				out.Exited = append(out.Exited, call)
-			} else {
-				out.Missing = append(out.Missing, call)
-			}
+			out.Missing = append(out.Missing, call)
 		case rec.State == toolwrap.StateStarting && toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
 			out.Live = append(out.Live, call)
 			e.follow(r.Session, call, nil)

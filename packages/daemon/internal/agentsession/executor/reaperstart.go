@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -160,16 +162,23 @@ func socketPath(root string, session, incarnation uuid.UUID, generation int64) (
 	owner := sha256.Sum256(append(session[:], incarnation[:]...))
 	dir := filepath.Join(base, fmt.Sprintf("%x-%d", owner[:9], generation))
 	for _, d := range []string{base, dir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 			return "", fmt.Errorf("executor: %w", err)
 		}
-		// The directory must be this executor's own: a shared one would let another process put
-		// a socket, or a record, where this executor looks for its reaper's.
-		info, err := os.Stat(d)
+		// The directory must be this executor's own: one another user made, or a link to one,
+		// would let another process put a socket, or a record, where this executor looks for its
+		// reaper's. Lstat reads the entry itself, so a symlink is refused rather than followed.
+		info, err := os.Lstat(d)
 		if err != nil {
 			return "", fmt.Errorf("executor: %w", err)
 		}
-		if info.Mode().Perm() != 0o700 {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		switch {
+		case !info.IsDir():
+			return "", fmt.Errorf("executor: the reaper socket directory %s is %s, not a directory", d, info.Mode().Type())
+		case !ok || st.Uid != uint32(os.Geteuid()):
+			return "", fmt.Errorf("executor: the reaper socket directory %s is not owned by this process's user %d", d, os.Geteuid())
+		case info.Mode().Perm() != 0o700:
 			return "", fmt.Errorf("executor: the reaper socket directory %s is mode %04o, not 0700", d, info.Mode().Perm())
 		}
 	}
