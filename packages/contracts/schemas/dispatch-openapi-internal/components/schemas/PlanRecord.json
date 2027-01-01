@@ -58,9 +58,6 @@
         "null",
         "integer"
       ]
-    },
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
