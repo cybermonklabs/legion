@@ -77,10 +77,10 @@ func runIDs(t *testing.T, what string, raws []json.RawMessage) []string {
 	return ids
 }
 
-func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) apitest.ApiErrorBody {
+func wantStepsPollRefused(t *testing.T, handler http.Handler, path string) apitest.RefusalAnswer {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	refusal := apitest.DecodeBody[apitest.ApiErrorBody](t, response)
+	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" {
 		t.Errorf("%s answered %d %s, want 400 INVALID_QUERY", path, response.Code, response.Body.String())
 	}
@@ -1016,7 +1016,7 @@ func TestIssueListIncludeStepsKeepsThePageVisibilitySnapshot(t *testing.T) {
 			}
 			private := "/api/v2/projects/VAULT/issues?include=steps"
 			refused := apitest.WantStatus(t, private, apitest.DispatchRequest(t, handler, http.MethodGet, private, nil, "bob"), http.StatusNotFound)
-			if problem := apitest.DecodeBody[apitest.ApiErrorBody](t, refused); problem.Code != "PROJECT_NOT_FOUND" {
+			if problem := apitest.DecodeBody[apitest.RefusalAnswer](t, refused); problem.Code != "PROJECT_NOT_FOUND" {
 				t.Errorf("a fresh project list gives %q, want PROJECT_NOT_FOUND", problem.Code)
 			}
 		})

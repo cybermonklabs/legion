@@ -15,7 +15,13 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { Button, CONTROL_GAP, GrowingTextarea, IconButton } from "@legion/design/ui";
+import {
+  Button,
+  CONTROL_GAP,
+  DisclosureButton,
+  GrowingTextarea,
+  IconButton,
+} from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -37,7 +43,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { armHeldClick, useReadPress } from "../../components/held-press";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { ROW_MARKER } from "../../components/row-marker";
@@ -149,15 +154,14 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const wordsId = useId();
   return (
     <div className={`my-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-      <DisclosureToggle
-        controls={wordsId}
-        expanded={expanded}
-        label={
-          thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
-        }
-        onToggle={() => setExpanded((open) => !open)}
-        testId="agent-reasoning-toggle"
-      />
+      <DisclosureButton
+        aria-controls={wordsId}
+        data-testid="agent-reasoning-toggle"
+        onClick={() => setExpanded((open) => !open)}
+        open={expanded}
+      >
+        {thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`}
+      </DisclosureButton>
       {expanded ? <ReasoningBody id={wordsId} text={text} /> : <div id={wordsId} />}
     </div>
   );

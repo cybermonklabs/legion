@@ -154,7 +154,7 @@ type blockReader struct {
 }
 
 func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
-	from, unclosed := frontMatterEnd(body)
+	from, unclosed := FrontMatterEnd(body)
 	return readBlocks(body, from, unclosed, nil)
 }
 
@@ -395,18 +395,10 @@ func readBlocks(body string, from int, unclosed bool, cut *fenceCut) (blocks []C
 	return blocks, breaks, quoted
 }
 
-// FrontMatterEnd is where the text after body's front matter starts, and 0 for a body that opens with
-// none, one whose opening `---` nothing closes among them.
-func FrontMatterEnd(body string) int {
-	unmarked, mark := WithoutLeadingMark(body)
-	past, _ := frontMatterEnd(unmarked)
-	if past == 0 {
-		return 0
-	}
-	return mark + past
-}
-
-func frontMatterEnd(body string) (past int, unclosed bool) {
+// FrontMatterEnd is where the text after the front matter of body starts, and 0 where body, which has
+// no leading mark (WithoutLeadingMark), opens with none. unclosed says that nothing closes the `---`
+// that body opens with.
+func FrontMatterEnd(body string) (past int, unclosed bool) {
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
 		if strings.TrimRight(body[at:end], " \t") == "---" {

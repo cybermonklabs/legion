@@ -91,10 +91,9 @@ if shard_list or declared_list:
         refuse("missing or invalid shard index or count")
     if not shard_list or not declared_list or count < 2 or not 0 <= index < count:
         refuse("invalid shard or missing test inventory")
-    if index:
-        declaration_label = label.removesuffix(f"_shard_{index + 1}")
-        if declaration_label == label:
-            refuse(f"target label does not name shard {index + 1}")
+    declaration_label = label.removesuffix(f"_shard_{index + 1}")
+    if declaration_label == label:
+        refuse(f"target label does not name shard {index + 1}")
     try:
         shard_tests = set(Path(shard_list).read_text().splitlines())
         binary_tests = set(Path(declared_list).read_text().splitlines())

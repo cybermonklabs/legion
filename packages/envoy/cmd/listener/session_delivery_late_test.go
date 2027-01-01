@@ -700,10 +700,8 @@ func TestASessionUsesAnEarlierConsumerOfAnotherCallWhileItsOwnCreateIsUnderWay(t
 	}
 }
 
-func TestAReturnUsesTheConsumerThatStandsBesideACreateWhoseStartItsMoveTook(t *testing.T) {
-	t.Parallel()
-	c := startCutOffCreate(t, "ses_back_beside_its_create", true, nil)
-	c.makeAt(t, c.asked)
+func (c *cutOffCreate) moveTakesItsStart(t *testing.T) {
+	t.Helper()
 	consumers := c.deps.consumers.consumers
 	if noted, err := consumers.NoteStart(testwait.Context(t), c.sessionID, c.later); !noted || err != nil {
 		t.Fatalf("the note of the create's start = %t, %v", noted, err)
@@ -711,6 +709,25 @@ func TestAReturnUsesTheConsumerThatStandsBesideACreateWhoseStartItsMoveTook(t *t
 	if start, underWay := consumers.StartUnderWay(c.sessionID); !underWay || start.StartSeq != 0 {
 		t.Fatalf("control: the create of %s starts at %d, under way: %t; want it under way with no start", c.sessionID, start.StartSeq, underWay)
 	}
+}
+
+func TestAStartThatASessionAsksCountsBesideACreateWhoseStartItsMoveTook(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_asks_beside_its_create", true, nil)
+	c.moveTakesItsStart(t)
+
+	again := c.subscribe(t, consumerResumeRegistration(c.sessionID, "epoch-2", c.streamID, c.asked-1))
+	requireLateCreateAnswer(t, again, c.sessionID, c.streamID, c.asked)
+	if !slices.ContainsFunc(again.Warnings, warnsStarting) {
+		t.Errorf("the registration beside the create of %s warned %q, want it told that its consumer is still starting", c.sessionID, again.Warnings)
+	}
+}
+
+func TestAReturnUsesTheConsumerThatStandsBesideACreateWhoseStartItsMoveTook(t *testing.T) {
+	t.Parallel()
+	c := startCutOffCreate(t, "ses_back_beside_its_create", true, nil)
+	c.makeAt(t, c.asked)
+	c.moveTakesItsStart(t)
 	registered := c.entry(t, c.sessionID)
 	registered.ConsumerStart, registered.ConsumerCreatedAt, registered.ConsumerUnconfirmed = c.asked, c.created(t, c.sessionID), ""
 	if err := c.harness.sessions.Put(c.sessionID, registered); err != nil {

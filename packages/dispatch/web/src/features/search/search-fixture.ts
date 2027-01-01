@@ -1,6 +1,6 @@
+import type { SearchResult, SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
 import { searchResponse } from "../../__tests__/search-fixture";
-import type { SearchResult, SearchResultsV2 } from "../../api/types";
 
 export function searchAnswer(hits: SearchResult[]): SearchResultsV2 {
   const read = hits.map((hit) => ({

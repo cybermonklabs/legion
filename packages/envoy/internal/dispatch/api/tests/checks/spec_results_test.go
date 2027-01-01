@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -1253,9 +1254,23 @@ func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
 		{name: "the files, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
 		{name: "the workflow file, GitHub answering 500", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError }, status: http.StatusServiceUnavailable, code: "WORKFLOW_UNREADABLE", reaches: true},
 		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
+		{name: "the files, GitHub refusing the App's token", setUp: func(g *apitest.SpecGitHub) {
+			g.TokenAnswer = githubtest.ServeHTTPFixture(t, "refused-token-mint-401.txt", "Bad credentials", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the files, GitHub answering a rate limit", setUp: func(g *apitest.SpecGitHub) {
+			g.FilesAnswer = githubtest.ServeHTTPFixture(t, "refused-search-rate-limit-403.txt", "API rate limit exceeded", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the files, GitHub answering 200 with an error", setUp: func(g *apitest.SpecGitHub) {
+			g.FilesAnswer = githubtest.ServeHTTPFixture(t, "graphql-error-200.txt", "Could not resolve to a Repository", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the files, GitHub answering 200 with plain text", setUp: func(g *apitest.SpecGitHub) {
+			g.FilesAnswer = githubtest.ServeHTTPFixture(t, "plain-text-200.txt", "Anything added dilutes everything else", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := testserver.NewSpecResultsRig(t)
+			rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{}, func(g *apitest.SpecGitHub) {
+				g.TokenExpires = time.Now().UTC().Format(time.RFC3339)
+			})
 			rig.Github.GithubWords = " " + canary
 			row.setUp(rig.Github)
 			before := len(logged.String())

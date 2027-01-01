@@ -436,7 +436,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a rule with no scope": {func(row *core.RouteRowForTest) {
 			row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 			row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}}}
-		}, "names no member or key, or no scope"},
+		}, "names no member or key, or not one of a scope and Anyone"},
 	} {
 		row := testserver.MadeUpRow()
 		broken.change(&row)
@@ -472,7 +472,7 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	row.Scope = routing.ScopeDeployment
 	row.Query = widgetQuery{}
 	row.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
-	row.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: routing.Scopes{model.ScopePerson}}}
+	row.Authorities = append(routing.AnyoneChanges("title"), routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: routing.Scopes{model.ScopePerson}})
 	var runs atomic.Int32
 	row.Handler = func(w http.ResponseWriter, r *http.Request) {
 		runs.Add(1)

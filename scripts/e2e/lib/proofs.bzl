@@ -206,6 +206,7 @@ def live_proofs():
         tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",
+            "//scripts/e2e/lib:bounded_docker_runner",
             "//scripts/e2e/lib:driver-junit.py",
             "//scripts/e2e/lib:target_go",
         ] + upgrade.data,

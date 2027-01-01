@@ -1,17 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Subscriber } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
-import type { Subscriber } from "../../api/types";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
 import { AskRecipients } from "../inbox/AskRecipients";

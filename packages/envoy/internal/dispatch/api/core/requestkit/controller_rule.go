@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -61,11 +62,11 @@ func recheckAdmittedController(admitted ControllerAdmission) store.BeforeCommit 
 
 func ControllerRuleFaults(routes []core.ApiRoute) []string {
 	var faults []string
-	placed := func(route core.ApiRoute, scopes core.RouteScopeSet) string {
+	placed := func(route core.ApiRoute, scopes routing.Scopes) string {
 		switch {
 		case route.Method == http.MethodGet:
 			return "names the controller rule on a GET, which writes nothing"
-		case route.Scope != core.ScopeProjectForAPI:
+		case route.Scope != routing.ScopeProject:
 			return "names the controller rule on a write not classed as a project's, whose project the rule cannot read"
 		case !slices.Equal(scopes, core.SettingsScope):
 			return "names the controller rule beside scopes that are not exactly settings, the one scope it stands in for"
@@ -74,13 +75,13 @@ func ControllerRuleFaults(routes []core.ApiRoute) []string {
 	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		if CallerRuleAlternative(route.Caller) == core.ControllerRuleForAPI {
+		if CallerRuleAlternative(route.Caller) == routing.ControllerRule {
 			if fault := placed(route, CallerRuleScopes(route.Caller)); fault != "" {
 				faults = append(faults, name+": "+fault)
 			}
 		}
 		for _, rule := range route.Authorities {
-			if rule.Alternative != core.ControllerRuleForAPI {
+			if rule.Alternative != routing.ControllerRule {
 				continue
 			}
 			if fault := placed(route, rule.Scopes); fault != "" {
@@ -91,7 +92,7 @@ func ControllerRuleFaults(routes []core.ApiRoute) []string {
 	return faults
 }
 
-func NamesControllerRule(p core.Policy) bool {
-	return CallerRuleAlternative(p.Caller) == core.ControllerRuleForAPI ||
-		slices.ContainsFunc(p.Authorities, func(rule core.AuthorityRuleForAPI) bool { return rule.Alternative == core.ControllerRuleForAPI })
+func NamesControllerRule(p routing.Policy) bool {
+	return CallerRuleAlternative(p.Caller) == routing.ControllerRule ||
+		slices.ContainsFunc(p.Authorities, func(rule routing.AuthorityRule) bool { return rule.Alternative == routing.ControllerRule })
 }

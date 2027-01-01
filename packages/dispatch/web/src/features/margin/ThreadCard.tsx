@@ -238,25 +238,35 @@ function CommentBody({
 }
 
 function CommentByline({
+  above = false,
   comment,
   deleted,
+  edited = true,
   elementTiming,
+  name,
   reference,
   staticActor = false,
 }: {
+  above?: boolean;
   comment: ThreadComment;
   deleted: PostDeletion | null;
+  edited?: boolean;
   elementTiming?: string;
+  name?: string;
   reference?: PagedReferenceRoute;
   staticActor?: boolean;
 }): ReactNode {
   return (
-    <p className={`mt-2 flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}>
+    <p
+      className={`${above ? "mb-2" : "mt-2"} flex flex-wrap items-center gap-x-1 text-xs ${textMutedOnSurfaceMuted}`}
+    >
       {}
-      <span {...{ elementtiming: elementTiming }}>
-        <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} /> ·{" "}
-        <Timestamp at={comment.created_at} />
-        <EditedMark at={comment.edited_at} deleted={deleted} />
+      <span key={elementTiming ?? ""} {...{ elementtiming: elementTiming }}>
+        {name ?? (
+          <AgentName actor={comment.author} inline kind={staticActor ? "static" : undefined} />
+        )}{" "}
+        · <Timestamp at={comment.created_at} />
+        {edited ? <EditedMark at={comment.edited_at} deleted={deleted} /> : null}
       </span>
       {reference === undefined ? null : <CopyRefButton route={reference} />}
     </p>
@@ -426,6 +436,7 @@ export function ThreadCard({
     (proseHasWords
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
+  const foldedWords = proseHasWords || showSuggestionDiff;
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
   const offered = isClosed ? [] : offeredActions(root, actionFailure);
   const resolutionLabel =
@@ -904,6 +915,19 @@ export function ThreadCard({
             >
               {}
               <span className="block">
+                <CommentByline
+                  above
+                  comment={root}
+                  deleted={rootDeleted}
+                  edited={!showProsePreview}
+                  elementTiming={foldedWords ? undefined : elementtiming}
+                  name={
+                    foldedWords && root.author.kind === "session"
+                      ? authorText.byline(root.author)
+                      : undefined
+                  }
+                  staticActor
+                />
                 {showSuggestionDiff ? (
                   <>
                     {root.anchor?.orphaned ? (
@@ -940,14 +964,6 @@ export function ThreadCard({
                     onTextPaint={onTextPaint}
                   />
                 ) : null}
-                {proseHasWords || showSuggestionDiff ? null : (
-                  <CommentByline
-                    comment={root}
-                    deleted={rootDeleted}
-                    elementTiming={elementtiming}
-                    staticActor
-                  />
-                )}
                 {thread.replies.length === 0 ? null : (
                   <p className={`mt-2 text-xs ${textMutedOnSurfaceMuted}`}>
                     {thread.replies.length} {thread.replies.length === 1 ? "reply" : "replies"} ·

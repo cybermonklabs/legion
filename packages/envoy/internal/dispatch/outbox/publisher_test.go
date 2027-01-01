@@ -1940,7 +1940,7 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	var first time.Time
 	var attempts int
 	if err := database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at, attempt_count from events where id = $1`, poison[0].ID).Scan(&first, &attempts); err != nil {
+		`select next_attempt_at, attempt_count from event_delivery where id = $1`, poison[0].ID).Scan(&first, &attempts); err != nil {
 		t.Fatalf("read the first failing event: %v", err)
 	}
 	if attempts != 1 {
@@ -1952,7 +1952,7 @@ func TestAFullBatchOfFailingEventsHoldsBackOnlyItsOwnIssue(t *testing.T) {
 	var held, heldAttempts int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) filter (where next_attempt_at = $2), count(*) filter (where attempt_count <> 0)
-		from events where id = any($1)
+		from event_delivery where id = any($1)
 	`, idsOf(poison[1:]), first).Scan(&held, &heldAttempts); err != nil {
 		t.Fatalf("read the held events: %v", err)
 	}
@@ -1988,7 +1988,7 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 		Payload:  model.MessageEventPayload{Message: model.Message{ID: "behind", IssueKey: new("T-1"), Body: "deliver"}},
 	})
 	if _, err := database.Pool.Exec(context.Background(), `
-		update events set published_destinations = array[null]::text[] where id = $1
+		update event_delivery_state set published_destinations = array[null]::text[] where id = $1
 	`, unreadable.ID); err != nil {
 		t.Fatalf("make the row unreadable: %v", err)
 	}
@@ -2008,7 +2008,7 @@ func TestScanPublishesTheEventBehindAnUnreadableRow(t *testing.T) {
 	var attempts int
 	var failure *string
 	if err := database.Pool.QueryRow(context.Background(),
-		`select next_attempt_at, attempt_count, publish_error from events where id = $1`, unreadable.ID).Scan(&nextAttempt, &attempts, &failure); err != nil {
+		`select next_attempt_at, attempt_count, publish_error from event_delivery where id = $1`, unreadable.ID).Scan(&nextAttempt, &attempts, &failure); err != nil {
 		t.Fatalf("read the unreadable row's retry state: %v", err)
 	}
 	if nextAttempt == nil || attempts != 1 || failure == nil || !strings.Contains(*failure, "read event") {
@@ -2316,7 +2316,7 @@ func seedMessage(t *testing.T, database *store.Store, issueKey string, author mo
 func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time {
 	t.Helper()
 	var value *time.Time
-	if err := database.Pool.QueryRow(context.Background(), `select published_at from events where id = $1`, eventID).Scan(&value); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select published_at from event_delivery where id = $1`, eventID).Scan(&value); err != nil {
 		t.Fatalf("read publication timestamp: %v", err)
 	}
 	return value

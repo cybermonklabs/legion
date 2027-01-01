@@ -507,7 +507,7 @@ func storedCopies(t *testing.T, client *envoybustest.Client, filter string) uint
 func eventState(t *testing.T, database *store.Store, id int64) (attempts int, failure *string, destinations []string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
-		`select attempt_count, publish_error, published_destinations from events where id = $1`, id,
+		`select attempt_count, publish_error, published_destinations from event_delivery where id = $1`, id,
 	).Scan(&attempts, &failure, &destinations); err != nil {
 		t.Fatalf("read event %d: %v", id, err)
 	}
@@ -540,7 +540,7 @@ func settledState(t *testing.T, database *store.Store, id int64) (settled bool, 
 // dueNow makes a backed-off event due at once.
 func dueNow(t *testing.T, database *store.Store, id int64) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `update events set next_attempt_at = now() where id = $1`, id); err != nil {
+	if _, err := database.Pool.Exec(context.Background(), `update event_delivery_state set next_attempt_at = now() where id = $1`, id); err != nil {
 		t.Fatalf("make event %d due: %v", id, err)
 	}
 }
@@ -738,7 +738,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 		t.Fatal("the event of an unresponsive holder was published")
 	}
 	var nextAttempt *time.Time
-	if err := rig.database.Pool.QueryRow(context.Background(), `select next_attempt_at from events where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
+	if err := rig.database.Pool.QueryRow(context.Background(), `select next_attempt_at from event_delivery where id = $1`, event.ID).Scan(&nextAttempt); err != nil {
 		t.Fatalf("read the event's next attempt: %v", err)
 	}
 	attempts, failure, _ := eventState(t, rig.database, event.ID)
@@ -1218,7 +1218,7 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	const topic = "notifications.dispatch.issue.T-1.message.created"
 	if _, err := rig.database.Pool.Exec(ctx,
-		`update events set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
+		`update event_delivery_state set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
 	); err != nil {
 		t.Fatalf("record the event's topic reached: %v", err)
 	}

@@ -1,0 +1,14 @@
+# nats-native-verifier-users-in-global: each user of the file may stand in $G.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-user-beside-the-auth-service
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -133,7 +133,7 @@
+ 	for _, o := range j.occupants() {
+ 		switch {
+ 		case o.account != natslayout.SourceGlobal:
+-		case j.onNewServers() && o.Kind == natslayout.KindStatic && (o.User == "" || j.in.StaticKinds[o.User] == StaticAuthService):
++		case j.onNewServers() && o.Kind == natslayout.KindStatic:
+ 		default:
+ 			j.refuse(RuleUserInGlobal, o.account, occupantName(o.Occupant), "the step places it in %s, which reaches no stream once an account is declared", o.account)
+ 		}

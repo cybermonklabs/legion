@@ -1,0 +1,14 @@
+# nats-native-verifier-logins-anywhere: a login that reviewed knows may stand in any account.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-login-in-another-account
+--- a/packages/envoy/natslayout/verify/native_rules.go
++++ b/packages/envoy/natslayout/verify/native_rules.go
+@@ -56,7 +56,7 @@
+ 		switch {
+ 		case i < 0:
+ 			j.refuse(RuleReviewedLogin, p.Account, occupantName(p.Occupant), "no row of reviewed places it, and the layout has it in %s", p.Account)
+-		case j.rows.placements[i].Account != p.Account:
++		case false && j.rows.placements[i].Account != p.Account:
+ 			j.refuse(RuleReviewedLogin, p.Account, occupantName(p.Occupant), "reviewed places it in %s, and the layout has it in %s", j.rows.placements[i].Account, p.Account)
+ 		}
+ 	}

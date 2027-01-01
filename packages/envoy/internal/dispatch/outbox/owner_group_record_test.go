@@ -178,10 +178,10 @@ func (g *ownerGroup) refuseRecords(t *testing.T, number int, code string) {
 	if _, err := g.database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function refuse_records() returns trigger language plpgsql as $$
 		begin
-			if new.issue_key = '%s' then raise exception 'the record is refused' using errcode = '%s'; end if;
+			if exists (select from public.events e where e.id = new.id and e.issue_key = '%s') then raise exception 'the record is refused' using errcode = '%s'; end if;
 			return new;
 		end $$;
-		create trigger refuse_records before update on events for each row execute function refuse_records();
+		create trigger refuse_records before update on event_delivery_state for each row execute function refuse_records();
 	`, groupIssue(number), code)); err != nil {
 		t.Fatalf("make the records of issue %d fail: %v", number, err)
 	}
@@ -411,7 +411,7 @@ func TestAnOwnerWithAReleasedEventKeepsItsLaneAndTheOthersOfItsGroupGiveTheirsBa
 	written := group.messages(t, 1, 1, 2, 3)
 	earlier, later, reached, sending := written[0], written[1], written[2], written[3]
 	backOffIn(t, group.database, earlier.ID, 3, time.Hour)
-	if _, err := group.database.Pool.Exec(t.Context(), `update events set published_destinations = $2 where id = $1`, reached.ID,
+	if _, err := group.database.Pool.Exec(t.Context(), `update event_delivery_state set published_destinations = $2 where id = $1`, reached.ID,
 		[]string{contracts.LegacyDispatchIssueSubject("T-2", reached.Type), lastTopicOf(2)}); err != nil {
 		t.Fatalf("record what the second issue's event has reached: %v", err)
 	}
@@ -482,7 +482,7 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 			if new.id = %d and new.published_at is not null then raise exception 'the record fails' using errcode = '55000'; end if;
 			return new;
 		end $$;
-		create trigger refuse_one_mark before update on events for each row execute function refuse_one_mark();
+		create trigger refuse_one_mark before update on event_delivery_state for each row execute function refuse_one_mark();
 	`, written[0].ID)); err != nil {
 		t.Fatalf("make the first event's record fail: %v", err)
 	}
@@ -498,7 +498,7 @@ func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *test
 		t.Fatalf("the failed record counted %v events published, want none", counted)
 	}
 	first := publisher.all()
-	if _, err := group.database.Pool.Exec(t.Context(), `drop trigger refuse_one_mark on events`); err != nil {
+	if _, err := group.database.Pool.Exec(t.Context(), `drop trigger refuse_one_mark on event_delivery_state`); err != nil {
 		t.Fatal(err)
 	}
 

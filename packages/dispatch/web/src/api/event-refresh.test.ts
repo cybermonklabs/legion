@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { DISPATCH_EVENT_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient } from "@tanstack/react-query";
-
 import { eventRefreshTargets } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 const VIEWER = "alice";
 const OTHERS = ["bob", "carol"];

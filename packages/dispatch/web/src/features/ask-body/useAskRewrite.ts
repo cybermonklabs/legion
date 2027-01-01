@@ -12,6 +12,8 @@ import type { AskPress } from "../inbox/ask-writes";
 import { blockQuestionKey } from "../inbox/block-question";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
+import { doubtedNote } from "../writes/keyed-write";
+import { useCardReadHold } from "../writes/read-hold";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { askRewriteWrite } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";
@@ -76,6 +78,7 @@ export function useAskRewrite({
   root: Element | null;
 }): AskRewrite {
   const queryClient = useQueryClient();
+  const readHeld = useCardReadHold();
   const [showingOriginal, setShowingOriginal] = useState(false);
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
   const readAgain = (rewritten: Ask): Promise<void> =>
@@ -129,7 +132,13 @@ export function useAskRewrite({
           by: "person",
           ...(pressInstructions === undefined ? {} : { instructions: pressInstructions }),
           original: { body: ask.question },
-          reason: rewriting.error.message,
+          reason:
+            doubtedNote(
+              rewriting.error,
+              "the rewrite",
+              "made",
+              "The question is read again from Dispatch."
+            ) ?? rewriting.error.message,
           state: "failed",
         }
       : (rewriting.data?.rewrite ?? undefined);
@@ -177,7 +186,7 @@ export function useAskRewrite({
     }
   };
   const send = (instructions?: string, keyTarget?: Element | null) => {
-    if (!runs) return;
+    if (!runs || readHeld()) return;
     armKeyTarget(keyTarget, armAcceptedPress);
     setShowingOriginal(false);
     setBox(closedBox(ask.id));
