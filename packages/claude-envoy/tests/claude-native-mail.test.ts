@@ -436,33 +436,70 @@ test.each(CARD_PATHS)(
   },
 )
 
-test.each(MAIL_ON_PATHS)("on $path, $what whose write Claude Code never answers holds back no later card, and shows once more as what may be a repeat", async ({
+test.each(
+  MAIL_ON_PATHS.flatMap((mail) => [
+    { ...mail, when: "in a running turn" },
+    { ...mail, when: "in an idle session" },
+  ]),
+)("on $path, $what that Claude Code takes only after the time limit shows once, $when, and holds back no later card", async ({
   on,
   mail,
   words,
-  what,
+  when,
 }) => {
   const machine = await new Machine().create()
   const raw = mail()
   machine.dispatch.stores(raw)
-  const run = await on.start(machine, { lateRowMs: 50 })
+  const run = await on.start(machine)
   const { process } = run
-  process.harness("never answers its write")
-  const first = on.give(run, raw)
+  if (when === "in an idle session") await process.endTurn()
+  process.harness("answers its write late")
+  let isAnswered = false
+  const first = on.give(run, raw)().then((word) => {
+    isAnswered = true
+    return word
+  })
   await until("Claude Code to get it", process.holds)
   process.harness("writes its row")
-  const giveLater = (time: number) => on.give(run, agentMail("card-later"), time, 2)
-  const later = giveLater(2)
-  process.reachLimit()
-  expect(await first()).toBe(on.givenBack)
-  const goesBackToo = on.path === "the native path" && what === "a card"
-  expect(await later()).toBe(goesBackToo ? on.givenBack : on.shown)
-  if (goesBackToo) expect(await giveLater(3)()).toBe(on.shown)
-  expect(await machine.texts()).toEqual([expect.stringContaining(wordsOf("card-later"))])
+  const later = on.give(run, agentMail("card-later"), 2, 2)()
+  const copies = [3, 4, 5].map(async (time) => {
+    process.reachOpenLimits()
+    await on.give(run, raw, time)().catch(() => undefined)
+  })
+  await until("the later card", async () => (await machine.shown(wordsOf("card-later"))) === 1)
+  process.reachOpenLimits()
+  expect(isAnswered).toBe(false)
 
-  expect(await on.give(run, raw, 4)()).toBe(on.shown)
-  await showsOnceAsARepeat(machine, words)
+  process.answersLate()
+  await until("its line", async () => (await machine.shown(words)) === 1)
+  if (when === "in an idle session") process.startTurn()
+  expect(await Promise.all([first, later])).toEqual([on.shown, on.shown])
+  await Promise.all(copies)
+  const texts = await machine.texts()
+  expect(texts).toHaveLength(2)
+  const shown = texts.filter((text) => text.includes(words))
+  expect(shown).toEqual([expect.not.stringContaining(MAY_BE_A_REPEAT)])
 })
+
+test.each(CARD_PATHS)(
+  "on $path, a card whose line comes after the time limit and after its turn wakes the agent",
+  async (on) => {
+    const machine = await new Machine().create()
+    const run = await on.start(machine)
+    const { process } = run
+    process.harness("answers its write late")
+    const word = on.give(run, agentMail("card-1"))()
+    await until("Claude Code to get it", process.holds)
+    process.reachLimit()
+    await process.endTurn()
+    process.harness("writes its row")
+    process.answersLate()
+    await until("a prompt that points at the card", () => process.prompts.length > 0)
+    process.startTurn()
+    expect(await word).toBe(on.shown)
+    expect(await machine.shown(wordsOf("card-1"))).toBe(1)
+  },
+)
 
 test.each(MAIL_ON_PATHS)("on $path, $what that Claude Code took in an idle session, and whose line never came, shows once more as what may be a repeat", async ({
   on,
@@ -555,6 +592,33 @@ test.each(CARD_PATHS)(
     await on.give(run, raw, 2)()
     expect(await machine.texts()).toEqual([])
     expect(process.prompts).toHaveLength(1)
+  },
+)
+
+test.each(CARD_PATHS.filter(({ path }) => path === "the relay"))(
+  "on $path, a Stop that takes back what may be a repeat tells the person that the outcome is not known",
+  async (on) => {
+    const machine = await new Machine().create()
+    const raw = personMail()
+    machine.dispatch.stores(raw)
+    const run = await on.start(machine, { lateRowMs: 50 })
+    const { process } = run
+    await process.endTurn()
+    const first = on.give(run, raw)
+    await until("Claude Code to get it", () => process.prompts.length > 0)
+    expect(await process.entered()).toBe("a prompt that waits")
+    process.passModTime()
+    expect(await first()).toBe(on.givenBack)
+
+    process.startTurn()
+    process.harness("has not written it")
+    const repeat = on.give(run, raw, 2)
+    await until("the repeat to wait for its write", process.holds)
+    expect(await process.stop()).toEqual([])
+    await repeat()
+    await ended(machine, MESSAGE)
+    expect(await endsOf(machine)).toMatchObject({ [MESSAGE]: "stop-not-known" })
+    expect(await machine.texts()).toEqual([])
   },
 )
 

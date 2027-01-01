@@ -1275,8 +1275,9 @@ One such look is not enough, and each request of the mod starts the count again,
 The requests that a mod took end once it is given up in this way, and so does a person's message or a card that waits for the mod's next request to the model, also one for a session that the terminal has left since.
 Such a message goes back to Envoy's relay, which sends it again.
 A person's message then says that it may be a repeat where its line was already allowed and is not in the conversation.
-In a session with host records, a message that a mod took and did not answer within 30 s goes back too, also while that mod lives, and its repeat says that it may be one.
-A person's message that the mod still follows stays with it.
+In a session with host records, a mod that lives and did not answer within 30 s is asked whether it still has the message.
+A message that it still has stays with it until Claude Code answers, and the messages behind it go on.
+Any other goes back, and its repeat says that it may be one.
 A command and a side question do not run again, and their sender is told that the answer did not come.
 A mod that lost the server for its session is not gone: the poll that waits from it is answered with no request, and its answers to earlier requests still count.
 A mod sends the result of a request to the server that asked, at the socket where that server is now, and only where that fails to the server that it has.
