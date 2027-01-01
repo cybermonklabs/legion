@@ -62,6 +62,12 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		exec(t, database, `drop table release_pass_receipts`)
 		requireMissing(t, database, build, "pass parent-status-repair")
 	})
+	t.Run("migration that the baseline covers unrecorded", func(t *testing.T) {
+		t.Parallel()
+		database, build := readyBuild(t)
+		exec(t, database, `delete from schema_migrations where version = 20261211125128`)
+		requireMissing(t, database, build, "migration 20261211125128")
+	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
