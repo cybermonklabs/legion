@@ -7,14 +7,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -111,6 +118,62 @@ func TestBlockEditsWriteTheBlocksAndAnswerTheBodyThatPutsThemBack(t *testing.T) 
 	d.require(t, "after the undo", blockEditsBefore, 3)
 	requireRefusalCode(t, "the undo sent again", d.Edit(t, answer.Undo), http.StatusConflict, "DOCUMENT_VERSION_MOVED", "stands at version 3")
 	d.require(t, "after the refused undo", blockEditsBefore, 3)
+}
+
+type settlementGate struct {
+	docs.API
+	held    chan struct{}
+	release chan struct{}
+	taken   atomic.Bool
+}
+
+func (g *settlementGate) ScheduleSettlement(artifactID string) {
+	if g.taken.CompareAndSwap(false, true) {
+		close(g.held)
+		<-g.release
+	}
+	g.API.ScheduleSettlement(artifactID)
+}
+
+// TestABlockEditPublishesItsVersionBeforeTheNextWriteOfItsDocument holds a block edit after its commit,
+// where the route asks for the document's settlement, and lets the next block edit of the document
+// go through meanwhile. Each version's event goes out in the order of the versions.
+func TestABlockEditPublishesItsVersionBeforeTheNextWriteOfItsDocument(t *testing.T) {
+	t.Parallel()
+	d := newBlockEditsDocument(t)
+	deps := api.ServerDepsForTest(d.w.Server)
+	events, unsubscribe := deps.Events.Subscribe()
+	testcleanup.Add(t, unsubscribe)
+	gate := &settlementGate{API: deps.Docs, held: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(gate.release) })
+	testcleanup.Add(t, release)
+	deps.Docs = gate
+
+	first := apitest.StartJSONRequest(t, testwait.Context(t), d.w.Alice, http.MethodPost, d.Path(), map[string]any{
+		"version": 1, "edits": []map[string]any{{"block": d.blocks[1].ID, "markdown": "North gate opens at nine."}},
+	})
+	testwait.Receive(t, "the first block edit to commit and ask for the settlement", gate.held)
+	d.writeLater(t, 2)
+	release()
+	apitest.RequireCommandStatus(t, "the first block edit", testwait.Receive(t, "the first block edit to answer", first), http.StatusOK)
+
+	var published []int
+	for len(published) < 2 {
+		event := testwait.Receive(t, "the events of both versions", events)
+		if event.Type != "artifact.version" {
+			continue
+		}
+		added, err := model.ArtifactVersion.Payload(event)
+		if err != nil {
+			t.Fatalf("read the artifact.version event: %v", err)
+		}
+		if added.ArtifactID == d.artifact {
+			published = append(published, added.Version.Number)
+		}
+	}
+	if published[0] != 2 || published[1] != 3 {
+		t.Fatalf("the events of the versions went out in the order %v, want [2 3]: the first edit published its version after the next edit of the document", published)
+	}
 }
 
 func TestBlockEditsRefuseWhatTheyCannotWrite(t *testing.T) {
