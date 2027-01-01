@@ -709,10 +709,16 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 		}
 	})
 
-	t.Run("a re-admitted member starts after its own todo", checkReopenedMembers)
+	t.Run("a re-admitted member starts after its own todo", func(t *testing.T) {
+		for _, fault := range []string{"missing_notice", "missing_member_todo", "incomplete_root_park", "missing_admitted_task_read"} {
+			t.Run(fault, func(t *testing.T) {
+				checkReopenedMembers(t, fault)
+			})
+		}
+	})
 }
 
-func checkReopenedMembers(t *testing.T) {
+func checkReopenedMembers(t *testing.T, fault string) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	recordOutboxWrites(t, pool)
@@ -758,6 +764,9 @@ func checkReopenedMembers(t *testing.T) {
 		dispatch: board, dispatchProject: root.Project, projectID: runner.project, bootStore: trees, outbox: runner,
 		log: logger, installs: &installations{}, issueReconcileWake: make(chan struct{}, 1)}
 	wireTaskIssueFixture(t, work, board, root.Repo)
+	if fault == "missing_admitted_task_read" {
+		work.admission.UseTaskReader(work.wakeAdmittedArchitect)
+	}
 	sup.OnDurableState(work.claimDurableState)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -807,8 +816,18 @@ func checkReopenedMembers(t *testing.T) {
 		return spawned
 	}
 	backlog := board.move(t, root.Key, "status", backlogStopPerson, backlogStopTo("backlog"))
-	board.storeMemberStopNotice(t, backlog)
-	reconcileStoredTaskIssueEvent(t, work.taskIssues, backlog)
+	if fault != "missing_notice" {
+		board.storeMemberStopNotice(t, backlog)
+	}
+	if fault == "incomplete_root_park" {
+		park := intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: backlog.Seq,
+			Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}
+		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", park, engine, admission); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		reconcileStoredTaskIssueEvent(t, work.taskIssues, backlog)
+	}
 	run("the root's park")
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-308:3", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admission); err != nil {
 		t.Fatal(err)
@@ -891,8 +910,11 @@ func checkReopenedMembers(t *testing.T) {
 		t.Fatalf("before %s's own todo: queued starts %v, grants %v, resumes %v, spawns %v; want none", member.Key, queued, granted, resumedBeforeTodo, spawned)
 	}
 
-	memberTodo := board.move(t, member.Key, "status", backlogStopPerson, backlogStopTo("todo"))
-	reconcileStoredTaskIssueEvent(t, work.taskIssues, memberTodo)
+	var memberTodo intake.DispatchIssue
+	if fault != "missing_member_todo" {
+		memberTodo = board.move(t, member.Key, "status", backlogStopPerson, backlogStopTo("todo"))
+		reconcileStoredTaskIssueEvent(t, work.taskIssues, memberTodo)
+	}
 	if back := readIssue(t, pool, member.Key); back == nil || back.StoppedBy != "" {
 		t.Fatalf("after its own todo at %d, %s is %+v; want the issue worker to clear its hold using the stored stop notice", memberTodo.Seq, member.Key, back)
 	}
