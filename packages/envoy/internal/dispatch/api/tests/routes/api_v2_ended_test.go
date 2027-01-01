@@ -5,6 +5,8 @@ package routes_test
 import (
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -51,8 +53,9 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 	t.Parallel()
 	served := map[string][]string{"GET /api/v2/paints": {"limit", "widget"}, "PATCH /api/v2/widgets/{id}": nil, "GET /api/internal/paints": nil}
 	for _, tc := range []struct{ route, line, fault string }{
-		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served"},
-		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served"},
+		{"GET /api/v2/paints", routes.NoSuccessor, "GET /api/v2/paints is still served, as GET /api/v2/paints"},
+		{"PATCH /api/v2/widgets/{key}", routes.NoSuccessor, "PATCH /api/v2/widgets/{key} is still served, as PATCH /api/v2/widgets/{id}"},
+		{"PATCH /api/v2/widgets/colour", routes.NoSuccessor, "PATCH /api/v2/widgets/colour is still served, as PATCH /api/v2/widgets/{id}"},
 		{"GET /api/v1/paint", routes.NoSuccessor, "GET /api/v1/paint is no /api/v2 route"},
 		{"GET /api/v2/paint", "", `GET /api/v2/paint names "", which this build does not serve`},
 		{"GET /api/v2/paint", "GET /api/v2/colours", `GET /api/v2/paint names "GET /api/v2/colours", which this build does not serve`},
@@ -75,7 +78,7 @@ func TestAnEndedV2RouteThatNamesNoServedSuccessorIsRefused(t *testing.T) {
 }
 
 // TestEachV2RouteOf31DecemberIsServedOrEnded refuses a pull request that takes a route away and leaves its
-// callers a 404. Its list is the 313 routes that main served at 6aadcf76db1030da8984e649d551a7ef3b3fea30,
+// callers a 404. Its list is the 314 routes that main served at 6aadcf76db1030da8984e649d551a7ef3b3fea30,
 // and never changes. A route keeps its address when only the name of a placeholder changes.
 func TestEachV2RouteOf31DecemberIsServedOrEnded(t *testing.T) {
 	t.Parallel()
@@ -115,16 +118,17 @@ func lostRoutes(listed, served []string, ended map[string]string) []string {
 func endedRouteFaults(ended map[string]string, served map[string][]string) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	servedAddresses := map[string]bool{}
+	mounted := http.NewServeMux()
 	for route := range served {
-		servedAddresses[addressOf(route)] = true
+		mounted.Handle(route, http.NotFoundHandler())
 	}
 	for _, route := range slices.Sorted(maps.Keys(ended)) {
 		if !endedV2Route.MatchString(route) {
 			fault("%s is no /api/v2 route", route)
 		}
-		if servedAddresses[addressOf(route)] {
-			fault("%s is still served", route)
+		method, address, _ := strings.Cut(route, " ")
+		if _, pattern := mounted.Handler(httptest.NewRequest(method, address, nil)); pattern != "" {
+			fault("%s is still served, as %s", route, pattern)
 		}
 		line := ended[route]
 		if line == routes.NoSuccessor {

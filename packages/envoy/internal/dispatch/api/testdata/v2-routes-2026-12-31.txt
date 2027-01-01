@@ -260,6 +260,7 @@ POST /api/v2/projects/{key}/delivery-rank
 POST /api/v2/projects/{key}/legion-outages
 POST /api/v2/projects/{key}/related-searches
 POST /api/v2/projects/{key}/spec-check-results
+POST /api/v2/rum/forward
 POST /api/v2/search-records/{id}/opened-hits
 POST /api/v2/session-moves
 POST /api/v2/session-moves/assign

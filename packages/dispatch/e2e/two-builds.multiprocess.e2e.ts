@@ -1043,6 +1043,11 @@ interface VisitReads {
   readonly unanswered: Set<Request>;
 }
 
+const endedCodes = [
+  ["API_V1_ENDED", "/api/v1/"],
+  ["API_ROUTE_ENDED", "/api/v2/"],
+] as const;
+
 function watchReads(page: Page, dist: Dist) {
   const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
   const visitOf = new WeakMap<Request, VisitReads>();
@@ -1083,10 +1088,9 @@ function watchReads(page: Page, dist: Dist) {
       if (
         releasePage &&
         response.status() === 410 &&
-        body?.code === "API_V1_ENDED" &&
-        pathname.startsWith("/api/v1/")
+        endedCodes.some(([code, prefix]) => body?.code === code && pathname.startsWith(prefix))
       ) {
-        reads.ended.push({ route, said: body.error ?? "" });
+        reads.ended.push({ route, said: body?.error ?? "" });
       } else {
         reads.refused.push(
           `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
@@ -1139,7 +1143,7 @@ function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
 
 function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
   const said = [
-    `${where}: ${excused.length} visits excused for a route that answered 410 API_V1_ENDED`,
+    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodes.map(([code]) => code).join(" or ")}`,
     ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
   ].join("\n");
   test.info().annotations.push({ description: said, type: "excused visits" });
