@@ -1947,26 +1947,47 @@ describe("githubRestCli", () => {
     );
   });
 
-  // The budget check sleeps on the real clock until a whole Unix second, so this waits for real.
+  // The readers' clock is the test's: it sleeps by moving its time on, so the row waits no real
+  // second. Each command answers after its reader slept to the second the file names.
   test("the REST and GraphQL readers wait while the owner's wait-until file names a later time", async () => {
     const saved = process.env.TMPDIR;
     const tmp = join(scratch, "budget");
     const hold = join(tmp, `gh-${process.getuid?.() ?? 0}`, "wait-until.d", "example-org");
     mkdirSync(hold, { recursive: true });
     process.env.TMPDIR = tmp;
+    let time = Date.UTC(2026, 0, 1);
+    const events: string[] = [];
+    const clock = {
+      now: () => time,
+      sleep: async (ms: number) => {
+        events.push(`sleep ${ms}`);
+        time += ms;
+      },
+    };
+    const log = (what: string) => (answer: unknown) => {
+      events.push(`${what} at ${time}`);
+      return answer;
+    };
     try {
-      const rest = githubRestCli(gh);
-      const free = Date.now();
-      await rest("repos/example-org/app/commits/a1/check-runs", "example-org");
-      expect(Date.now() - free).toBeLessThan(900);
-      const until = Math.floor(Date.now() / 1000) + 2;
+      const rest = githubRestCli(gh, undefined, { clock });
+      await rest("repos/example-org/app/commits/a1/check-runs", "example-org").then(log("rest"));
+      expect(events).toEqual([`rest at ${time}`]);
+      const until = Math.floor(time / 1000) + 2;
       writeFileSync(join(hold, "budget"), `${until}\n`);
-      await rest("repos/example-org/app/commits/a1/check-runs", "example-org");
-      expect(Date.now()).toBeGreaterThanOrEqual(until * 1000);
-      const later = Math.floor(Date.now() / 1000) + 2;
+      const before = time;
+      await rest("repos/example-org/app/commits/a1/check-runs", "example-org").then(log("rest"));
+      // It sleeps to the named second, in one sleep, and only then runs the command.
+      expect(events.slice(1)).toEqual([
+        `sleep ${until * 1000 - before}`,
+        `rest at ${until * 1000}`,
+      ]);
+      const later = until + 90;
       writeFileSync(join(hold, "budget"), `${later}\n`);
-      await githubCli(gh)("query { viewer { login } }", "example-org");
-      expect(Date.now()).toBeGreaterThanOrEqual(later * 1000);
+      await githubCli(gh, undefined, { clock })("query { viewer { login } }", "example-org").then(
+        log("graphql")
+      );
+      // A wait longer than a minute sleeps a minute at a time, reading the file again after each.
+      expect(events.slice(3)).toEqual(["sleep 60000", "sleep 30000", `graphql at ${later * 1000}`]);
     } finally {
       process.env.TMPDIR = saved;
     }

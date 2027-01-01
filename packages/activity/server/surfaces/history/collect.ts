@@ -910,8 +910,23 @@ export function dispatchCli(
   };
 }
 
+/** The clock the budget wait reads and sleeps on: the real one, unless a test gives its own. */
+export type BudgetClock = {
+  now: () => number;
+  sleep: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+};
+const realClock: BudgetClock = {
+  now: Date.now,
+  sleep: (ms, signal) => sleep(ms, undefined, { signal }),
+};
+
+/** How a GitHub command is stopped, and the clock its budget wait uses. */
+export interface GitHubCommandOptions extends KillOptions {
+  clock?: BudgetClock;
+}
+
 /** Waits while `${TMPDIR}/gh-<uid>/wait-until.d/<owner>/` names a later time (whole Unix seconds). */
-async function waitForBudget(owner: string, signal: AbortSignal | undefined) {
+async function waitForBudget(owner: string, signal: AbortSignal | undefined, clock: BudgetClock) {
   const directory = join(
     process.env.TMPDIR ?? "/tmp",
     `gh-${process.getuid?.() ?? 0}`,
@@ -928,11 +943,9 @@ async function waitForBudget(owner: string, signal: AbortSignal | undefined) {
     } catch {
       return;
     }
-    const wait = latest * 1000 - Date.now();
+    const wait = latest * 1000 - clock.now();
     if (wait <= 0) return;
-    await sleep(Math.min(wait, 60_000), undefined, { signal }).catch(() =>
-      signal?.throwIfAborted()
-    );
+    await clock.sleep(Math.min(wait, 60_000), signal).catch(() => signal?.throwIfAborted());
   }
 }
 
@@ -964,11 +977,11 @@ async function inGitHubTurn<T>(work: () => Promise<T>): Promise<T> {
 export function githubCli(
   command = "gh",
   signal?: AbortSignal,
-  kill: KillOptions = {}
+  { clock = realClock, ...kill }: GitHubCommandOptions = {}
 ): GitHubGraphql {
   return (query, owner) =>
     inGitHubTurn(async () => {
-      await waitForBudget(owner, signal);
+      await waitForBudget(owner, signal, clock);
       const { out, err } = await run([command, "api", "graphql", "--input", "-"], signal, {
         ...kill,
         stdin: new TextEncoder().encode(JSON.stringify({ query })),
@@ -987,11 +1000,11 @@ export function githubCli(
 export function githubRestCli(
   command = "gh",
   signal?: AbortSignal,
-  kill: KillOptions = {}
+  { clock = realClock, ...kill }: GitHubCommandOptions = {}
 ): GitHubRest {
   return (path, owner) =>
     inGitHubTurn(async () => {
-      await waitForBudget(owner, signal);
+      await waitForBudget(owner, signal, clock);
       const { out, err, code } = await run([command, "api", path], signal, {
         ...kill,
         env: { ...process.env, GH_REPO: `${owner}/.github` },
