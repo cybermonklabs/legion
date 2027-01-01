@@ -39,6 +39,7 @@
 //packages/envoy/internal/dispatch/api/tests/access:access_test	TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne	300	moved from //packages/envoy/internal/dispatch/api:api_test TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne
 //packages/envoy/internal/dispatch/api/tests/access:access_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test
 //packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test	-	-	moved from //packages/envoy/internal/dispatch/platform/routing:routing_test
+//packages/envoy/internal/dispatch/api/tests/access:lost_project_handlers_test	-	-	moved from //packages/envoy/loadtest:loadtest_ref_seed_test
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_3
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite	300	moved from //packages/envoy/internal/dispatch/api:api_test TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_5
