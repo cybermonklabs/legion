@@ -6009,7 +6009,7 @@ tests:
             exp_annotations:
               owner: fanout
               summary: Processes of fan-out lost their claim on a slice more often in 15 minutes than a restart of the NATS servers explains.
-      - eval_time: 15m
+      - eval_time: 14m30s
         alertname: envoy_fanout_ownership_lost
         exp_alerts:
           - exp_labels: {partition: "3"}
