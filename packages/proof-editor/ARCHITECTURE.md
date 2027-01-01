@@ -76,8 +76,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - A paste or a drop keeps a record's mark only where no other text of the document carries it, and only where it moves or replaces text under that mark or brings it from this editor's own last copy or cut (`src/record-mark-copies.ts`).
   A paste of plain text whose Markdown writes the mark itself keeps it too, where no other text carries it.
-  The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left: where the cut words are back, the paste is a second copy.
+  The first paste of this editor's own last cut keeps it also directly beside text that carries it, since the two are then one place, but only while the text under the mark is exactly what the cut left and no block that is not drawn yet holds the mark: where the cut words are back, the paste is a second copy.
   A pasted cell keeps it also where the record marked the same words in the cell that it replaces; otherwise one repetition of the pasted cells keeps it.
+
+- `src/dispatch-action-bar.ts`'s `runAction` writes each mark with `createRecordMark` and takes a refused one off with `removeRecordMark`, both from `src/record-mark-retype.ts`, since upstream's `deleteMark` does not see a comment with an empty body.
+  `src/dispatch-marks.ts`'s `markText`, which `createAskMark` calls too, puts one mark on every range in one transaction, since the server reads a mark from the first update that holds it.
 
 ## Decisions
 
