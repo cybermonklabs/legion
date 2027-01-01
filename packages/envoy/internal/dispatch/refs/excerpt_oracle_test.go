@@ -1157,10 +1157,10 @@ func (s *invariantSequence) rendered(side excerptSide, number int, txt oracleTex
 	s.check(fmt.Sprintf("%s's rendered version %d", side.name, number))
 }
 
-func (s *invariantSequence) uncut(side excerptSide, number int, txt oracleText) {
+func (s *invariantSequence) uncut(number int, txt oracleText) {
 	s.o.t.Helper()
-	s.o.version(side, s.document, number, txt, false)
-	s.check(fmt.Sprintf("version %d, which owes by row, beside %s", number, side.name))
+	s.o.version(s.ours, s.document, number, txt, false)
+	s.check(fmt.Sprintf("version %d, which owes by row", number))
 }
 
 func (s *invariantSequence) pass() {
@@ -1226,9 +1226,9 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 		}},
 		{"uploads that owe by row, drained by this build's reconciliation and its block-index pass, then both builds' markings", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.record(s.read(s.ours))
-			s.uncut(s.ours, 3, second.large())
+			s.uncut(3, second.large())
 			s.pass()
 			s.rendered(s.ours, 4, first.large())
 			s.mark(s.ours)
@@ -1239,7 +1239,7 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 			s.rendered(s.ours, 1, first)
 			s.rendered(s.mains, 2, second)
 			s.rendered(s.ours, 3, first)
-			s.uncut(s.mains, 4, third.large())
+			s.uncut(4, third.large())
 			s.pass()
 			s.rendered(s.mains, 5, first)
 			s.rendered(s.ours, 6, second)
@@ -1248,7 +1248,7 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 		}},
 		{"main's reconciliation lists version 2, this build commits a rendered version 3, then main records", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			read := s.read(s.mains)
 			s.rendered(s.ours, 3, third)
 			before := s.rows()
@@ -1261,7 +1261,7 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 		}},
 		{"this build's reconciliation reads version 2, main commits a rendered version 3, then this build records", func(s *invariantSequence) {
 			s.rendered(s.ours, 1, first)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			read := s.read(s.ours)
 			s.rendered(s.mains, 3, third)
 			before := documentRows(s.o.t, database.Pool, s.document)
@@ -1271,34 +1271,34 @@ func TestEachStampedRowHoldsTheCutOfEveryVersionSinceItsStamp(t *testing.T) {
 			requireUntouched(s.o.t, "this build's record of a read version 3 passed", before, documentRows(s.o.t, database.Pool, s.document))
 		}},
 		{"main's race, recorded before the block-index pass", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.record(read)
 			s.pass()
 		}},
 		{"main's race, the block-index pass before main's record", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.pass()
 			s.record(read)
 		}},
 		{"main's race across two uploads, no pass reaching version 2", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
-			s.uncut(s.ours, 3, first.large())
+			s.uncut(2, second.large())
+			s.uncut(3, first.large())
 			s.record(read)
 			s.pass()
 			requireStampedOne(s)
 		}},
 		{"main's race across two uploads, the block-index pass recording version 2 before version 3", func(s *invariantSequence) {
-			s.uncut(s.ours, 1, first.large())
+			s.uncut(1, first.large())
 			read := s.read(s.mains)
-			s.uncut(s.ours, 2, second.large())
+			s.uncut(2, second.large())
 			s.pass()
-			s.uncut(s.ours, 3, first.large())
+			s.uncut(3, first.large())
 			s.record(read)
 			s.pass()
 			requireStampedOne(s)
