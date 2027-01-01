@@ -740,6 +740,20 @@ func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFi
 	}
 }
 
+func TestARunsLifeHoldsTheWaitForTheReadOfSearchItems(t *testing.T) {
+	c := testStoreCampaign(t, testShapeTable())
+	shape := c.table.Shapes[0]
+	first, control := campaignPlannedRun{Shape: shape.Name, Kind: shapeKindFirst}, campaignPlannedRun{Shape: shape.Name, Kind: shapeKindControl}
+	free, freeControl := c.checkLife(shape, first), c.checkLife(shape, control)
+	c.st.Config.ReplayArgs = append(c.st.Config.ReplayArgs, "--expect-search-read", "dispatch: read the pages")
+	if took := free - c.checkLife(shape, first); took != 20*time.Minute {
+		t.Errorf("the wait takes %s of a run's life, want its limit, 20m", took)
+	}
+	if took := freeControl - c.checkLife(shape, control); took != 0 {
+		t.Errorf("the base's control, which waits for no such line, loses %s of its life", took)
+	}
+}
+
 func recallStoppedAtItsLimit(f *recallRetentionFixture, below bool) {
 	limit := "LIMIT|seconds|60|elapsed|75|stop_seconds|60|stop_elapsed|15|stopped|1|units|3"
 	f.files["outcome/stdout"] = []byte(recallRetentionStdout + "\nU|issue|none|every|1.0|0.5|0.0\n")

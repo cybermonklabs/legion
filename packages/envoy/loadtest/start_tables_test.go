@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -310,6 +311,39 @@ func TestARunsRecordHoldsTheSecondsOfTheDecisionsStepAndItsRestartSaysSo(t *test
 		}
 		if (restarts == 1) != runs || restarts > 1 {
 			t.Errorf("with a worker that runs the step %t, %d lines say what the restart's times hold", runs, restarts)
+		}
+	}
+}
+
+func TestARunsRecordHoldsTheReadOfSearchItemsBeforeTheLoadAndAfterEachRestart(t *testing.T) {
+	r := newStartTablesRig(t)
+	var out strings.Builder
+	if err := printDatabaseStart(t.Context(), &out, r.dsn); err != nil {
+		t.Fatal(err)
+	}
+	var started time.Time
+	if err := r.pool.QueryRow(t.Context(), `select pg_postmaster_start_time()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(out.String())); err != nil || !said.Equal(started) {
+		t.Fatalf("the database's start was printed as %q (%v), want %s", out.String(), err, started)
+	}
+	step := filepath.Join(r.dir, "step.json")
+	if err := writeIndentedJSON(step, searchRead{Expected: true, LimitS: 1200, DatabaseStartedAt: &startTablesAt, ReadAt: new(startTablesAt.Add(312 * time.Second)), Pod: "dispatch-worker-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.run(r.clk, "-limit", "30m", "-search-read", step); err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]*time.Time{"restart": new(startTablesAt.Add(288 * time.Second)), "restart-2": nil} {
+		if err := writeIndentedJSON(filepath.Join(r.dir, "prewarm-"+name+".json"), prewarmReport{SearchRead: &searchRead{Expected: true, DatabaseStartedAt: &startTablesAt, ReadAt: read}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := startTablesText(r.dir)
+	for _, want := range [][2]string{{"before the load ", "312 s after the database's start"}, {"after the restart of prewarm-restart ", "288 s after the database's start"}, {"after the restart of prewarm-restart-2 ", "no server"}} {
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, want[0]) && strings.Contains(l, want[1]) }) {
+			t.Errorf("no line begins %q and holds %q:\n%s", want[0], want[1], strings.Join(lines, "\n"))
 		}
 	}
 }

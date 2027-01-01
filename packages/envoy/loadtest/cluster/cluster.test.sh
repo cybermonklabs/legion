@@ -1882,6 +1882,7 @@ case $verb in
         graph_walkable_fake "$c"
         exit $?
         ;;
+      "sh -c # database-start"*) echo "${FAKE_DATABASE_START:-2026-12-22T09:00:00.25Z}" ;;
       # loadgen connection-memory-states' one count at the start of the measured step's drain, where
       # FAKE_SESSIONS has the server answer it.
       "sh -c # connection-memory-states"*)
@@ -2851,13 +2852,18 @@ case $verb in
       # ends once it is printed. The call becomes the awk that prints the log wherever nothing follows
       # the print, so that a kill of the call ends its lines, as it does kubectl's.
       *" -c envoy-dispatch -since-time="*" -timestamps ")
-        since=${*##*-since-time=} jobs=outbox
+        since=$* jobs=outbox
+        since=${since##*-since-time=}
         since=${since%% *}
         [ "${FAKE_DECISIONS_STEP:-done}" = absent ] || jobs="decision step, outbox"
         at=$(date -u -d "@$(($(date -u -d "${since:-2026-12-22T10:00:00Z}" +%s) + 47))" +%FT%T.5Z)
         printf '%s time=%s level=INFO msg="dispatch: jobs" jobs="room sync, %s%s"\n' "$at" "$at" "${FAKE_SEARCH_WRITE_OUT:+search index write-out, }" "$jobs"
         [ "$jobs" = outbox ] || printf '%s time=%s level=INFO msg="dispatch: decisions step finished tick" tick_started=%s backfill_status=not_run succeeded=%s error=<nil>\n' \
           "$at" "$at" "$at" "$([ "${FAKE_DECISIONS_STEP:-done}" = failed ] && echo false || echo true)"
+        echo read >>"$FAKE_DIR/server-log-reads"
+        if [ -n "${FAKE_SEARCH_READ:-}" ] && [[ ! $FAKE_SEARCH_READ < $since ]] && (($(wc -l <"$FAKE_DIR/server-log-reads") >= ${FAKE_SEARCH_READ_FROM:-1})); then
+          printf '%s time=%s level=INFO msg="%s" pages=12\n' "$FAKE_SEARCH_READ" "$FAKE_SEARCH_READ" "${FAKE_SEARCH_READ_LINE:-}"
+        fi
         ;;
       *" -c envoy-dispatch -positions -timestamps -"* | *" -c envoy-dispatch -since-time="*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
@@ -4235,7 +4241,8 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER \
-  FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL FAKE_READY_COMPACTION FAKE_SEARCH_WRITE_OUT FAKE_KEYWORD_INDEXES
+  FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL FAKE_READY_COMPACTION FAKE_SEARCH_WRITE_OUT FAKE_KEYWORD_INDEXES \
+  FAKE_SEARCH_READ FAKE_SEARCH_READ_FROM FAKE_SEARCH_READ_LINE FAKE_DATABASE_START
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
