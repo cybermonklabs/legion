@@ -665,6 +665,56 @@ class DroppedRequiredTest(RequiredFixture):
                 if package != census:
                     self.assertNotIn(f'//{census}:other_small_test', labels)
 
+    def test_a_change_below_the_stores_migrations_selects_the_test_of_the_previous_release_on_the_schema(self):
+        store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatch'
+        own, schema = f'//{server}:own_test', f'//{server}:dispatch_previous_schema_test'
+        rules = {store: [['go_test', 'own_test', []]],
+                 server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]]}
+        merged = f'{store}/migrations/0001_first.up.sql'
+        cases = (
+            ('A', f'{store}/migrations/0002_second.up.sql', [schema]),
+            ('M', merged, [schema]),
+            ('D', merged, [schema]),
+            ('M', f'{store}/store.go', []),
+            ('M', f'{store}/migrations_written_once_test.go', []),
+            ('M', f'{store}/testdata/older_migrations.txt', []),
+            ('M', f'{server}/main.go', [schema, own]),
+        )
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        for path in {path for status, path, _ in cases if status != 'A'}:
+            self.write(path)
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = []
+        for status, path, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            if status == 'D':
+                (self.root / path).unlink()
+            else:
+                self.write(path, 'changed')
+            heads.append(self.commit())
+        self.comparison('')
+        for (status, path, expected), head in zip(cases, heads):
+            with self.subTest(status=status, path=path):
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{server}:')])
+                self.assertEqual(path.startswith(store), f'//{store}:own_test' in labels)
+
+    def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
+        server = 'packages/envoy/cmd/dispatch'
+        scripts = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'proof_selection_test', []]]
+        self.write(server + '/BUILD.bazel')
+        self.query_bazel({'scripts': scripts, server: [['sh_test', 'dispatch_previous_schema_test', []]]})
+        self.base = self.commit()
+        self.write(server + '/BUILD.bazel', 'changed')
+        self.query_bazel({'scripts': scripts, server: [['sh_test', 'renamed_test', []]]})
+        head = self.commit()
+        self.comparison('')
+        self.assertIn('Removed or renamed a required test that the selector names: '
+                      f'//{server}:dispatch_previous_schema_test\n', self.select(head, fails=True).stderr)
+
     def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
         api = 'packages/envoy/internal/dispatch/api'
         census = api + '/tests/issues'

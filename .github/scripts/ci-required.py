@@ -167,6 +167,9 @@ API_DOCUMENT_READERS = {
     'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
     'scripts/search-measure': {'unittest_measure_test'},
 }
+MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
+MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
@@ -180,6 +183,7 @@ RELATED_TESTS = {
     CENSUS: {'issue_key_census_test'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
+    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch'] | MIGRATION_READERS[ENVOY + '/cmd/dispatch'],
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
@@ -342,7 +346,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
     entries = False
     build_changed = False
     notes_changed = False
-    documents_changed = False
+    path_patterns = set()
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -360,7 +364,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
-        documents_changed |= API_DOCUMENT.fullmatch(path) is not None
+        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(path))
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
         if is_proof_selection_input(path):
@@ -400,7 +404,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, documents_changed, dispatch_inputs, script_tests)
+            entries, build_changed, notes_changed, path_patterns, dispatch_inputs, script_tests)
 
 
 def root_module(paths):
@@ -494,6 +498,10 @@ def labels_in(targets, definitions):
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
     return {f'//{package}:{target}' for package in targets.keys() & definitions.keys() for target in targets[package]}
+
+
+def path_targets(path_patterns, definitions):
+    return set().union(*(labels_in(PATH_READERS[pattern], definitions) for pattern in path_patterns))
 
 
 def vet_status_pipe():
@@ -1060,7 +1068,7 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, documents_changed, dispatch_inputs, script_tests) = changed_inputs(
+     notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
@@ -1070,15 +1078,14 @@ def select(base, head, mode='required'):
         extra_tests = {label for label, selected in triggered.items() if selected}
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
-        readers = API_DOCUMENT_READERS if documents_changed else {}
-        compared = related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree)
+        compared = related_targets(changed, old_tree, script_tests, census) | path_targets(path_patterns, old_tree)
         gone = sorted(label for label in compared
                       if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
         if gone:
             sys.exit(f'The change removes the package of {", ".join(gone)}')
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
-        related = related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree)
+        related = related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree)
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base)
             if broken := broken_dispatch_rows(graph, reads):
