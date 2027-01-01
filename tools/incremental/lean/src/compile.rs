@@ -285,10 +285,11 @@ impl<'a> Ready<'a> {
         })
     }
 
-    /// Why nothing of this compile may hold: a file that it was handed (`given`, the stamps that `lean` got) is not there now,
-    /// or not as it was, as another build wrote there while `lean` ran. Where `lean` failed, also an `.olean` that was not
-    /// there when it began.
-    fn moved(&self, given: &str, has_failed: bool) -> Option<String> {
+    /// Why a failure of `lean` may be none of this module: a file that it was handed (`given`, the stamps that `lean` got) is not
+    /// there now, or not as it was, as another build wrote there while `lean` ran, or an `.olean` was not there when it began.
+    /// That takes a look at each file of each module below this one, so a compile that ended well is held against what `lean`
+    /// says of them ([`other_than_handed`]).
+    fn moved(&self, given: &str) -> Option<String> {
         let stamps: HashMap<&str, &str> =
             given.lines().filter_map(|line| line.strip_prefix("lib\t").unwrap_or(line).split_once('\t')).collect();
         let name = |path: &str| self.project.name(Path::new(path)).display().to_string();
@@ -300,7 +301,7 @@ impl<'a> Ready<'a> {
                 }
                 (Some(_), Some(_)) => format!("{} changed while it compiled", name(&path)),
                 (Some(_), None) => format!("{} went while it compiled", name(&path)),
-                (None, None) if has_failed && path.ends_with(".olean") => format!("{} was not there", name(&path)),
+                (None, None) if path.ends_with(".olean") => format!("{} was not there", name(&path)),
                 (None, _) => continue,
             };
             return Some(self.with_lock(why, &path));
@@ -500,20 +501,19 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
     let ran = run(project, ready.lib, &args, ready.source.clone())?;
     // Lake's compile publishes nothing where an import changed meanwhile, and the module compiles once more
     // (`Module.withHashedImports`): so here, also where `lean` failed, as it may have found no file there.
-    let failed = ready.failed(&ran);
-    if let Some(why) = ready.moved(&given, failed.is_some()) {
-        return Ok(ready.again(why));
-    }
-    if let Some(failed) = failed {
-        return Ok(failed);
+    if let Some(failed) = ready.failed(&ran) {
+        return Ok(ready.moved(&given).map_or(failed, |why| ready.again(why)));
     }
     let handed = LazyCell::new(|| ready.setup.paths().collect::<HashSet<String>>());
     let is_handed = |path: &str| handed.contains(path);
     let used = match Record::read(&ready.staged("reads")) {
         Ok(record) => {
-            let mut used = ready.reads(&record, is_handed, &began);
-            used.add_other_than_handed(project, &record, &given);
-            used
+            if let Some(path) = other_than_handed(&record, &given) {
+                let name = project.name(Path::new(path)).display();
+                let why = format!("it ran against {name}, which was another file than the one that it was handed");
+                return Ok(ready.again(ready.with_lock(why, path)));
+            }
+            ready.reads(&record, is_handed, &began)
         }
         Err(why) => Reads::unknown(why),
     };
@@ -2014,39 +2014,26 @@ impl Reads {
     pub(crate) fn unknown(why: &str) -> Self {
         Self { asked: Vec::new(), touched: Vec::new(), missing: vec![why.to_owned()], wrote_unsaid: true }
     }
+}
 
-    /// Adds each file that the compile was handed and found as another file than the one in `given`, the stamps that it
-    /// was handed ([`Setup::stamps`]). The plug-in looks at the files before `lean` starts, and `lean` only writes down the
-    /// state in which it loaded each: where somebody wrote one in between, the compile read other bytes than those of the
-    /// module that the engine knows. So its record is not whole, and the file is asked about as any other that it read:
-    /// where it holds other bytes at the end than those that the module had, the compile runs again.
-    fn add_other_than_handed(&mut self, project: &Project, record: &Record, given: &str) {
-        let given: HashMap<&str, [&str; 3]> = given
-            .lines()
-            .filter_map(|line| {
-                let mut parts = line.strip_prefix("lib\t").unwrap_or(line).split('\t');
-                Some((parts.next()?, [parts.next()?, parts.next()?, parts.next()?]))
-            })
-            .collect();
-        let mut seen = HashSet::new();
-        for row in &record.rows {
-            let [path, op, _, state, dev, ino, ..] = row.as_slice() else { continue };
-            let Some([was_dev, was_ino, was_state]) = given.get(path.as_str()) else { continue };
-            let is_read = ["open", "mmap", "digest", "dlopen"].contains(&op.as_str());
-            if !is_read
-                || [dev, ino, state].map(String::as_str) == [*was_dev, *was_ino, *was_state]
-                || !seen.insert(path)
-            {
-                continue;
-            }
-            let name = project.name(Path::new(path)).display().to_string();
-            self.missing.push(format!("it ran against {name}, which was another file than the one that it was handed"));
-            let question = Asked::Alone(Question::File(name));
-            if !self.asked.contains(&question) {
-                self.asked.push(question);
-            }
-        }
-    }
+/// The first file that the compile was handed and found as another one than in `given`, the stamps that it was handed
+/// ([`Setup::stamps`]). The plug-in looks at the files before `lean` starts, and `lean` writes down the state in which it loaded
+/// each: where somebody wrote one in between, the compile read other bytes than those of the module that the engine knows. One that
+/// is written later did not reach the compile as another file, and the engine's last look at what the run settled finds it.
+fn other_than_handed<'r>(record: &'r Record, given: &str) -> Option<&'r str> {
+    let given: HashMap<&str, [&str; 3]> = given
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.strip_prefix("lib\t").unwrap_or(line).split('\t');
+            Some((parts.next()?, [parts.next()?, parts.next()?, parts.next()?]))
+        })
+        .collect();
+    record.rows.iter().find_map(|row| {
+        let [path, op, _, state, dev, ino, ..] = row.as_slice() else { return None };
+        let was = given.get(path.as_str())?;
+        let is_read = ["open", "mmap", "digest", "dlopen"].contains(&op.as_str());
+        (is_read && [dev, ino, state].map(String::as_str) != *was).then_some(path.as_str())
+    })
 }
 
 /// The record that `lean` writes of what it read: a row for each thing that it did with a path.
@@ -2458,36 +2445,31 @@ mod tests {
         assert!(!scratch.has("/tmp/x/a", "rename", "", "1", "7"));
     }
 
-    /// `lean` writes down the state in which it loaded each handed file. Where that is not the stamp that it was handed,
-    /// somebody wrote the file after the plug-in looked at it: the record is not whole, and the file is asked about, once.
+    /// `lean` writes down the state in which it loaded each handed file. Where that is not the stamp that it was handed, somebody
+    /// wrote the file after the plug-in looked at it.
     #[test]
-    fn a_handed_file_that_is_another_one_is_asked_about() {
-        let project = Project::of(Vec::new());
+    fn a_handed_file_that_is_another_one_is_seen() {
         let given =
             "/p/B.olean\t1\t7\tfile:8:1.000000001:1.000000001\nlib\t/p/l.so\t1\t8\tfile:9:1.000000001:1.000000001\n";
         let row = |path: &str, op: &str, state: &str, ino: &str| {
             [path, op, "h", state, "1", ino, "0", ""].map(str::to_owned).to_vec()
         };
         let record = |rows| Record { rows, cwd: String::new(), scratch: Scratch::default() };
-        let mut reads = Reads { asked: Vec::new(), touched: Vec::new(), missing: Vec::new(), wrote_unsaid: false };
-        let same = vec![
-            row("/p/B.olean", "mmap", "file:8:1.000000001:1.000000001", "7"),
-            row("/p/l.so", "dlopen", "file:9:1.000000001:1.000000001", "8"),
-            row("/p/C.olean", "mmap", "file:5:1.000000001:1.000000001", "3"),
-        ];
-        reads.add_other_than_handed(&project, &record(same), given);
-        assert!(reads.missing.is_empty() && reads.asked.is_empty(), "{:?}", reads.missing);
-        let other = vec![
-            row("/p/B.olean", "open", "file:6:2.000000001:2.000000001", "7"),
-            row("/p/B.olean", "mmap", "file:6:2.000000001:2.000000001", "7"),
-            row("/p/l.so", "dlopen", "file:9:1.000000001:1.000000001", "9"),
-        ];
-        reads.add_other_than_handed(&project, &record(other), given);
-        assert_eq!(reads.missing.len(), 2, "{:?}", reads.missing);
-        assert_eq!(
-            reads.asked,
-            [Question::File("/p/B.olean".into()), Question::File("/p/l.so".into())].map(Asked::Alone)
-        );
+        let module = |state: &str| row("/p/B.olean", "mmap", state, "7");
+        let library = |ino: &str| row("/p/l.so", "dlopen", "file:9:1.000000001:1.000000001", ino);
+        // No handed file, and a look at one that loads nothing of it.
+        let others = || {
+            let state = "file:5:1.000000001:1.000000001";
+            [row("/p/C.olean", "mmap", state, "3"), row("/p/B.olean", "stat", state, "7")]
+        };
+        let (same, changed) = ("file:8:1.000000001:1.000000001", "file:6:2.000000001:2.000000001");
+        let found = |one, two| {
+            let record = record(others().into_iter().chain([one, two]).collect());
+            other_than_handed(&record, given).map(str::to_owned)
+        };
+        assert_eq!(found(module(same), library("8")), None);
+        assert_eq!(found(module(changed), library("8")).as_deref(), Some("/p/B.olean"));
+        assert_eq!(found(module(same), library("9")).as_deref(), Some("/p/l.so"));
     }
 
     /// A file is held as written by somebody else where it changed after the plug-in began and this run did not make it, or
