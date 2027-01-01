@@ -40,11 +40,10 @@ func TestAProjectReleaseSettlesTheTaskStartItCutAndEndsThatStartByItsAttempt(t *
 		defer mu.Unlock()
 		ends = append(ends, request)
 	}
-	life, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := f.store.OpenTreeLifecycle(ctx, f.rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
+	c := supervise.Claim{Token: f.launch.Claim, Project: f.rig.project, Tree: custodyTestIssue,
 		Issue: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued}
 	if _, err := f.store.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)

@@ -5,9 +5,12 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // kept for one release: window-membership-repair
@@ -41,6 +44,7 @@ const (
 //
 // kept for one release: window-membership-repair
 func (s *Service) ReconcileWindowMembership(ctx context.Context, state *WindowMembershipRepair) (bool, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
 	if state.done {
 		return false, nil
 	}
@@ -118,7 +122,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 		return s.repairDocumentWindowMembership(ctx, id)
 	}
 	schema := pmdoc.ServedSchema()
-	tx, err := s.store.Pool.BeginTx(ctx, refs.WindowMembershipTransaction)
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, refs.WindowMembershipSettings)
 	if err != nil {
 		return false, err
 	}
@@ -135,10 +139,7 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 
 // kept for one release: window-membership-repair
 func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipTransaction)
-	if errors.Is(err, ErrSchemaChangedDuringRead) {
-		return false, nil
-	}
+	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipSettings, true)
 	if err != nil {
 		return false, err
 	}
@@ -173,11 +174,8 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 		}
 		return false, cause
 	}
-	if err := source.requireLiveIDs(ctx, id); err != nil {
-		return false, err
-	}
 	stray, unnamed := source.readable && source.judged == liveIsStray, source.judged == liveIsUnnamed
-	markdown, blocks, cause := source.windowText()
+	cause := source.text.err
 	if cause != nil && !errors.As(cause, new(lastingRefusal)) {
 		return false, cause
 	}
@@ -203,7 +201,7 @@ func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string)
 	case cause != nil:
 		return refuse(cause)
 	}
-	if err := refs.WriteDocumentWindows(ctx, tx, id, markdown, blocks); err != nil {
+	if err := refs.WriteDocumentWindows(ctx, tx, id, source.text.markdown, source.text.blocks); err != nil {
 		return false, err
 	}
 	return settle()

@@ -508,7 +508,7 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 func fillRowSecurityKeys(t *testing.T, database *Store) {
 	t.Helper()
 	ctx := context.Background()
-	if err := database.FillKeys(ctx, discardLog); err != nil {
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
 	if done, err := database.KeyFillsDone(ctx); err != nil || !done {

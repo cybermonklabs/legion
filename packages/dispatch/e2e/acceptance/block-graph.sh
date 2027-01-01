@@ -54,7 +54,6 @@ readonly session
 
 work_dir
 cli_env
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 closed=0
@@ -109,11 +108,11 @@ request() {
   if [[ "$1" == person ]]; then
     auth=(-b "$work/jar" -H "Origin: $origin")
   else
-    auth=(-H "@$work/auth")
+    auth=(-H @-)
   fi
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
-    "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base$3" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 send() { request agent "$@"; }

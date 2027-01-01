@@ -119,7 +119,7 @@ test("the Agents heading folds rows that are exactly the person's pinned agents 
       "running"
     );
     await expect(alphaRow.getByRole("img", { exact: true, name: "Running" })).toBeVisible();
-    await expect(alphaRow.getByRole("link", { exact: true, name: "Alpha" })).toBeVisible();
+    await expect(alphaRow.getByRole("link", { exact: true, name: "Running Alpha" })).toBeVisible();
     await expect(alphaRow.getByTitle("New replies 2")).toHaveText("2");
     await expect(
       alphaRow.getByRole("button", { exact: true, name: "Unpin Alpha from the sidebar" })

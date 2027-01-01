@@ -22,12 +22,27 @@ func storedParagraph(id string, texts ...string) *crdt.YXmlElement {
 	return paragraph
 }
 
-type storedDocument struct {
-	name string
-	doc  *crdt.Doc
+// tearStored gives the stored paragraph at path a second text behind its first, which is not how the
+// writer stores it.
+func tearStored(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, path []int) {
+	t.Helper()
+	doc.Transact(func(txn *crdt.Transaction) {
+		for _, index := range path {
+			fragment = &fragment.Children()[index].(*crdt.YXmlElement).YXmlFragment
+		}
+		second := crdt.NewYXmlText()
+		second.Insert(nil, 0, "second", crdt.Attributes{"strong": map[string]any{}})
+		fragment.InsertText(txn, 1, second)
+	})
 }
 
-func inexactDocuments(t *testing.T) []storedDocument {
+type storedDocument struct {
+	name    string
+	doc     *crdt.Doc
+	inexact int
+}
+
+func oddDocuments(t *testing.T) []storedDocument {
 	t.Helper()
 	textElement := storedParagraph("odd", "a")
 	textElement.InsertElement(nil, 1, crdt.NewYXmlElement("text"))
@@ -35,10 +50,14 @@ func inexactDocuments(t *testing.T) []storedDocument {
 	for _, odd := range []struct {
 		name    string
 		element *crdt.YXmlElement
+		inexact int
 	}{
-		{"an emptied text", storedParagraph("odd", "")},
-		{"two texts side by side", storedParagraph("odd", "a", "b")},
-		{"an element of the type text", textElement},
+		{"an emptied text", storedParagraph("odd", ""), 0},
+		{"an empty text behind words", storedParagraph("odd", "a", ""), 0},
+		{"an empty text in front of words", storedParagraph("odd", "", "a"), 0},
+		{"two texts side by side", storedParagraph("odd", "a", "b"), 1},
+		{"two texts with an empty one between", storedParagraph("odd", "a", "", "b"), 1},
+		{"an element of the type text", textElement, 1},
 	} {
 		doc := crdt.New(crdt.WithClientID(1))
 		fragment := doc.GetXmlFragment("prosemirror")
@@ -47,7 +66,7 @@ func inexactDocuments(t *testing.T) []storedDocument {
 			fragment.InsertElement(txn, 1, odd.element)
 			fragment.InsertElement(txn, 2, storedParagraph("last", "Last."))
 		})
-		documents = append(documents, storedDocument{odd.name, doc})
+		documents = append(documents, storedDocument{odd.name, doc, odd.inexact})
 	}
 	ask, err := Parse(":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\nAfter.\n")
 	if err != nil {
@@ -57,7 +76,7 @@ func inexactDocuments(t *testing.T) []storedDocument {
 	doc.Transact(func(txn *crdt.Transaction) {
 		fragment.Children()[0].(*crdt.YXmlElement).DeleteAttribute(txn, "multiple")
 	})
-	return append(documents, storedDocument{"an ask without an attribute that has a written default", doc})
+	return append(documents, storedDocument{"an ask without an attribute that has a written default", doc, 1})
 }
 
 func assertInexactNodesAreTheUnequalOnes(t *testing.T, name string, fragment *crdt.YXmlFragment, node *Node, inexact map[*Node]bool) {
@@ -125,9 +144,9 @@ func TestAReadCallsInexactEachNodeThatDiffersFromItsElement(t *testing.T) {
 	for _, test := range itemsCases() {
 		inexactNodesOf(t, test.name, itemsDoc(test.items()...))
 	}
-	for _, document := range inexactDocuments(t) {
-		if inexact, read := inexactNodesOf(t, document.name, document.doc); !read || inexact != 1 {
-			t.Errorf("%s: read %t with %d inexact nodes, want one", document.name, read, inexact)
+	for _, document := range oddDocuments(t) {
+		if inexact, read := inexactNodesOf(t, document.name, document.doc); !read || inexact != document.inexact {
+			t.Errorf("%s: read %t with %d inexact nodes, want %d", document.name, read, inexact, document.inexact)
 		}
 	}
 }
@@ -259,20 +278,23 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 		markdown string
 		unnamed  []int
 		emptied  [][]int
+		torn     [][]int
 		edit     func(doc *Node)
 		skips    [][]int
 	}{
-		{"a block changed between two others", "First.\n\nSecond.\n\nThird.\n", nil, nil, change(1), [][]int{{0}, {2}}},
-		{"a list whose item had no id before the edit", "- a\n- b\n\nSecond.\n\nThird.\n", []int{0, 1}, nil, change(1), [][]int{{2}}},
-		{"a block beside an emptied one", "First.\n\nSecond.\n\nThird.\n", nil, [][]int{{0}}, change(1), [][]int{{2}}},
-		{"blocks between an emptied one and the change", "First.\n\nSecond.\n\nThird.\n\nFourth.\n", nil, [][]int{{0}}, change(3), [][]int{{1}, {2}}},
-		{"a table with a changed cell", table, nil, nil, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
-		{"a table with emptied cells and a changed one", table, nil, [][]int{{1, 1, 0, 0}, {1, 3, 1, 0}}, change(1, 4, 1, 0), [][]int{{0}, {1, 0}, {1, 2}, {2}}},
-		{"a table with an emptied cell in the changed row", table, nil, [][]int{{1, 2, 0, 0}}, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
-		{"a table that lost a row", table, nil, [][]int{{1, 1, 0, 0}}, func(doc *Node) {
+		{"a block changed between two others", "First.\n\nSecond.\n\nThird.\n", nil, nil, nil, change(1), [][]int{{0}, {2}}},
+		{"a list whose item had no id before the edit", "- a\n- b\n\nSecond.\n\nThird.\n", []int{0, 1}, nil, nil, change(1), [][]int{{2}}},
+		{"a block beside an emptied one", "First.\n\nSecond.\n\nThird.\n", nil, [][]int{{0}}, nil, change(1), [][]int{{0}, {2}}},
+		{"a block beside one of two texts", "First.\n\nSecond.\n\nThird.\n", nil, nil, [][]int{{0}}, change(1), [][]int{{2}}},
+		{"blocks between one of two texts and the change", "First.\n\nSecond.\n\nThird.\n\nFourth.\n", nil, nil, [][]int{{0}}, change(3), [][]int{{1}, {2}}},
+		{"a table with a changed cell", table, nil, nil, nil, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
+		{"a table with emptied cells and a changed one", table, nil, [][]int{{1, 1, 0, 0}, {1, 3, 1, 0}}, nil, change(1, 4, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 2}, {1, 3}, {2}}},
+		{"a table with cells of two texts and a changed one", table, nil, nil, [][]int{{1, 1, 0, 0}, {1, 3, 1, 0}}, change(1, 4, 1, 0), [][]int{{0}, {1, 0}, {1, 2}, {2}}},
+		{"a table with a cell of two texts in the changed row", table, nil, nil, [][]int{{1, 2, 0, 0}}, change(1, 2, 1, 0), [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 4}, {2}}},
+		{"a table that lost a row", table, nil, nil, [][]int{{1, 1, 0, 0}}, func(doc *Node) {
 			doc.Children[1].Children = slices.Delete(doc.Children[1].Children, 2, 3)
 		}, [][]int{{0}, {1, 0}, {1, 2}, {1, 3}, {2}}},
-		{"a table that gained a row", table, nil, [][]int{{1, 3, 0, 0}}, func(doc *Node) {
+		{"a table that gained a row", table, nil, nil, [][]int{{1, 3, 0, 0}}, func(doc *Node) {
 			row := cloneNode(doc.Children[1].Children[2])
 			Walk(row, func(node *Node) bool {
 				node.Attrs.BlockID = Attr[string]{}
@@ -281,7 +303,7 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 			doc.Children[1].Children = slices.Insert(doc.Children[1].Children, 2, row)
 			EnsureBlockIDs(doc)
 		}, [][]int{{0}, {1, 0}, {1, 1}, {1, 3}, {1, 5}, {2}}},
-		{"a table whose header changed", table, nil, nil, change(1, 0, 0, 0), [][]int{{0}, {2}}},
+		{"a table whose header changed", table, nil, nil, nil, change(1, 0, 0, 0), [][]int{{0}, {2}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree, err := ParseWithBlockIDs(test.markdown, counterBlockIDs())
@@ -297,6 +319,9 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 					at(tree, path).Children = nil
 				}
 				writeUpdate(t, doc, fragment, tree)
+			}
+			for _, path := range test.torn {
+				tearStored(t, doc, fragment, path)
 			}
 			want, unchanged := NewTwinDocuments(t, doc).Write(test.name, func(stored *Node) *Node {
 				edited := cloneNode(stored)
@@ -398,7 +423,7 @@ func (e *blockEditor) dropNestedID(doc *Node) {
 
 func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
 	t.Parallel()
-	documents := inexactDocuments(t)
+	documents := oddDocuments(t)
 	for _, test := range textScriptCases() {
 		doc := runTextScript(test.script)
 		fragment := doc.GetXmlFragment("prosemirror")
@@ -406,7 +431,7 @@ func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
 			fragment.Children()[0].(*crdt.YXmlElement).SetAttributeValue(txn, BlockIDAttr, "script")
 		})
 		if _, err := ReadUnshared(fragment); err == nil {
-			documents = append(documents, storedDocument{test.name, doc})
+			documents = append(documents, storedDocument{name: test.name, doc: doc})
 		}
 	}
 	for _, document := range documents {

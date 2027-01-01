@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -393,7 +394,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
-		const projectInterval = api.RoomReadIntervalForTest
+		const projectInterval = requestkit.RoomReadIntervalForTest
 		rig := newAgentBearerRigWithCheck(t, fake, projectInterval)
 		token := rig.mint(t, "the agent's page", "person")
 		caller := ciphertokentest.NewCaller(t)

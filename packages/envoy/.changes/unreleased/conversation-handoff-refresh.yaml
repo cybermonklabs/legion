@@ -1,0 +1,4 @@
+kind: Fixed
+body: >-
+  A conversation stays visible when Dispatch checks access to its handoffs again, including when you reopen a previously loaded conversation. A background tab reads question threads only for cards near the screen when it becomes visible.
+time: 2026-12-31T22:00:34Z

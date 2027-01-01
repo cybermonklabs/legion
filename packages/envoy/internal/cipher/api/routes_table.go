@@ -227,7 +227,7 @@ type routeHandler struct {
 // context.DeadlineExceeded while the caller still waits, so the handler writes its failure line
 // and the answer is counted failed. A caller that leaves first still ends it as context.Canceled,
 // which writes no line and is counted cancelled. Each bound and the callers it sits below are
-// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline). A row wraps its adapter in it,
+// wire's (ReleaseDeadline, RelayedDeadline, OAuthDeadline, LossesDeadline). A row wraps its adapter in it,
 // bounded(bound, adapter(…)), which is the one wrapper cmd/cipher-refgen reads the adapter out of.
 func bounded(bound time.Duration, h routeHandler) routeHandler {
 	h.bound = bound
@@ -593,6 +593,42 @@ func routes() []apiRoute {
 		// see (one its own credential does not name, or whose list no longer holds its person),
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
+		// Verify and record a Linux grading installation from its experiment identity, resolved
+		// workflow pins and exact push. Only a session that acts for a configured installer may
+		// admit, for a repository of the configured owner; any other session, the writer among
+		// them, is 403 install_unverified before any GitHub read and stores nothing. The broker
+		// reads the push and the caller file from GitHub through its own App. A new operation must
+		// push after every admission of its run.
+		{http.MethodPost, ordinaryInstallRoute, sessionAuth((*server).admitOrdinaryGrade)},
+		// List verified installations and their scheduled observation tickets, cutoffs and read
+		// budgets. With exactly one admission, observation and previous query parameter, resume
+		// that installation from the previous closed observation. Requires the configured writer.
+		{http.MethodGet, ordinaryInstallRoute, sessionAuth((*server).ordinaryGradeInstalls)},
+		// Store a configured installer's request that the writer retire the stored admission of a
+		// run whose install push it names: a JSON body of run_uuid (32 lower-case hex digits) and
+		// push (the push's after revision, 40 lower-case hex digits), and no query. 200 answers the
+		// admission and the stored request, also for a repeat, which changes nothing, even after a
+		// later push superseded the admission. Any other session, the writer among them, is 403
+		// install_unverified and stores nothing. No such admission is 404 install_unknown, more
+		// than one is 409 install_ambiguous, and one with no request that a later push of its run
+		// superseded is 409 install_superseded; none of these stores anything.
+		{http.MethodPost, ordinaryInstallRoute + "/retire-request", sessionAuth((*server).requestOrdinaryGradeRetirement)},
+		// Retire a stored admission once its run has ended: 204, also when it is already retired.
+		// No query and no body. A retired admission gets no ticket, resume, import or read. An
+		// unknown admission is 403 install_unverified. Requires the configured writer.
+		{http.MethodPost, ordinaryInstallRoute + "/{admission}/retire", sessionAuth((*server).retireOrdinaryGradeInstall)},
+		// Read candidate workflow runs for the named admission and observation. The start and end
+		// query parameters are RFC 3339 timestamps. Requires the configured writer.
+		{http.MethodGet, ordinaryObservationRoute + "/runs", sessionAuth((*server).ordinaryGradeRuns)},
+		// Record the configured writer's durable import receipt for this observation: 204, also for
+		// the same receipt again. A receipt with another journal reference for a producer that
+		// already has one is 409 import_conflict and changes nothing.
+		{http.MethodPost, ordinaryObservationRoute + "/import", sessionAuth((*server).acknowledgeOrdinaryGradeImport)},
+		// Read the GitHub resource permitted by the named admission and observation. Requires the
+		// configured writer. A validated response is 200 with JSON, plain text or a ZIP archive
+		// according to the resource. A verified deleted ref or missing artifact can return an
+		// empty 404, and an expired artifact can return an empty 410.
+		{http.MethodGet, ordinaryObservationRoute + "/github/{path...}", sessionAuth((*server).ordinaryGradeGitHub)},
 		// Cancel a pending request of the same owner. A body also checks the caller's session
 		// when known. The read's private-project refusals apply.
 		{http.MethodPost, "/v1/requests/{id}/cancel", sessionEndAuth((*server).cancelRequest)},
@@ -743,8 +779,8 @@ func routes() []apiRoute {
 		// its enrollment acts for, and one the grant admits only as an approver is 403
 		// NOT_APPROVER, saying why. Each of these revokes nothing. While Dispatch does not answer
 		// what kind of member the person is (a timeout, a failed connection, a 408 or a 429
-		// whatever its body names, a gateway's 502, 503 or 504, Dispatch's own DATABASE_UNAVAILABLE
-		// or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code or INTERNAL, which Dispatch answers
+		// whatever its body names, a gateway's 502, 503 or 504, Dispatch's own DATABASE_UNAVAILABLE,
+		// DATABASE_BUSY or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code or INTERNAL, which it answers
 		// while its database fails), a person it last answered a full member is read as one, from
 		// the kind the broker keeps, and revokes as while it answers; for anyone else, only the
 		// person the grant names as its approver ends it as an approver. Every revoke through a
@@ -790,6 +826,18 @@ func routes() []apiRoute {
 		// the caller's word, which does more than take power away: naming the holder lifts the
 		// refusal an earlier revoke recorded for that account, and nothing else.
 		{http.MethodPost, "/v1/person-subjects/revoke", accountAuth(relaysDecisions, (*server).revokePersonSubject)},
+		// Take the losses of access that Dispatch tells the broker of, 1 to 500 in one request: a
+		// person lost a project, a full member became a limited one, or a project turned private,
+		// which is everybody's loss of it. Each access token and each stored grant that a loss
+		// names ends at once, whoever may still hold it. A token that was asked for before the
+		// loss, and would have been stored after it, is refused temporarily_unavailable, and the
+		// copies of the broker that cut the hub's connections cut those of the ended tokens. A loss
+		// is known by its id, so one that is told again ends nothing. One that names a person or a
+		// project that the broker holds nothing of ends nothing either and is no refusal. 204 says
+		// yes to every loss of the request, and any other answer to none, so the caller tells all of
+		// them again. It works for at most 15 seconds (wire.LossesDeadline), less than the 20
+		// Dispatch waits.
+		{http.MethodPost, "/v1/access-losses", bounded(wire.LossesDeadline, accountAuth(relaysDecisions, (*server).tellLosses))},
 		// Read the broker's grant log for one closed period, for a quarterly access review:
 		// every audit row between ?since and ?until (RFC 3339, half-open), oldest first, each
 		// naming the session that wrote it, that session's person, the service the broker

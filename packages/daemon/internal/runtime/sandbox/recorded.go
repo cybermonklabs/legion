@@ -102,8 +102,8 @@ func (r *Runtime) selectsRecorded(name string) bool {
 }
 
 // recordedController reports whether l is the selected controller's launch: the controller's pod,
-// named by the opt-in, on gVisor, on the roles-directory shape that the session writer selects,
-// running Oh My Pi and never a warm pool's pod.
+// named by the opt-in, on gVisor, with the session writer, running Oh My Pi and never a warm pool's
+// pod.
 func (r *Runtime) recordedController(l launch) bool {
 	_, controller := l.kind.(controllerPod)
 	return controller && r.selectsRecorded(l.name) && l.microVM == nil && !l.pool &&

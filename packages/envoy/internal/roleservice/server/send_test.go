@@ -272,8 +272,8 @@ func TestEachCallerStatesItsOwnSourceAlone(t *testing.T) {
 		return request
 	}
 	require.Equal(t, "403", session.send(t, thenSpelled("source-twice", "dispatch", "agent")).code)
-	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, thenSpelled("own-spelling", "agent", "human")).Outcome, "another spelling of a name states nothing")
-	require.EqualValues(t, handedOver+1, listener.count.Load())
+	require.Equal(t, "400", session.send(t, thenSpelled("own-spelling", "agent", "human")).code, "a listener refuses a second spelling of a name too")
+	require.EqualValues(t, handedOver, listener.count.Load())
 }
 
 func TestAFaultOfTheAuthorityIsRefusedAndTheMessagesOwnFaultIsAnError(t *testing.T) {
@@ -468,6 +468,34 @@ func TestAPublicationIDNamesTheEnvelopesOneMessage(t *testing.T) {
 			require.NotNil(t, refusal, "%s from %s", row.name, kind)
 			require.Equal(t, http.StatusBadRequest, refusal.Status)
 			require.Contains(t, refusal.Message, "publication_id must equal the envelope's dedupe_key")
+		}
+	}
+}
+
+func TestAnEnvelopeStatesEachFieldOnce(t *testing.T) {
+	t.Parallel()
+	const key = "publish.post-1"
+	for _, row := range []struct {
+		name, member string
+		takes        bool
+	}{
+		{"a field that stands twice", `"dedupe_key":"` + key + `"`, false},
+		{"a field again in another case", `"Topic":"notifications.role.infra-implementer"`, false},
+		{"a member that is no field, in any case", `"note":1,"Note":2`, true},
+	} {
+		for kind, source := range map[string]string{native.RoleCallerSession: "agent", native.RoleCallerDispatch: "dispatch"} {
+			request := sendOf(t, key, everyProject(), map[string]any{"source": source, "source_session": nil})
+			request.Envelope = append([]byte("{"+row.member+","), request.Envelope[1:]...)
+			stated, err := listenerwire.DecodeEnvelope(request.Envelope)
+			require.NoError(t, err)
+			refusal := checkMessage(kind, request, stated)
+			if row.takes {
+				require.Nil(t, refusal, "%s from %s", row.name, kind)
+				continue
+			}
+			require.NotNil(t, refusal, "%s from %s", row.name, kind)
+			require.Equal(t, http.StatusBadRequest, refusal.Status)
+			require.Contains(t, refusal.Message, "states a field in two ways")
 		}
 	}
 }

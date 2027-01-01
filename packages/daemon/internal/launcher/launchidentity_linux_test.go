@@ -1238,16 +1238,6 @@ func (r *identityRig) refusedLine(pid int) string {
 	return line
 }
 
-// classes classifies the live process table as the controller's memory guard does.
-func (r *identityRig) classes() map[int]memoryguard.Class {
-	r.t.Helper()
-	table, err := memoryguard.Scan("/proc")
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return newControllerClassifier(r.m, &pidGuard{}, 0).classify(table)
-}
-
 // reportedNow is the identity the guards read for the generation from a fresh scan.
 func (g *identityGeneration) reportedNow() (agent, slot int, decided bool) {
 	g.r.t.Helper()

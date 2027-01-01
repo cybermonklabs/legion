@@ -8,7 +8,7 @@ go_library(
         "jobpod.go",
         "natives.go",
         "omp.go",
-        "omp_worker_settings.go",
+        "omp_settings_probe.go",
         "ompdir.go",
         "testbin.go",
     ],

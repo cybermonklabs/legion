@@ -707,6 +707,11 @@ version: 8ae2ea20-8e93-4f1a-b3d1-2e5396ecef72 AWSCURRENT
 
 Neither ever prints a value, and both take `--json`.
 
+`agent-secrets secret show NAME --expect-writer EMAIL` requires the command's verified store sign-in to match `EMAIL`.
+It exits nonzero if it cannot verify the account or the account differs.
+`secret show --json` includes `current_version`, the store's identifier for the current version.
+On Google Secret Manager this is the enabled version's number as a string, or the empty string when there is no enabled current version.
+
 ## Change its value
 
 ```console
@@ -963,6 +968,42 @@ the exit 0 then says:
 with the signed `curl` that checks it. The command exits 0: the write stands and nothing
 contradicts it.
 
+### Confirm a secret version
+
+On Google Secret Manager, `secret set` prints `version: <resource>` for the version the store added.
+Use `--confirm-version` on a typed secret to require the broker to confirm that version.
+The command checks its broker sign-in before writing.
+The command prints `broker version: <resource>` and exits 0 when the broker confirms the written version for the expected name and type and the store still reports that type.
+A missing or different broker version causes exit 1 and leaves the write in the store.
+
+Keep the local key if confirmation fails.
+To reread without adding another version, set `AGENT_SECRETS_URL` to your broker's address and run this from a session that can get the secret or one of its profiles automatically, or whose operator may approve its own request.
+For an approval, the broker must allow sign-in and the secret must be available to the session.
+Compare the `version` field in the reply with the store's receipt.
+
+```sh
+route="${AGENT_SECRETS_URL%/}/v1/secrets/NAME/reread"
+proof=$(agent-secrets sign --method POST --url "$route") &&
+  curl -fsS -X POST -H "Proof: $proof" "$route?confirm_version=true"
+```
+
+`agent-secrets secret set --capabilities` prints the client version and the App key target format.
+For `secret set --confirm-version --expect-app-key-target FILE --json`, `FILE` holds one UTF-8 JSON object with these members:
+
+| Member | Value |
+| --- | --- |
+| `format` | The string `app-key-target-v1`. |
+| `name`, `secret_name`, `owner`, `type`, `github_owners`, `created` | The corresponding strings from `secret show --json`. The type must be `github-app`. |
+| `versions` | The version history from `secret show --json`. An empty object means the secret has no versions. |
+| `has_value`, `current_version` | Whether the current version is enabled, and its number as a string. The number is the empty string when there is no enabled current version. |
+| `app_id`, `replace` | The App ID as a string and whether its owner permits a new version on a secret with existing history as a boolean. |
+
+Use each member once and keep its spelling and case.
+The client checks the target against the store again just before writing.
+The JSON receipt has `version` and `broker_version` only after the broker confirms the written version.
+
+### Check the type after a write
+
 A write that leaves a type (`create --type`, `set` on a type secret, a `retag` that leaves one)
 also reads the secret's type tag back from the store, under the sign-in it wrote with, whatever
 the broker answers, a refused or unreachable reread included. When the store holds another type,
@@ -974,7 +1015,7 @@ read them fails every typed write. When the tag is right and the reread went wit
 prints one line instead of the one above,
 `NAME carries the type tag <type> in <store>, but whether the broker at <host> serves it as <type> was not checked (…), so this exit 0 says only that the store holds the tag`,
 which says to store no key or login in NAME until the retag it names, run where the command has a
-broker identity, prints `broker: serving NAME from … (type <type>)`. It exits 0.
+broker identity, prints `broker: serving NAME from … (type <type>)`.
 
 `<store>` is the store the broker's settings name: `AWS Secrets Manager account <id> in <region>`,
 `GCP Secret Manager project <number>`, or, on a local stack, `memory file <path>`. The

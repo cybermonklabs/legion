@@ -32,12 +32,19 @@ Read the document-room figures through the same forwarded port:
 curl -s http://127.0.0.1:<port>/debug/vars | jq .dispatch_rooms
 ```
 
-Do not use `resident_bytes` as a measure of all room memory: it counts encoded state, not the Go heap, and excludes updates parked after a room loads while they wait for missing edits.
-For a room loaded from stored history, that estimate already includes updates parked in the decoded history; it leaves out the parts of that history that the load holds back (`guardedCuts`) and the updates parked after the room loaded.
-ygo bounds those per room by `MaxPendingItems`, a count of items and, separately, of delete ranges, not bytes.
+Do not use `resident_bytes` as a measure of all room memory: it counts encoded state, not the Go heap.
+It includes updates parked while they wait for missing edits, both those in the history a room loaded and those that came later, and the parts of that history that the load holds back (`guardedCuts`).
+ygo bounds parked updates per room by `MaxPendingItems`, a count of items and, separately, of delete ranges, not bytes.
+
+`charged_bytes` is the heap the process counts its open documents to take, with those that pages it is admitting are about to load, and `limit_bytes` is the limit on it: a quarter of the process's memory limit, or 1 GiB where it has none.
+No Dispatch setting changes that limit.
+`refused_pages` counts the document sockets closed with 4503 `DOC_BUSY`, for that limit or for the cap on connections, and `limit_closes` the unused documents closed to stay within the limit.
 
 ## Tests
 
-Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims; the ordinary server target does not run them.
+Use the tagged memory, multi-process and two-build suites for resident-memory, multi-process and two-build compatibility claims: `//packages/envoy/cmd/dispatch:dispatch_memory_test`, `dispatch_multiprocess_test`, `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test`; the ordinary server target does not run them.
 `dispatch_memory_test` skips the memory tests that have targets of their own.
+Each shard of `dispatch_test` reserves two CPUs of the machine that runs Bazel, since most of its tests run a built Dispatch beside the shard's PostgreSQL server.
+The targets that take `dispatch_test`'s tags and give none of their own reserve the same: its shared parts, `dispatch_openapi_document_test` and the `dispatch_production_build_test` part of it, and the 16 shards of `dispatch_multiprocess_test`.
+A target that lists its own tags reserves what they say.
 

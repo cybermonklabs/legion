@@ -336,6 +336,12 @@ export const WRITE_ROWS = {
       version: z.number().int(),
       coverage: z.array(z.string()).nullish(),
       coverage_unread: z.boolean().optional(),
+      index_owed: z
+        .looseObject({
+          documents: z.array(z.looseObject({ issue: z.string(), slug: z.string() })),
+          more: z.number().int().optional(),
+        })
+        .optional(),
       ask: z
         .looseObject({
           ...ask,
@@ -417,6 +423,9 @@ export const WRITE_ROWS = {
     writeObject({ id: messageFields.id, advice })
   ),
   editMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.editMessage", () =>
+    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
+  ),
+  deleteMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.deleteMessage", () =>
     writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
   ),
   agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>

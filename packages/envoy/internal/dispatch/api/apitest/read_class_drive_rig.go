@@ -205,7 +205,7 @@ func DriveWritesOf(statement string) ([]string, bool) {
 
 var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
 
-func ReadMayWrite(row, verb, table, statement string) bool {
+func readMayWrite(row, verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "session_owners", "agent_sessions", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
@@ -249,7 +249,7 @@ func RequireReadsWrites(t *testing.T, row, what string, statements []DrivenState
 		for _, write := range statement.Writes {
 			written = append(written, write)
 			verb, table, _ := strings.Cut(write, " ")
-			if !ReadMayWrite(row, verb, table, statement.Sql) {
+			if !readMayWrite(row, verb, table, statement.Sql) {
 				t.Errorf("%s: the window holds %s %s, which a read may not write: %s", what, verb, table, oneLine(statement.Sql))
 			}
 		}

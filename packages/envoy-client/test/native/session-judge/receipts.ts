@@ -144,7 +144,8 @@ const isLeftOut = (facts: Facts, now: number, place = 0n): boolean => {
 export function receiptSent(
   facts: Facts,
   { mailbox_id, places, handled, gaps }: ReceiptRequest,
-  now: number
+  now: number,
+  isLastTry = false
 ): { readonly receipts: Receipts; readonly faults: readonly string[] } {
   const { receipts } = facts;
   const { anewAt, sent, low, lower, lowerSince } = receipts;
@@ -154,7 +155,8 @@ export function receiptSent(
     return { receipts, faults: ["receipts: a receipt leaves out a finished place"] };
   if (place !== undefined && place > sent)
     return { receipts: { ...receipts, sent: place, low: undefined }, faults: [] };
-  const isRepeat = handled === null && gaps.every((gap) => facts.namedGaps.has(gapName(gap)));
+  const isRepeat =
+    !isLastTry && handled === null && gaps.every((gap) => facts.namedGaps.has(gapName(gap)));
   if (isRepeat && place !== undefined && low !== undefined && now < low.since + pauseOf(low))
     return {
       receipts,

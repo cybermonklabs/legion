@@ -5,9 +5,9 @@ import (
 	"strings"
 )
 
-// DispatchEventRelationships selects what the live socket of Dispatch hides: the issues outside the reader's projects that the
-// event of an issue, a check result, a comment or a plan names, and the agents of such projects in the event of a document. The
-// listener applies DispatchEventProjection, which covers more kinds and more names.
+// DispatchEventRelationships selects the issues outside the reader's projects that an event names: the event of an issue, a check
+// result, a comment or a plan, and the agents of such projects in the event of a document. `envoy-dispatch issue-records` applies it
+// to the event of a check result. Everything else applies DispatchEventProjection, which covers more kinds and more names.
 type DispatchEventRelationships string
 
 func ProjectableDispatchRelationships(kind string) DispatchEventRelationships {

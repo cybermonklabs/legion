@@ -247,12 +247,6 @@ The patch in `bazel/patches/gazelle-order-importpaths.patch` sorts Gazelle's res
 Gazelle already writes the generated files in that order, but `bazel-diff` also compares the repository attributes.
 Without the patch, a change in insertion order alone would select unrelated Go targets.
 
-## Compiled types for the source walks
-
-`workflow_source_walk_test` and `intake_source_walk_test` read their dependencies' types from the export data that Bazel compiled (`go_export_data`, `bazel/go/export_data.bzl`), so the test neither builds nor type-checks those dependencies again.
-Bazel supplies the manifest and archives as runfiles.
-Each test uses those imports to type-check its package's checked-in source and the source with a planted fault.
-
 ## Go module proxy selection
 
 The four non-pinned `go_module_proxy_repository` declarations (`@go_module_proxy`, `@go_module_proxy_served`, `@go_module_proxy_go_licenses` and `@go_module_proxy_graph`) take a finite source-set `kind` instead of main-repository target labels.

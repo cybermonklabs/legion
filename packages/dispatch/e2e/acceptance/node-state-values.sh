@@ -34,7 +34,6 @@ readonly misspelled=propsed
 readonly finding_words="The cache answers a read past its minute." risk_words="A stale read reaches a writer"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {

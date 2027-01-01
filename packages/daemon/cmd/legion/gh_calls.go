@@ -37,7 +37,6 @@ const (
 	ghKindRun ghCallKind = iota
 	ghKindCredential
 	ghKindGuardRead
-	ghKindPrePush
 )
 
 const (
@@ -53,7 +52,7 @@ type ghCallRecord struct {
 	relays *ghRelays
 
 	command, owner, repository, appSlug string
-	guard, guardSource                  string
+	guard                               string
 	guardREST, guardGraphQL             int
 	sentGuardREST, sentGuardGraphQL     int
 	guardFile                           *os.File
@@ -88,7 +87,6 @@ type ghCallLine struct {
 	Counted        bool   `json:"counted"`
 	ghRequests
 	Guard        string  `json:"guard,omitempty"`
-	GuardSource  string  `json:"guard_source,omitempty"`
 	GuardREST    int     `json:"guard_rest,omitempty"`
 	GuardGraphQL int     `json:"guard_graphql,omitempty"`
 	Unwritten    int     `json:"unwritten,omitempty"`
@@ -238,8 +236,7 @@ func (c *ghCallRecord) observeREST(kind ghCallKind, method, path string, status 
 }
 
 func (c *ghCallRecord) countRequest(kind ghCallKind, graphql bool) {
-	guard := c.kind != ghKindGuardRead &&
-		(kind == ghKindGuardRead || (kind == ghKindPrePush && c.guardSource == ""))
+	guard := c.kind != ghKindGuardRead && kind == ghKindGuardRead
 	switch {
 	case guard && graphql:
 		c.guardGraphQL++
@@ -270,28 +267,12 @@ func (c *ghCallRecord) cacheError() {
 	c.gh.CacheErrors++
 }
 
-func (c *ghCallRecord) guardAnswered(source leakguard.VisibilitySource) {
-	c.guardSource = string(source)
-}
-
-func (c *ghCallRecord) guardRan(read leakguard.GhRead, err error) {
-	switch {
-	case err != nil:
+func (c *ghCallRecord) guardRan(err error) {
+	if err != nil {
 		c.guard = ghGuardRefused
-	case read == leakguard.GhReadCheckedOnly:
-		c.guard = ghCheckedOnlyVisibility
-	case read == leakguard.GhReadNoRules:
-		c.guard = ghNoRulesVisibility
-	default:
-		c.guard = ghGuardWhole
+		return
 	}
-}
-
-func (c *ghCallRecord) visibility() string {
-	if c.guard == ghCheckedOnlyVisibility || c.guard == ghNoRulesVisibility {
-		return c.guard
-	}
-	return c.guardSource
+	c.guard = ghGuardWhole
 }
 
 func (c *ghCallRecord) forkReads(ctx context.Context) context.Context {
@@ -406,9 +387,9 @@ func (c *ghCallRecord) end(status int) {
 	c.reportQuotaGap()
 	switch c.kind {
 	case ghKindRun:
-		appendGhCallLog(c.env, c.repository, c.command, c.visibility(), status)
+		appendGhCallLog(c.env, c.repository, c.command, status)
 	case ghKindCredential:
-		appendGhCallLog(c.env, c.repository, c.command, c.visibility(), status)
+		appendGhCallLog(c.env, c.repository, c.command, status)
 		c.mu.Lock()
 		made := c.gh.REST
 		c.mu.Unlock()
@@ -417,13 +398,6 @@ func (c *ghCallRecord) end(status int) {
 		}
 	case ghKindGuardRead:
 		if c.handGuardCounts() {
-			return
-		}
-	case ghKindPrePush:
-		c.mu.Lock()
-		made := c.gh.REST + c.gh.GraphQL + c.guardREST + c.guardGraphQL
-		c.mu.Unlock()
-		if made == 0 {
 			return
 		}
 	}
@@ -442,7 +416,7 @@ func (c *ghCallRecord) report(final bool, status int) {
 		Role: ghLineValue(c.env["LEGION_ROLE"]), Issue: ghLineValue(c.env["LEGION_ISSUE"]), Session: agentSession(c.env),
 		Owner: ghLineValue(c.owner), Repository: ghLineValue(c.repository), Command: ghLineValue(c.command),
 		VisibilityRead: c.kind == ghKindGuardRead, Counted: true, ghRequests: gh.minus(c.sent),
-		Guard: c.guard, GuardSource: c.guardSource, Unwritten: c.unwritten,
+		Guard: c.guard, Unwritten: c.unwritten,
 		GuardREST: guardREST - c.sentGuardREST, GuardGraphQL: guardGraphQL - c.sentGuardGraphQL,
 		Seconds: time.Since(c.start).Seconds(),
 	}
@@ -514,7 +488,7 @@ func (c *ghCallRecord) writeLine(data []byte) bool {
 
 const ghCallLogBytes = 1 << 20
 
-func appendGhCallLog(env map[string]string, repo, commandPath, visibility string, status int) {
+func appendGhCallLog(env map[string]string, repo, commandPath string, status int) {
 	state := xdgstate.StateHome(func(name string) string { return env[name] })
 	if state == "" {
 		return
@@ -542,13 +516,12 @@ func appendGhCallLog(env map[string]string, repo, commandPath, visibility string
 		return
 	}
 	if err := log.Chmod(0o600); err == nil {
-		_, _ = fmt.Fprintf(log, "time=%s role=%s issue=%s repository=%s path=%s visibility=%s status=%d\n",
+		_, _ = fmt.Fprintf(log, "time=%s role=%s issue=%s repository=%s path=%s status=%d\n",
 			time.Now().UTC().Format(time.RFC3339Nano),
 			ghCallLogValue(env["LEGION_ROLE"]),
 			ghCallLogValue(env["LEGION_ISSUE"]),
 			ghCallLogValue(repo),
 			ghCallLogValue(commandPath),
-			ghCallLogValue(visibility),
 			status,
 		)
 	}

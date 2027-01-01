@@ -462,3 +462,26 @@ test("rule 7: the pause of a change that was overtaken goes on where the service
   expect(rig.advance(19_999).calls("list")).toHaveLength(length);
   expect(rig.advance(20_000).calls("list")).toHaveLength(length + 1);
 });
+
+for (const kind of ["receipt", "refuse"] as const) {
+  test(`rule 11: the pause after another mailbox was named goes on over a new connection, but for one ${kind}`, () => {
+    const rig = idle();
+    saveAll(rig);
+    comes(rig, copy(1)).word("m1", kind === "receipt" ? "handled" : "never");
+    const calls = () => rig.calls(kind).length;
+    const isElsewhere = () => {
+      answerTo(rig, rig.last(kind), refusal("other_mailbox", { mailbox_id: "m2" }));
+      rig.answer("mail", page([copy(1)]));
+    };
+    isElsewhere();
+    rig.advance(6_250);
+    isElsewhere();
+    const before = calls();
+    reconnect(rig).answer("mail", page([copy(1)]));
+    expect(calls()).toBe(before + 1);
+    rig.advance(rig.now + 9_999);
+    expect(calls()).toBe(before + 1);
+    rig.advance(rig.now + 2_501);
+    expect(calls()).toBe(before + 2);
+  });
+}

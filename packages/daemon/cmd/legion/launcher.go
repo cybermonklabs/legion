@@ -13,7 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -44,12 +47,12 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	clicmd.WordFirst(cmd)
 	flags := cmd.Flags()
 	connect := flags.String("connect", "", "daemon worker stream: tcp://host:port, unix:///path or wss://host:port"+transport.Path+" (WSS requires "+transport.CAFileEnv+")")
-	tokenFile := flags.String("token-file", "", "the role-private launcher token file (the controller pod's one role)")
+	tokenFile := flags.String("token-file", "", "without --roles-dir: the launcher token file of the one role")
 	sandbox := flags.String("sandbox", "", "the issue Sandbox name")
 	roles := flags.StringArray("role", nil, "a role this launcher serves; repeated with --roles-dir for an issue pod's roles")
-	rolesDir := flags.String("roles-dir", "", "an issue pod's container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it")
+	rolesDir := flags.String("roles-dir", "", "a pod's container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it")
 	podUID := flags.String("pod-uid", os.Getenv("POD_UID"), "the current Kubernetes pod UID (POD_UID by default)")
-	privateDir := flags.String("private-dir", "", "the controller container's own memory-backed directory for each generation's credentials; with --reap-orphans, a temporary directory that ends with the launcher when unset")
+	privateDir := flags.String("private-dir", "", "without --roles-dir: a memory-backed directory for each generation's credentials; with --reap-orphans, a temporary directory that ends with the launcher when unset")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")
 	reapOrphans := flags.Bool(shimwire.ReapOrphansFlag, false, "with --token-file, outside a container: adopt every orphan of what this launcher starts, and end every process below it with the agent run (Linux)")
 	workspace := flags.String(launcher.WorkspaceFlag, "", "the issue's workspace the launcher reads and whose clone it sweeps, an absolute path, for a pod whose container works outside it (a virtual workspace); the launcher's own working directory when unset")
@@ -76,7 +79,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 			Connect:   *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			StreamCAFile: os.Getenv(transport.CAFileEnv),
 			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
-			TestPostgresDisk: *testPostgresDisk,
+			TestPostgresDisk: *testPostgresDisk, DispatchContract: api.DaemonAPIVersion(),
 			SessionDatabase: ompsessions.Database{
 				Instance: *sessionInstance, Name: *sessionDatabase, User: *sessionUser, ImpersonateServiceAccount: *sessionAccount,
 				WriterAudience: *sessionWriterAudience,
@@ -112,6 +115,9 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 				return 1
 			}
 			cfg.Token, cfg.PrivateDir, cfg.ReapOrphans = strings.TrimSpace(string(token)), *privateDir, *reapOrphans
+			if *reapOrphans {
+				cfg.PaneDispatch = paneDispatch
+			}
 			if *reapOrphans && *privateDir == "" {
 				own, err := os.MkdirTemp("", "legion-launcher-")
 				if err != nil {
@@ -130,6 +136,15 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	})
 	cmd.AddCommand(newRoleInitCommand(stdout, stderr), newVolumeTrimDeleteCommand(stdout, stderr), newWorkspaceReadCommand(stdout, stderr), newPackRefsCommand(stdout, stderr), newWatchmanCommand(stdout, stderr))
 	return cmd
+}
+
+// paneDispatch is Dispatch with the one login that the environment of a tmux pane has for Claude Code.
+func paneDispatch() (*dispatch.HTTPClient, error) {
+	token, err := config.ReadSecretPointer("DISPATCH_TOKEN_FILE", os.Getenv("DISPATCH_TOKEN_FILE"))
+	if err != nil {
+		return nil, err
+	}
+	return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
 }
 
 const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] --status-fd <n> [--" + shimwire.LaunchReportFlag + " <n>] -- <shim argv…>"

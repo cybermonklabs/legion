@@ -259,8 +259,7 @@ func TestAResultsTokenThatLostItsProjectWritesNoResult(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
 			for _, project := range slices.Sorted(maps.Keys(target.repositories)) {
-				apitest.WantStatus(t, "set the default repository of "+project,
-					rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": target.repositories[project]}), http.StatusOK)
+				testserver.SetDefaultRepository(t, rig.Handler, project, target.repositories[project])
 			}
 			lost := rig.Token(func(answer *ciphertoken.Introspection) {
 				answer.IssuedProjects, answer.Projects = answer.Projects, []string{}

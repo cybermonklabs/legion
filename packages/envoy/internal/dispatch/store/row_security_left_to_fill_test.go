@@ -64,7 +64,10 @@ func (rows oldRowsCase) plantOneUnkeyedWithRoomInFront(t *testing.T, database *S
 	changeRow(t, database, rows.insert, unkeyed+1, pages*oldRowsOfPage)
 	requireFilled(t, database, rows.table, pages*oldRowsOfPage-1)
 	changeRow(t, database, `delete from `+rows.table+` where ctid < '(1,0)'::tid`)
-	changeRow(t, database, `vacuum (index_cleanup on) `+rows.table)
+	testwait.Eventually(t, "a vacuum to remove the deleted rows of "+rows.table+", which an older snapshot may still read", func() bool {
+		changeRow(t, database, `vacuum (index_cleanup on) `+rows.table)
+		return deadRowsOf(t, database, rows.table) == 0
+	})
 }
 
 func (rows oldRowsCase) requireMovedBehind(t *testing.T, ctx context.Context, q Queryer, block, project string) {

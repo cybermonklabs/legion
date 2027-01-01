@@ -13,14 +13,11 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 const guestSessionDrain = roleNamespaceDrain + time.Second
-
-func controllerSessionDrain(stopGrace time.Duration) time.Duration { return stopGrace + time.Second }
 
 func (c Config) firstProcess() bool {
 	if c.containerInit != nil {
@@ -54,48 +51,32 @@ const maxWaitingMemoryKills = 32
 
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
-	singleRole := cfg.RolesDir == ""
-	controllerPod := singleRole || slices.Equal(cfg.Roles, []string{string(claim.RoleController)})
-	logf := managers[0].logf
-	if !singleRole {
-		logf = managers[0].log.linef
-	}
+	controllerPod := cfg.controllerPod()
+	logf := managers[0].log.linef
 	if !cfg.firstProcess() {
 		logf("launcher: memory guard: off reason=the launcher is pid %d, not the container's first process, so it neither sees nor owns every process of the container",
 			os.Getpid())
 		close(done)
 		return done
 	}
-	var classify memoryguard.Classifier
-	var sink func(memoryguard.Kill)
 	start := memoryguard.Defaults()
-	switch {
-	case singleRole:
-		start = memoryguard.ControllerDefaults()
-	case controllerPod:
-		start = memoryguard.ControllerRolesDirStart()
+	if controllerPod {
+		start = memoryguard.ControllerStart()
 	}
-	drain := guestSessionDrain
-	if singleRole {
-		classify = newControllerClassifier(managers[0], pids, cfg.selfPID).classify
-		sink = func(k memoryguard.Kill) { managers[0].queueMemoryKill(k.LauncherMemoryKill) }
-		drain = controllerSessionDrain(cfg.StopGrace)
-	} else {
-		byRole := make(map[string]*manager, len(managers))
-		for _, m := range managers {
-			byRole[m.role] = m
-		}
-		classify = newPodClassifier(cfg.RolesDir, managers, pids, cfg.selfPID).classify
-		sink = func(k memoryguard.Kill) {
-			if m := byRole[k.Role]; m != nil {
-				m.queueMemoryKill(k.LauncherMemoryKill)
-			}
+	byRole := make(map[string]*manager, len(managers))
+	for _, m := range managers {
+		byRole[m.role] = m
+	}
+	classify := newPodClassifier(cfg.RolesDir, managers, pids, cfg.selfPID).classify
+	sink := func(k memoryguard.Kill) {
+		if m := byRole[k.Role]; m != nil {
+			m.queueMemoryKill(k.LauncherMemoryKill)
 		}
 	}
 	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
-		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain, Self: cfg.selfPID}).Run
+		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: guestSessionDrain, Self: cfg.selfPID}).Run
 	} else {
 		guard := cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod, Self: cfg.selfPID})
 		for _, m := range managers {
@@ -265,8 +246,14 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	processes := t.Processes()
 	for _, p := range processes {
-		if codegraphBuild(p) {
+		switch {
+		case !codegraphBuild(p):
+		case !protected[p.PID]:
 			warmUps = append(warmUps, p.PID)
+		default:
+			for _, build := range t.Children(p.PID) {
+				warmUps = append(warmUps, build.PID)
+			}
 		}
 	}
 
@@ -316,6 +303,9 @@ func protectTrees(t *memoryguard.Table, roots []int, protected map[int]bool) {
 		}
 		seen[pid] = true
 		protected[pid] = true
+		if p, ok := t.Get(pid); ok && codegraphBuild(p) {
+			continue
+		}
 		for _, child := range t.Children(pid) {
 			roots = append(roots, child.PID)
 		}
@@ -334,72 +324,6 @@ func protectServers(t *memoryguard.Table, servers []int, protected map[int]bool)
 }
 
 var serverPrograms = map[string]bool{"watchman": true, "jj": true}
-
-type controllerClassifier struct {
-	launcher int
-	exe      string
-	manager  *manager
-	pids     *pidGuard
-}
-
-func newControllerClassifier(m *manager, pids *pidGuard, self int) *controllerClassifier {
-	exe, _ := os.Readlink("/proc/self/exe")
-	return &controllerClassifier{launcher: cmp.Or(self, os.Getpid()), exe: exe, manager: m, pids: pids}
-}
-
-func (c *controllerClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class {
-	c.pids.mu.Lock()
-	trees, servers := c.pids.trees(), c.pids.servers()
-	c.pids.mu.Unlock()
-	childPID, program, agentExe, report := 0, false, "", (*launchState)(nil)
-	c.manager.mu.Lock()
-	if c.manager.child != nil {
-		childPID, program = c.manager.child.pid, c.manager.child.runEnded != nil
-		agentExe, report = c.manager.child.agent, c.manager.child.reportState()
-	}
-	namespaced := c.manager.namespaced
-	proc := cmp.Or(c.manager.cfg.peerProc, peerProc)
-	c.manager.mu.Unlock()
-
-	protected := map[int]bool{c.launcher: true}
-	session := map[int]bool{}
-	protectTrees(t, trees, protected)
-	protectServers(t, servers, protected)
-	if child, ok := t.Get(childPID); ok && program {
-		protectAdapter(t, child, protected, session)
-	} else if ok && isShim(c.exe, child) {
-		protected[child.PID] = true
-		session[child.PID] = true
-		for _, agent := range shimOwnChildren(t, child) {
-			session[agent.PID] = true
-			protectAgent(t, agent, protected)
-		}
-		c.classifyReported(t, child, report, proc, agentExe, protected, session)
-	} else if ok && namespaced {
-		// A controller in the roles-directory layout runs role-init: its report names processes below
-		// the verified shim under it.
-		if shim := roleShim(t, child, c.exe); shim != nil {
-			c.classifyReported(t, shim, report, proc, agentExe, protected, session)
-		}
-	}
-
-	processes := t.Processes()
-	classes := make(map[int]memoryguard.Class, len(processes))
-	for _, p := range processes {
-		classes[p.PID] = memoryguard.Class{Role: c.manager.role, Protected: protected[p.PID], Session: session[p.PID]}
-	}
-	return classes
-}
-
-// classifyReported gives a controller's reported agent and its slot the session and protection bits
-// while the report's identity is live as itself.
-func (c *controllerClassifier) classifyReported(t *memoryguard.Table, shim *memoryguard.Process, report *launchState, proc, agentExe string, protected, session map[int]bool) {
-	if agent, slot, _ := reportedIdentity(t, shim, report, proc, agentExe); agent != nil {
-		protected[slot.PID], session[slot.PID] = true, true
-		session[agent.PID] = true
-		protectAgent(t, agent, protected)
-	}
-}
 
 // reportedIdentity reads a generation's report decision afresh for one scan. A live report names its
 // agent and slot, where the slot is the shim's child in the table and the agent is the slot's child
@@ -431,34 +355,6 @@ func reportedIdentity(t *memoryguard.Table, shim *memoryguard.Process, report *l
 		return nil, nil, true
 	}
 	return agent, slot, true
-}
-
-func shimOwnChildren(t *memoryguard.Table, shim *memoryguard.Process) []*memoryguard.Process {
-	children := t.Children(shim.PID)
-	options := shim.Args
-	if end := slices.Index(options, "--"); end >= 0 {
-		options = options[:end]
-	}
-	secrets := flagValue(options, "--"+shimwire.AgentSecretsBinFlag)
-	resolved := secrets
-	if secrets != "" {
-		if path, err := filepath.EvalSymlinks(secrets); err == nil {
-			resolved = path
-		}
-	}
-	var own []*memoryguard.Process
-	agent := false
-	for _, p := range children {
-		task := argument(p, 1)
-		switch {
-		case secrets != "" && p.Exe != "" && (p.Exe == secrets || p.Exe == resolved) && (task == shimwire.AgentSecretsKeygen || task == shimwire.AgentSecretsRenew):
-			own = append(own, p)
-		case !agent:
-			agent = true
-			own = append(own, p)
-		}
-	}
-	return own
 }
 
 func flagValue(options []string, name string) string {

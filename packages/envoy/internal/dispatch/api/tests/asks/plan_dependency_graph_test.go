@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,7 +58,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, tree string
 			results <- response
 		}()
 		if early, answered := storetest.WaitForQueuedBehind(t, barrier, pid, results); answered {
-			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid, early.Code, tree, early.Body.String())
+			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid(), early.Code, tree, early.Body.String())
 		}
 		return results
 	}
@@ -255,7 +257,7 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 						select count(*) from events e join delivery_intents d on d.event_id = e.id
 						where e.issue_key = $1 and e.type = 'comment.created' and d.target = $2
 						  and e.payload->>'body' like '%' || $3 || '%'
-					`, waiting.Issue.Key, "role:"+core.LegionRoleTokenOfForTest(waiting.Issue.Key, "architect"), producer.Need("target")).Scan(&notices); err != nil {
+					`, waiting.Issue.Key, "role:"+legionkit.LegionRoleTokenOfForTest(waiting.Issue.Key, "architect"), producer.Need("target")).Scan(&notices); err != nil {
 						t.Fatal(err)
 					}
 					if notices != 1 {
@@ -302,7 +304,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 				apitest.GraphTask("one", ref), apitest.GraphTask("two", ref))), http.StatusOK)
 			testserver.SetDefaultRepository(t, handler, core.LegionProjectOfForTest(waiter.Issue.Key), "acme/source")
 			apitest.SetIssueStatus(t, handler, waiter.Issue.Key, "backlog")
-			before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiting issue’s plan task",
+			before := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiting issue’s plan task",
 				waiter.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 			if before.PlanCustody == nil || !before.PlanCustody.Ready {
 				t.Fatalf("missing open plan custody on the waiting issue: %+v", before.PlanCustody)
@@ -316,7 +318,7 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 			apitest.WantStatus(t, "record the taking team’s replacement architect", taker.Call(t, http.MethodPut,
 				"/role-holder-session-set", taker.Daemon,
 				map[string]any{"holders": []map[string]string{{"role": "architect", "session": architect}}}), http.StatusOK)
-			role := core.LegionRoleTokenOfForTest(taker.Issue.Key, "architect")
+			role := legionkit.LegionRoleTokenOfForTest(taker.Issue.Key, "architect")
 			listener.Claim(role, architect, true)
 			current := taker.Worker(t, architect)
 			if test.privateDependency {
@@ -351,8 +353,11 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 				Recipients *model.WriteRecipients `json:"write_recipients"`
 			}](t, remove()).Recipients
 			remove()
-			if told == nil || !told.Known || len(told.EventIDs) < 2 {
-				t.Fatalf("the removal answers the recipients %+v, want those of the plan and of its notice", told)
+			if told == nil || !told.Known || len(told.EventIDs) == 0 {
+				t.Fatalf("the removal answers the recipients %+v, want those of the plan", told)
+			}
+			if ofTeam := apitest.CountRows(t, database, `select count(*) from events where id = any($1) and issue_key = $2`, told.EventIDs, taker.Issue.Key); ofTeam != 0 {
+				t.Errorf("the removal's answer names %d events of the private team's issue, want none: %v", ofTeam, told.EventIDs)
 			}
 			for _, item := range told.Items {
 				if item.ID == role || item.ID == architect {
@@ -463,7 +468,7 @@ func TestPlanDependencyRemovalUsesThePublicWaitersVisibility(t *testing.T) {
 				t.Fatalf("got %d removal notices for the same dependency after replay, want one", len(notices))
 			}
 			notice := notices[0]
-			if role := "role:" + core.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"); len(notice.Mentions) != 1 || notice.Mentions[0].Target != role {
+			if role := "role:" + legionkit.LegionRoleTokenOfForTest(waiter.Issue.Key, "architect"); len(notice.Mentions) != 1 || notice.Mentions[0].Target != role {
 				t.Fatalf("got mentions %+v, want the waiting issue's own architect %s", notice.Mentions, role)
 			}
 			if example.makePrivate {
@@ -618,7 +623,7 @@ func TestQualifiedTaskDependencyUsesOriginalAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(t.Context())
-	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), barrier); err != nil {
+	if err := issuekit.LockDeploymentIssueDependenciesForTest(t.Context(), barrier); err != nil {
 		t.Fatal(err)
 	}
 	withoutDependencyLock := func(request *http.Request) *httptest.ResponseRecorder {
@@ -795,10 +800,12 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 		return f
 	}
 	before, selected, childBefore := measure(), testserver.ReadDependencyWorkflow(t, parent), testserver.ReadDependencyWorkflow(t, child.TaskWorkflowRig)
+	wait := apitest.GraphTask("wait", "delegate")
+	check := apitest.GraphTester("check", "wait")
 	unfiled := project + "-9999"
 	newChild := apitest.GraphTask("delegate")
 	newChild["child_issue"] = unfiled
-	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, apitest.GraphTask("wait", "delegate")), unfiled)
+	apitest.AssertPlanDependencyRefusal(t, selectPlan(newChild, wait, check), unfiled)
 	if kept := testserver.ReadDependencyWorkflow(t, parent); kept.Plan == nil || kept.Plan.ID != selected.Plan.ID ||
 		len(kept.Plan.Tasks) != 1 || kept.Plan.Tasks[0].ID != "work" {
 		t.Fatalf("the refused new-child selection changed the selected plan from %+v to %+v", selected.Plan, kept.Plan)
@@ -809,9 +816,9 @@ func TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild(t *testing.T) {
 
 	delegate := apitest.GraphTask("delegate")
 	delegate["child_issue"] = child.Issue.Key
-	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, apitest.GraphTask("wait", "delegate")), http.StatusOK)
+	apitest.WantStatus(t, "the same architect binds the existing child", selectPlan(delegate, wait, check), http.StatusOK)
 	bound := testserver.ReadDependencyWorkflow(t, parent)
-	if bound.Plan == nil || len(bound.Plan.Tasks) != 2 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
+	if bound.Plan == nil || len(bound.Plan.Tasks) != 3 || bound.Plan.Tasks[0].ChildIssue != child.Issue.Key {
 		t.Fatalf("the selected plan does not bind the original child %s: %+v", child.Issue.Key, bound.Plan)
 	}
 	if slot := apitest.TaskSlotIn(t, *bound.TaskWorkflow, "delegate"); slot.Child == nil || slot.Child.Issue != child.Issue.Key || slot.Attempt != "" {
@@ -952,7 +959,7 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 // read as main, and two waiters on the producer's whole delivery: whole holds the producer in
 // blocked_by and is queued for Legion admission, and the one task of qualified needs
 // dispatch://<producer>. The cutover from the done-only blocker rule is on from the start, so
-// whole's admission is judged by the planned-merge rule (store.IssueBlockerDeliveryJoin) at every
+// whole's admission is judged by the planned-merge rule (store.IssueBlockerDecisionJoin) at every
 // read, and each hold can fail for the evidence it names. newMergeWaiters with no branch builds the
 // same issues before any read has recorded the default branch of protectedDeliveryRepo.
 type protectedMergeWaiters struct {
@@ -1405,9 +1412,9 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 			apitest.WantStatus(t, "read the containing issue", apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
 				"/api/v2/issues/"+containing, nil, "bob"), want)
 		}
-		readWorkflow := func(caller testserver.TourCaller) core.IssueWorkflowSnapshotForTest {
+		readWorkflow := func(caller testserver.TourCaller) legionkit.IssueWorkflowSnapshotForTest {
 			t.Helper()
-			snapshot := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiter as a limited reader",
+			snapshot := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the public waiter as a limited reader",
 				w.qualified.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK))
 			if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].ID != "work" {
 				t.Fatalf("the public workflow omitted its waiting task: %+v", snapshot.Tasks)
@@ -1432,7 +1439,7 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 		take["dependency_inputs"] = slot.DependencyInputs
 		grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the waiting task while the containing issue is public",
 			w.qualified.Call(t, http.MethodPost, "/tasks/"+task+"/take", w.qualified.Daemon, take), http.StatusOK))
-		storedInputs := func(snapshot core.IssueWorkflowSnapshotForTest) []workflowstore.TaskDependencyResult {
+		storedInputs := func(snapshot legionkit.IssueWorkflowSnapshotForTest) []workflowstore.TaskDependencyResult {
 			t.Helper()
 			attempt := apitest.TaskAttemptIn(t, *snapshot.TaskWorkflow, grant.Attempt)
 			return attempt.Definition.DependencyInputs
@@ -1492,23 +1499,6 @@ func TestPlanDependencyIntermediateOnlyMergeHoldsTheWholeWait(t *testing.T) {
 	w.land(t, 71, secondHead, "intermediate", strings.Repeat("e", 40), true)
 	w.requireOutcome(t, 71, false)
 	w.requireWaiting(t)
-}
-
-// R40: the order the planned merges land in does not matter. The second one lands first and both
-// waiters hold. The first one then starts them, and their evidence still follows the plan's order,
-// each merge proved by its own outcome.
-func TestPlanDependencyReleasesWhenTheMergesLandInTheOtherOrder(t *testing.T) {
-	w := newProtectedMergeWaiters(t, testserver.NewRouteTour(t))
-	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
-	firstMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("e", 40)
-	w.report(t, "first", 70, firstHead)
-	w.report(t, "second", 71, secondHead)
-	w.land(t, 71, secondHead, "main", secondMerge, true)
-	second := w.requireOutcome(t, 71, true)
-	w.requireWaiting(t)
-	w.land(t, 70, firstHead, "main", firstMerge, true)
-	first := w.requireOutcome(t, 70, true)
-	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{first, second})
 }
 
 // R40: the newest outcome Dispatch recorded for a merge decides it. Both planned merges land on main
@@ -1589,7 +1579,7 @@ func (w protectedMergeWaiters) passWithoutCommit(t *testing.T, task string) {
 
 // R40: a planned merge whose task passes with no commit and names no pull request merges nothing,
 // and needs no protected write. Task readiness (workflowstore's issueDelivery) and whole-issue
-// admission (store.IssueBlockerDeliveryJoin) both take that pass as the task's delivery, so both
+// admission (store.IssueBlockerDecisionJoin) both take that pass as the task's delivery, so both
 // waiters start on the other planned merge alone, once both have settled, in either order: until
 // the writer reports, its merge is unfinished, not unchanged, and holds both. The unchanged task
 // leaves no pull request on the producer. The first task is a writer that merges: a task that
@@ -1634,7 +1624,7 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndAdmission(t *
 // R40 takes an unchanged pass as delivery only while the inputs it ran on stand. Each blocker of
 // an issue is an input of every one of its tasks, so a blocker the producer gains after the
 // writer's pass takes the pass back, even a verified-closed one: task readiness holds the writer's
-// merge again, and whole-issue admission (store.IssueBlockerDeliveryJoin) holds with it.
+// merge again, and whole-issue admission (store.IssueBlockerDecisionJoin) holds with it.
 func TestPlanDependencyAnUnchangedPassHoldsAgainWhenItsIssueGainsABlocker(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)

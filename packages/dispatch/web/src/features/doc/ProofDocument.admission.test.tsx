@@ -53,6 +53,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
+import { DISPATCH_BUSY } from "./DispatchBusy";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
@@ -1363,8 +1364,13 @@ test("a page shows why the server refused its rebuild, and keeps the button", as
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { connections, view } = renderProofDocument();
   try {
-    await user.click(await screen.findByRole("button", { name: "Rebuild this document" }));
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    const reads = getText.mock.calls.length;
+    await user.click(pressed);
     expect(await screen.findByText(refusal, { exact: false })).toBeVisible();
+    await waitFor(() => expect(getText.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    expect(screen.getByText(refusal, { exact: false })).toBeVisible();
     expect(screen.getByRole("button", { name: "Rebuild this document" })).toBeEnabled();
     expect(connections).toHaveLength(0);
   } finally {
@@ -1374,6 +1380,42 @@ test("a page shows why the server refused its rebuild, and keeps the button", as
     getText.mockRestore();
   }
 });
+
+test.each([
+  ["made the document load", "DOCUMENT_LOADS"],
+  ["is still being stored or has opened the document", "DOCUMENT_LIVE"],
+])(
+  "a rebuild refused because another person's rebuild %s opens the document",
+  async (_why, code) => {
+    const user = userEvent.setup();
+    const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+      new ApiError(409, { code, error: "another person rebuilt it" })
+    );
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const { connections, view } = renderProofDocument();
+    try {
+      const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+      getText.mockResolvedValue({
+        markdown: "Rebuilt text",
+        token: "sha256:rebuilt",
+        version: 1,
+        unsettled: false,
+      });
+      await user.click(pressed);
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(pressed).not.toBeInTheDocument();
+      expect(rebuild).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      confirm.mockRestore();
+      rebuild.mockRestore();
+      getText.mockRestore();
+    }
+  }
+);
 
 test("a rebuild whose answer was lost opens the document and says that it was made", async () => {
   const user = userEvent.setup();
@@ -1899,6 +1941,33 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
   }
 });
 
+test("a pane tells its host of a busy answer until it draws the document, then says so itself", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const releaseBuild = fake.holdBuilds();
+  let reports = 0;
+  const { sync, view } = renderProofDocument({
+    fake,
+    onBusy: () => {
+      reports += 1;
+    },
+    surface: "pane",
+  });
+  try {
+    await sync();
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(reports).toBe(1);
+    expect(screen.queryByText(DISPATCH_BUSY)).not.toBeInTheDocument();
+
+    releaseBuild();
+    await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(screen.getByText(DISPATCH_BUSY)).toBeInTheDocument();
+    expect(reports).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a transport that fails to load is reported instead of connecting forever", async () => {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   const rejection = Promise.reject(new TypeError("Failed to fetch"));
@@ -2272,7 +2341,7 @@ test("ProofDocument connects with the schema it was built with and reads none fr
   const schemaReads: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = input.toString();
-    if (path.startsWith("/api/v1/schema/blocks")) {
+    if (path.startsWith("/api/v2/block-schema")) {
       schemaReads.push(path);
       return Response.json({ ...manifest, version: manifest.version + 1 });
     }

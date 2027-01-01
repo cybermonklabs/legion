@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func init() { addTourSteps("projects", projectsTourSteps) }
@@ -27,9 +27,9 @@ func projectsTourSteps() []TourStep {
 			return TourRequest{Path: map[string]string{"key": tour.Project(t)}, Query: query, Body: body, As: alice}
 		}
 	}
-	onSource := func(body func(repo string) any) func(*testing.T, *RouteTour) TourRequest {
+	onSource := func(source func(*RouteTour, *testing.T) (project, repo string), body func(repo string) any) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
-			project, repo := tour.ArchitectureSource(t)
+			project, repo := source(tour, t)
 			owner, name, _ := strings.Cut(repo, "/")
 			request := TourRequest{Path: map[string]string{"key": project, "owner": owner, "repo": name}, As: alice}
 			if body != nil {
@@ -37,6 +37,18 @@ func projectsTourSteps() []TourStep {
 			}
 			return request
 		}
+	}
+	putSource := func(t *testing.T, tour *RouteTour) TourRequest {
+		owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
+		return TourRequest{
+			Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name},
+			Body: map[string]any{"branch": "main"}, As: alice,
+		}
+	}
+	sourceMissing := []TourMissing{
+		projectMissing[0],
+		{Param: "owner", Value: "no-such-owner", Code: apicode.SourceNotFound},
+		{Param: "repo", Value: "no-such-source", Code: apicode.SourceNotFound},
 	}
 	onPriority := func(body any) func(*testing.T, *RouteTour) TourRequest {
 		return func(t *testing.T, tour *RouteTour) TourRequest {
@@ -107,7 +119,7 @@ func projectsTourSteps() []TourStep {
 			Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := tour.Project(t)
-				if on := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
+				if on := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"proven_sessions": true}, "alice"); on.Code != http.StatusOK {
 					t.Fatalf("turn %s's proven-sessions setting on: %d %s", key, on.Code, on.Body.String())
 				}
 				return TourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"proven_sessions": false}, As: alice}
@@ -144,32 +156,36 @@ func projectsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Status: http.StatusNoContent,
-			Setup: onSource(nil),
-			Missing: []TourMissing{
-				projectMissing[0],
-				{Param: "owner", Value: "no-such-owner", Code: apicode.SourceNotFound},
-				{Param: "repo", Value: "no-such-source", Code: apicode.SourceNotFound},
-			},
+			Setup: onSource((*RouteTour).ArchitectureSource, nil), Missing: sourceMissing,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Status: http.StatusOK,
+			Setup: putSource, Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/spec-sources", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				owner, name, _ := strings.Cut(tour.ArchitectureRepo(t), "/")
-				return TourRequest{
-					Path: map[string]string{"key": tour.Project(t), "owner": owner, "repo": name},
-					Body: map[string]any{"branch": "main"}, As: alice,
-				}
+				project, _ := tour.SpecSource(t)
+				return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{"limit": {"1"}}, As: alice}
 			},
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodDelete, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Status: http.StatusNoContent,
+			Setup: onSource((*RouteTour).SpecSource, nil), Missing: sourceMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Status: http.StatusOK,
+			Setup: putSource, Missing: projectMissing,
+		},
+		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Status: http.StatusOK,
-			Setup:   onSource(func(repo string) any { return map[string]any{"repos": []string{repo}} }),
+			Setup:   onSource((*RouteTour).ArchitectureSource, func(repo string) any { return map[string]any{"repos": []string{repo}} }),
 			Missing: projectMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/architecture-syncs", Name: "every source", Status: http.StatusOK,
-			Setup:   onSource(func(string) any { return map[string]any{} }),
+			Setup:   onSource((*RouteTour).ArchitectureSource, func(string) any { return map[string]any{} }),
 			Missing: projectMissing,
 		},
 		{
@@ -180,7 +196,7 @@ func projectsTourSteps() []TourStep {
 				starting := apitest.SeedLegionIssue(t, tour.Database, project, 2, "Starting issue waiting for a slot", "a", nil, "")
 				return TourRequest{
 					Path: map[string]string{"key": project},
-					Body: issues.DeliveryRankRequestForTest{
+					Body: issueswire.DeliveryRankRequest{
 						Returned: []string{returned},
 						Starting: []string{starting},
 						Holding:  []string{returned},
@@ -320,10 +336,17 @@ func projectsTourSteps() []TourStep {
 func (tour *RouteTour) ArchitectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.Project(t), tour.ArchitectureRepo(t)
-	saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo,
+	PutSource(t, tour.Handler, project, repo, "main")
+	return project, repo
+}
+
+func (tour *RouteTour) SpecSource(t *testing.T) (project, repo string) {
+	t.Helper()
+	project, repo = tour.Project(t), tour.ArchitectureRepo(t)
+	saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+project+"/spec-sources/"+repo,
 		map[string]any{"branch": "main"}, "alice")
 	if saved.Code != http.StatusOK {
-		t.Fatalf("save the architecture source %s of %s: %d %s", repo, project, saved.Code, saved.Body.String())
+		t.Fatalf("save the spec source %s of %s: %d %s", repo, project, saved.Code, saved.Body.String())
 	}
 	return project, repo
 }

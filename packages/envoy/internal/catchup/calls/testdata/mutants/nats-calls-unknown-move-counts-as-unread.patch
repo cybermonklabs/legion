@@ -1,0 +1,15 @@
+# nats-calls-unknown-move-counts-as-unread: a record that says unknown lets a later sign-in be served, and nobody hears of it.
+# package: ./internal/catchup/calls/
+# must fail: TestEachRecordOfAMoveSaysWhereTheSessionIs/nobody_knows
+# must fail: TestAStandingRecordOfAMoveStopsTheSession
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -54,7 +54,7 @@
+ 	case native.TransferClosed:
+ 		return endedMove(transfer.OpenedAt, transfer.Change)
+ 	}
+-	return moveRecord{state: moveUnknown, err: errMoveUnknown}
++	return moveRecord{state: moveUnread, err: errMoveUnknown}
+ }
+ 
+ func endedMove(opened time.Time, change *native.TransferChange) moveRecord {

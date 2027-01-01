@@ -116,6 +116,7 @@ export interface RowWrite<Variables> {
   readonly isError: boolean;
   readonly isPending: boolean;
   readonly method?: WriteMethod | undefined;
+  readonly repeatActsAgain?: boolean | undefined;
   readonly submittedAt: number;
   readonly variables: Variables | undefined;
 }
@@ -124,6 +125,7 @@ export interface SaidFailure<Variables> {
   readonly count: number;
   readonly error: unknown;
   readonly method: WriteMethod | undefined;
+  readonly repeatActsAgain: boolean | undefined;
   readonly submittedAt: number;
   readonly variables: Variables | undefined;
 }
@@ -139,6 +141,7 @@ export function useSaidFailure<Variables>(
         count: (said?.count ?? 0) + 1,
         error: write.error,
         method: write.method,
+        repeatActsAgain: write.repeatActsAgain,
         submittedAt: write.submittedAt,
         variables: write.variables,
       };

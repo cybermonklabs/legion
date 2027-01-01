@@ -11,6 +11,9 @@ type sizes struct {
 
 	reader inboxReaderSizes
 
+	answered answeredQuestions
+	embedder string
+
 	expertPress       bool
 	TotalEvents       int
 	DocumentBlocks    int

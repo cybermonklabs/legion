@@ -295,7 +295,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 		if err != nil {
 			return subjectsPage{}, err
 		}
-		page, err := decodeSubjectsPage(answer.Data)
+		page, err := decodeSubjectsPage(answer.Data, "KV_"+kv.Bucket())
 		eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
 		return page, err
 	})
@@ -308,10 +308,13 @@ func (kv KeyValue) requestStream(ctx context.Context, subject string, request []
 	return RequestConfirmedOnConn(ctx, kv.streams.Conn(), subject, request)
 }
 
-func decodeSubjectsPage(data []byte) (subjectsPage, error) {
+func decodeSubjectsPage(data []byte, stream string) (subjectsPage, error) {
 	var page subjectsPage
 	if err := json.Unmarshal(data, &page); err != nil {
 		return subjectsPage{}, fmt.Errorf("decode the stream's answer: %w", err)
+	}
+	if page.Type != "io.nats.jetstream.api.v1.stream_info_response" || page.Error == nil && page.Config.Name != stream {
+		return subjectsPage{}, fmt.Errorf("%w: the question for stream %s was answered with %q of %q", ErrOtherAnswer, stream, page.Type, page.Config.Name)
 	}
 	if page.Error != nil {
 		if page.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {

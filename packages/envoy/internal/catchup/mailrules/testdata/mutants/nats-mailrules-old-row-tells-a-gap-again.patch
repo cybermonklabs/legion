@@ -1,0 +1,14 @@
+# nats-mailrules-old-row-tells-a-gap-again: 72 hours after a session lost its list, fan-out's row still names the list that has expired, and each reading tells the same gap anew.
+# package: ./internal/catchup/mailrules/
+# must fail: TestListShortRuleModel/outlived_by_its_copy
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -369,7 +369,7 @@
+ 	}
+ 	if selected == nil {
+ 		out.Status = "no_list"
+-		outlived := f.RowExpired && f.Copied
++		outlived := f.RowExpired && f.Copied && f.Row.LogSeq == 0
+ 		if f.Row.LogSeq != 0 && !outlived || !f.RecordsCurrent {
+ 			gap = gap.join(unknownListGap(f.Now))
+ 		}

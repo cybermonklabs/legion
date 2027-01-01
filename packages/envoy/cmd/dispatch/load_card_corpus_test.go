@@ -161,7 +161,7 @@ func TestLoadCardCorpusRefusesAStatementThatIsNotOneCommandOfThePlansTransaction
 			steps: func(p, d string) []any {
 				return plan(p, d, version(d, 1), sql(`insert into projects (key, name, default_assignee) values ('ICMB', 'Two', 'a@example.test'); commit`))
 			},
-			code: 1, says: []string{"step 5, a statement: its explain failed, so it did not run: ERROR: cannot insert multiple commands into a prepared statement"},
+			code: 1, says: []string{"step 5, a statement: its explain failed, so it did not run: store: \"commit\" is refused as text: "},
 		},
 		{
 			name: "a commit step", project: "CMT", document: "2b4f6d8e-1c3a-4e7b-9d2f-4a6b8c0e2f31",

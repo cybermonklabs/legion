@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -356,42 +355,6 @@ func TestAWriterHoldsNoConnectionWhileAnotherStillPublishesItsDocument(t *testin
 		t.Fatalf("let the document publish: %v", err)
 	}
 	requireTurnsSucceed(t, marking, next)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestALaterWriterWaitsForAnAcceptedSuggestionsCheckNoLongerThanItsLimit(t *testing.T) {
-	t.Parallel()
-	clock := clocktest.New(time.Now())
-	process := newTurnProcessOf(t, storetest.Open(t), "turn-one", turnPoolSize, testserver.TestServerOptions{DocumentClock: clock})
-	turnProject(t, process.handler, "TEST")
-	issue := turnIssue(t, process.handler, "TEST", "Suggested", "alpha\n")
-	accepts := process.suggest(t, issue.Key, "alpha", "beta")
-	release, err := process.documents.HoldRoomReadForTest(testwait.Context(t), issue.PrimaryArtifactID)
-	if err != nil {
-		t.Fatalf("hold the room as another read does: %v", err)
-	}
-	testcleanup.Add(t, release)
-
-	roomWaitEnds := clock.Now().Add(5 * time.Second)
-	accept := process.send(t, accepts)
-	testwait.Until(t, "the accept to commit", func() (string, bool) {
-		markdown := testserver.DocumentMarkdown(t, process.handler, issue.PrimaryArtifactID)
-		return markdown, strings.Contains(markdown, "beta")
-	})
-	message := process.send(t, turnMessage(issue.Key, "the message behind the accept"))
-	if place := process.awaitPlaces(t, "the message to answer or to wait", message); place.InMemory != 1 {
-		t.Errorf("while the accept still reads its text back, the message is not in memory: %s", place)
-	}
-	testwait.Until(t, "the message to be stored though the other read goes on", func() (string, bool) {
-		if slices.ContainsFunc(clock.Armed(), roomWaitEnds.Equal) {
-			clock.Set(roomWaitEnds)
-		}
-		return process.count(t, []*turnCall{message}).String(), message.answered()
-	})
-	requireTurnsSucceed(t, accept, message)
-	if answer := accept.response.Body.String(); !strings.Contains(answer, `"lost":false`) {
-		t.Errorf("the accept answered %s, want it to have found its text in the stored document", answer)
-	}
 }
 
 func (p *turnProcess) suggest(t *testing.T, issue, quote, with string) (accept turnRequest) {

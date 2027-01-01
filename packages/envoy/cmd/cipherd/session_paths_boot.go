@@ -17,31 +17,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var nativeGrantBuild string
-
-func nativeGrant() func(session string) (natsgrant.Permissions, error) {
-	if nativeGrantBuild == "" {
-		return nil
-	}
-	return func(session string) (natsgrant.Permissions, error) {
-		subjects := strings.Split(strings.ReplaceAll(nativeGrantBuild, "SESSION", session), ",")
-		return natsgrant.Permissions{Publish: subjects, Subscribe: subjects}, nil
-	}
-}
-
-func refuseSessionPathSettings(paths config.NATSSessionPaths, granted bool) error {
+func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
 	rules := paths.Rules
 	var faults []string
 	switch rules.Offer {
 	case sessionpath.Restoring:
 		return nil
 	case sessionpath.Offered:
-		if !granted {
-			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and this release has no grant for a session on native")
-		}
 		if paths.Install == "" {
 			faults = append(faults, config.NATSSessionProfilesVariable+" offers native, and "+config.NATSNativeInstallVariable+" does not say which versions can run it")
 		}

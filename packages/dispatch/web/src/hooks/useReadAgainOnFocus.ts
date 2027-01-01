@@ -5,11 +5,6 @@ import { readOut } from "../api/query-client";
 
 const errored = (state: QueryState): boolean => state.status === "error";
 
-/**
- * While `watches`, a window focus reads the query again where its last read failed or the place
- * says that it `failed`. A read that is out can have started before the change that the focus is
- * about, so a focus then asks for one more read, and only once that read has failed.
- */
 export function useReadAgainOnFocus({
   failed = false,
   failedRead = errored,

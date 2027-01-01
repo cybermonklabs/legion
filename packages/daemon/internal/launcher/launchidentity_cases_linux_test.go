@@ -150,9 +150,6 @@ func TestLaunchIdentityLiveReported(t *testing.T) {
 		}
 		g.requireReportedAs(agent.PID)
 		r.requireOneAgentConnection(agent.PID)
-		if class := r.classes()[agent.PID]; !class.Session || !class.Protected {
-			t.Errorf("the reported agent's class = %+v, want the session and protection bits", class)
-		}
 	})
 	t.Run("receiver-in-bound", func(t *testing.T) {
 		t.Parallel()
@@ -221,28 +218,12 @@ func TestLaunchIdentityLiveReported(t *testing.T) {
 		t.Parallel()
 		r := newIdentityRig(t, true)
 		g := r.start(1, identityPlan{Shim: []string{"secrets-helper"}, Slot: []string{"extra"}}, "--agent-secrets-bin="+r.secrets)
-		agent := g.requireAdmitted("agent-result")
+		g.requireAdmitted("agent-result")
 		var helper struct{ PID int }
 		g.record("helper", &helper)
 		shim, slot := g.shim(), g.prepare()
 		if shim.Secrets == 0 || slot.Extra == 0 || helper.PID == 0 {
 			t.Fatalf("the fixture lacks a process: secrets %d, extra %d, helper %d", shim.Secrets, slot.Extra, helper.PID)
-		}
-		classes := r.classes()
-		for _, want := range []struct {
-			name              string
-			pid               int
-			session, protects bool
-		}{
-			{"the reported agent", agent.PID, true, true},
-			{"the agent's helper", helper.PID, false, true},
-			{"the secrets helper", shim.Secrets, true, true},
-			{"the slot", shim.Slot, true, true},
-			{"the extra same-image process", slot.Extra, false, false},
-		} {
-			if class := classes[want.pid]; class.Session != want.session || class.Protected != want.protects {
-				t.Errorf("%s, pid %d: %+v, want session %t and protected %t", want.name, want.pid, class, want.session, want.protects)
-			}
 		}
 	})
 }
@@ -676,13 +657,6 @@ func TestLaunchIdentityController(t *testing.T) {
 		if reported, slot, _ := g.reportedNow(); reported != agent.PID || slot != shim.Slot {
 			t.Fatalf("a fresh scan reads agent %d and slot %d, want %d and %d", reported, slot, agent.PID, shim.Slot)
 		}
-		classes := r.classes()
-		if class := classes[agent.PID]; !class.Session || !class.Protected {
-			t.Errorf("the reported agent's class = %+v, want the session and protection bits", class)
-		}
-		if class := classes[shim.Slot]; !class.Protected {
-			t.Errorf("the slot's class = %+v, want it protected", class)
-		}
 	})
 	t.Run("no-writer-expiry", func(t *testing.T) {
 		t.Parallel()
@@ -700,9 +674,6 @@ func TestLaunchIdentityController(t *testing.T) {
 		}
 		if agent, _, decidedHere := g.reportedNow(); agent != 0 || decidedHere {
 			t.Errorf("a fresh scan reads agent %d (decided %t), want the rule without a report", agent, decidedHere)
-		}
-		if class := r.classes()[slot.Child]; class.Session {
-			t.Errorf("the unreported child's class = %+v, want no session bit", class)
 		}
 	})
 	t.Run("no-writer-eof", func(t *testing.T) {

@@ -27,6 +27,7 @@ import {
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state"
 import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { messageFor } from "@legion/envoy-client/errors"
+import { followRefusal } from "@legion/envoy-client/host/follow-answers"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
@@ -880,6 +881,8 @@ async function serveCodex(): Promise<void> {
       }
     }
     const { name, arguments: args } = request.params
+    const refusal = followRefusal(name, { stopping: stopped() })
+    if (refusal !== undefined) throw new Error(refusal)
     if (options.podRefusal !== undefined) {
       throw new Error(
         `Envoy is off in this Codex: ${options.podRefusal}; its dispatch tool still works`,
@@ -2375,7 +2378,10 @@ function startCodexThreadRuntime(
     stop,
     async call(tool, args, thread) {
       if (stopping.signal.aborted)
-        throw new Error("Envoy is not ready: the calling Codex thread has no active session")
+        throw new Error(
+          followRefusal(tool, { stopping: true }) ??
+            "Envoy is not ready: the calling Codex thread has no active session",
+        )
       await requireActive()
       if (thread !== undefined && thread !== record.session_id) {
         throw new Error(`Envoy is not ready: ${OTHER_THREAD_NOTE}`)

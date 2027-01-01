@@ -115,7 +115,7 @@ func TestABlockIDOfAFullDocumentReachesItsWindows(t *testing.T) {
 		id   func(*pmdoc.Node)
 	}{
 		{"stored by the settlement without its repair", nil},
-		{"stored by a browser", func(block *pmdoc.Node) { block.SetID("named-by-the-browser") }},
+		{"in the store before its settlement", func(block *pmdoc.Node) { block.SetID("stored-before-the-settlement") }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

@@ -1,0 +1,14 @@
+# nats-calls-old-copy-without-a-list-counts: a copy from a backup that names no list says that a replaced session has none.
+# package: ./internal/catchup/calls/
+# must fail: TestAReplacedSessionWithoutACopyHasNoListOnlyOnceItWasLookedFor
+--- a/packages/envoy/internal/catchup/calls/inherited.go
++++ b/packages/envoy/internal/catchup/calls/inherited.go
+@@ -92,7 +92,7 @@
+ 		if copyAt.Value.Data == nil {
+ 			return none, c.settings.Keeper.WithoutCopy(ctx, store, at, name)
+ 		}
+-		if copied.Newest == nil && copied.RecordsID == at.RecordAt.StoreID {
++		if copied.Newest == nil {
+ 			return none, nil
+ 		}
+ 		if copied.RecordsID == at.RecordAt.StoreID && copied.LogID == at.Log.Name {
