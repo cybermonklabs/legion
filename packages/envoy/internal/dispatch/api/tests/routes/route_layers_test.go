@@ -144,6 +144,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 	}
 	writers := []core.CallerKindForTest{
 		core.CallerSignedInForTest, core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest,
+		core.CallerIssueCloserForTest,
 	}
 	refused := map[core.CallerKindForTest]bool{}
 	for _, route := range api.ServerRoutesForTest(served) {
