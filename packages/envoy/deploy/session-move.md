@@ -16,6 +16,7 @@ Open no move while the alarm for a listener's scan of these records fires: a lis
 
 First run the command with `--check`.
 It writes nothing, and it prints everything that stands against the move or `could start`.
+It also asks the hub whether the login may write the records, with a write that the hub never stores.
 
 ```sh
 envoy-admin session move session-example --to native --check \
@@ -53,6 +54,7 @@ Progress goes to stderr, and the result to stdout.
    From then on the move goes only forward.
 
 4. A listener deletes the old consumer, and the command closes the record.
+   Where the listener does not take the consumer for the session's own, it keeps it, and the progress names the cause.
 
 The output lists the topics that the new path refuses.
 A name with other characters than those of an ordinary topic stands in quotes, and each character outside plain ASCII is written as an escape.
@@ -126,6 +128,7 @@ The command turns back by itself where it cannot read the place and the topics f
 | `only_old_path` | Wait until the native path brings the topic, or let the session stop following it. |
 | `holds_role` | Name the role with `--served-roles` once the role service serves it. Where the line says that `--served-roles` cannot name a role, let the session stop following that topic. |
 | `controller_lane` | Upgrade the daemon that writes the lane, and wait until its messages have expired. |
+| `topics_unread` | The session's row of topics is missing or damaged, and its old path has ended, so the move stays open. Repair the row that the line names, and run the same command again. |
 | `consumer_changes`, `old_side_unread` | Run the command again. If it stays, look at the listener and the hub. |
 | `other_path`, `path_disagrees` | Another request has changed the session's path. Set the path that the line names, as "Setting a path by hand" says, and run the same command again. |
 | `log_replaced` | The log was restored during the move. Run the command again. |

@@ -122,8 +122,12 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 	} {
 		t.Run(tc.reply.Name, func(t *testing.T) {
 			r := newForwardRig(t, tc.reply)
-			if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || len(r.told()) != 0 || r.answerCount() != 0 {
-				t.Fatalf("after the answer the question is %s, delivered %t, told %v, answered %d times; want it to wait", q.State, q.ForwardDelivered, r.told(), r.answerCount())
+			waits := store.QuestionForwarded
+			if tc.newKey {
+				waits = store.QuestionReceived
+			}
+			if q := r.only(); q.State != waits || q.ForwardDelivered || len(r.told()) != 0 || r.answerCount() != 0 {
+				t.Fatalf("after the answer the question is %s, delivered %t, told %v, answered %d times; want it to wait as %s", q.State, q.ForwardDelivered, r.told(), r.answerCount(), waits)
 			}
 			held := len(r.service.Keys())
 			r.restart()
@@ -300,6 +304,44 @@ func TestAForwardHasTheOutcomeOfTheTable(t *testing.T) {
 				t.Fatalf("to the role service %t: the listener got %+v and the role service %+v, delivered %t; want one send each with the id %s and one text, and the question delivered",
 					toService, onListener, onService, r.only().ForwardDelivered, key)
 			}
+		}
+	})
+}
+
+func TestTheLoopAnswersNoQuestionThatTheAgentMayHave(t *testing.T) {
+	for _, taken := range []rolestandin.Reply{rolestandin.Example("stored"), rolestandin.Delivers("ses_tester", 0)} {
+		t.Run(taken.Name+", and the agent comes back once the loop had time to answer", func(t *testing.T) {
+			unheard := taken
+			unheard.Unheard = true
+			r := newForwardRig(t, unheard)
+			if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || len(r.service.Sends()) != 1 {
+				t.Fatalf("the question is %s, delivered %t, after %d sends; want one send with no answer that the daemon can read", q.State, q.ForwardDelivered, len(r.service.Sends()))
+			}
+			r.gate.set(r.gate.running, "ses_tester", false)
+			r.service.Answers(taken)
+			r.drain()
+			if q := r.only(); !q.ForwardDelivered || r.answerCount() != 0 {
+				t.Fatalf("the agent has the question while it is stopped, and the question is %s, delivered %t, answered %d times by the loop; want it left to the agent", q.State, q.ForwardDelivered, r.answerCount())
+			}
+			r.gate.set(r.gate.running, "ses_tester", true)
+			r.drain()
+			if posts := r.dispatch.posts(); r.answerCount() != 0 || len(posts) != 0 || !r.only().ForwardDelivered {
+				t.Fatalf("the agent is to answer the question, and the loop answered it %d times and posted %s; the question is %s, delivered %t; want it left to the agent",
+					r.answerCount(), describe(posts), r.only().State, r.only().ForwardDelivered)
+			}
+		})
+	}
+	t.Run("nobody knows, and then nothing is stored", func(t *testing.T) {
+		r := newForwardRig(t, rolestandin.Example("unavailable while the message may be stored"))
+		r.gate.set(r.gate.running, "ses_tester", false)
+		r.drain()
+		if q := r.only(); q.State != store.QuestionForwarded || r.answerCount() != 0 {
+			t.Fatalf("while nobody knows whether the agent has the question, it is %s and answered %d times; want it to wait", q.State, r.answerCount())
+		}
+		r.service.Answers(rolestandin.Lapsed("ses_tester", native.HolderGone))
+		r.drain()
+		if posts := r.dispatch.posts(); r.only().State != store.QuestionPosted || r.answerCount() != 1 || len(posts) != 1 {
+			t.Fatalf("the agent has no such question, and the loop answered it %d times and posted %s; the question is %s; want one answer of the loop", r.answerCount(), describe(posts), r.only().State)
 		}
 	})
 }

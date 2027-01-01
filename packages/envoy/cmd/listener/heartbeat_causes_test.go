@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -520,6 +521,11 @@ func TestANewListenerSetsTheFilterAgainAfterALateUpdateOfTheOneBefore(t *testing
 	}
 }
 
+// A create that got no answer, that was still in flight when the registration answered, or that
+// ended with a consumer another listener had published does not count, and costs the session one
+// more full registration. In the fixed naming mode nats-server answers a create that equals the
+// consumer it already has as if it had made it, so a consumer that another listener made a moment
+// before with the same settings counts as this listener's own.
 func TestARegistrationThatLostTheCreateToAnotherListenerIsNotKept(t *testing.T) {
 	t.Parallel()
 	c := newHeartbeatCase(t, causeRigConfig{})
@@ -851,7 +857,7 @@ func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {
 		{
 			"ARefusalTakesTheFullPath",
 			&jetstream.APIError{Code: http.StatusInternalServerError, Description: "a consumer read the row planted the server to refuse"},
-			causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: string(refusedConsumerError)},
+			causeWant{path: causeFull, status: http.StatusServiceUnavailable, reason: refusal.ConsumerError.String()},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -880,12 +886,12 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 	c.keep(t, s)
 	requireRegistrationMemory(t, c.a, 1, "the kept session, before the listener loses its binding")
 
-	c.a.relays.setOwned(false)
+	c.a.relays.clearOwned(nil)
 	awaitRegistrationMemory(t, c.a, 0, "the listener lost its machine's durable binding")
 	c.register(t, s, "a heartbeat while the listener holds no durable binding", wantFullPath)
 	c.register(t, s, "a second heartbeat while the listener holds no durable binding", wantFullPath)
 
-	c.a.relays.setOwned(true)
+	c.a.relays.setOwned(endlessTerm())
 	awaitPulled(t, c.a.consumers, []string{s.id})
 	requireRegistrationMemory(t, c.a, 0, "the listener regained its machine's durable binding, before any heartbeat")
 	c.register(t, s, "the first registration once the listener regained its machine's durable binding", wantFullPath)
@@ -894,12 +900,28 @@ func TestATaskWithoutTheDurableBindingRunsTheFullPath(t *testing.T) {
 
 func TestAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T) {
 	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the stream read after its create refused: %t", refused), func(t *testing.T) {
+			t.Parallel()
+			testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t, refused)
+		})
+	}
+}
+
+func testAConsumerARestartRecreatedIsAnsweredAtItsNewStart(t *testing.T, refused bool) {
+	url := testnats.URL(t)
+	stall := startSubjectStallRelay(t, url)
 	relayClock := clocktest.New(time.Now())
-	c := newHeartbeatCase(t, causeRigConfig{relayClock: relayClock})
+	c := newCauseCaseOn(t, url, causeRigConfig{relayClock: relayClock, clientURL: stall.relayed}, heartbeatWireSubject)
 	s := newCauseSession(t, "restart_start", "notifications.team.restart-start")
 	c.keep(t, s)
 	old := c.a.startSeq(t, s.id)
-	c.recreateAtFloor(t, s, relayClock)
+	var recreated []func()
+	if refused {
+		refuse := refuseStreamReadAfterCreate(t, stall, c.a.deps.consumers.consumers, testnats.Connect(t, url))
+		recreated = append(recreated, refuse)
+	}
+	c.recreateAtFloor(t, s, relayClock, recreated...)
 	start := c.a.startSeq(t, s.id)
 	if start <= old {
 		t.Fatalf("the plant did not take: the restart left the consumer of %s at %d, want a start past %d", s.id, start, old)

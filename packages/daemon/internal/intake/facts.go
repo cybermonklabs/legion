@@ -586,11 +586,10 @@ type BasisChangesRead struct {
 func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
+	Issue  string
+	Parent string
+	Tree   string
+	Ran    string
 }
 
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -1065,6 +1064,16 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
+// ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
+// leaves the claim queued in the session it kept, until a retry or the next task start of the child starts it again.
+type ChildArchitectStopped struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+}
+
+func (f ChildArchitectStopped) namedIssue() (string, bool) { return f.Issue, true }
+
 func NamedClaim(c supervise.Claim) claim.Token {
 	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
 	if err != nil {
@@ -1342,6 +1351,7 @@ type Result struct {
 	Refusal    *Refusal
 	Duplicate  bool
 	Unspent    bool
+	Unnamed    bool
 	Defect     *DefectAnswer
 	Wait       *record.Run
 	WaitEnded  bool
@@ -1556,6 +1566,14 @@ func LookIDLine(id string) string {
 }
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	return ApplyFactThen(ctx, pool, source, eventID, fact, nil, handlers...)
+}
+
+// ApplyFactThen runs after in the same transaction once the fact's handlers settle.
+// The callback starts with its own handler scope if it applies another fact.
+func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers ...Handler,
+) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := testHooks.Load()
 	if hooks != nil && hooks.BeforeTransaction != nil {
@@ -1569,7 +1587,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	var reread []record.LaunchKey
 	for {
-		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		result, err := applyFact(ctx, pool, source, eventID, fact, after, handlers, hooks)
 		var needed *ReadsNeeded
 		if errors.As(err, &needed) && !joins &&
 			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
@@ -1589,7 +1607,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 }
 
-func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks) (Result, error) {
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers []Handler, hooks *TestHooks,
+) (Result, error) {
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1660,6 +1680,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return err
 		}
 		fact := settled
+		transaction := ctx
 		ctx, settle := OpenSettlers(ctx, applying...)
 		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
@@ -1667,6 +1688,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		result = applied
 		result.OutdatedBy = outdatedBy
+		if applied.Unnamed {
+			kind := fmt.Sprintf("%T", fact)
+			issue, _ := fact.namedIssue()
+			pg.OnCommit(ctx, func() {
+				slog.Error("intake: the workflow does not name this fact type", "type", kind, "issue", issue, "source", source, "event_id", eventID)
+			})
+		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -1680,7 +1708,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 				return err
 			}
 		}
-		return closeReplayed(ctx, tx, record.IntakeApplied)
+		if err := closeReplayed(ctx, tx, record.IntakeApplied); err != nil {
+			return err
+		}
+		if apply && after != nil {
+			return after(transaction, tx)
+		}
+		return nil
 	}); err != nil {
 		return Result{}, err
 	}
@@ -1728,6 +1762,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		result.Unnamed = result.Unnamed || applied.Unnamed
 	}
 	return result, nil
 }

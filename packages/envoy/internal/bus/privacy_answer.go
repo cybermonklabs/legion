@@ -102,10 +102,11 @@ type wholeListRequests struct{ ownReplyRequests }
 
 func (r wholeListRequests) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	answer, err := r.ownReplyRequests.RequestWithContext(ctx, subject, data)
-	if err != nil || !strings.HasPrefix(subject, jsAPI("STREAM.INFO", "")) {
+	stream, listed := strings.CutPrefix(subject, jsAPI("STREAM.INFO", ""))
+	if err != nil || !listed {
 		return answer, err
 	}
-	page, err := decodeSubjectsPage(answer.Data)
+	page, err := decodeSubjectsPage(answer.Data, stream)
 	eventline.APIError("wholeListRequests.RequestWithContext", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err

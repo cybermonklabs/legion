@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -23,6 +24,12 @@ import (
 const seenWithin = 69 * time.Hour
 
 const readsOfTheEnd = 3
+
+const (
+	namesStream       = "KV_" + consumernames.SessionBucket
+	namesSubject      = "$KV." + consumernames.SessionBucket + "."
+	nameOfTheConsumer = "the name of the session's consumer"
+)
 
 const (
 	endStays        = 2 * time.Minute
@@ -67,26 +74,69 @@ func (o oldSide) Look(ctx context.Context, sessionID string) (sessionmove.OldSta
 }
 
 func (o oldSide) Gone(ctx context.Context, sessionID string) (bool, error) {
-	names, err := o.names(ctx, sessionID)
-	switch {
-	case errors.Is(err, sessionmove.ErrChanging):
-		return false, nil
-	case err != nil:
+	record, fixed, err := o.recorded(ctx, sessionID)
+	if err != nil {
 		return false, err
 	}
-	info, err := o.consumer(ctx, names)
-	return err == nil && info == nil, err
+	gone := record.Op == nil && record.Restore == nil
+	names := []string{record.Current, fixed}
+	if op := record.Op; op != nil {
+		names = append(names, op.Candidate, op.Old)
+	}
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		stands, err := o.consumer(ctx, []string{name})
+		if err != nil {
+			return false, err
+		}
+		if stands == nil {
+			continue
+		}
+		if err := refused(sessionID, record, stands); err != nil {
+			return false, fmt.Errorf("the listener does not delete the session's consumer: %w", err)
+		}
+		gone = false
+	}
+	return gone, nil
+}
+
+func refused(sessionID string, record consumernames.Record, stands *consumer) error {
+	if err := consumernames.SessionNaming().Owns(sessionID, &stands.ConsumerInfo); err != nil {
+		return err
+	}
+	if record.Op == nil || record.Op.Candidate != stands.Name {
+		return nil
+	}
+	if err := record.Takes(&stands.ConsumerInfo); err != nil {
+		return err
+	}
+	return bus.SessionConsumerAdoptable(sessionID, stands.Name, stands.answer)
 }
 
 func (o oldSide) topics(ctx context.Context, sessionID string) ([]string, error) {
 	row, err := readRow(ctx, o.hub, bus.InterestBucket, func(ctx context.Context, kv bus.KeyValue) (store.Interest, error) {
 		return store.ReadInterestRow(ctx, kv, sessionID)
 	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return nil, badRow{fmt.Errorf("the session has no row of topics in %s: %w", bus.InterestBucket, err)}
+	}
 	if err != nil {
-		return nil, readFault("the session's stored topics", err)
+		err = readFault("the session's row of topics in "+bus.InterestBucket, err)
+		if errors.As(err, &damaged{}) {
+			err = badRow{err}
+		}
+		return nil, err
 	}
 	return row.Topics, nil
 }
+
+type badRow struct{ error }
+
+func (badRow) Is(target error) bool { return target == sessionmove.ErrBadRow }
+
+func (b badRow) Unwrap() error { return b.error }
 
 func readFault(what string, err error) error {
 	var form *json.SyntaxError
@@ -107,16 +157,10 @@ func (d damaged) Error() string { return d.what + ": the stored value does not d
 func (d damaged) Unwrap() error { return d.error }
 
 func (o oldSide) names(ctx context.Context, sessionID string) ([]string, error) {
-	fixed, valid := bus.SessionConsumerName(sessionID)
-	if !valid {
-		return nil, errors.New("the session's id names no consumer")
-	}
-	record, _, err := consumernames.NewKVStore(o.hub).Read(ctx, sessionID)
+	record, fixed, err := o.recorded(ctx, sessionID)
 	switch {
-	case errors.Is(err, consumernames.ErrNoRecord), errors.Is(err, consumernames.ErrRecordDeleted), errors.Is(err, consumernames.ErrNoStore):
-		return []string{fixed}, nil
 	case err != nil:
-		return nil, readFault("the name of the session's consumer", err)
+		return nil, err
 	case record.Op != nil || record.Restore != nil:
 		return nil, sessionmove.ErrChanging
 	case record.Current != "" && record.Current != fixed:
@@ -125,7 +169,35 @@ func (o oldSide) names(ctx context.Context, sessionID string) ([]string, error) 
 	return []string{fixed}, nil
 }
 
-func (o oldSide) consumer(ctx context.Context, names []string) (*jetstream.ConsumerInfo, error) {
+func (o oldSide) recorded(ctx context.Context, sessionID string) (consumernames.Record, string, error) {
+	var none consumernames.Record
+	fixed, valid := bus.SessionConsumerName(sessionID)
+	if !valid {
+		return none, "", errors.New("the session's id names no consumer")
+	}
+	stored, err := bus.LastValue(ctx, o.hub.api(), namesStream, namesSubject+sessionID, writer)
+	switch {
+	case hasCode(err, jetstream.JSErrCodeStreamNotFound), err == nil && stored.Seq == 0:
+		return none, fixed, nil
+	case err == nil && stored.Marker:
+		err = errors.New("somebody deleted it")
+	}
+	if err != nil {
+		return none, "", fmt.Errorf("read %s: %w", nameOfTheConsumer, err)
+	}
+	record, _, _, err := consumernames.DecodeKVValue(sessionID, stored.Data)
+	if err != nil {
+		return none, "", damaged{nameOfTheConsumer, err}
+	}
+	return record, fixed, nil
+}
+
+type consumer struct {
+	jetstream.ConsumerInfo
+	answer []byte
+}
+
+func (o oldSide) consumer(ctx context.Context, names []string) (*consumer, error) {
 	for _, name := range names {
 		answer, err := o.hub.RequestWithContext(ctx, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name, nil)
 		if err != nil {
@@ -145,7 +217,7 @@ func (o oldSide) consumer(ctx context.Context, names []string) (*jetstream.Consu
 		case info.Name != name:
 			return nil, errors.New("the answer about the session's consumer names another one")
 		}
-		return &info.ConsumerInfo, nil
+		return &consumer{info.ConsumerInfo, answer.Data}, nil
 	}
 	return nil, nil
 }
@@ -170,7 +242,7 @@ func (o oldSide) place(ctx context.Context, sessionID string, names, stored []st
 		if err != nil {
 			return nil, "", err
 		}
-		if before, err := o.beforePassedOver(ctx, info, topics, confirmed.Seq); err != nil || before < confirmed.Seq {
+		if before, err := o.beforePassedOver(ctx, log, info, topics, confirmed.Seq); err != nil || before < confirmed.Seq {
 			confirmed.Seq = before
 			return confirmed, "", err
 		}
@@ -217,9 +289,9 @@ func (o oldSide) lost(ctx context.Context, log bus.StreamInfo, place uint64) (bo
 	return lost, err
 }
 
-func (o oldSide) beforePassedOver(ctx context.Context, info *jetstream.ConsumerInfo, topics []string, place uint64) (uint64, error) {
+func (o oldSide) beforePassedOver(ctx context.Context, log bus.StreamInfo, info *consumer, topics []string, place uint64) (uint64, error) {
 	by := handedOutBy(info)
-	if place == 0 || by.IsZero() {
+	if place == 0 || place < log.State.FirstSeq || by.IsZero() {
 		return place, nil
 	}
 	since := by.Add(hubsClocksApart)
@@ -227,8 +299,12 @@ func (o oldSide) beforePassedOver(ctx context.Context, info *jetstream.ConsumerI
 	if err != nil || !stored.IsZero() && !stored.After(since) {
 		return place, err
 	}
+	number, err := o.firstSince(ctx, since, log.State.FirstSeq, place)
+	if err != nil {
+		return place, err
+	}
 	for _, topic := range topics {
-		first, err := o.firstSince(ctx, topic, since)
+		first, err := o.next(ctx, topic, number)
 		if err != nil {
 			return place, err
 		}
@@ -239,52 +315,59 @@ func (o oldSide) beforePassedOver(ctx context.Context, info *jetstream.ConsumerI
 	return place, nil
 }
 
-func (o oldSide) firstSince(ctx context.Context, topic string, since time.Time) (uint64, error) {
-	question, err := json.Marshal(struct {
-		Since time.Time `json:"start_time"`
-		Topic string    `json:"next_by_subj"`
-	}{since, topic})
-	if err != nil {
-		return 0, err
-	}
-	answer, err := o.hub.RequestWithContext(ctx, "$JS.API.STREAM.MSG.GET."+bus.Stream, question)
-	if err != nil {
-		return 0, fmt.Errorf("read the log's first message on a topic since a time: %w", err)
-	}
-	var first struct {
-		Message *struct {
-			Topic    string    `json:"subject"`
-			Seq      uint64    `json:"seq"`
-			StoredAt time.Time `json:"time"`
-		} `json:"message"`
-		Error *jetstream.APIError `json:"error"`
-	}
-	switch err := json.Unmarshal(answer.Data, &first); {
-	case err != nil:
-		return 0, fmt.Errorf("read the answer about the log's first message since a time: %w", err)
-	case first.Error != nil && first.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
-		last, err := bus.LastValue(ctx, o.hub.api(), bus.Stream, topic, writer)
-		if err == nil && !last.StoredAt.Before(since) {
-			err = errors.New("the log's leader found no message on a topic since a time, and holds a newer one")
+func (o oldSide) firstSince(ctx context.Context, since time.Time, first, last uint64) (uint64, error) {
+	for first < last {
+		middle := first + (last-first)/2
+		stored, err := numbered(bus.NextValue(ctx, o.hub.api(), bus.Stream, ">", middle))
+		if err != nil {
+			return 0, fmt.Errorf("search the log for its first message since a time: %w", err)
 		}
-		return 0, err
-	case first.Error != nil:
-		return 0, fmt.Errorf("read the log's first message on a topic since a time: %w", first.Error)
-	case first.Message == nil || first.Message.Seq == 0 || first.Message.StoredAt.Before(since) || !bus.SubjectContains(topic, first.Message.Topic):
-		return 0, errors.New("the answer about the log's first message on a topic since a time names another message")
+		if stored.StoredAt.After(since) {
+			last = middle
+		} else {
+			first = stored.Seq + 1
+		}
 	}
-	return first.Message.Seq, nil
+	return first, nil
+}
+
+func (o oldSide) next(ctx context.Context, topic string, from uint64) (uint64, error) {
+	stored, err := numbered(bus.NextValue(ctx, o.hub.api(), bus.Stream, topic, from))
+	if !errors.Is(err, bus.ErrNoMessage) {
+		return stored.Seq, err
+	}
+	last, err := o.last(ctx, topic)
+	if err == nil && last.Seq >= from {
+		err = fmt.Errorf("the log holds message %d on a topic, and a search from message %d did not find it", last.Seq, from)
+	}
+	return 0, err
+}
+
+func (o oldSide) last(ctx context.Context, topic string) (bus.StreamValue, error) {
+	return numbered(bus.LastValue(ctx, o.hub.api(), bus.Stream, topic, writer))
+}
+
+func numbered(stored bus.StreamValue, err error) (bus.StreamValue, error) {
+	if errors.Is(err, bus.ErrBrokenHeader) {
+		return stored, nil
+	}
+	return stored, err
 }
 
 func (o oldSide) storedAt(ctx context.Context, seq uint64) (time.Time, error) {
 	read, err := bus.ReadExactValue(ctx, o.hub.api(), bus.Stream, seq)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return time.Time{}, nil
+	if !errors.Is(err, bus.ErrNoMessage) {
+		stored, err := numbered(read.Value, err)
+		return stored.StoredAt, err
 	}
-	return read.Value.StoredAt, err
+	held, err := bus.HoldsSequence(ctx, o.hub.api(), bus.Stream, seq)
+	if err == nil && held {
+		err = fmt.Errorf("the log holds message %d and does not return it", seq)
+	}
+	return time.Time{}, err
 }
 
-func handedOutBy(info *jetstream.ConsumerInfo) time.Time {
+func handedOutBy(info *consumer) time.Time {
 	switch {
 	case info.Delivered.Last != nil:
 		return *info.Delivered.Last
@@ -294,13 +377,13 @@ func handedOutBy(info *jetstream.ConsumerInfo) time.Time {
 	return time.Time{}
 }
 
-func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo, topics []string) (bool, error) {
+func (o oldSide) holdsNewer(ctx context.Context, info *consumer, topics []string) (bool, error) {
 	seen := info.Delivered.Stream
 	if info.Config.OptStartSeq > 0 {
 		seen = max(seen, info.Config.OptStartSeq-1)
 	}
 	for _, topic := range topics {
-		last, err := bus.LastValue(ctx, o.hub.api(), bus.Stream, topic, writer)
+		last, err := o.last(ctx, topic)
 		if err != nil {
 			return false, err
 		}
@@ -311,7 +394,7 @@ func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo, t
 	return false, nil
 }
 
-func topicsOf(sessionID string, info *jetstream.ConsumerInfo, stored []string) ([]string, error) {
+func topicsOf(sessionID string, info *consumer, stored []string) ([]string, error) {
 	topics := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		topics = append(topics, info.Config.FilterSubject)

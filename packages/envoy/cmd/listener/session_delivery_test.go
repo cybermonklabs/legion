@@ -119,7 +119,12 @@ func (rig *sessionConsumerRig) post(t *testing.T, path, body string) string {
 
 func (rig *sessionConsumerRig) subscribe(t *testing.T, body string) subscribeAnswer {
 	t.Helper()
-	answer := subscribeAnswer{raw: rig.post(t, "/v1/interests/subscribe", body)}
+	return subscribeAnswerOf(t, rig.post(t, "/v1/interests/subscribe", body))
+}
+
+func subscribeAnswerOf(t *testing.T, raw string) subscribeAnswer {
+	t.Helper()
+	answer := subscribeAnswer{raw: raw}
 	if err := json.Unmarshal([]byte(answer.raw), &answer); err != nil {
 		t.Fatalf("decode the registration's answer %s: %v", answer.raw, err)
 	}
@@ -1130,7 +1135,7 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	if lines := strings.Count(rig.harness.logs.String(), "every registration is refused until the grant carries them"); lines != 1 {
 		t.Fatalf("the missing grant was logged %d times, want once:\n%s", lines, rig.harness.logs.String())
 	}
-	if rig.deps.consumers.deleteConsumer(context.Background(), rig.deps, "ses_ungranted_gone", nil) {
+	if rig.deps.consumers.deleteConsumer(context.Background(), rig.deps, "ses_ungranted_gone", nil, nil) {
 		t.Fatal("the delete of ses_ungranted_gone's consumer reported the consumer gone; this user may make no session consumer call at all")
 	}
 	if lines := strings.Count(rig.harness.logs.String(), "every registration is refused until the grant carries them"); lines != 1 {
@@ -1291,9 +1296,9 @@ type heldCreates struct {
 
 func (h *heldCreates) let() { h.once.Do(func() { close(h.release) }) }
 
-func heldCreateRig(t *testing.T) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
+func heldCreateRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) (*sessionConsumerRig, *clocktest.Fake, *recordingRelay, time.Time) {
 	t.Helper()
-	rig := newSessionConsumerRig(t)
+	rig := newSessionConsumerRig(t, sessionOptions...)
 	clock := clocktest.New(time.Now())
 	rig.deps.clock, rig.deps.consumers.clock = clock, clock
 	relay := &recordingRelay{}

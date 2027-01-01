@@ -511,6 +511,9 @@
         "keep_volume": {
           "type": "boolean"
         },
+        "keep_volume_limit": {
+          "type": "integer"
+        },
         "metadata": {
           "$ref": "#/definitions/ApiMetadataSettings"
         },
@@ -1083,9 +1086,6 @@
         },
         "port": {
           "type": "integer"
-        },
-        "private_name_rules_file": {
-          "type": "string"
         },
         "probe_interval_seconds": {
           "type": "integer"

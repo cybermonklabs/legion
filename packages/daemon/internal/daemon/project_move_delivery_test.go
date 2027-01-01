@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -29,6 +30,15 @@ func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 	moveEventually(t, "the release's daemon reading the work Dispatch gave the task worker", func() bool {
 		return r.tasks.foldsOf(m.silent.key, rd.arrived) > 0
 	})
+}
+
+func (m *projectMove) publishTaskChange(issue idleRigIssue) uint64 {
+	r := m.rig
+	r.t.Helper()
+	_, stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
+		return idleRigTaskChanged(r.cfg.Project, issue.key, seq, string(issue.role))
+	})
+	return r.publish("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, "dispatch", eventID, string(stored))
 }
 
 func (m *projectMove) checkHeldTaskWork(t *testing.T, rd *moveRelease) {

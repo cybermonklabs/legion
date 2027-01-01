@@ -475,7 +475,7 @@ func TestABurstWhoseProjectHoldsU0000IsFinished(t *testing.T) {
 
 func wholeReadRecords(project string) *storetest.RunningStatements {
 	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
-		return sql == insertRead && len(args) == 8 && args[0] == project && args[5] == readKindRead
+		return sql == insertRead && len(args) > 5 && args[0] == project && args[5] == readKindRead
 	})
 }
 

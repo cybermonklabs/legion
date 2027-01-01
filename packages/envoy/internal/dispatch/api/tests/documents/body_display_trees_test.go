@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -356,7 +357,7 @@ func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 			}
 
 			nodes := apitest.DecodeBody[struct {
-				Rows []core.PersonNodeForTest `json:"rows"`
+				Rows []graph.PersonNodeForTest `json:"rows"`
 			}](t, apitest.TreesRequest(t, handler, "/api/v1/people/alice/nodes", true))
 			found := false
 			for _, node := range nodes.Rows {

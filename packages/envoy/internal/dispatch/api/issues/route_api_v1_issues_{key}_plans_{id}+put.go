@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -35,7 +36,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"plan_attempt or the current one, while another project's team holds the plan task under the plan grant it recorded. " +
 		"It may name the plan group, task placement and attestations, and archives for removed work. " +
 		"In a task-form plan, a task's needs name other tasks of the plan, selected tasks in other issues, or whole issues. " +
-		core.QualifiedNeedText +
+		legionkit.QualifiedNeedText +
 		"A first task-form plan in the owner-alone plan group must be a default plan that the issue's proven daemon writes: " +
 		"once the route's other checks admit a write, any other is 403 ROLE_HOLDER_FORBIDDEN. " +
 		"A plan that lists steps cannot replace the selected task plan. A 409 STATE_STALE from the graph check means the selected plan or " +
@@ -53,8 +54,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A null previous_version counts as absent. " +
 		planSourceDefaultText +
 		"When Dispatch stores the plan, a plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).putIssuePlan(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).putIssuePlan(arg0, arg1)
 	},
 	GoingExempt: goingWriteLegionRecord,
 	Successor:   core.SuccessorIs(http.MethodPut, "/issues/{key}/plans/{id}"),

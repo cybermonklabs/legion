@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,7 +119,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				if list.Code != http.StatusOK {
 					t.Fatalf("list the issue's documents (%s): status=%d body=%s", path, list.Code, list.Body.String())
 				}
-				for _, listed := range apitest.DecodeBody[[]core.ArtifactRead](t, list) {
+				for _, listed := range apitest.DecodeBody[[]documentkit.ArtifactRead](t, list) {
 					if listed.ID == document.ID {
 						t.Fatalf("%s still holds %s: %s", path, document.ID, list.Body.String())
 					}

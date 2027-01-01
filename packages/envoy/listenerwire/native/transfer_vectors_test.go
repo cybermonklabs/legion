@@ -217,9 +217,13 @@ func TestTransferVectors(t *testing.T) {
 			t.Errorf("%s: in the other version DecodeTransfer = %+v, %v; want a refusal %s", row.Name, transfer, err, refusal)
 		}
 	}
+	const readsInRandomMapOrder = 64
 	for _, row := range vectors.Refused {
-		if transfer, err := native.DecodeTransfer(row.body()); !refusedFor(err, row.Reason) {
-			t.Errorf("%s: DecodeTransfer = %+v, %v; want a refusal %s", row.Name, transfer, err, row.Reason)
+		for range readsInRandomMapOrder {
+			if transfer, err := native.DecodeTransfer(row.body()); !refusedFor(err, row.Reason) {
+				t.Errorf("%s: DecodeTransfer = %+v, %v; want a refusal %s", row.Name, transfer, err, row.Reason)
+				break
+			}
 		}
 	}
 	for _, row := range vectors.TransferKeys {
@@ -272,7 +276,7 @@ func closedWith(topics []string) native.Transfer {
 func topicsOf(size int) []string {
 	const long = 258
 	var topics []string
-	for left := size; left > 0; {
+	for left := size - 1; left > 0; {
 		next := left
 		if left >= 2*long {
 			next = long

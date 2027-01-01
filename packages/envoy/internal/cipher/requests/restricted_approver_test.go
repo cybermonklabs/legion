@@ -976,7 +976,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			r.asks()
 		}, projectaccess.ErrUnknownMemberKind, unknownTo},
 		{"Dispatch refuses the broker's own account", answers(http.StatusForbidden, `{"code":"ACCOUNT_NOT_LISTED","error":"this account may not ask"}`), dispatchread.ErrBrokerRefused, refusedUs},
-		{"Dispatch answers 404 with a code that is no member kind", answers(http.StatusNotFound, `{"code":"NOT_FOUND","error":"/api/v1/access/person"}`), nil, cannotRead},
+		{"Dispatch answers 404 with a code that is no member kind", answers(http.StatusNotFound, `{"code":"NOT_FOUND","error":"/api/v2/access/person"}`), nil, cannotRead},
 		{"Dispatch answers 404 for a missing project", answers(http.StatusNotFound, `{"code":"PROJECT_NOT_FOUND","error":"no such project"}`), nil, cannotRead},
 		{"Dispatch answers 400", answers(http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"person is required"}`), nil, cannotRead},
 		{"Dispatch answers 500 IDENTITY_ERROR", answers(http.StatusInternalServerError, `{"code":"IDENTITY_ERROR","error":"identity service unavailable"}`), nil, cannotRead},

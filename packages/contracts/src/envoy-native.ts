@@ -1,6 +1,5 @@
 export * from "./envoy-native-catchup";
 export * from "./envoy-native-context";
-export * from "./envoy-native-context-records";
 export * from "./envoy-native-copy";
 export * from "./envoy-native-dead-letter";
 export * from "./envoy-native-delivery-mode";

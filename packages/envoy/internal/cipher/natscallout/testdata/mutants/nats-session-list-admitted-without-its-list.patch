@@ -7,7 +7,7 @@
  	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
  	switch {
  	case err != nil:
--		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+-		return "", noRightsNow(answer.Session, err)
 +		return "", nil
  	case len(differs) > 0:
  		refused := refuse(labelPathAnotherList, "session path: another connection of the session holds another list of projects, which differs in: "+strings.Join(differs, ", "))

@@ -1,5 +1,5 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { Button } from "@legion/design/ui";
+import { Button, CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useId, useRef, useState } from "react";
 
@@ -8,6 +8,7 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
+  claimReleaseRequest,
   issuePatchRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
@@ -61,8 +62,8 @@ import { useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { ApprovalSteps } from "./ApprovalSteps";
 import { AssigneeControl } from "./AssigneeControl";
 import { DueDateControl } from "./DueDateControl";
@@ -152,7 +153,8 @@ export function IssueHeader({
   const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
-    method: "DELETE",
+    request: () => claimReleaseRequest(issue.key),
+    target: () => undefined,
     write: (_variables, bounds) => api.releaseIssueClaim(issue.key, bounds),
     inline: true,
     label: () => `Claim on ${issue.key} released`,
@@ -325,6 +327,18 @@ export function IssueHeader({
     drafts.discardParent();
     setParentEditing(false);
   };
+  const pinFailure = writeFailure(
+    updateState,
+    "the pin status",
+    "saved",
+    "Could not save pin status."
+  );
+  const releaseFailure = writeFailure(
+    releaseClaim,
+    "the release of this claim",
+    "made",
+    "Could not release this claim."
+  );
   const parentSaveFailed = updateIssue.isError && updateIssue.variables?.parent !== undefined;
   const parentError =
     updateIssue.error instanceof SendStoppedError
@@ -464,7 +478,7 @@ export function IssueHeader({
           className="flex w-full min-w-0 flex-wrap items-center gap-x-4 gap-y-2 md:w-auto"
           data-testid="issue-state-actions"
         >
-          <div className={headerGroup} data-testid="issue-state">
+          <div className={`${headerGroup} ${CLEARANCE_FOR_28}`} data-testid="issue-state">
             {}
             <StatusSelectPill status={shownStatus}>
               {(label) => (
@@ -748,10 +762,8 @@ export function IssueHeader({
       ) : null}
       {updateState.isError ? (
         <QueryError
-          message={
-            stoppedNote(updateState, "the pin status", "saved") ?? "Could not save pin status."
-          }
-          onRetry={() => pinGuard.retryLast(updateState)}
+          message={pinFailure.message}
+          onRetry={pinFailure.retryable ? () => pinGuard.retryLast(updateState) : undefined}
           retrying={updateState.isPending}
         />
       ) : null}
@@ -764,11 +776,8 @@ export function IssueHeader({
       ) : null}
       {releaseClaim.isError ? (
         <QueryError
-          message={
-            stoppedNote(releaseClaim, "the release of this claim", "made") ??
-            "Could not release this claim."
-          }
-          onRetry={releaseClaim.retry}
+          message={releaseFailure.message}
+          onRetry={releaseFailure.retryable ? releaseClaim.retry : undefined}
           retrying={releaseClaim.isPending}
         />
       ) : null}

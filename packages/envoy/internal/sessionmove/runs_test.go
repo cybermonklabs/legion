@@ -30,7 +30,7 @@ func TestTheOutputOfAMove(t *testing.T) {
 10:14:11Z topics   1 taken along, 1 refused: notifications.example.a..b
 10:14:11Z          From here the move goes only forward.
 10:14:11Z waits    for the listener to delete the old consumer. This has no time limit.
-10:14:31Z consumer deleted
+10:14:36Z consumer deleted
 `)
 	requireText(t, "the result", out.Text, "handed over: native serves ses_moved after 480, change 1\n")
 	raw, requests := string(w.raw), w.Requests

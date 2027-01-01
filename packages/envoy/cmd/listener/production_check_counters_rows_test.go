@@ -255,7 +255,7 @@ func runRecordCounterRows(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, logging.NewWithWriter("test", io.Discard))
+				recordFollowedTopics(testwait.Context(t), r.deps, id, nil, false, logging.NewWithWriter("test", io.Discard))
 				kvchunktest.HeadLayout(t, r.interests, id)
 				entry, err := r.deps.sessions.Get(id)
 				if err != nil {
@@ -474,7 +474,7 @@ func runAbsentRecordCounterRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: id, Title: entry.Title, Capabilities: entry.Capabilities, Topics: []string{}}, nil); err != nil {
+		if err := reconcileKnown(testwait.Context(t), r.known, id, []string{}, entry, false); err != nil {
 			t.Fatal(err)
 		}
 		w := startCounterWindow(t, r)
@@ -507,12 +507,12 @@ func runAbsentRecordCounterRows(t *testing.T) {
 }
 
 func runEdgeCounterRows(t *testing.T) {
-	for _, kind := range []string{"renewal", "gap_mark_set", "gap_mark_clear", "gap_mark_set loses first compare-and-swap"} {
+	for _, kind := range []string{"renewal", "gap_mark_set", "gap_mark_clear", "elsewhere_mark", "gap_mark_set loses first compare-and-swap"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			r := newCounterTermRig(t, false)
 			const id = "ses_counter"
-			if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"COUNTER"}}); err != nil {
+			if err := r.harness.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"COUNTER"}, AdmissionToken: "counter"}); err != nil {
 				t.Fatal(err)
 			}
 			logger := logging.NewWithWriter("test", io.Discard)
@@ -547,6 +547,10 @@ func runEdgeCounterRows(t *testing.T) {
 				hold.renewThroughOutage(testwait.Context(t), r.harness.sessions, nil, session.SessionEntry{MachineID: "test-machine"}, nil)
 			case "gap_mark_clear":
 				relays.repositoryGapSent(testwait.Context(t), id, mark)
+			case "elsewhere_mark":
+				if err := r.harness.sessions.MarkServedElsewhere(testwait.Context(t), id, "counter", sentSeries(r.counters.EdgeSessionWrites, "kind", kind)); err != nil {
+					t.Fatal(err)
+				}
 			default:
 				var err error
 				mark, err = relays.noteRepositoryGap(testwait.Context(t), id)
@@ -703,7 +707,7 @@ func runCounterZeroRow(t *testing.T) {
 					}
 					w = startCounterWindowInHook(t, r)
 				}
-				r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, id, nil)
+				r.deps.consumers.deleteConsumer(testwait.Context(t), r.deps, id, nil, nil)
 				finishCounterRewrites(t, r)
 			}
 			after := heartbeatCounterSamples(t, r.met)

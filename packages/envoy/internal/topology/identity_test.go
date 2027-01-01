@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -65,6 +66,27 @@ func TestAStoresIdentity(t *testing.T) {
 			}
 			row.run(t)
 		})
+	}
+}
+
+func TestFanoutsRowStoreAloneCarriesAnIdentity(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	rows, liveness := "KV_"+native.FanoutBucket, "KV_"+topology.FanoutLivenessBucket
+	stores := []topology.Store{rowNamed(t, rows), rowNamed(t, liveness)}
+	h.applied(t, stores)
+	made := h.stream(t, rows).Metadata[bus.StreamIDMetadataKey]
+	if made == "" {
+		t.Fatal("apply gave the store of fan-out's rows no identity")
+	}
+	if changes := h.applied(t, stores); len(changes) > 0 {
+		t.Fatalf("the second apply changed %v, want nothing", changes)
+	}
+	if kept := h.stream(t, rows).Metadata[bus.StreamIDMetadataKey]; kept != made {
+		t.Fatalf("the second apply changed the identity of fan-out's rows from %s to %s", made, kept)
+	}
+	if given := h.stream(t, liveness).Metadata[bus.StreamIDMetadataKey]; given != "" {
+		t.Fatalf("apply gave fan-out's liveness store the identity %s, want none", given)
 	}
 }
 

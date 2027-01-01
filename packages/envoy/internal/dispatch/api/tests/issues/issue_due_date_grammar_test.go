@@ -8,21 +8,21 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
 
 func TestAnIssueDueDateIsADayOrNothing(t *testing.T) {
 	t.Parallel()
 
 	t.Run("absent", func(t *testing.T) {
-		day, provided, err := core.ParseIssueDueDateForTest(nil)
+		day, provided, err := issuekit.ParseIssueDueDateForTest(nil)
 		if err != nil || provided || day != nil {
 			t.Fatalf("parseIssueDueDate(nil) = (%v, %v, %v), want (nil, false, nil)", day, provided, err)
 		}
 	})
 
 	t.Run("null", func(t *testing.T) {
-		day, provided, err := core.ParseIssueDueDateForTest(json.RawMessage("null"))
+		day, provided, err := issuekit.ParseIssueDueDateForTest(json.RawMessage("null"))
 		if err != nil || !provided || day != nil {
 			t.Fatalf("parseIssueDueDate(null) = (%v, %v, %v), want (nil, true, nil)", day, provided, err)
 		}
@@ -37,7 +37,7 @@ func TestAnIssueDueDateIsADayOrNothing(t *testing.T) {
 	} {
 		t.Run("accepted/"+want, func(t *testing.T) {
 			raw, _ := json.Marshal(want)
-			day, provided, err := core.ParseIssueDueDateForTest(raw)
+			day, provided, err := issuekit.ParseIssueDueDateForTest(raw)
 			if err != nil || !provided || day == nil || *day != want {
 				t.Fatalf("parseIssueDueDate(%s) = (%v, %v, %v), want (%q, true, nil)", raw, day, provided, err, want)
 			}
@@ -64,7 +64,7 @@ func TestAnIssueDueDateIsADayOrNothing(t *testing.T) {
 	}
 	for _, tc := range refused {
 		t.Run("refused/"+tc.name, func(t *testing.T) {
-			day, _, err := core.ParseIssueDueDateForTest(json.RawMessage(tc.raw))
+			day, _, err := issuekit.ParseIssueDueDateForTest(json.RawMessage(tc.raw))
 			if err == nil {
 				t.Fatalf("parseIssueDueDate(%s) = %v, want DUE_DATE_INPUT refusal", tc.raw, day)
 			}

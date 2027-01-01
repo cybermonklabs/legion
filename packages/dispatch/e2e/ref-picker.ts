@@ -45,6 +45,25 @@ export function highlightedRow(list: Locator): Locator {
   return list.locator('[role="option"][aria-selected="true"]');
 }
 
+export function hiddenParts(list: Locator): Promise<string[]> {
+  return list.evaluate((node) => {
+    const { bottom, left, right, top } = node.getBoundingClientRect();
+    const inset = 6;
+    const parts = {
+      foot: bottom - inset,
+      head: top + inset,
+      middle: (top + bottom) / 2,
+    };
+    return Object.entries(parts)
+      .filter(([, y]) =>
+        [left + inset, (left + right) / 2, right - inset].some(
+          (x) => !node.contains(document.elementFromPoint(x, y))
+        )
+      )
+      .map(([part]) => part);
+  });
+}
+
 export async function expectPickerArrowWalk(field: Locator, count: number): Promise<void> {
   const list = refPicker(field.page());
   const rows = list.getByRole("option");

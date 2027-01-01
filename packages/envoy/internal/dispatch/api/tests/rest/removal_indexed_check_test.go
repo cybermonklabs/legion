@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -58,20 +57,21 @@ func TestARemovalBlockedByTheReadTableEndsAtItsTransactionBound(t *testing.T) {
 	if early, answeredBeforeWait := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredBeforeWait {
 		t.Fatalf("the removal answered %d before it queued behind the holder: %s", early.response.Code, early.response.Body.String())
 	}
+	waited := pid()
 	refused := testwait.Receive(t, "the removal to answer at its transaction bound while user_document_reads stands locked", answered)
 	code, _ := testserver.RefusalOf(t, refused.response)
 	if refused.response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
 		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 503 TRANSACTION_TIMEOUT: %s",
 			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
-	requireRemovalLockTimeoutRefusal(t, trace.Recorded(), pid)
+	requireRemovalLockTimeoutRefusal(t, trace.Recorded(), waited)
 	testwait.Until(t, "the timed-out removal to release its write lock on artifacts", func() (bool, bool) {
 		var holdsWriteLock bool
 		if err := database.Pool.QueryRow(ctx, `
 			select exists (select 1 from pg_locks
 				where pid = $1 and locktype = 'relation' and relation = 'artifacts'::regclass
 				  and mode = 'RowExclusiveLock' and granted)
-		`, pid).Scan(&holdsWriteLock); err != nil {
+		`, waited).Scan(&holdsWriteLock); err != nil {
 			t.Fatalf("read the timed-out removal's write lock: %v", err)
 		}
 		return holdsWriteLock, !holdsWriteLock
@@ -192,7 +192,7 @@ func requireRemovalLockTimeoutRefusal(t *testing.T, events []apitest.StatementTr
 		case event.Sql == deleteArtifact:
 			state := store.ReadSQLState(event.Err)
 			if !bounded || !(errors.Is(event.Err, context.DeadlineExceeded) ||
-				state.Is(sqlstate.TransactionTimeout) || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
+				state.Is(store.TransactionTimeout) || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
 				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.Err)
 			}
 			refusals++

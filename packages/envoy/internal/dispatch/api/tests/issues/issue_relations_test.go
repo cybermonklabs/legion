@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -254,11 +255,11 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 
-	cached := core.CreateIssueInputForTest{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
+	cached := issuekit.CreateIssueInputForTest{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
 	if err := cached.ValidateJSONBody(nil); err != nil {
 		t.Fatalf("ValidateJSONBody: %v", err)
 	}
-	resolved, err := core.ResolveIssueWaitsForTest(core.CreateIssueInputWaitsForTest(&cached))
+	resolved, err := issuekit.ResolveIssueWaitsForTest(issuekit.CreateIssueInputWaitsForTest(&cached))
 	if err != nil || !slices.Equal(core.IssueWaitsInputTargetsForTest(&resolved), []string{"SPELL-1", "SPELL-2"}) {
 		t.Fatalf("resolveIssueWaits = %+v, err %v", resolved, err)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
@@ -73,6 +74,14 @@ func (m *sessionDelivery) lastSide(sessionID string, told *sessionpath.Told) ses
 	return m.paths.Last(sessionID, told)
 }
 
+func (m *sessionDelivery) refreshSide(ctx context.Context, sessionID string) {
+	m.askSide(ctx, sessionID, nil)
+}
+
+func (m *sessionDelivery) hasMoved(sessionID string) bool {
+	return m.lastSide(sessionID, nil).HandedOver
+}
+
 func (m *sessionDelivery) lookAtMoves() *sessionpath.Look {
 	if m.paths == nil {
 		return nil
@@ -99,7 +108,7 @@ func (m *sessionDelivery) heardSide(sessionID string, answer sessionpath.Answer)
 	if m.configuredNoGrant() {
 		return
 	}
-	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) {
+	if answer.Delete || m.keptStart(sessionID).start > 0 || m.consumers.HoldsStart(sessionID) || answer.Word && m.untold(sessionID) != "" {
 		m.handedOver.begin(sessionID, m.settleHandedOver)
 	}
 }
@@ -124,6 +133,42 @@ func (m *sessionDelivery) pathMoved(sessionID string) {
 		m.relay.pathChanged(sessionID)
 	}
 	m.heardSide(sessionID, answer)
+}
+
+func (m *sessionDelivery) untold(sessionID string) (admission string) {
+	if m.sessions == nil {
+		return ""
+	}
+	if entry, _ := m.sessions.Lookup(sessionID); !entry.ServedElsewhere() {
+		return entry.AdmissionToken
+	}
+	return ""
+}
+
+func (m *sessionDelivery) followMarks() {
+	m.sessions.OnChange(func(change session.Change) {
+		if change.Entry != nil {
+			m.heardByAnother(change.SessionID, change.Previous)
+		}
+	})
+	held, _ := m.sessions.List(session.IncludeUnresponsive())
+	for _, each := range held {
+		m.heardByAnother(each.SessionID, nil)
+	}
+}
+
+func (m *sessionDelivery) heardByAnother(sessionID string, previous *session.SessionEntry) {
+	if m.paths == nil {
+		return
+	}
+	entry, _ := m.sessions.Lookup(sessionID)
+	elsewhere := entry.ServedElsewhere()
+	if !elsewhere && previous != nil && previous.AdmissionToken == entry.AdmissionToken {
+		return
+	}
+	if m.paths.Hear(sessionID, elsewhere) {
+		m.pathMoved(sessionID)
+	}
 }
 
 func readTransfers(client *bus.Client, edge bool) bus.JetStreamAPI {
@@ -159,6 +204,18 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 	return start, create, err
 }
 
+// startsElsewhere refuses a registration that waits for a create sent before it: the session can have moved
+// since, and this listener must not tell it then that its consumer starts here.
+func (m *sessionDelivery) startsElsewhere(ctx context.Context, d *listenerDeps, sessionID string, topics []string, asked sessionAsked) *deliveryRefusal {
+	switch side := m.askSide(ctx, sessionID, &asked.told); {
+	case side.Side == sessionpath.NotOld:
+		return asked.refusal(sessionID, errServedElsewhere)
+	case side.Side == sessionpath.NotKnown && !registeredAs(d, sessionID, topics):
+		return asked.refusal(sessionID, &sideNotKnownError{lack: side.Lack})
+	}
+	return nil
+}
+
 func (m *sessionDelivery) standing(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string) (bus.SessionConsumerStart, error) {
 	if !registeredAs(d, sessionID, topics) {
 		return bus.SessionConsumerStart{}, errNothingStands
@@ -190,18 +247,18 @@ func (asked sessionAsked) refusal(sessionID string, err error) *deliveryRefusal 
 	var notKnown *sideNotKnownError
 	switch {
 	case errors.Is(err, errServedElsewhere) && asked.install != "":
-		return &deliveryRefusal{status: http.StatusConflict, Error: asked.install, Reason: refusedPathTooOld}
+		return &deliveryRefusal{status: http.StatusConflict, Error: asked.install, Reason: refusal.PathTooOld}
 	case errors.Is(err, errServedElsewhere):
 		return &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  fmt.Sprintf("%s moves to another path, or is on one, and this listener does not serve it there: try again", sessionID),
-			Reason: refusedPathElsewhere,
+			Reason: refusal.PathElsewhere,
 		}
 	case errors.As(err, &notKnown):
 		return &deliveryRefusal{
 			status: http.StatusServiceUnavailable,
 			Error:  fmt.Sprintf("%s, so this listener makes nothing new for %s: try again", notKnown.lack, sessionID),
-			Reason: refusedPathUnknown,
+			Reason: refusal.PathUnknown,
 		}
 	}
 	return nil
@@ -267,17 +324,22 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 		return nil
 	}
 	if !answer.Delete {
+		var told error
+		if admission := m.untold(sessionID); answer.Word && admission != "" {
+			told = m.sessions.MarkServedElsewhere(locked, sessionID, admission, sentSeries(m.checkCounters.EdgeSessionWrites, "kind", "elsewhere_mark"))
+		}
 		noted, err := m.consumers.NoteStart(locked, sessionID, m.keptStart(sessionID).start)
 		if noted {
 			m.forgetKept(sessionID)
 		}
-		return err
+		return errors.Join(told, err)
 	}
 	deleted, err := m.consumers.DeleteHandedOver(locked, sessionID)
 	if err != nil {
 		return err
 	}
 	m.forgetKept(sessionID)
+	m.looks.forget(sessionID)
 	m.registrations.mark(sessionID)
 	if deleted {
 		m.logger.Info("the listener deleted the consumer of a session that another path serves", slog.String("session_id", sessionID))
@@ -285,10 +347,10 @@ func (m *sessionDelivery) settleHandedOverOnce(ctx context.Context, sessionID st
 	return nil
 }
 
-func (refusal *deliveryRefusal) answer() listenerwire.DeliveryRefusal {
-	answer := listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)}
-	if refusal.status == http.StatusServiceUnavailable {
-		answer.Code = string(refusal.Reason)
+func (refused *deliveryRefusal) answer() listenerwire.DeliveryRefusal {
+	answer := listenerwire.DeliveryRefusal{Error: refused.Error, Reason: refused.Reason.String()}
+	if refused.status == http.StatusServiceUnavailable {
+		answer.Code = refused.Reason.String()
 	}
 	return answer
 }

@@ -36,8 +36,8 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the pass wrote %d issue.deployed events, want 1", written)
 	}
 	requireDeployedEvent(t, ctx, traced, deployedIssue, "acme/widgets", 601, 910, "2024-01-01T02:10:00Z")
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(3,
-		"the batch appending issue.deployed, the pull request's marking update and the COMMIT ending them"))
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(4,
+		"the batch appending issue.deployed, the lock and the marking update of the pull request's rows and the COMMIT ending them"))
 }
 
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process (XidTracer.Measure fails in a parallel test).

@@ -70,7 +70,7 @@ func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, e
 			}
 		}
 	}
-	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(text.UndeliveredProjects()), own)
+	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(text.UndeliveredProjects(frameprojects.Reader{Session: sessionID})), own)
 	return read, edge
 }
 
@@ -110,13 +110,6 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 	return read
 }
 
-func recordedError(reason string) error {
-	if reason == "" {
-		return nil
-	}
-	return visible.Refusal(reason)
-}
-
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
 		return m.edgeJudges(sessionID, func(projects []string) frameVerdict {
@@ -126,20 +119,5 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 	if m.private == nil && !facts.PrivateRecord {
 		return framePasses()
 	}
-	asks := facts.Asks
-	if asks == nil {
-		asks = &session.ExpiryAsks{Results: []string{""}}
-	}
-	recorded := visible.RecordedFacts{
-		OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),
-		MentionedProjects: facts.Referenced, MentionErr: recordedError(facts.ReferencesUnread),
-		Unplaced: asks.Unplaced, Quote: asks.Quote, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
-	}
-	if facts.PrivateRecord {
-		recorded.Private = &visible.PrivateName{Err: recorded.ProjectErr}
-		if len(facts.Projects) > 0 {
-			recorded.Private.Project, recorded.Projects = facts.Projects[0], facts.Projects[1:]
-		}
-	}
-	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), recorded))
+	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
 }

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -252,7 +252,23 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"/api/v1/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
+	for _, reader := range readers {
+		apitest.SeedExec(t, f.Rig.Database, "give HIDDEN's issue to "+reader.login, `update issues set assignee = $2 where key = $1`, f.Hidden.Issue, reader.login)
+		var parents string
+		if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+			insert into artifact_reviews (artifact_id, version, state, kind, actor)
+			values ($1, 1, 'approved', 'parent_owner', '{"kind":"session","id":"ses_parent"}') returning id::text`,
+			f.Lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.Hidden.Issue)).Scan(&parents); err != nil {
+			t.Fatalf("store the review of the document of HIDDEN's issue by its parent's architect: %v", err)
+		}
+		page := listed(reader, "/api/v1/me/reviews?project="+apitest.SightHidden)
+		got := slices.ContainsFunc(page.all(), func(row map[string]any) bool { return row["id"] == parents })
+		if want := map[bool]int{true: 2}[reader.hidden]; got != reader.hidden || len(page.all()) != want || page.Total != want {
+			t.Errorf("GET /api/v1/me/reviews of HIDDEN as %s, who it is assigned to: %d rows of %d, the parent's review among them %t, want %d", reader.name, len(page.all()), page.Total, got, want)
+		}
+		apitest.SeedExec(t, f.Rig.Database, "take the parent's review back", `delete from artifact_reviews where id::text = $1`, parents)
+	}
+	for _, path := range []string{"/api/v1/me/answers", "/api/v2/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
 		for _, reader := range readers {
 			var above, root any = nil, written[reader.login].child
 			if reader.hidden {
@@ -264,6 +280,9 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 			}
 			if strings.HasSuffix(path, "/me/reviews") && row["parent_issue_key"] != above {
 				t.Errorf("GET %s as %s: SEEN's row names the parent %v, want %v", path, reader.name, row["parent_issue_key"], above)
+			}
+			if total := listed(reader, path+"?project="+apitest.SightHidden).Total; (total > 0) != reader.hidden {
+				t.Errorf("GET %s of HIDDEN as %s: %d rows", path, reader.name, total)
 			}
 			var ignored ownList
 			under, missing := read(reader, path+"?root="+f.Hidden.Issue, &ignored), read(reader, path+"?root="+apitest.SightHidden+"-1999999999", &ignored)
@@ -286,7 +305,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		if _, seen := issues[child]; !seen || hidden != reader.hidden || len(issues) != 1+unread {
 			t.Errorf("GET /api/v1/me/state as %s: %v, want SEEN's issue and %d of HIDDEN", reader.name, issues, unread)
 		}
-		var agents core.UserAgentStatesForTest
+		var agents apiinbox.UserAgentStatesForTest
 		read(reader, "/api/v1/me/agents/state", &agents)
 		if !reader.own {
 			if len(agents) != 0 {

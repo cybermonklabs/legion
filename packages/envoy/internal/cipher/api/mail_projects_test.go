@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
 func TestMailIntrospectionRequiresBothTheListenerAndItsRequestOptIn(t *testing.T) {
@@ -32,11 +33,11 @@ func TestMailIntrospectionRequiresBothTheListenerAndItsRequestOptIn(t *testing.T
 		withProvider(t, func(c *oauth.Config) { c.Exchange.Projects = access })(d)
 		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, "listener")
 	})
-	token, err := ts.deps.OAuth.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+	token, err := ts.deps.OAuth.MintGrantToken(t.Context(), storetest.Grant(t, ts.sessions, oauthstore.MintedGrant{
 		ID: "mail-opt-in", Session: "mail-opt-in", Principal: person, Subject: person,
 		ExpiresAt: time.Now().Add(time.Hour),
 		Claims:    oauthwire.Claims{Session: "mail-opt-in", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}},
-	}, "mail-key")
+	}), "mail-key")
 	if err != nil {
 		t.Fatal(err)
 	}
