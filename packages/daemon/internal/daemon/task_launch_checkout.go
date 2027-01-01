@@ -45,7 +45,7 @@ func (w *workflowRuntime) endTaskLaunch(ctx context.Context, launch store.SavedT
 	if unserved {
 		retirement, err = w.endTaskCheckoutMismatch(ctx, launch)
 	}
-	if !unserved || dispatch.ReportConflict(err) {
+	if !unserved {
 		retirement, err = client.RetireReportLaunch(ctx, launch.Issue, launch.Attempt, launch.Launch)
 	}
 	if dispatch.ReportMissing(err) {
