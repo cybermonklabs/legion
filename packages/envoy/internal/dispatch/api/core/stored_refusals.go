@@ -27,12 +27,15 @@ type RoleAttempt struct {
 const storedRefusalsSQL = `with asked as (
 		select * from unnest($1::text[], $2::text[], $3::bigint[]) as asked(post, target, attempt)
 	)
-	select d.comment_id::text, d.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), c.author
+	select d.comment_id::text, d.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), c.author,
+		coalesce(c.issue_key, ''), coalesce(a.project_key, '')
 	from asked
 	join comment_deliveries d on d.comment_id = asked.post::uuid and d.target = asked.target and d.attempt = asked.attempt
 	join comments c on c.id = d.comment_id
+	left join artifacts a on a.id = c.artifact_id
 	union all
-	select d.message_id::text, m.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), m.author
+	select d.message_id::text, m.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), m.author,
+		coalesce(m.issue_key, ''), ''
 	from asked
 	join message_deliveries d on d.message_id = asked.post::uuid and d.attempt = asked.attempt
 	join messages m on m.id = d.message_id and m.target = asked.target`
@@ -66,6 +69,7 @@ func StoredRefusals(
 		RoleAttempt
 		state, session, failure string
 		author                  []byte
+		issue, document         string
 	}
 	rows, err := q.Query(ctx, storedRefusalsSQL, posts, targets, numbers)
 	if err != nil {
@@ -73,7 +77,7 @@ func StoredRefusals(
 	}
 	var stored []storedAttempt
 	var row storedAttempt
-	scans := []any{&row.Post, &row.Target, &row.Attempt, &row.state, &row.session, &row.failure, &row.author}
+	scans := []any{&row.Post, &row.Target, &row.Attempt, &row.state, &row.session, &row.failure, &row.author, &row.issue, &row.document}
 	if _, err := pgx.ForEachRow(rows, scans, func() error {
 		held := row
 		held.author = slices.Clone(row.author)
@@ -86,7 +90,12 @@ func StoredRefusals(
 	shown := map[RoleAttempt]bool{}
 	for _, attempt := range stored {
 		role := strings.TrimPrefix(attempt.Target, "role:")
-		if attempt.state != model.DeliveryStateFailed || attempt.session != "" || attempt.failure != listenerwire.NoRoleHolderError(role) {
+		posted := attempt.document
+		if project, ok := contracts.IssueProject(attempt.issue); ok {
+			posted = project
+		}
+		if attempt.state != model.DeliveryStateFailed || attempt.session != "" || attempt.failure != listenerwire.NoRoleHolderError(role) ||
+			slices.Contains(legionclaim.RoleProjects(role), posted) {
 			continue
 		}
 		writer, read := authors[string(attempt.author)]
