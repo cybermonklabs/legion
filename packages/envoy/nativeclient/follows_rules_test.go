@@ -187,6 +187,13 @@ func saveText(n *followNews) string {
 	for _, c := range n.changes {
 		add(true, "makes %s", shortTopics(c.topic))
 	}
+	for _, r := range n.replaced {
+		add(r.By == "", "%s %s", shortSessions(r.Session)[0], r.Answer)
+		add(r.By != "", "%s %s by %s", shortSessions(r.Session)[0], r.Answer, shortSessions(r.By)[0])
+	}
+	if l := n.leavesOut; l != nil {
+		add(true, "%d left out since %d", l.Count, l.Since)
+	}
 	add(n.gap != nil, "gap")
 	add(n.followsSlept, "slept")
 	add(n.listAskIsOver, "over")
@@ -246,7 +253,7 @@ func TestFollows_FO4_GoneEmptiesTheSavedList(t *testing.T) {
 	}
 	restarts := func(t *testing.T) *followRun {
 		t.Helper()
-		r := runsWith(t, followRecord{followsNone(t, 0, topicC, topicB).f.known.followed, true})
+		r := runsWith(t, followRecord{followed: followsNone(t, 0, topicC, topicB).f.known.followed, wasAsked: true})
 		r.brings("list start, on l1:11")
 		return r
 	}

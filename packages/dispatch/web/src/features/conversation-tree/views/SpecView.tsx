@@ -1,10 +1,9 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
-import { firstLineIn, type TreeRow } from "../assemble";
+import { chosenWords, firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
 import {
-  Byline,
   COLUMNS_WIDE_FIRST,
   Empty,
   INLINE_LINK,
@@ -26,21 +25,23 @@ function askedOf(row: TreeRow, rows: ReadonlyMap<string, TreeRow>): TreeRow | un
 function Source({ row }: { readonly row: TreeRow }): ReactNode {
   const { tree } = useView();
   const asked = askedOf(row, tree.rows);
+  const said = <SaidWords quiet row={row} size="source" />;
+  if (asked === undefined) {
+    return (
+      <Item data-view-source={row.id} row={row}>
+        {said}
+      </Item>
+    );
+  }
   return (
-    <Item
-      data-view-source={row.id}
-      row={row.kind === "answer" && asked !== undefined ? asked : row}
-    >
-      {asked === undefined ? null : (
-        <div
-          className={`mb-1 text-xs ${stands(tree, asked) ? "text-page-quiet" : STRUCK}`}
-          data-view-asked={asked.id}
-        >
-          {firstLineIn(tree, asked, 200)}
-        </div>
-      )}
-      <SaidWords quiet row={row} size="source" />
-      <Byline row={row} />
+    <Item data-view-source={row.id} row={asked}>
+      <div
+        className={`mb-1 text-xs ${stands(tree, asked) ? "text-page-quiet" : STRUCK}`}
+        data-view-asked={asked.id}
+      >
+        {firstLineIn(tree, asked, 200)}
+      </div>
+      <Item row={row}>{said}</Item>
     </Item>
   );
 }
@@ -49,7 +50,7 @@ function Informed({ id }: { readonly id: string }): ReactNode {
   const { tree } = useView();
   const row = tree.rows.get(id);
   if (row === undefined) return null;
-  const words = row.chosen.length > 0 ? row.chosen.join(", ") : firstLineIn(tree, row, 120);
+  const words = chosenWords(row) || firstLineIn(tree, row, 120);
   return (
     <div className="truncate text-xs text-page-quiet" data-view-informed={id}>
       <OpenLink className={INLINE_LINK} id={id} label={VIEW_WORDS.open(words)}>

@@ -16,7 +16,7 @@ func startStatesMergeWindow(r *statesProof) {
 	infra.origin()
 	legion.github = newRankWindowGitHub(r.t, legion.repo, legion.base)
 	infra.github = newRankWindowGitHub(r.t, infra.repo, infra.base)
-	infra.github.repoID = 2
+	legion.github.repoID, infra.github.repoID = statesRepositoryIDs[legion.repo], statesRepositoryIDs[infra.repo]
 	legion.github.requiredCheck = statesWindowCIJob
 	infra.github.requiredCheck = statesWindowCIJob
 	legion.github.others = []*rankWindowGitHub{infra.github}

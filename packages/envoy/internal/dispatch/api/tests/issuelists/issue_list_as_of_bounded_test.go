@@ -258,8 +258,9 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 
 // TestAListAtACutBuildsNoIssueThatNobodyTouched1, 2 and 3: a filtered list at a cut reads no more
 // rows of events once its project has thousands more issues that it does not list, with their
-// parents, and that nobody touched since the cut. The first count is of a project that already holds
-// as many. Each counts events alone, since the list filters the rows of its whole project's issues.
+// parents, and that nobody touched since the cut, and neither does the /api/v2 read of one issue.
+// The first count is of a project that already holds as many. Each counts events alone, since the
+// list filters the rows of its whole project's issues.
 // 1 adds issues the lists do not list; 2, once three issues changed after the cut, the children of
 // one of them; 3 the children of an issue below a parent of another project, and then issues that
 // changed after the cut, which the list builds each of once. Each part has a server of its own and
@@ -268,9 +269,13 @@ func listFieldsIn(alone bool, fields map[string]any) map[string]any {
 func TestAListAtACutBuildsNoIssueThatNobodyTouched1(t *testing.T) {
 	t.Parallel()
 	w := newAtACutBuilds(t)
+	listsV2 := "/api/v2/projects/" + w.project + "/issues?limit=50"
 	w.requireNoMoreWork(t, []string{
 		w.lists + "&open=true&label=legion", w.lists + "&priority=1", w.lists + "&open=true&priority=1&limit=50", w.lists + "&parent=" + w.parent, w.lists + "&status=in_progress", w.lists + "&status=in_progress&limit=50",
 		"/api/v1/issues?label=legion&limit=2&order=rank",
+		listsV2 + "&open=true&label=legion", listsV2 + "&priority=1", listsV2 + "&open=true&priority=1&sort=rank", listsV2 + "&parent=" + w.parent,
+		listsV2 + "&status=in_progress", "/api/v2/issues?label=legion&limit=2", "/api/v2/issues?key=" + w.parent,
+		"/api/v2/issues/" + w.parent + "?include=blocks,comment_count,open_asks,children,progress,approval_gate",
 	}, w.addUnlisted)
 }
 
@@ -438,11 +443,14 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 				insert into asks (id, issue_key, author, question, created_at, state)
 				select gen_random_uuid(), key, '{"kind":"session","id":"another-agent"}', 'A question?', $3::timestamptz, 'open'
 				from issues where project_key = $1 and number >= $2 returning id, issue_key, author, question, created_at
+			), written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
+					'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at
+				from asked
+				returning id, created_at
 			)
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-			select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
-				'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at, created_at
-			from asked`, project, first, cut.Time().Add(-2*time.Hour))
+			insert into event_delivery_state (id, published_at) select id, created_at from written`, project, first, cut.Time().Add(-2*time.Hour))
 	}
 	seed(project, `'A listed issue ' || n`, 1001, 300)
 	next := 1001

@@ -26,6 +26,8 @@ type versionRowsDocuments struct {
 	notes          model.Artifact
 }
 
+type uploadedNotes string
+
 func newVersionRowsDocuments(t *testing.T, handler http.Handler, database *store.Store, project string, versions int) versionRowsDocuments {
 	t.Helper()
 	apitest.CreateReferenceAPIProject(t, handler, project)
@@ -111,6 +113,9 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 	}
 	read := func(document versionRowsDocuments, status int, method, target string, body any) (map[string]float64, *httptest.ResponseRecorder) {
 		t.Helper()
+		if text, uploads := body.(uploadedNotes); uploads {
+			body = map[string]any{"name": "notes.md", "content": string(text), "precondition": apitest.UploadBase(t, handler, document.notes.ID)}
+		}
 		plans.TakeStatements(t)
 		response := document.send(t, handler, method, target, body)
 		if response.Code != status {
@@ -132,7 +137,7 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 		{http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusOK, apitest.InsertAtEnd("Added by the slug.")},
 		{http.MethodPost, "/api/v1/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v1"}},
 		{http.MethodPost, "/api/v2/artifacts/{id}/versions", http.StatusCreated, map[string]string{"summary": "Named at v2"}},
-		{http.MethodPost, "/api/v2/issues/{key}/artifacts", http.StatusCreated, map[string]string{"name": "notes.md", "content": "# Notes\n\nUploaded at v2.\n"}},
+		{http.MethodPost, "/api/v2/issues/{key}/artifacts", http.StatusCreated, uploadedNotes("# Notes\n\nUploaded at v2.\n")},
 		{http.MethodPost, "/api/v2/artifacts/{charter}/comments", http.StatusCreated, map[string]string{"body": "A comment on the charter."}},
 		{http.MethodPost, "/api/v2/artifacts/{charter}/asks", http.StatusCreated, map[string]string{"question": "Which way does the charter go?"}},
 		{http.MethodPost, "/api/v2/artifacts/{id}/approval-requests", http.StatusCreated, map[string]string{"summary": "Approve the notes."}},
@@ -177,7 +182,7 @@ func TestARequestForOneDocumentReadsNoMoreVersionsOfALongHistory(t *testing.T) {
 		t.Errorf("the read whose answer lists every version read %g rows of artifact_versions, so the counts above miss rows", sumOf(whole))
 	}
 	stood := versionCount(t, database, long.notes.ID)
-	_, uploaded := read(long, http.StatusCreated, http.MethodPost, "/api/v1/issues/{key}/artifacts", map[string]string{"name": "notes.md", "content": "# Notes\n\nUploaded at v1.\n"})
+	_, uploaded := read(long, http.StatusCreated, http.MethodPost, "/api/v1/issues/{key}/artifacts", uploadedNotes("# Notes\n\nUploaded at v1.\n"))
 	if listed := len(apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded).Artifact.Versions); listed != stood {
 		t.Errorf("an upload at v1 lists %d versions, want the %d that stood before it", listed, stood)
 	}

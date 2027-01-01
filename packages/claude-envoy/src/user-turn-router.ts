@@ -16,6 +16,7 @@ import {
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import { attemptKey, type HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { PlacedWork } from "@legion/envoy-client/host/placed"
 import type { BeginCommand } from "@legion/envoy-client/host/record-delivery"
 import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
 import type { PersonEnd, PersonMessage } from "@legion/envoy-client/host/session-mail-host"
@@ -56,7 +57,6 @@ import {
   type ModSession,
   SHOW_TIMEOUT_MS,
 } from "./mod-session"
-import type { PlacedWork } from "./placed"
 import {
   claudeContentBlocks,
   commandPrintedNothing,
