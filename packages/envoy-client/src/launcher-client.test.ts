@@ -10,18 +10,7 @@ import {
   LauncherStopAnswerSchema,
   LauncherTurnAnswerSchema,
 } from "@legion/contracts/launcher";
-import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
-import {
-  type ConversationState,
-  ConversationWatcher,
-  createLauncherClient,
-  LauncherSocket,
-  type LauncherWireLine,
-  requestAgent,
-  requestDeclareWait,
-  requestStop,
-  TurnDelivery,
-} from "./launcher-client";
+import { LauncherSocket, type LauncherWireLine, TurnDelivery } from "./launcher-client";
 import { fixture, setup, until } from "./launcher-client-test-support";
 
 describe("fixture validation against contract schemas", () => {

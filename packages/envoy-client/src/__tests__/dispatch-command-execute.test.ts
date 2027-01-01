@@ -6,7 +6,7 @@ import {
   projectBody,
   specSourceBody,
 } from "./dispatch-command-surface-responses";
-import { commit, run } from "./dispatch-command-test-run";
+import { run } from "./dispatch-command-test-run";
 
 describe("proven sessions in config and project listings", () => {
   test("set patches the project with the acting session", async () => {
