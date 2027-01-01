@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/reads.go b/packages/envoy/internal/fanout/slice/reads.go
+--- a/packages/envoy/internal/fanout/slice/reads.go
++++ b/packages/envoy/internal/fanout/slice/reads.go
+@@ -68,10 +68,7 @@
+ }
+ 
+ func (r *reads) due(lead look.Lead) []look.Known {
+-	from := r.from
+-	if lead.Leadership == r.lead && !lead.Young {
+-		from = r.newest()
+-	}
++	from := r.newest()
+ 	var due []look.Known
+ 	for known := range r.of {
+ 		if known.Seq >= from {

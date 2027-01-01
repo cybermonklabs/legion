@@ -8,7 +8,9 @@ It writes to no store: its caller stops slices, writes gaps, moves places, raise
 `judge.go` is pure and imports no NATS package.
 It decides over numbers, stored times and identities that it is given, and every age counts on the leader's clock.
 `look.go` reads those through `Store`, which `*logread.Reader` satisfies, and confirms what counts only when the leader shows it twice.
-`leader.go` reads what logread's `Info` leaves out: who leads the stream and since when, and whether any list entry stands in it.
+`compare.go` compares many known numbers with the log under one lead, and the last number that a loss value has proved.
+`ages.go` holds every age by which fan-out trusts its stores, since some of them rest on others.
+`leader.go` reads a stream at its leader: who leads it, as logread's `Info` gives it, the newest message on a subject, and whether any list entry stands in it.
 `read.go` judges each single read of `StreamLeader`: an answer that does not fit the question is an error, and "no such message" counts only where the leader's state or its list of subjects agrees.
 Where they do not agree the read is made once more, and a message that stands but is not found then is an error too.
 
@@ -18,7 +20,7 @@ A new loss value needs a new `Log` or `Mailboxes`.
 
 The caller reads the log's settings before its first look: on a stream that lets a message leave other than by age, an absent one proves nothing.
 The caller looks at the message at its place after it has read the next ones and before it moves the place, since new messages can fill the numbers of lost ones.
-It picks the highest number that it knows from those of the log's present identity alone.
+It gives `Compare` only numbers of the log's present identity.
 Before each first row it reads the newest entry of that session's mailbox once at the leader, at a first list too.
 It keeps `Place.EmptyAt` on the leader's clock, and writes 0 there when mail is left to read.
 
@@ -30,6 +32,21 @@ It keeps `Place.EmptyAt` on the leader's clock, and writes 0 there when mail is 
   A change of leader in between starts a fresh pair, also where the same server took the lead back.
 
 - An error gives no verdict, and the caller looks again before it moves its place.
+  Each read ends at the client's own limit, so one lost answer does not use up the time of a whole look.
+
+- A number that the caller knows without a time is judged by its position alone: above the log's last number it is a sign, and anywhere else it is none.
+
+- `Compare` asks its caller for the numbers of each lead that it meets, and starts again where the lead changes meanwhile.
+  It compares every number it gets, and with several signs it names the one of the oldest message: a higher number can be right while a lower one is lost.
+  A lead younger than a minute is `Young`, since the server that delivers can still hold the messages of the lead before.
+
+- `Limit` compares the last number that a loss value has proved, or the nearest lower one where no message stood there, by its stored time in whole milliseconds.
+  While that message is the right one, each lower one is right too.
+
+- A slice without a place is at its first start only where no session's entry, no row and no mark stands.
+  It then begins 20,000 numbers below the log's last one, or just below the first one of a shorter log.
+  Another slice's place says nothing, since all eight slices begin alike.
+  Otherwise the place was lost, and the slice begins just below the log's first message.
 
 - A message below the first number has ended by age from 71 hours on; the hour below the stores' 72 is for the clocks.
 
@@ -56,6 +73,6 @@ It keeps `Place.EmptyAt` on the leader's clock, and writes 0 there when mail is 
 
 ## Tests
 
-`judge_test.go` holds each rule's table and needs no server.
+`judge_test.go` holds each rule's table, `compare_test.go` the comparison under changing leads, and neither needs a server.
 `look_live_test.go` runs with `-tags natslive` against three-server clusters.
 Each patch in `faults` breaks one rule and must fail the one case that its row in `BUILD.bazel` names; `faults/README.md` says what each one breaks.

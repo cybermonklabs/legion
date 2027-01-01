@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/slice.go b/packages/envoy/internal/fanout/slice/slice.go
+--- a/packages/envoy/internal/fanout/slice/slice.go
++++ b/packages/envoy/internal/fanout/slice/slice.go
+@@ -272,9 +272,6 @@
+ // Read takes each message that the old-log pass reads, before any copy of it, so that the look at the log
+ // compares it too. It does not block.
+ func (r *Runner) Read(m route.Message) {
+-	known := look.Known{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt}
+-	digest := digestAt(known, &m)
+-	r.queue.put(func() { r.core.reads.add(readMessage{Known: known, digest: digest}) })
+ }
+ 
+ // CaughtUp says that the pass gave a session everything it is owed through log number through. Where that

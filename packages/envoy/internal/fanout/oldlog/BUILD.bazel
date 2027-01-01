@@ -72,8 +72,10 @@ _CONTROLS = [
         "the lists at message 28 are [\"session-a: [U] from 25, first 25\"]",
     ),
     ("mark-ends-before-row", "TestLiveNearJoinsAndFarGetsItsOwnPass", "a mark ended before the row of its last owed copy:"),
+    ("moved-mark-keeps-time", "TestMarkFollowsTheLastWrittenCopyOnceAMinute", "marks with the third copy unwritten:"),
     ("no-pass-for-far", "TestLiveNearJoinsAndFarGetsItsOwnPass", "a session outside the joining distance got no copy from any pass:"),
     ("pace-per-program", "TestLivePassesShareTheHubBudget", "the hub's old-log budget grew with its programs:"),
+    ("pass-reads-untold", "TestMarkFollowsTheLastWrittenCopyOnceAMinute", "the slice heard of the messages []"),
     (
         "renewal-by-own-number",
         _LIST_AT + "a_renewal_counts_from_its_first_writing",

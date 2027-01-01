@@ -1,10 +1,10 @@
 diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
 --- a/packages/envoy/internal/fanout/slice/sign.go
 +++ b/packages/envoy/internal/fanout/slice/sign.go
-@@ -94,7 +94,11 @@
+@@ -107,7 +107,11 @@
  }
  
- func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Message, last readMessage) lookedAt {
+ func (c *core) lookAgain(ctx context.Context, placed look.Place, stood *route.Message, known *reads) lookedAt {
 -	stands, err := signStands(ctx, c.d.State, c.stores)
 +	_, _, err := c.d.State.ReadSign(ctx, c.cfg.Slice)
 +	stands := err == nil

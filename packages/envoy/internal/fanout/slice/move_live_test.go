@@ -235,6 +235,7 @@ func TestAStopWithinAMovesStartLosesNothingAndAppliesNoLaterFollow(t *testing.T)
 func TestARowsListOfAnEarlierLogIsNoSign(t *testing.T) {
 	rig := newRig(t)
 	session := rig.name(0)
+	rig.mail(rig.foreign(), "the last message that both logs hold")
 	now := rig.identities(0, 1)
 	list := rig.list(session)
 	rig.passed(rig.settled(list))
