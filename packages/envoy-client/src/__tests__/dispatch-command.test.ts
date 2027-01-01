@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { pageOf } from "../../test/page-answer";
+import { shellWords } from "../../test/shell-words";
 import { bearerCredential } from "../bearer";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
@@ -34,35 +35,6 @@ const noFiles = {
     throw new Error(`unexpected read ${path}`);
   },
 };
-
-function shellWords(line: string): string[] {
-  const words: string[] = [];
-  let current = "";
-  let quoted = false;
-  let inWord = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quoted) {
-      if (c === "'") quoted = false;
-      else current += c;
-    } else if (c === "'") {
-      quoted = true;
-      inWord = true;
-    } else if (c === "\\" && line[i + 1] === "'") {
-      current += "'";
-      i++;
-    } else if (c === " ") {
-      if (inWord) words.push(current);
-      current = "";
-      inWord = false;
-    } else {
-      current += c;
-      inWord = true;
-    }
-  }
-  if (inWord) words.push(current);
-  return words;
-}
 
 interface SchemaNode {
   readonly description?: string;
@@ -490,7 +462,6 @@ describe("the dispatch command surface", () => {
         "dispatch_message --clear-images",
         "dispatch_issues --clear-priority",
         "dispatch_search --clear-kind",
-        "dispatch_lens --clear-findings",
       ])
     );
     expect(kept).toEqual(
@@ -1862,7 +1833,7 @@ describe("architecture source listing and config writes", () => {
     ]);
     const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);
-    expect(sent.actor).toMatchObject({ kind: "session", id: "session-1" });
+    expect(sent["actor"]).toMatchObject({ kind: "session", id: "session-1" });
     expect(JSON.parse(answered.text)).toBeNull();
     expect(answered.details).toEqual({ setting: "architecture-sources/acme/infra", value: null });
   });

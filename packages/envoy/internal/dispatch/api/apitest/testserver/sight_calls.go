@@ -44,7 +44,7 @@ func (f *SightFixture) hiddenIDs() (issues, ids []string) {
 
 func SightReadHeaders(route core.ApiRouteForTest) []map[string]string {
 	trees := map[string]string{texttrees.Header: "1"}
-	if !strings.HasSuffix(route.Pattern, "/text") {
+	if !route.VariesOnAsks {
 		return []map[string]string{trees}
 	}
 	return []map[string]string{trees, {texttrees.Header: "1", "Dispatch-Asks": "1"}}
@@ -194,8 +194,6 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	switch pattern := route.Pattern; {
 	case pattern == "/api/v1/issues/resolve":
 		return []string{url.Values{"ref": {of.Issue}}.Encode()}
-	case pattern == "/api/v1/near-copy-checks":
-		return []string{"project=" + of.Key}
 	case strings.HasSuffix(pattern, "/changes"):
 		if core.ApiRouteColumnsForTest(&route) {
 			return []string{"version_from=1&version_to=2"}

@@ -82,6 +82,14 @@ func LatestVersion(t testing.TB, database *store.Store, artifactID string) model
 	return version
 }
 
+// LatestVersionText is the text the database holds for a document's newest version, as it was stored.
+func LatestVersionText(t *testing.T, database *store.Store, artifactID string) string {
+	t.Helper()
+	return StoredText(t, database, "the newest version of "+artifactID, `
+		select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1
+	`, artifactID)
+}
+
 func ShipIt(body string) string {
 	return ":::callout{#ship_it kind=\"note\" title=\"\"}\n" + body + "\n:::"
 }

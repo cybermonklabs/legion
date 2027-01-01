@@ -26,6 +26,7 @@ go_library(
         "request_counter.go",
         "rest.go",
         "review_comparison.go",
+        "ruleset_refs.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -52,6 +53,8 @@ go_library(
 
 go_test(
     name = "githubapp_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "artifact_test.go",
         "branch_test.go",
@@ -72,6 +75,7 @@ go_test(
         "deliveries_link_test.go",
         "deliveries_test.go",
         "dir_files_test.go",
+        "empty_body_framing_test.go",
         "export_test.go",
         "file_at_test.go",
         "file_test.go",
@@ -86,6 +90,7 @@ go_test(
         "native_receipts_test.go",
         "objects_test.go",
         "pages_test.go",
+        "permit_span_test.go",
         "poll_test.go",
         "pull_request_writes_test.go",
         "ratereading_test.go",
@@ -103,7 +108,6 @@ go_test(
         "user_agent_test.go",
         "user_scopes_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/githubapp_test.tsv",
     embed = [":githubapp"],
     services = ["postgres_dispatch"],
     deps = [
@@ -122,6 +126,7 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_google_go_github_v93//github",

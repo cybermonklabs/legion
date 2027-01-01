@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -268,7 +269,7 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := testwait.Receive(t, "step to give way", step)
-	if result.err == nil || ReadSQLState(result.err).Is("40P01") || !ReadSQLState(result.err).Is("55P03", "57014", "25P04") {
+	if result.err == nil || ReadSQLState(result.err).Is(pgerrcode.DeadlockDetected) || !ReadSQLState(result.err).Is(pgerrcode.LockNotAvailable, pgerrcode.QueryCanceled, TransactionTimeout) {
 		t.Fatalf("step error=%v, want bounded give-way and never 40P01", result.err)
 	}
 	if err := testwait.Receive(t, "graph write after step gives way", written); err != nil {

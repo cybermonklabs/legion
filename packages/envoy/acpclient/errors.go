@@ -37,6 +37,12 @@ var (
 	// ErrIdle answers Steer where no turn runs. The agent consumed nothing, so the caller can
 	// send the same blocks with Prompt.
 	ErrIdle = errors.New("acpclient: no turn is running")
+	// ErrHeld answers Steer where the message may not start a turn either, as after a person's stop. The
+	// agent consumed nothing. Offer the message again when a turn begins or ends.
+	ErrHeld = errors.New("acpclient: the agent does not take the message now")
+	// ErrNeverTaken answers Prompt and Steer where Legion's launcher refuses the message for good: a
+	// person took it back, or it would put the agent into plan mode. A repeat gets the same answer.
+	ErrNeverTaken = errors.New("acpclient: the message never goes into the conversation")
 	// ErrNoSteering answers Steer where the agent does not offer _session/steering.
 	ErrNoSteering = errors.New("acpclient: the agent does not offer steering")
 
@@ -92,8 +98,12 @@ const (
 //     and a caller puts a message into a running turn with Steer, never with a second Prompt.
 //   - reasonUnknownSession: automatalabs pi-acp 0.9.4 answers -32602 with
 //     {"errorKind":"unknown_session"} for a session it does not hold (dist/errors.js).
+//   - reasonTakenBack: Legion's launcher answers -32600 with {"reason":"taken_back"} for a message
+//     that a person took back. Its other reasons for a message that never goes in are
+//     legionacp.ReasonPlanMode and legionacp.ReasonProgramDied, with the same code.
 const (
 	reasonBusy           = "session_busy"
+	reasonTakenBack      = "taken_back"
 	reasonUnknownSession = "unknown_session"
 )
 
@@ -137,13 +147,16 @@ func reasonOf(re *acp.RequestError) (string, bool) {
 }
 
 // hasReason reports whether err is an agent's answer that states want.
-func hasReason(err error, want string) bool {
+func hasReason(err error, want string) bool { return Reason(err) == want }
+
+// Reason is the reason that the other side's refusal gives in its data, and empty where it gives none.
+func Reason(err error) string {
 	re, ok := requestError(err)
 	if !ok {
-		return false
+		return ""
 	}
-	reason, ok := reasonOf(re)
-	return ok && reason == want
+	reason, _ := reasonOf(re)
+	return reason
 }
 
 // isMethodNotFound reports whether err is the agent's answer for a method it does not serve.

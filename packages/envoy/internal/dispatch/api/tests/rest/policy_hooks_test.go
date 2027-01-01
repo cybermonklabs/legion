@@ -46,6 +46,8 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"RefuseKey":              "a keyed hook that takes the server",
 		"KeyedFor":               "a keyed hook of the row",
 		"Successor":              "where the route moves, which the mount decides",
+		"Internal":               "the row's address under /api/internal, which the mount reads and no layer reads",
+		"OfRow":                  "the address that the row declares, which its mount under /api/internal stamps",
 		"StoresNothing":          "computed by routes() across rows",
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
@@ -57,6 +59,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AuthorizeBeforeRun":     "a keyed hook bound to the server",
 		"AuthorizeRequestKey":    "a keyed hook bound to the server",
 		"AuthorizeStoredSuccess": "a keyed hook bound to the server",
+		"WithholdsStoredSuccess": "a keyed hook bound to the server",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {
@@ -147,7 +150,7 @@ func routeFromPolicy(method, pattern string, p core.Policy, query any, body core
 	}
 	row.BodyLimit = row.BodyLimitForAPI()
 	version := core.ApiV1
-	if strings.HasPrefix(pattern, core.VersionPrefix(core.ApiV2)+"/") || pattern == core.VersionPrefix(core.ApiV2) {
+	if strings.HasPrefix(pattern+"/", core.VersionPrefix(core.ApiV2)+"/") || strings.HasPrefix(pattern, core.InternalPrefix+"/") {
 		version = core.ApiV2
 	}
 	return core.ApiRoute{RouteRow: row, Version: version}

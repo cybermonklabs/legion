@@ -89,12 +89,12 @@ func TestAListenersStopDuringARelaysRestartSkipsNoMessage(t *testing.T) {
 		stop()
 		return nil
 	})
-	ending.relays.setOwned(true)
+	ending.relays.setOwned(endlessTerm())
 	testwait.Receive(t, "the listener's stop to end its relays", stopped)
 	requireNoConsumer(t, ending.consumers, sessionID)
 
 	next := newRelayRigUnownedOn(t, relayRigClient(t, ending.url), ending.url, relayPauseFirst, relayPauseMax)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	next.subscribe(t, consumerRegistration(sessionID, "epoch-2", topic))
 	later, _ := next.storeEvent(t, topic)
 	requireFrames(t, standIn.receive(t, 1), unseen)

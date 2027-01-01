@@ -32,7 +32,7 @@ import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } fr
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
-import { openView, viewButton, viewPanel, viewRow } from "./issue-views";
+import { openView, viewPanel, viewTab } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
@@ -777,9 +777,8 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(viewButton(page, "Plan")).toBeVisible();
+    await expect(viewTab(page, "Plan")).toBeVisible();
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
-    await expect(viewRow(page).getByRole("button", { exact: true, name: "Steps" })).toHaveCount(0);
     const tabNames = await tabs.allTextContents();
     const wholeInTablist = (tab: Locator) =>
       expect
@@ -815,7 +814,6 @@ test.describe("with touch on, as on a phone", () => {
     for (const tab of (await tabs.all()).slice(1)) {
       await page.keyboard.press("ArrowRight");
       await expect(tab).toBeFocused();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
       await wholeInTablist(tab);
       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
@@ -1128,7 +1126,9 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
   }
 });
 
-test("from an open document, the Artifacts tab goes back to the list when it is pressed, chosen with Enter or called by its keys", async ({
+// The row is a row of tabs, so a press on the open one changes nothing; the way back to the
+// list is the document's own link, where a project document shows its project's.
+test("from an open document, the All artifacts link leads back to the list by a press or Enter and Back opens the document again, while the open Artifacts tab, pressed, chosen with Enter or called by its keys, changes nothing", async ({
   page,
 }) => {
   await createProject({ key: "OPS", name: "Ops" });
@@ -1138,33 +1138,41 @@ test("from an open document, the Artifacts tab goes back to the list when it is 
     name: "audit.md",
   });
   const list = `/issues/${issue.key}/artifacts`;
+  const opened = `${list}/audit-md`;
   const row = page.getByTestId("artifact-audit-md");
   const artifacts = page.getByRole("tab", { name: /^Artifacts\b/ });
-  const openTheDocument = async () => {
-    await row.getByRole("link").first().click();
-    await expect(page).toHaveURL(`${list}/audit-md`);
+  const allArtifacts = page.getByRole("link", { exact: true, name: "All artifacts" });
+  const theDocumentIsOpen = async () => {
+    await expect(page).toHaveURL(opened);
     await expect(documentEditor(page)).toContainText("The audit's words.");
     await expect(artifacts).toHaveAttribute("aria-selected", "true");
   };
 
   await page.goto(list);
-  await openTheDocument();
-  await artifacts.click();
+  await row.getByRole("link").first().click();
+  await theDocumentIsOpen();
+  await allArtifacts.click();
   await expect(page).toHaveURL(list);
   await expect(row).toBeVisible();
+  await page.goBack();
+  await theDocumentIsOpen();
 
-  await openTheDocument();
-  await artifacts.focus();
+  await allArtifacts.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(list);
   await expect(row).toBeVisible();
+  await page.goBack();
+  await theDocumentIsOpen();
 
-  await openTheDocument();
+  const steps = await page.evaluate(() => history.length);
+  await artifacts.click();
+  await artifacts.focus();
+  await page.keyboard.press("Enter");
   await focusThePage(page);
   await page.keyboard.press("t");
   await page.keyboard.press("a");
-  await expect(page).toHaveURL(list);
-  await expect(row).toBeVisible();
+  await theDocumentIsOpen();
+  expect(await page.evaluate(() => history.length)).toBe(steps);
 });
 
 test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
@@ -1176,10 +1184,15 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     spec: "# Spec\n\nThe visible issue body.\n",
     title: "Small first issue read",
   });
-  for (let version = 1; version <= 4; version++) {
+  const audit = await createIssueArtifact(issue.key, {
+    content: "# Audit\n\nRevision 1.\n",
+    name: "audit.md",
+  });
+  for (let version = 2; version <= 4; version++) {
     await createIssueArtifact(issue.key, {
       content: `# Audit\n\nRevision ${version}.\n`,
       name: "audit.md",
+      precondition: await documentBase(audit.artifact.id),
     });
   }
   const image = await uploadIssueFile(issue.key, {
@@ -1318,7 +1331,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   });
   const traffic = watchApiRequests(page);
   await page.goto(`/issues/${issue.key}/spec`);
-  const picker = viewRow(page).getByLabel("Version", { exact: true });
+  const picker = viewPanel(page, "Spec").getByLabel("Version", { exact: true });
   await expectQueriesSettled(page, traffic, () => expect(picker).toBeVisible());
   expect(pages).toEqual([]);
   const firstRead = page.waitForResponse(
@@ -1350,7 +1363,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   await expect(page).toHaveURL(/\?v=3$/u);
   await expect(viewPanel(page, "Spec")).toContainText("Revised draft text.");
   await expect(
-    viewRow(page).getByRole("button", {
+    viewPanel(page, "Spec").getByRole("button", {
       name: "Version Version 3 — Draft 3",
     })
   ).toBeVisible();

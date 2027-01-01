@@ -447,7 +447,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › issueStatusScale.retro": ["bg=amber-500/amber-500", "text=slate-900/slate-900"],
   "classes.ts › issueStatusScale.done": ["bg=emerald-700/emerald-700", "text=white/white"],
   "classes.ts › newDividerLine": ["bg=sky-200/sky-900"],
-  "classes.ts › pageAvatar": ["bg=page-ink/slate-100", "text=page-paper/slate-950"],
   "classes.ts › pageComposer.answering": [
     "border=page-waiting/orange-400",
     "focus-within:border=page-waiting/orange-400",
@@ -631,9 +630,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › surfaceMutedHoverBg": ["hover:bg=slate-100/slate-800"],
   "classes.ts › surfaceMutedStrongBg": ["bg=slate-200/slate-700"],
   "classes.ts › surfaceRecessedBg": ["bg=white/slate-950"],
-  "classes.ts › switchOffBg": ["bg=slate-300/slate-700"],
-  "classes.ts › switchOnBg": ["bg=sky-600/sky-500"],
-  "classes.ts › switchThumbBg": ["bg=white/white"],
   "classes.ts › tableFilterActive": ["bg=sky-100/sky-900", "text=sky-700/sky-300"],
   "classes.ts › tableResizeActive": ["bg=sky-500/sky-400"],
   "classes.ts › tableResizeHover": ["hover:bg=sky-300/sky-700"],

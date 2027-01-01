@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/IndexOwedDocument"
+      },
+      "type": "array"
+    },
+    "more": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "documents"
+  ],
+  "type": "object"
+}

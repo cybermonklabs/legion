@@ -152,7 +152,7 @@ func TestAFailureOfTheCutShowsNoText(t *testing.T) {
 func TestALimitedMemberGetsTheMailOfItsOwnSubagents(t *testing.T) {
 	t.Parallel()
 	limitedSuccessor := limited("INFRA")
-	limitedSuccessor.Replaced = []string{replaced}
+	limitedSuccessor.Addressed = []string{replaced}
 	for _, row := range []struct {
 		name, address string
 		reader        Reader
@@ -202,9 +202,12 @@ var callers = []struct {
 	}},
 }
 
+func signInOf(member string) native.CanonicalScope {
+	return native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, Member: member}
+}
+
 func TestASuccessorSeesWhomItReplacedAndNoMoreProjects(t *testing.T) {
 	t.Parallel()
-	signIn := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}}
 	comment := func(project, members string) Copy {
 		return issueCopy(t, project, "comment.created", `{"id":"c1","body":"a plain reply",`+members+`}`)
 	}
@@ -214,24 +217,24 @@ func TestASuccessorSeesWhomItReplacedAndNoMoreProjects(t *testing.T) {
 	for _, caller := range callers {
 		t.Run(caller.name, func(t *testing.T) {
 			t.Parallel()
-			judged := func(member Member, list PrivateList, published Copy) Verdict {
-				reader := ReaderOf(reads, signIn, member)
-				reader.Replaced = []string{replaced}
+			judged := func(member string, list PrivateList, published Copy, proved ...string) Verdict {
+				reader := ReaderOf(reads, signInOf(member))
+				reader.Addressed, reader.Replaced = []string{replaced}, proved
 				return Judge(reader, list, caller.copyOf(contracts.LegacyAgentSubject(replaced), published))
 			}
-			for _, member := range []Member{LimitedMember, FullMember} {
-				requireShown(t, judged(member, privListed, naming), Cut, nil, []string{replaced, "a plain reply"}, []string{other, "ask-of-priv", "PRIV"})
-				requireShown(t, judged(member, privListed, ofPriv), Withheld, nil, nil, nil)
+			for _, member := range []string{native.TokenMemberLimited, native.TokenMemberFull} {
+				requireShown(t, judged(member, privListed, naming, replaced), Cut, nil, []string{replaced, "a plain reply"}, []string{other, "ask-of-priv", "PRIV"})
+				requireShown(t, judged(member, privListed, naming), Cut, nil, []string{"a plain reply"}, []string{replaced, other, "ask-of-priv", "PRIV"})
+				requireShown(t, judged(member, privListed, ofPriv, replaced), Withheld, nil, nil, nil)
 			}
-			requireShown(t, judged(FullMember, listNotRead, naming), NotNow, nil, nil, nil)
-			requireShown(t, judged(FullMember, listNotRead, quoting), NotNow, nil, nil, nil)
+			requireShown(t, judged(native.TokenMemberFull, listNotRead, naming, replaced), NotNow, nil, nil, nil)
+			requireShown(t, judged(native.TokenMemberFull, listNotRead, quoting, replaced), NotNow, nil, nil, nil)
 		})
 	}
 }
 
 func TestAResultOrANoticeOfAnotherProjectWaitsForTheList(t *testing.T) {
 	t.Parallel()
-	signIn := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}}
 	for _, row := range []struct {
 		name, kind, payload string
 		hidden              Answer
@@ -239,6 +242,7 @@ func TestAResultOrANoticeOfAnotherProjectWaitsForTheList(t *testing.T) {
 	}{
 		{"result-of-another-project", "check.state_changed", `{"state":"yes","roles":["tester"],"results":["r-one"],"result_sources":[{"project":"PUB","role":"tester"}]}`, Cut, nil},
 		{"undelivered-event-of-another-project", "role.undelivered", `{"event_id":7,"event_projects":["INFRA","PUB"]}`, Withheld, frameprojects.ErrDispatchProjectUnread},
+		{"delivery-to-a-role-of-another-project", "message.delivery", `{"target":"role:legion-pub-tester","session_id":"` + other + `"}`, Withheld, frameprojects.ErrDispatchProjectUnread},
 		{"undelivered-event-of-another-and-an-untold-project", "role.undelivered", `{"event_id":7,"event_projects":["PUB",""]}`, Withheld, frameprojects.ErrDispatchProjectUnread},
 	} {
 		published := issueCopy(t, "INFRA", row.kind, row.payload)
@@ -246,9 +250,9 @@ func TestAResultOrANoticeOfAnotherProjectWaitsForTheList(t *testing.T) {
 			t.Run(caller.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
 				copied := caller.copyOf(ownSubject, published)
-				requireShown(t, Judge(ReaderOf(reads, signIn, FullMember), listNotRead, copied), NotNow, nil, nil, nil)
-				requireShown(t, Judge(ReaderOf(reads, signIn, FullMember), privListed, copied), row.hidden, row.err, nil, []string{"r-one"})
-				requireShown(t, Judge(ReaderOf(reads, signIn, LimitedMember), listNotRead, copied), row.hidden, row.err, nil, []string{"r-one"})
+				requireShown(t, Judge(ReaderOf(reads, signInOf(native.TokenMemberFull)), listNotRead, copied), NotNow, nil, nil, nil)
+				requireShown(t, Judge(ReaderOf(reads, signInOf(native.TokenMemberFull)), privListed, copied), row.hidden, row.err, nil, []string{"r-one"})
+				requireShown(t, Judge(ReaderOf(reads, signInOf(native.TokenMemberLimited)), listNotRead, copied), row.hidden, row.err, nil, []string{"r-one"})
 			})
 		}
 	}
@@ -270,6 +274,15 @@ func TestJudgeShowsOfAnEventWhatItsReaderMaySee(t *testing.T) {
 	}
 	undelivered := func(members string) Copy {
 		return issueCopy(t, "INFRA", "role.undelivered", `{"event_id":7`+members+`}`)
+	}
+	receipt := func(project string) Copy {
+		return issueCopy(t, "INFRA", "message.delivery", `{"target":"role:legion-`+project+`-tester","state":"failed"}`)
+	}
+	receiptOfPriv := func(session string) Copy {
+		return issueCopy(t, "INFRA", "message.delivery", `{"target":"role:legion-priv-tester","state":"sent","session_id":"`+session+`"}`)
+	}
+	sentToRoleOfPriv := func(session string) Copy {
+		return comment(`"deliveries":[{"comment_id":"c1","target":"role:legion-priv-tester","attempt":1,"state":"sent","session_id":"` + session + `","envelope_id":"env-7"}]`)
 	}
 	written := directMessageEvent(reads)
 	message := encoded(t, written)
@@ -351,6 +364,16 @@ func TestJudgeShowsOfAnEventWhatItsReaderMaySee(t *testing.T) {
 		{"check-decided-by-a-public-project-without-a-token", withoutToken(), privListed, decidedBy("PUB"), Cut, nil, []string{`"results":["r-one","r-two"]`}, []string{"result_sources"}},
 		{"check-decided-by-a-private-project-without-a-token", withoutToken(), privListed, decidedBy("PRIV"), Cut, nil, []string{`"results":["r-one"]`}, []string{"r-two", "PRIV"}},
 		{"check-decided-by-an-untold-project-without-a-token", withoutToken(), privListed, state(""), Cut, nil, []string{`"results":[]`}, []string{"r-one", "r-two"}},
+
+		{"receipt-of-a-role-of-the-event's-own-project", full("INFRA"), privListed, receipt("infra"), Whole, nil, []string{"failed"}, nil},
+		{"receipt-of-a-role-of-a-hidden-project", full("INFRA"), privListed, receipt("priv"), Withheld, unread, nil, nil},
+		{"receipt-of-a-role-of-a-hidden-project-that-reached-another", full("INFRA"), privListed, receiptOfPriv(other), Withheld, unread, nil, nil},
+		{"receipt-of-a-role-of-a-hidden-project-that-reached-the-reader", full("INFRA"), privListed, receiptOfPriv(reads), Whole, nil, []string{reads, `"state":"sent"`}, nil},
+		{"receipt-of-a-role-of-a-project-in-the-rights", full("INFRA", "PRIV"), privListed, receipt("priv"), Whole, nil, []string{"failed"}, nil},
+		{"receipt-of-a-role-of-another-project-no-project-private", full("INFRA"), noneListed, receipt("pub"), Whole, nil, []string{"failed"}, nil},
+		{"delivery-to-a-role-of-a-hidden-project", full("INFRA"), privListed, sentToRoleOfPriv(other), Cut, nil,
+			[]string{"a plain reply", "role:legion-priv-tester", `"state":"queued"`, `"session_id":null`, `"envelope_id":null`}, []string{other, "env-7", "sent"}},
+		{"delivery-to-a-role-of-a-hidden-project-that-reached-the-reader", full("INFRA"), privListed, sentToRoleOfPriv(reads), Whole, nil, []string{reads, "env-7", `"state":"sent"`}, nil},
 
 		{"undelivered-event-of-a-public-project-that-the-token-names", tokenNaming("PUB"), privListed, undelivered(`,"event_projects":["PUB"]`), Cut, nil, []string{refused}, []string{"event_projects"}},
 		{"undelivered-event-of-a-public-project-check-too-old", checkTooOld("INFRA"), privListed, undelivered(`,"event_projects":["PUB"]`), Withheld, unread, nil, nil},

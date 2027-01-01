@@ -357,10 +357,11 @@ func (s *Server) readDuplicateCandidates(
 			err = nearCopyReadError{stage: stage, err: err}
 		}
 	}()
-	if err := s.Hooks.BeforeDuplicateReadForAPI(ctx); err != nil {
-		return nil, err
+	err = s.Hooks.BeforeDuplicateReadForAPI(ctx)
+	if err == nil {
+		err = searchkit.Of(s.Server).DrainSearchItemsBeforeSearch(ctx)
 	}
-	if err := searchkit.Of(s.Server).DrainSearchItemsBeforeSearch(ctx); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	pool, err := s.ReadyPool()

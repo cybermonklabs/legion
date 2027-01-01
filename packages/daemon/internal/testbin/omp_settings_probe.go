@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	OperatorMaxRetries = 11
+	operatorMaxRetries = 11
 	RoleMaxRetries     = 12
 	operatorMaxJobs    = 7
 )
@@ -44,6 +44,15 @@ func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...st
 	dir := OMPDir(t)
 	home := filepath.Join(dir, "home")
 	OMPHome(t, omp, home)
+	for _, profile := range []string{"agent", filepath.Join("profiles", "legion", "agent")} {
+		agent := filepath.Join(home, ".omp", profile)
+		if err := os.MkdirAll(agent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(agent, "config.yml"), []byte("tools:\n  intentTracing: false\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	socket := testtmp.Socket(t, "settings")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
@@ -55,7 +64,7 @@ func NewOMPSettingsProbe(t *testing.T, runfileEnv string, scratchVariables ...st
 		Script: filepath.Join(dir, "probe"), Operator: filepath.Join(dir, "operator.yml"), Role: filepath.Join(dir, "role.yml"),
 	}
 	for file, content := range map[string]string{
-		p.Operator: fmt.Sprintf("retry:\n  maxRetries: %d\nasync:\n  maxJobs: %d\ntools:\n  textToolCalls: true\n", OperatorMaxRetries, operatorMaxJobs),
+		p.Operator: fmt.Sprintf("retry:\n  maxRetries: %d\nasync:\n  maxJobs: %d\ntools:\n  textToolCalls: true\n", operatorMaxRetries, operatorMaxJobs),
 		p.Role:     fmt.Sprintf("retry:\n  maxRetries: %d\n", RoleMaxRetries),
 	} {
 		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {

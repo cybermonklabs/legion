@@ -51,7 +51,15 @@ type mixReport struct {
 	Dropped   sidebyside.LeftOut `json:"left_out_of_the_plan"`
 }
 
-func statusClass(status int) string { return fmt.Sprintf("%dxx", status/100) }
+// class is the class of the answer's status. A 101 that the client refuses opens no socket, so it is
+// a class of its own.
+func (got baseAnswer) class() string {
+	class := fmt.Sprintf("%dxx", got.Status/100)
+	if got.Refused {
+		return "refused " + class
+	}
+	return class
+}
 
 func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt map[string]exemption) mixReport {
 	if given == nil {
@@ -82,7 +90,7 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 		}
 		of := mixedRoute{Route: name, Answered: map[string]int{}, Mixed: route.Statuses}
 		for _, got := range answered[name] {
-			of.Answered[statusClass(got.Status)]++
+			of.Answered[got.class()]++
 		}
 		if exemption, exempted := exempt[name]; exempted {
 			of.Exempt = &exemption
@@ -109,8 +117,7 @@ func newMixReport(input []sidebyside.Mount, run *runLog, given *planned, exempt 
 	return r
 }
 
-// missedClass is a success that the mix holds of a route and the base never answered. A socket's
-// success is 101, so its class counts as 2xx does.
+// A socket's success is 101. A route of which the mix holds both classes must be answered with both.
 func missedClass(mixed, answered map[string]int) string {
 	for _, class := range []string{"1xx", "2xx"} {
 		if mixed[class] > 0 && answered[class] == 0 {

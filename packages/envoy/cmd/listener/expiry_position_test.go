@@ -40,7 +40,7 @@ func TestALossIsToldWhereTheRelayStartsAnewDuringTheJudgement(t *testing.T) {
 		t.Fatalf("UNKNOWN: the look at the consumer is %+v (%v), want one delivery that waits for its answer at a relay here", look, err)
 	}
 	first.close()
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	rig.ageOut(t, lost)
 
 	probe.set(func() {
@@ -85,7 +85,7 @@ func TestALossIsToldAfterAFrontGapWhoseAnswerCameBeforeItsWrite(t *testing.T) {
 	write.Release()
 	rig.awaitReport(t, 1)
 	standIn.close()
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 
 	told := rig.requireFront(t, "at the next registration", back, gone)
 	rig.requireNoLoss(t, "at the confirmation", back.confirming(told))
@@ -194,7 +194,7 @@ func TestAMessageAnsweredBetweenTwoTriesOfAJudgementIsNotOwed(t *testing.T) {
 		t.Errorf("the session answered the message at %d between two tries of a judgement, and its record owes %v", read, expirySequences(owed.Owed))
 	}
 
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	standIn.close()
 	next := rig.nextListener(t)
 	next.ageOut(t, waits)
@@ -308,7 +308,7 @@ func TestAPurgeUnderMailHandedOutTwiceTellsThatMailOnce(t *testing.T) {
 			}
 			end := func(standIn *sessionStandIn) {
 				standIn.close()
-				rig.relays.setOwned(false)
+				rig.relays.clearOwned(nil)
 				testwait.Eventually(t, "the session's relay to end", func() bool {
 					rig.relays.runs.mu.Lock()
 					defer rig.relays.runs.mu.Unlock()
@@ -558,7 +558,7 @@ func TestAJudgementThatTheMachineSleptThroughLeavesTheSetOpen(t *testing.T) {
 			rig.pass(t, 0)
 			rig.requireOwed(t, "at the next cycle", waits)
 			standIn.close()
-			rig.relays.setOwned(false)
+			rig.relays.clearOwned(nil)
 			rig.ageOut(t, waits)
 			rig.requireLoss(t, "after a message that waited through the sleep expired unread", expiryReturn{}, waits)
 		})
@@ -578,13 +578,23 @@ func TestTheListenersMarkIsNoLaterThanItsReadOfTheStream(t *testing.T) {
 	last := rig.store(t, rig.inbox())
 	rig.setClock(rig.now().Add(walkedAge))
 	began := fake.Now()
-	var sleep sync.Once
-	probe.set(func() { probe.after = func(observedBucketWrite) { sleep.Do(func() { fake.Advance(slept) }) } })
+	var asleep atomic.Bool
+	awake := make(chan struct{})
+	probe.set(func() {
+		probe.after = func(observedBucketWrite) {
+			if asleep.CompareAndSwap(false, true) {
+				defer close(awake)
+				fake.Advance(slept)
+			}
+		}
+	})
 	_, err := rig.movePlace(testwait.Context(t), began)
 	probe.set(func() { probe.after = nil })
-	if fake.Now().Sub(began) < slept {
+	if !asleep.Load() {
 		t.Fatalf("UNKNOWN: the walk wrote nothing (%v), so the machine did not sleep in it", err)
 	}
+	// The sleep ends the write's own time first, so the walk can return while the clock is still on its way.
+	testwait.Receive(t, "the sleep inside the write to end", awake)
 	if young := rig.relays.expiryYoung(rig.streamID(t), expiryOld(fake.Now(), 72*time.Hour)); young != 0 {
 		t.Fatalf("the listener read the stream's last message at %d, and the machine slept for %s before the cycle ended: each message after %d counts as young, want no mark", last, slept, young)
 	}
@@ -840,10 +850,14 @@ func (r *expiryRig) awaitLook(t *testing.T) {
 type lateExpiryReads struct {
 	presenceReads
 	between func()
+	begun   bool
 }
 
-func (r lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
-	r.between()
+func (r *lateExpiryReads) StreamPresence(ctx context.Context) (bus.StreamPresence, error) {
+	if r.begun {
+		r.between()
+	}
+	r.begun = true
 	return r.presenceReads.StreamPresence(ctx)
 }
 
@@ -851,7 +865,7 @@ func (r *expiryRig) cycle(t *testing.T, between func()) {
 	t.Helper()
 	observer := &presenceObserver{
 		relays: r.relays, logger: logging.New("test"), present: map[uint64]struct{}{}, clock: clocktest.New(r.reached(r.now())),
-		reads: lateExpiryReads{streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between},
+		reads: &lateExpiryReads{presenceReads: streamPresenceReads{consumers: r.deps.consumers.consumers, client: r.harness.client}, between: between},
 	}
 	observer.cycle(testwait.Context(t))
 }
@@ -938,6 +952,7 @@ func (r *readingRig) takes(t *testing.T, sequence uint64) {
 	t.Helper()
 	r.hearsFrame(t, r.standIn.receive(t, 1)[0])
 	awaitAcked(t, r.consumers, r.sessionID, sequence)
+	r.awaitAnswersJudged(t)
 	for {
 		select {
 		case frame := <-r.standIn.frames:
@@ -1032,7 +1047,7 @@ func (r *readingRig) pauses(t *testing.T) {
 
 func (r *readingRig) stopsListening(t *testing.T) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	testwait.Eventually(t, "the session's relay to end", func() bool {
 		r.relays.runs.mu.Lock()
 		defer r.relays.runs.mu.Unlock()
@@ -1048,7 +1063,7 @@ func (r *readingRig) nextListens(t *testing.T, before func(next *expiryRig)) {
 	next.setClock(r.now())
 	before(next)
 	r.expiryRig = next
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 }
 
 func (r *readingRig) changesRecord(t *testing.T, change func(expiry *session.KnownExpiry)) {
@@ -1302,7 +1317,7 @@ func TestOneNoticeEndsWhatARecordOwesOfMailBeforeItsConsumer(t *testing.T) {
 			if len(rig.heard) != 1 {
 				t.Fatalf("UNKNOWN: at its return, before its relay, the session has heard of missing messages %d times, want once", len(rig.heard))
 			}
-			rig.relays.setOwned(true)
+			rig.relays.setOwned(endlessTerm())
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

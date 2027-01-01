@@ -61,6 +61,10 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 }
 
+func openAPIAtBoot(boot bootConfig) bool {
+	return !boot.OpenAPIOnFirstRequest
+}
+
 func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	if testHooksOff {
 		return
@@ -71,7 +75,15 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
-	if testHooksOff || !boot.RoomOutageRenewalOff {
+	if testHooksOff {
+		return nil
+	}
+	if boot.RoomOutageRenewalPeriod > 0 {
+		if err := documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod); err != nil {
+			return err
+		}
+	}
+	if !boot.RoomOutageRenewalOff {
 		return nil
 	}
 	return documents.DisableAwarenessOutageRenewalForTest()
@@ -140,7 +152,10 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
-const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+const (
+	outsideTurnLine  = "dispatch: a transaction waited for an owner's lock outside its turn"
+	outsideFenceLine = "dispatch: a transaction of a repeatable step committed outside the step's fence"
+)
 
 func logOutsideTurns() {
 	if testHooksOff {
@@ -148,11 +163,15 @@ func logOutsideTurns() {
 	}
 	var logged sync.Map
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
-		if seen.InTurn {
+		line := outsideTurnLine
+		switch {
+		case seen.InTurn:
 			return
+		case seen.Unchecked:
+			line = outsideFenceLine
 		}
-		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
-			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		if _, known := logged.LoadOrStore([2]string{line, seen.Opener}, true); !known {
+			slog.Info(line, "opener", seen.Opener, "what", seen.What)
 		}
 	})
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,7 +40,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	registeredUnder := func(t *testing.T, consumer bool, projects []string, topics ...string) (rig *privateRig, token string, logs *logtest.Buffer) {
 		t.Helper()
 		rig = newPrivateRig(t)
-		rig.relays.setOwned(false)
+		rig.relays.clearOwned(nil)
 		logs = &logtest.Buffer{}
 		rig.harness.config.logger = logging.NewWithWriter("test", logs)
 		rig.rebuildRoutes()
@@ -104,8 +105,8 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 	retryable := func(t *testing.T, refused *httptest.ResponseRecorder, logs *logtest.Buffer, step string) {
 		t.Helper()
 		requireStatus(t, refused, http.StatusServiceUnavailable, "the refused registration whose repair failed at "+step)
-		if !strings.Contains(refused.Body.String(), registrationRepairFailed) {
-			t.Errorf("the refusal answered %s, want %s", refused.Body.String(), registrationRepairFailed)
+		if !strings.Contains(refused.Body.String(), refusal.RegistrationRepairFailed.String()) {
+			t.Errorf("the refusal answered %s, want %s", refused.Body.String(), refusal.RegistrationRepairFailed.String())
 		}
 		if step != "" && !strings.Contains(logs.String(), `"step":"`+step+`"`) {
 			t.Errorf("the listener's log %q names no failure at step %q; the 503 is not that step's", logs.String(), step)
@@ -392,7 +393,7 @@ func TestARefusedRegistrationOverAMissingRowAnswersTheForbidden(t *testing.T) {
 				if consumer {
 					standIn = startSessionStandIn(t, a.url, sessionID, answerDone)
 				} else {
-					a.relays.setOwned(false)
+					a.relays.clearOwned(nil)
 				}
 				a.makePrivate(t, "PRIV")
 				requireStatus(t, a.subscribe(t, a.personToken(sessionID, "INFRA", "PRIV"), sessionID, public), http.StatusOK, "the broad registration")
@@ -1129,7 +1130,7 @@ func TestARefusedPrivateRegistrationCompletesAnUnknownRemovalBeforeIts503(t *tes
 	const privateTopic = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	const publicTopic = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	a := newPrivateRig(t)
-	a.relays.setOwned(false)
+	a.relays.clearOwned(nil)
 	a.makePrivate(t, "PRIV")
 	requireStatus(t, a.subscribe(t, a.personToken(target, "INFRA", "PRIV"), target, privateTopic, publicTopic), http.StatusOK, "the broad registration")
 	rows := &rowReads{}
@@ -1152,7 +1153,7 @@ func TestARefusedPrivateRegistrationCompletesAnUnknownRemovalBeforeIts503(t *tes
 	answer := httptest.NewRecorder()
 	handler.ServeHTTP(answer, request)
 	requireStatus(t, answer, http.StatusServiceUnavailable, "the private registration whose cleanup row answer was lost")
-	if answer.Header().Get("Retry-After") != "1" || !strings.Contains(answer.Body.String(), registrationRepairFailed) {
+	if answer.Header().Get("Retry-After") != "1" || !strings.Contains(answer.Body.String(), refusal.RegistrationRepairFailed.String()) {
 		t.Errorf("the unknown cleanup answer lost its retryable repair-failed contract: %s, Retry-After %q", answer.Body.String(), answer.Header().Get("Retry-After"))
 	}
 	if !committed.Load() || !attempted.Load() {
@@ -1296,7 +1297,7 @@ func TestAPrivateCleanupFailureStillHoldsALostRowAndWithholdsPrivateFrames(t *te
 					t.Fatalf("the ordered failure did not reach completion: committed %t, lost answer %t, failed filter %t, completion read %t, armed reads %d, deleted %t", committed.Load(), lostAnswer.Load(), filterFailed.Load(), completionRead.Load(), rows.leader.Load(), deleted.Load())
 				}
 				requireStatus(t, answer, http.StatusServiceUnavailable, "the original cleanup failure")
-				if answer.Header().Get("Retry-After") != "1" || !strings.Contains(answer.Body.String(), registrationRepairFailed) {
+				if answer.Header().Get("Retry-After") != "1" || !strings.Contains(answer.Body.String(), refusal.RegistrationRepairFailed.String()) {
 					t.Errorf("completion lost the original retryable failure: %s, Retry-After %q", answer.Body.String(), answer.Header().Get("Retry-After"))
 				}
 				step := "remove the stored topics of a private project"
