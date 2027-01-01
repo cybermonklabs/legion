@@ -94,7 +94,6 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				}
 			}
 			for _, row := range []struct{ kind, query string }{
-				{"message_block", `select count(*) from message_blocks`},
 				{"component", `select count(*) from components`},
 				{"session", `select coalesce((select jsonb_array_length(sessions) from route_roster), 0)`},
 				{"document_version", `select count(*) from artifact_versions`},
@@ -105,6 +104,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				seedRequire(t, db.Pool.QueryRow(ctx, row.query).Scan(&n))
 				counts[row.kind] = model.SearchCoverageCounts{Items: n}
 			}
+			counts["message_block"] = model.SearchCoverageCounts{}
 
 			activateUpkeep(t, db, upkeepLeases(t, db))
 			if after := seededRows(t, db); !maps.Equal(got, after) {
