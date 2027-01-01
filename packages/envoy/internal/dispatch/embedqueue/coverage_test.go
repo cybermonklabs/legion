@@ -158,7 +158,7 @@ func seedItems(t *testing.T, q querier, project string) seededItems {
 		t.Fatalf("seed answered ask: %v", err)
 	}
 	if err := q.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Message — ✉') returning id::text
+		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'Message — ✉', true) returning id::text
 	`, items.issueKey).Scan(&items.message); err != nil {
 		t.Fatalf("seed message: %v", err)
 	}

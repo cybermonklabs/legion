@@ -103,13 +103,13 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'an answer', $1::uuid)
 	`, anchoredAsk)
 	rootMessage := scanFixture(t, tx, "create the root message", `
-		insert into messages (issue_key, author, body)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'root')
+		insert into comments (issue_key, author, body, moved)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'root', true)
 		returning id::text
 	`)
 	execFixture(t, tx, "create the message reply", `
-		insert into messages (issue_key, author, body, in_reply_to)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'reply', $1::uuid)
+		insert into comments (issue_key, author, body, answers, reply_to, moved)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'reply', $1::uuid, $1::uuid, true)
 	`, rootMessage)
 
 	execFixture(t, tx, "follow the anchored ask", `
@@ -221,16 +221,16 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		position *int
 	}{{id: "b1", position: new(0)}, {id: "b2"}} {
 		execFixture(t, tx, "index message block "+block.id, `
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt,
-			                            made_at, changed_at, removed_at)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt',
-			        now(), now(), case when $3::int is null then now() end)
+			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
+			                            made_at, changed_revision, changed_at, removed_at)
+			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt',
+			        now(), 1, now(), case when $3::int is null then now() end)
 		`, rootMessage, block.id, block.position)
 	}
 	for _, block := range []string{"b1", "b2"} {
 		execFixture(t, tx, "cite the notes document from message block "+block, `
-			insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, 'artifact', $3, 'mentions')
+			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'artifact', $3, 'mentions')
 		`, rootMessage, block, notesRef)
 	}
 
@@ -240,11 +240,11 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		insert into comments (issue_key, author, body, replies_to_block)
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', $1)
 	`, commentBlock)
-	for _, block := range []string{messageBlock, removedMessageBlock} {
+	for _, block := range []string{"b1", "b2"} {
 		execFixture(t, tx, "reply to message block "+block, `
-			insert into messages (issue_key, author, body, replies_to_block)
-			values ('CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', $1)
-		`, block)
+			insert into comments (issue_key, author, body, replies_to_block, moved)
+			values ('CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', 'comment/' || $1 || '#' || $2, true)
+		`, rootMessage, block)
 	}
 
 	partedAsk := scanFixture(t, tx, "create the ask that holds parts", `

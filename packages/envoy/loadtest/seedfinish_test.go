@@ -158,7 +158,7 @@ func (s *sessionThatWritesTheWindows) QueryRow(ctx context.Context, query string
 		if err := s.Pool.QueryRow(ctx, query, args...).Scan(dest); err != nil {
 			return err
 		}
-		for _, table := range []string{"document_block_versions", "comment_block_state", "message_block_state", "ask_block_state"} {
+		for _, table := range []string{"document_block_versions", "comment_block_state", "ask_block_state"} {
 			if !strings.Contains(query, table) {
 				continue
 			}
@@ -166,7 +166,7 @@ func (s *sessionThatWritesTheWindows) QueryRow(ctx context.Context, query string
 				return err
 			}
 		}
-		if s.reindexed || !strings.Contains(query, "message_block_state") {
+		if s.reindexed || !strings.Contains(query, "ask_block_state") {
 			return nil
 		}
 		s.reindexed = true
@@ -182,7 +182,6 @@ func TestSeedFinishEndsOnlyOnceDispatchOwesNoSearchWindows(t *testing.T) {
 		set session_replication_role = replica;
 		insert into document_block_versions (artifact_id, version, windows_owed_at) select gen_random_uuid(), 1, now() from generate_series(1, 4);
 		insert into comment_block_state (comment_id, windows_owed_at) select gen_random_uuid(), now() from generate_series(1, 3);
-		insert into message_block_state (message_id, windows_owed_at) select gen_random_uuid(), now() from generate_series(1, 2);
 		insert into ask_block_state (ask_id, windows_owed_at) select gen_random_uuid(), now();
 		set session_replication_role = origin`); err != nil {
 		t.Fatalf("make a seed that is owed its search windows: %v", err)
@@ -192,15 +191,15 @@ func TestSeedFinishEndsOnlyOnceDispatchOwesNoSearchWindows(t *testing.T) {
 	if err := fin.finish(t.Context(), session); err != nil {
 		t.Fatalf("seed-finish on a seed whose windows are written while it waits: %v", err)
 	}
-	var documents, comments, messages, asks int
+	var documents, comments, asks int
 	if err := db.Pool.QueryRow(t.Context(), `
 		select (select count(windows_owed_at) from document_block_versions), (select count(windows_owed_at) from comment_block_state),
-		       (select count(windows_owed_at) from message_block_state), (select count(windows_owed_at) from ask_block_state)`).Scan(&documents, &comments, &messages, &asks); err != nil {
+		       (select count(windows_owed_at) from ask_block_state)`).Scan(&documents, &comments, &asks); err != nil {
 		t.Fatal(err)
 	}
-	if !session.reindexed || documents+comments+messages+asks != 0 {
-		t.Errorf("seed-finish ended while Dispatch owed the windows of %d documents, %d comments, %d messages and %d asks (a comment indexed again during the wait: %t)",
-			documents, comments, messages, asks, session.reindexed)
+	if !session.reindexed || documents+comments+asks != 0 {
+		t.Errorf("seed-finish ended while Dispatch owed the windows of %d documents, %d comments and %d asks (a comment indexed again during the wait: %t)",
+			documents, comments, asks, session.reindexed)
 	}
 	if _, err := db.Pool.Exec(t.Context(), "alter table ask_block_state drop column windows_owed_at cascade"); err != nil {
 		t.Fatal(err)

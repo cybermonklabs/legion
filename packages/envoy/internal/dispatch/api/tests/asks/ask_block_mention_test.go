@@ -99,7 +99,6 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 			       (select count(*) from document_block_versions where version is null),
 			       (select count(*) from ask_block_state where owed_at is not null)
 			       + (select count(*) from comment_block_state where owed_at is not null)
-			       + (select count(*) from message_block_state where owed_at is not null)
 		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
 		}

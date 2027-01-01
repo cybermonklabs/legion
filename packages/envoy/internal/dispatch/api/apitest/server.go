@@ -438,7 +438,7 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			digests[index] = `(select count(*) || ':' || coalesce(sum(hashtextextended(row(` + *eventColumns + `)::text, 0)), 0)
 				from public.events e)`
 			continue
-		case "comment_deliveries", "message_deliveries":
+		case "comment_deliveries":
 			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
 				from ` + pgx.Identifier{"public", table}.Sanitize() + ` d) t`
 		case "delivery_intents":

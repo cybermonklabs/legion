@@ -455,16 +455,10 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 		t.Fatalf("write the comment: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		select set_config('dispatch.mirroring', 'on', true);
-		with carried as (
-			insert into messages (author, body, target)
-			values ('{"kind":"user","id":"alice"}', 'For the sizer.', 'session:ses_sized')
-			returning id, author, body, created_at
-		)
-		insert into comments (id, author, body, created_at, direct_session_id, moved)
-		select id, author, body, created_at, 'ses_sized', true from carried;
+		insert into comments (author, body, direct_session_id, moved)
+		values ('{"kind":"user","id":"alice"}', 'For the sizer.', 'ses_sized', true)
 	`); err != nil {
-		t.Fatalf("write the direct message and the post the copy carried from it: %v", err)
+		t.Fatalf("write the moved direct post: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into user_agent_state (login, session_id, cleared_before) values ('alice', 'ses_sized', now())
@@ -473,21 +467,26 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	}
 	var message string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body, target)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Over to the sizer.', 'role:sizer')
+		insert into comments (issue_key, author, body, moved)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Over to the sizer.', true)
 		returning id::text
 	`).Scan(&message); err != nil {
 		t.Fatalf("write the message: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into messages (issue_key, author, body, in_reply_to)
-		values ('CORE-1', '{"kind":"session","id":"ses_sized"}', 'On it.', $1::uuid)
+		insert into comments (issue_key, author, body, reply_to, answers, moved)
+		values ('CORE-1', '{"kind":"session","id":"ses_sized"}', 'On it.', $1::uuid, $1::uuid, true)
 	`, message); err != nil {
 		t.Fatalf("write the reply: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1::uuid, 1, 'btw', 'ses_sized', 'sent')
+		insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'role:sizer', 'btw')
+	`, message); err != nil {
+		t.Fatalf("write the mention: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1::uuid, 'role:sizer', 1, 'btw', 'ses_sized', 'sent')
 	`, message); err != nil {
 		t.Fatalf("write the delivery: %v", err)
 	}
@@ -599,9 +598,9 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 			[]any{message}},
 		{"give the session's reply a mention by an edit", `
 			insert into comment_mentions (comment_id, target, delivery, added_at)
-			select id, 'role:added', 'btw', now() from messages where in_reply_to = $1::uuid`, []any{message}},
+			select id, 'role:added', 'btw', now() from comments where answers = $1::uuid`, []any{message}},
 		{"write the dismissal", `
-			insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1::uuid, now())`,
+			insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', $1::uuid, now())`,
 			[]any{message}},
 		{"write the snooze", `
 			with asked as (
@@ -1219,26 +1218,12 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 }
 
-// Every stored message is a comment with the same id, so the census and its sizing read the moved
-// posts of the sized history through their comments alone: with every message table gone, they
-// print what they printed with the tables there.
-func TestTheCensusAndItsSizingPrintTheSameWithTheMessageTablesGone(t *testing.T) {
-	database := storetest.Open(t)
-	seedSizedHistory(t, database)
-	before := sizingCensus(t, database)
-	hideTheMessageTables(t, database)
-	if after := sizingCensus(t, database); after != before {
-		t.Errorf("with the message tables gone the census prints\n%s\nwant what it printed with them there:\n%s", after, before)
-	}
-}
-
-// A moved post is one post, its comment, to the sizing as to every reader: the two body blocks of
-// a moved issue message, one of them taken out, and the link out of the other count once each, on
-// the comment side. A post release 1 writes has no message side at all, so the marks a person
-// leaves on it count where the comment side is read: alice's dismissal of her direct post and her
-// read of the session's reply to it. Her dismissal of a moved direct message counts once, on the
-// comment side the bridge carries it to. Every author of an issue post is a session and every
-// person's post has no issue, so no write here moves a person's read_through on a thread.
+// A moved post is one post to the sizing as to every reader: the two body blocks of a moved issue
+// message, one of them taken out, and the link out of the other count once each. The marks a person
+// leaves on a direct post count too: alice's dismissal of her direct post, her read of the session's
+// reply to it, and her dismissal of a moved direct message. Every author of an issue post is a
+// session and every person's post has no issue, so no write here moves a person's read_through on a
+// thread.
 func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -1261,27 +1246,24 @@ func TestTheSizingCountsAMovedPostOnceAndAReleaseOnePostsMarks(t *testing.T) {
 		insert into issues (key, project_key, number, title, created_by, rank) values
 			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`)
-	indexed := id("write the indexed message", `
-		insert into messages (issue_key, author, body)
-		values ('CORE-1', '{"kind":"session","id":"ses_sized_writer"}', 'The block cites CORE-1.') returning id::text`)
-	exec("write the message's block state", `
-		insert into message_block_state (message_id, body_sha256) values ($1::uuid, 'sum')
-		on conflict (message_id) do update set body_sha256 = excluded.body_sha256, owed_at = null`, indexed)
-	exec("write the message's blocks", `
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
-		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'The block cites', now(), now(), null),
-		       ($1::uuid, 'b2', 'message/' || $1::uuid || '#b2', null, 'paragraph', 'sha-b2', 'A block taken out.', now(), now(), now())`,
+	indexed := id("write the moved post of an issue message", `
+		insert into comments (issue_key, author, body, moved)
+		values ('CORE-1', '{"kind":"session","id":"ses_sized_writer"}', 'The block cites CORE-1.', true) returning id::text`)
+	exec("write the moved post's block state", `
+		update comment_block_state set revision = 1, next_block = 3, body_sha256 = 'sum', owed_at = null where comment_id = $1::uuid`, indexed)
+	exec("write the moved post's blocks", `
+		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_revision, changed_at, removed_at)
+		values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 0, 'paragraph', 'sha-b1', 'The block cites', now(), 1, now(), null),
+		       ($1::uuid, 'b2', 'comment/' || $1::uuid || '#b2', null, 'paragraph', 'sha-b2', 'A block taken out.', now(), 1, now(), now())`,
 		indexed)
 	exec("write the block's link", `
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-		values ($1::uuid, 'b1', 'message/' || $1::uuid || '#b1', 'issue', 'CORE-1')`, indexed)
-	exec("take out the comment the message's write made", `delete from comments where id = $1::uuid`, indexed)
-	exec("make the message's comment as the copy does", `select message_comments_make(array[$1::uuid])`, indexed)
-	moved := id("write the moved direct message", `
-		insert into messages (author, body, target)
-		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:ses_sized_moved') returning id::text`)
-	exec("write alice's dismissal of the moved direct message", `
-		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('alice', $1::uuid, now())`, moved)
+		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id)
+		values ($1::uuid, 'b1', 'comment/' || $1::uuid || '#b1', 'issue', 'CORE-1')`, indexed)
+	moved := id("write the moved post of a direct message", `
+		insert into comments (author, body, direct_session_id, moved)
+		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'ses_sized_moved', true) returning id::text`)
+	exec("write alice's dismissal of the moved direct post", `
+		insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ('alice', $1::uuid, now())`, moved)
 	post := id("write alice's direct post", `
 		insert into comments (author, body, direct_session_id)
 		values ('{"kind":"user","id":"alice"}', 'A direct post.', 'ses_sized_direct') returning id::text`)

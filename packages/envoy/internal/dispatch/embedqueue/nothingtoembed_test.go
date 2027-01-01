@@ -75,7 +75,7 @@ func seedNothingToEmbed(t *testing.T, q querier, project string) (documentID, co
 		t.Fatalf("seed comment: %v", err)
 	}
 	if err := q.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
+		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true) returning id::text
 	`, issueKey, whitespaceOnly).Scan(&messageID); err != nil {
 		t.Fatalf("seed message: %v", err)
 	}

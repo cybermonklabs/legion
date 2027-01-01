@@ -40,7 +40,9 @@ func DeleteIssueMessage(t *testing.T, handler http.Handler, id, login string) mo
 	return DecodeBody[model.Message](t, response)
 }
 
-func SeedConversationMessage(t *testing.T, database *store.Store, author model.Actor, body, target string) string {
+// SeedConversationPost writes a post of author's to session as the release before wrote it, a moved comment of
+// no issue and no document that names nobody and has no attempt, and returns its id.
+func SeedConversationPost(t *testing.T, database *store.Store, author model.Actor, body, session string) string {
 	t.Helper()
 	encoded, err := json.Marshal(author)
 	if err != nil {
@@ -48,21 +50,23 @@ func SeedConversationMessage(t *testing.T, database *store.Store, author model.A
 	}
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, target)
-		values (null, $1::jsonb, $2, $3)
+		insert into comments (direct_session_id, author, body, moved)
+		values ($1, $2::jsonb, $3, true)
 		returning id::text
-	`, encoded, body, target).Scan(&id); err != nil {
-		t.Fatalf("seed a message of a conversation: %v", err)
+	`, session, encoded, body).Scan(&id); err != nil {
+		t.Fatalf("seed a post of a conversation: %v", err)
 	}
 	return id
 }
 
-func SeedMessageParties(t *testing.T, database *store.Store, message string, parties ...string) {
+// SeedPostParties writes the graph's node of the comment post, with parties as the people and the agents
+// of its conversation.
+func SeedPostParties(t *testing.T, database *store.Store, post string, parties ...string) {
 	t.Helper()
 	SeedExec(t, database, "name the parties of a conversation", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		select 'message', id::text, 'message', 'project', 'live', now(), author, 0, $2::text[] from messages where id = $1
-	`, message, parties)
+		select 'comment', id::text, 'comment', 'project', 'live', now(), author, 0, $2::text[] from comments where id = $1
+	`, post, parties)
 }
 
 func CreateSessionIssueMessage(t *testing.T, handler http.Handler, issueKey, body string) model.Message {

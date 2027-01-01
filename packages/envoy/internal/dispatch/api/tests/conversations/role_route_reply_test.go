@@ -601,8 +601,7 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 type routeReadFault struct{ armed atomic.Bool }
 
 func (f *routeReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	read := strings.Contains(data.SQL, "from messages m left join message_deliveries d") ||
-		strings.Contains(data.SQL, "from comment_mentions m\n\t\tleft join comment_deliveries d")
+	read := strings.Contains(data.SQL, "from comment_mentions m\n\t\tleft join comment_deliveries d")
 	if !f.armed.Load() || !read {
 		return ctx
 	}

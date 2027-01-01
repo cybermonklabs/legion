@@ -39,12 +39,12 @@ const oneSourceMarkdown = "Context for the decision.\n\n" +
 // oneSourceTexts are the ids of the texts the one source rule's convergence tests store: the
 // document of oneSourceMarkdown (notes), the ask its block holds, a comment that writes CORE-3 bare
 // in a code span and the address of CORE-4 in a fenced block, a comment that writes CORE-4 bare in
-// prose and no code at all (plain), and an issue message of the release before that writes CORE-3
-// bare in a code span, with its comment.
+// prose and no code at all (plain), and the comment of an issue message of a build before release 1
+// that writes CORE-3 bare in a code span (message).
 type oneSourceTexts struct{ notes, ask, comment, plain, message string }
 
 // citingRows is each row, as "<table> <source>", that cites the issue key: the refs rows of every
-// source, and the block edges of a document, a comment, an ask and a message.
+// source, and the block edges of a document, a comment and an ask.
 func citingRows(t *testing.T, database *store.Store, key string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -55,8 +55,6 @@ func citingRows(t *testing.T, database *store.Store, key string) []string {
 		select 'comment_block_refs ' || comment_id::text from comment_block_refs where to_kind = 'issue' and to_id = $1
 		union all
 		select 'ask_block_refs ' || ask_id::text from ask_block_refs where to_kind = 'issue' and to_id = $1
-		union all
-		select 'message_block_refs ' || message_id::text from message_block_refs where to_kind = 'issue' and to_id = $1
 		order by 1
 	`, key)
 	if err != nil {
@@ -77,7 +75,7 @@ func citingRows(t *testing.T, database *store.Store, key string) []string {
 	return citing
 }
 
-// citingEdges is citingRows of each key the stored texts and the message cite, every row as
+// citingEdges is citingRows of each key the stored texts cite, every row as
 // "<key> <table> <source>", sorted: CORE-2, which the block ask's question names; CORE-3, which
 // every text writes bare in a code span; and CORE-4, whose address a fence holds and which the
 // plain comment writes in prose.
@@ -93,7 +91,7 @@ func citingEdges(t *testing.T, database *store.Store) []string {
 	return edges
 }
 
-type oneSourceEdges struct{ head, ask, code, moved, message []string }
+type oneSourceEdges struct{ head, ask, code, moved []string }
 
 func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 	return oneSourceEdges{
@@ -108,8 +106,7 @@ func edgesByRule(texts oneSourceTexts) oneSourceEdges {
 			"CORE-3 block_refs " + texts.notes, "CORE-3 refs artifact " + texts.notes,
 			"CORE-3 comment_block_refs " + texts.comment, "CORE-3 refs comment " + texts.comment,
 		},
-		moved:   []string{"CORE-3 comment_block_refs " + texts.message, "CORE-3 refs comment " + texts.message},
-		message: []string{"CORE-3 message_block_refs " + texts.message, "CORE-3 refs message " + texts.message},
+		moved: []string{"CORE-3 comment_block_refs " + texts.message, "CORE-3 refs comment " + texts.message},
 	}
 }
 
@@ -129,7 +126,7 @@ func edgeLines(edges []string) string {
 }
 
 // rebuildRefs runs rebuild-refs as the command does (refs.RebuildAll), which re-reads every
-// source's own edges by this build's rule and owes every document, comment, message and ask a
+// source's own edges by this build's rule and owes every document, comment and ask a
 // block index, and then the block-index reconciliation until it indexes and owes nothing, as the
 // server's block-index duty runs it after the command.
 func rebuildRefs(t *testing.T, database *store.Store, service *Service) {
@@ -192,7 +189,7 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 	texts.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	texts.plain = createRawComment(t, database, "Blocked on CORE-4.")
 	rebuildRefs(t, database, service)
-	texts.message = writeMessageByTheRuleBefore(t, database, service)
+	texts.message = writeMessageByTheRuleBefore(t, database)
 	for _, statement := range []string{
 		`delete from refs_forms_owed`,
 		`delete from refs_decisions_forms_seed_owed`,
@@ -234,8 +231,8 @@ func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, o
 
 	requireQueuesOfTheReleaseBeforeEmpty(t, database, "after the edges of the rule before were written")
 	byRule := edgesByRule(texts)
-	if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved, byRule.message); !slices.Equal(got, want) {
-		t.Fatalf("the stored texts are cited by%s\nwant the eighteen edges of the rule before%s", edgeLines(got), edgeLines(want))
+	if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved); !slices.Equal(got, want) {
+		t.Fatalf("the stored texts are cited by%s\nwant the sixteen edges of the rule before%s", edgeLines(got), edgeLines(want))
 	}
 	return database, service, texts
 }
@@ -314,8 +311,8 @@ func TestStoredEdgesOfTheRuleBeforeConvergeToOneSource(t *testing.T) {
 			database, service, texts := storeTextsWithEdgesOfTheRuleBefore(t)
 			row.converge(t, database, service)
 			byRule := edgesByRule(texts)
-			if got, want := citingEdges(t, database), edgeSet(byRule.head, byRule.message); !slices.Equal(got, want) {
-				t.Fatalf("after %s the stored texts are cited by%s\nwant the eight edges the one source rule writes for them and the message's own two%s",
+			if got, want := citingEdges(t, database), edgeSet(byRule.head); !slices.Equal(got, want) {
+				t.Fatalf("after %s the stored texts are cited by%s\nwant the eight edges the one source rule writes for them%s",
 					row.name, edgeLines(got), edgeLines(want))
 			}
 		})

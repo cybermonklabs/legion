@@ -409,11 +409,11 @@ func searchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T, options testserve
 	var noded int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from graph_nodes where kind = $1 and id = any($2)
-	`, graphstore.KindMessage, seeded).Scan(&noded); err != nil {
+	`, graphstore.KindComment, seeded).Scan(&noded); err != nil {
 		t.Fatalf("count the nodes of the %d seeded messages: %v", len(seeded), err)
 	}
 	if noded != len(seeded) {
-		t.Fatalf("graph_nodes holds a message node for %d of the %d seeded messages, want one for each", noded, len(seeded))
+		t.Fatalf("graph_nodes holds a comment node for %d of the %d seeded messages, want one for each", noded, len(seeded))
 	}
 
 	page := func(offset int) displaymodel.SearchResponse {
@@ -477,17 +477,16 @@ func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, co
 	}
 	nodes := make([]graphstore.Uncaused, len(ids))
 	for index, id := range ids {
-		nodes[index] = graphstore.PlanUncaused([]graphstore.Node{
-			graphstore.Created(graphstore.MessageNode(id, project, nil, author, createdAt)),
-		}, nil)
+		node, _ := graphstore.CommentFacts(nil, id, author, createdAt, graphstore.NoEvent, "", "", project, nil)
+		nodes[index] = graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(node)}, nil)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {
 			graphstore.QueueNodes(b, node)
 		}
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, created_at)
-			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz
+			insert into comments (id, issue_key, author, body, created_at, moved)
+			select seeded.id::uuid, $2, $3::jsonb, 'Sextant reading ' || seeded.n || '.', $4::timestamptz, true
 			from unnest($1::text[]) with ordinality as seeded(id, n)
 		`, ids, issueKey, author, createdAt)
 		for _, node := range nodes {

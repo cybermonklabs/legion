@@ -48,7 +48,7 @@ func TestTheCheckRowsAgreeWithDeployInput(t *testing.T) {
 func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	for _, check := range []string{"comment_mentions_delivery_check", "comment_deliveries_delivery_check", "message_deliveries_delivery_check"} {
+	for _, check := range []string{"comment_mentions_delivery_check", "comment_deliveries_delivery_check"} {
 		holdStringCheckRows(t, db, check, "delivery", conversationkit.ValidDeliveryForTest, "btw", "aside", "steer", "", "Btw", "normal")
 	}
 }
@@ -56,10 +56,8 @@ func TestTheCheckRowsAgreeWithValidDelivery(t *testing.T) {
 func TestTheCheckRowsAgreeWithValidMessageUrgency(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	for _, check := range []string{"comment_deliveries_urgency_check", "message_deliveries_urgency_check"} {
-		holdStringCheckRows(t, db, check, "urgency", conversationkit.ValidMessageUrgencyForTest,
-			slices.Concat(pmdoc.AskUrgencyChoices, []string{"", "Low", "medium"})...)
-	}
+	holdStringCheckRows(t, db, "comment_deliveries_urgency_check", "urgency", conversationkit.ValidMessageUrgencyForTest,
+		slices.Concat(pmdoc.AskUrgencyChoices, []string{"", "Low", "medium"})...)
 }
 
 func TestTheCheckRowsAgreeWithParseIssuePriority(t *testing.T) {

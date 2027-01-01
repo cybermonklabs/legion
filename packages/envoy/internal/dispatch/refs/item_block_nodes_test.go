@@ -23,16 +23,16 @@ func insertIndexedItem(t *testing.T, tx pgx.Tx, kind ItemKind, issueKey, body st
 	t.Helper()
 	ctx := context.Background()
 	table := testTables(t, kind).items
+	moved, value := movedColumn(kind)
 	var id string
 	var createdAt time.Time
-	if err := tx.QueryRow(ctx, `insert into `+table+` (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text, created_at`, issueKey, body).Scan(&id, &createdAt); err != nil {
+	if err := tx.QueryRow(ctx, `insert into `+table+` (issue_key, author, body`+moved+`) values ($1, '{"kind":"user","id":"alice"}', $2`+value+`) returning id::text, created_at`, issueKey, body).Scan(&id, &createdAt); err != nil {
 		t.Fatalf("insert %s: %v", kind, err)
 	}
 	if kind == ItemMessage {
-		indexBaseMessageAsAWriteDid(t, tx, id, body, testOrigins, createdAt)
-		kind = ItemComment
+		writeReferencesFromAMessage(t, tx, id, body, testOrigins)
 	}
-	indexItemAsAWriteDoes(t, tx, kind, id, body, testOrigins, createdAt)
+	indexItemAsAWriteDoes(t, tx, storedKind(kind), id, body, testOrigins, createdAt)
 	return id
 }
 
@@ -90,6 +90,7 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	indexAskPartsAt(t, tx, ask, 1)
 	askBlock := itemBlockNodeID(ItemAsk, ask.ID, "b1")
 	insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/ask/"+ask.ID+"#b-b1.")
+	insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/message/"+message+"#b-b2.")
 
 	incoming := Query{Direction: "in", Kind: "issue", ID: "CORE-2", Kinds: []string{"mentions"}}
 	want := []string{
@@ -210,10 +211,10 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 		}
 		return found
 	}
-	mark := func(table, id, set string, args ...any) {
+	mark := func(id, set string, args ...any) {
 		t.Helper()
-		if _, err := tx.Exec(ctx, `update `+table+` set `+set+` where id = $1`, append([]any{id}, args...)...); err != nil {
-			t.Fatalf("mark %s %s: %v", table, id, err)
+		if _, err := tx.Exec(ctx, `update comments set `+set+` where id = $1`, append([]any{id}, args...)...); err != nil {
+			t.Fatalf("mark comment %s: %v", id, err)
 		}
 	}
 	commentBlock, messageBlock := "comment/"+comment+"#b1", "message/"+message+"#b1"
@@ -223,20 +224,20 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 		}
 	}
 
-	mark("comments", comment, `edited_at = $2`, editedAt)
-	mark("messages", message, `edited_at = $2`, editedAt)
+	mark(comment, `edited_at = $2`, editedAt)
+	mark(message, `edited_at = $2`, editedAt)
 	for _, block := range [][2]string{{"comment_block", commentBlock}, {"message_block", messageBlock}} {
 		if got := node("after the edit", block[0], block[1]); got.EditedAt == nil || !got.EditedAt.Equal(editedAt) || got.DeletedAt != nil {
 			t.Fatalf("after the edit: the block %s = %#v, want the edit at %s alone", block[1], got, editedAt)
 		}
 	}
 
-	mark("messages", message, `deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
+	mark(message, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
 	if got := node("the message's mark", "message_block", messageBlock); got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || !byAlice(got.DeletedBy) {
 		t.Fatalf("the message's block = %#v, want alice's delete at %s", got, deletedAt)
 	}
 
-	mark("comments", comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
+	mark(comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
 	if _, err := IndexItem(ctx, tx, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
 		t.Fatalf("index the comment's cleared body: %v", err)
 	}

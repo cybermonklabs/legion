@@ -75,7 +75,6 @@ func ownNonBlockNodes(t *testing.T, ctx context.Context, seed linkedIntoIssue) i
 	if err := seed.served.Pool.QueryRow(ctx, `
 		select 1 + (select count(*) from artifacts a where a.issue_key = $1)
 		         + (select count(*) from comments c where c.issue_key = $1)
-		         + (select count(*) from messages m where m.issue_key = $1)
 		         + (select count(*) from asks k where k.issue_key = $1)
 	`, seed.key).Scan(&count); err != nil {
 		t.Fatalf("count the own nodes of %s that are no block: %v", seed.key, err)

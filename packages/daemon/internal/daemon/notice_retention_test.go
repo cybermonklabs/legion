@@ -482,7 +482,7 @@ func (run *retentionRun) status(want string) {
 }
 
 type retentionContent struct {
-	comments, messages, events, recipients int
+	comments, events, recipients int
 }
 
 func (run *retentionRun) content() retentionContent {
@@ -490,12 +490,11 @@ func (run *retentionRun) content() retentionContent {
 	var got retentionContent
 	if err := run.fixture.database.QueryRow(context.Background(), `
 		select (select count(*) from comments where issue_key = $1),
-		       (select count(*) from messages where issue_key = $1),
 		       (select count(*) from events where issue_key = $1),
 		       (select count(*) from comment_mentions m join comments c on c.id = m.comment_id where c.issue_key = $1)
 		       + (select count(*) from comment_deliveries d join comments c on c.id = d.comment_id where c.issue_key = $1)
 		       + (select count(*) from item_person_mentions p join comments c on c.id = p.comment_id where c.issue_key = $1)`,
-		run.issue).Scan(&got.comments, &got.messages, &got.events, &got.recipients); err != nil {
+		run.issue).Scan(&got.comments, &got.events, &got.recipients); err != nil {
 		run.t.Fatal(err)
 	}
 	return got
@@ -649,8 +648,8 @@ func (run *retentionRun) finished(companions bool) {
 		run.issue, run.row.marker(), commentID).Scan(&comments, &events); err != nil || comments != 1 || events != 1 {
 		run.t.Fatalf("original marker comments=%d created events=%d (%v), want one of each", comments, events, err)
 	}
-	if got := run.content(); got.recipients != 0 || got.messages != 0 {
-		run.t.Fatalf("final receiver recipient/message writes = %+v, want neither", got)
+	if got := run.content(); got.recipients != 0 {
+		run.t.Fatalf("final receiver recipient writes = %+v, want none", got)
 	}
 	for _, call := range run.client.noticeCalls(run.row.marker()) {
 		if call.key != run.row.key() || call.body != run.body+"\n\n"+run.row.marker() {

@@ -222,8 +222,8 @@ func seedLoadMessageIssues(t *testing.T, database *store.Store, issues int) ([]s
 	}
 	rows, err := database.Pool.Query(ctx, `
 		with parents as (
-			insert into messages (issue_key, author, body)
-			select key, jsonb_build_object('kind', 'session', 'id', 'agent-' || (number - 1)), 'Status?'
+			insert into comments (issue_key, author, body, moved)
+			select key, jsonb_build_object('kind', 'session', 'id', 'agent-' || (number - 1)), 'Status?', true
 			from issues
 			returning issue_key, id
 		)
