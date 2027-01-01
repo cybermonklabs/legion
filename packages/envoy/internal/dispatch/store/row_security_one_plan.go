@@ -155,7 +155,9 @@ var firstOnePlanFunctions = []string{
 //
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
-var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{})
+var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
+	return function == "answer_agreements_row_security_stamp()"
+}), []string{"agreements_row_security_stamp()"})
 
 // plannedOnceBefore are the functions whose first file has them plan once already.
 var plannedOnceBefore = []string{"comments_row_security_stamp()", "embeddings_row_security_stamp()", "events_row_security_stamp()"}
@@ -275,9 +277,9 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := maps.Clone(RowSecurityClasses)
+	classes := beforeAgreements(RowSecurityClasses)
 	for _, name := range tables {
-		installed, found := contentInstalledRegistry[name]
+		installed, found := beforeAgreements(contentInstalledRegistry)[name]
 		if !found {
 			return "", fmt.Errorf("row security: no installed class for %s", name)
 		}

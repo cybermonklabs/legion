@@ -48,7 +48,7 @@ var judgedEventTypes = []string{
 }
 
 var contentRelations = []string{
-	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
+	"agent_sessions", "agreements", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
@@ -296,7 +296,7 @@ func init() {
 	event.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes)
 	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
-	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses)))
+	contentMigrationRegistry = beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(beforeAgreements(RowSecurityClasses))))
 	contentMigrationRegistry[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
 	contentMigrationRegistry[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	documentRevisionSources(RowSecurityClasses)

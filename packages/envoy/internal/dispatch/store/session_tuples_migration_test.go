@@ -50,7 +50,7 @@ func TestSessionTuplesMigrationSupportsContentAndComposedGraph(t *testing.T) {
 }
 
 func TestSessionTuplesHistoricalContentStageNeedsNoMarks(t *testing.T) {
-	database := openTestStore(t)
+	database := openMigratedTestStore(t, 20270101064459)
 	changeRow(t, database, `drop table session_tuple_marks`)
 	migrations, err := RowSecurityContentMigrations()
 	if err != nil {

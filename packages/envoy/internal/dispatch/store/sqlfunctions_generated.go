@@ -293,7 +293,7 @@ var writingSQLFunctions = map[string]struct{}{
 
 var lockingSQLFunctions = map[string]struct{}{
 	"agent_sessions_first_use":                      {},
-	"answer_agreements_row_security_stamp":          {},
+	"agreements_row_security_stamp":                 {},
 	"artifact_deletions_row_security_stamp":         {},
 	"artifact_retirements_row_security_stamp":       {},
 	"artifact_reviews_row_security_stamp":           {},

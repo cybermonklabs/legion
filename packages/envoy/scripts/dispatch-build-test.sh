@@ -94,6 +94,7 @@ filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
 
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
+[[ " $* " != *" -test.run"[=\ ]* ]] || dedicated=
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
   [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
     $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage

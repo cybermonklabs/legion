@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -1751,6 +1752,38 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	}
 }
 
+func pauseKeyFillBeforeFirstStart(t *testing.T, binary, databaseURL string, environment map[string]string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	database, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("open the database of an earlier build: %v", err)
+	}
+	defer func() { _ = database.Close(context.WithoutCancel(ctx)) }()
+	var migrated bool
+	if err := database.QueryRow(ctx, `select to_regclass('schema_migrations') is not null`).Scan(&migrated); err != nil {
+		t.Fatalf("look for the schema of an earlier build: %v", err)
+	}
+	if migrated {
+		return
+	}
+	program, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatalf("read the earlier build: %v", err)
+	}
+	if !bytes.Contains(program, []byte("20261229080302_key_fill_control")) {
+		return
+	}
+	migrate := exec.CommandContext(ctx, binary, "migrate")
+	migrate.Env = environmentList(environment)
+	if output, err := migrate.CombinedOutput(); err != nil {
+		t.Fatalf("migrate with the earlier build: %v\n%s", err, output)
+	}
+	if _, err := database.Exec(ctx, `update key_fill_control set paused = true`); err != nil {
+		t.Fatalf("pause the key fill of an earlier build: %v", err)
+	}
+}
+
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
 	releaseSlot := dispatchSlots.take(t)
@@ -1836,6 +1869,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	const jobOff = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
 		environment[jobOff] = "1"
+	}
+	if options.EarlierBuild {
+		pauseKeyFillBeforeFirstStart(t, binary, databaseURL, environment)
 	}
 	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {

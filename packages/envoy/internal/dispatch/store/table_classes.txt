@@ -24,8 +24,9 @@ access_losses server issues
 agent_read_tokens none issues
 agent_sessions owned content
 agent_tokens server issues
+agreements owned content
 anchor_artifact_spelling_fill server content
-answer_agreements project content
+answer_agreements asker content
 applied_deliveries server repositories
 architecture_snapshots project content
 architecture_sources project content
