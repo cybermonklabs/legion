@@ -50,6 +50,8 @@ type taskwayRuns struct {
 	authority   taskwayLaunchAuthority
 	shorten     func(claim.Token)
 	waiting     map[claim.Token]agentStateOfPod
+	unsaved     map[claim.Token]unsavedOfRun
+	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
 	refusals    *taskCustodyRefusals
 	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
@@ -265,6 +267,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
 	}
+	t.unsavedConversation(token, taskway.Run{Generation: child.Generation, PodUID: podUID}, child.Agent)
 	t.telling.Lock()
 	defer t.telling.Unlock()
 	t.told(token, podUID, state)
@@ -577,6 +580,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
+	p.agentRuns.tellsUnsaved(w.unsavedConversations(st).tell)
 	p.agentRuns.tellAgain(notices.shorten)
 	go notices.run(ctx)
 	return nil

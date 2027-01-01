@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -225,8 +226,8 @@ func TestUnplannedWorkflowKeepsOnlyItsAttributedProtectedDelivery(t *testing.T) 
 
 func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
-	const repository, branch, claim = "acme/widgets", "legion/work", "legion-example-implementer"
-	const unassignedBranch = "legion/unassigned"
+	const repository, claim = "acme/widgets", "legion-example-implementer"
+	branch, unassignedBranch := "legion/"+rig.Issue.Key, "legion/"+rig.Issue.Key+".unassigned"
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repository)
 	team := testserver.ActivateTaskTeam(t, rig)
 	other := rig.RouteTour.Issue(t)
@@ -288,6 +289,9 @@ func TestLegacyImplementerCanReadItsRecordedMergeBeforeAndAfterWorkflowImport(t 
 		t.Fatalf("the assigned pull must be visible without a verified merge head: %+v", pending)
 	}
 	apitest.RecordMerge(t, rig.Database, repository, 73, rig.Issue.Key, "main")
+	apitest.SeedExec(t, rig.Database, "record the launch's own branch as the merged pull's head",
+		`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`,
+		repository, 73, branch)
 	apitest.VerifyFixturePullRepository(t, rig.Database, repository, 73)
 	after := read(worker)
 	if len(after.Legacy) != 1 || len(after.PullRequests) != 1 || after.PullRequests[0].Number != 73 {
@@ -620,7 +624,7 @@ func TestAPlanOfABotsOpenPullRequestDeliversItsAcceptedHeadByItsMerge(t *testing
 			}
 			owner := rig.Worker(t, "session-owner")
 			apitest.WantStatus(t, "name the owner's session as the architect", rig.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon,
-				map[string]any{"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
+				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: owner.Token}}}), http.StatusOK)
 			team := uuid.NewString()
 			run := func(task string, worker testserver.TourCaller, body string) string {
 				t.Helper()

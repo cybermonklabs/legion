@@ -52,6 +52,9 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 		c.Locator == nil && c.State == supervise.StateQueued) {
 		w.agentRuns.Forgot(c.Token)
 	}
+	if stopsChildArchitect(c) {
+		w.terminal(c, architectStopped)
+	}
 	if w.taskClaimObservation(c, state) {
 		return
 	}
@@ -61,6 +64,16 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if state == supervise.StateReady || supervise.IsGone(state) {
 		w.terminal(c, state)
 	}
+}
+
+// architectStopped is the word under which the stop of a child's architect is keyed and logged beside the terminal
+// states. No claim is stored in it: the stop leaves the claim queued with its stop mark.
+const architectStopped supervise.ClaimState = "stopped"
+
+// stopsChildArchitect reports whether a person or the controller stopped c, a child's own architect, and the stop still
+// holds. An end that the daemon makes itself is followed by a start.
+func stopsChildArchitect(c supervise.Claim) bool {
+	return c.Role == claim.RoleArchitect && c.State == supervise.StateQueued && c.StopHolds() && !claim.IsTreeRoot(c.Issue, c.Tree)
 }
 
 func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, state supervise.ClaimState) error {
@@ -77,6 +90,8 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 		fact = ready
 	case supervise.StateFailed, supervise.StateExhausted:
 		fact = intake.ClaimFailedOf(c, w.limits)
+	case architectStopped:
+		fact = intake.ChildArchitectStopped{Issue: c.Issue, Claim: intake.NamedClaim(c), Generation: c.Generation}
 	default:
 		return fmt.Errorf("claim %s has non-terminal workflow state %s", c.Token, state)
 	}
