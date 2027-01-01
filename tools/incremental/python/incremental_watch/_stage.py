@@ -300,6 +300,7 @@ class Seen:
         self.is_deaf = False  # a program ran that nobody heard
         self.removed: set[str] = set()
         self.emptied: set[str] = set()  # those that it took away before it made a directory there
+        self.indexes: set[str] = set()  # what SQLite keeps beside a database while that is open
         # The names in a directory before the stage changed them, if they were those of its begin.
         self.names: dict[str, dict[str, str] | None] = {}
         # When things were as it saw them, if that is another moment than its begin.
@@ -1862,7 +1863,8 @@ def _hear_path(seen: Seen, kind: str, path: str, look: _Look | None = None) -> N
     if _places.is_installed(path + "/"):
         return
     if path.endswith("-shm") and path[:-4] + "-wal" in seen.reads:
-        return  # only an index of what SQLite reads there, and readers write into it
+        seen.indexes.add(path)  # of what SQLite reads there, and readers write into it
+        return
     if (
         path in seen.hollow
     ):  # Python said what SQLite reads, and here its own code is heard doing it
@@ -2448,7 +2450,7 @@ def _found_in(seen: Seen, dirs: list[str], own_dirs: list[str]) -> dict[str, dic
     nothing was there. Of what it changed there itself, what is there now counts: it would see that
     again. And where the directory is its own, it is there in each run."""
     found = dict[str, dict[str, str] | None]()
-    own = seen.changed() if dirs or own_dirs else set[str]()
+    own = seen.changed() | seen.indexes if dirs or own_dirs else set[str]()
     makes = own.union(own_dirs)
     for path in (*dirs, *own_dirs):
         lists = [*_earlier.given.get(path, ()), *seen.given.get(path, ())]

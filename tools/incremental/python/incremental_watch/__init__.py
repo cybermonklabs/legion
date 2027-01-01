@@ -75,6 +75,8 @@ Nothing names these:
 - whether a file or directory is there that it then makes, or writes from nothing, itself, and what
   others put into such a directory later: `if os.path.exists("out"): shutil.rmtree("out")`, and then
   `os.mkdir("out")`;
+- what others put into a directory that the stage made by another name and then renamed, or that it
+  removes at its end: `os.rename("made.tmp", "made")`, then `os.listdir("made")`;
 - whether something was where a link led, when only a look by a started program or C code asked that,
   and the stage turned or removed the link later: `test -e latest`, then `ln -sfn new latest`. What
   was read by way of a link, or is there now, counts;
