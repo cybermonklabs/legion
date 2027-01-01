@@ -427,7 +427,7 @@ func proxiedConnectionHandler(t *testing.T, deps core.Deps, proxy *postgresProxy
 		fn(config)
 	}
 	_, handler, pid := testserver.OneConnectionServerOn(t, deps, config)
-	return handler, pid
+	return handler, pid()
 }
 
 // A failure is answered 503 only where the request's own transaction bound (BoundedTransaction or

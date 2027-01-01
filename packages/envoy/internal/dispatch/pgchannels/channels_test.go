@@ -64,6 +64,10 @@ var entries = map[string]entry{
 		form:  `\{"last_event_at" : [^,]+, "last_reconcile_at" : [^,]+, "last_error" : (?:null|"The last delivery reconcile failed\.")\}`,
 		why:   "two times, and one fixed sentence while the last reconcile failed",
 	},
+	"dispatch_block_index_owed": {
+		sends: []string{"artifact_id::text"}, form: randomID,
+		why: "the random id of a document whose block index is behind",
+	},
 	"dispatch_check_states_owed": {
 		sends: []string{"'review_checks'"}, form: `(?:review_checks)?`,
 		why: "one fixed word, or nothing",
@@ -91,10 +95,6 @@ var entries = map[string]entry{
 	"dispatch_legion_state": {
 		sends: []string{"id::text"}, form: `[0-9]*`,
 		why: "the number of a new legion_reads row, from one counter for all projects; nothing for a changed setting",
-	},
-	"dispatch_workflow_plans": {
-		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
-		why: "the number of a new workflow_tuples row, from one counter for all projects",
 	},
 	"dispatch_workflow_runs": {
 		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
