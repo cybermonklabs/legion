@@ -312,8 +312,11 @@ export function stepOfNews(
   const made = news.changes ?? [];
   const unanswered = [...made, ...native.changes.values()].filter(({ id }) => !answered.has(id));
   const ended = new Set([...news.refused, ...news.takenOff].map(({ topic }) => topic));
+  const listed = new Set(list?.topics);
   const isEnded = (topic: string) =>
-    topicForms(normalizeSubscriptionTopic(topic)).some((form) => ended.has(form));
+    ended.has(topic) ||
+    (!listed.has(topic) &&
+      topicForms(normalizeSubscriptionTopic(topic)).some((form) => ended.has(form)));
   for (const { topic } of unanswered) ended.delete(topic);
   const base =
     list === undefined

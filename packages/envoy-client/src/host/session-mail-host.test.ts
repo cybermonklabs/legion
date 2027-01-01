@@ -4622,6 +4622,27 @@ describe("what a start gives back", () => {
     expect(await topicsOf(world)).toEqual(["alerts"]);
   });
 
+  test.each([
+    ["older", "newer", "CORE-1", "CORE.CORE-1"],
+    ["newer", "older", "CORE.CORE-1", "CORE-1"],
+  ])(
+    "a topic stays saved where another process leaves its %s spelling and follows its %s one",
+    async (_left, _followed, left, followed) => {
+      const spelled = (key: string) => `notifications.dispatch.issue.${key}.message`;
+      const world = new World(follows("alerts", spelled(left)));
+      const { host } = (await world.start()).mail;
+      await host.save(news({ list: list("alerts", spelled(left)) }));
+      await host.save(
+        news({
+          list: newer("alerts", spelled(followed)),
+          takenOff: [{ topic: spelled(left), reason: "changed_elsewhere" }],
+          takenOn: [{ topic: spelled(followed), reason: "changed_elsewhere" }],
+        })
+      );
+      expect(await topicsOf(world)).toEqual(["alerts", spelled(followed)]);
+    }
+  );
+
   test("a follow that the library makes is saved in one write with its list, until its own answer", async () => {
     const world = new World(follows("alerts", "deploys"));
     const { host } = (await world.start()).mail;
