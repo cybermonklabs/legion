@@ -2372,6 +2372,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   dryRunStatusChange: "issue-update",
   claimIssue: "claim",
   releaseIssueClaim: "claim",
+  putMilestone: "milestone",
+  removeMilestone: "milestone",
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",

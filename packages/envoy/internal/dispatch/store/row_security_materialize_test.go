@@ -51,6 +51,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
 		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
+		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

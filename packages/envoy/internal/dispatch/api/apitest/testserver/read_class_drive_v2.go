@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
+const DriveMilestoneID = "first-eval"
+
 func init() {
 	copyRead := func(v2, v1, target string) {
 		drive := ReadRowDrives["GET /api/v1"+v1]
@@ -118,6 +120,8 @@ func init() {
 	read("/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/issues/{key}/milestones", "/issues/$issue/milestones", `\bfrom\s+workflow_tuples\s+member\b`)
+	read("/issues/{key}/milestones/{id}", "/issues/$issue/milestones/"+DriveMilestoneID, `\bfrom\s+workflow_tuples\s+member\b`)
 	read("/issues/{key}/ask-threads", "/issues/$issue/ask-threads", `\bfrom\s+comments\s+c\s+where\s+c\.ask_id\s*=\s*a\.id\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/comment-threads", "/issues/$issue/comment-threads", `\bfrom\s+comment_watermarks\b`)

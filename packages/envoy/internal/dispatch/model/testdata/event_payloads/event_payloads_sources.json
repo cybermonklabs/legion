@@ -3163,6 +3163,19 @@
       "source_symbol": "server.recordWithdrawals"
     },
     {
+      "file": "milestone.recorded-writer.json",
+      "event_type": "milestone.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/milestones.go",
+      "source_symbol": "Server.commitMilestone",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/work_event_payloads.go",
+          "symbol": "MilestoneRecordedEventPayload"
+        }
+      ]
+    },
+    {
       "file": "node.changed-writer.json",
       "event_type": "node.changed",
       "construction": "manually_constructed_from_writer",
@@ -5449,6 +5462,17 @@
       "event_type": "message.withdrawn",
       "files": ["message.withdrawn-writer.json"],
       "payload_members": ["attempt", "message_id", "session_id", "target", "turn_id"]
+    },
+    {
+      "event_type": "milestone.recorded",
+      "files": [
+        "milestone.recorded-writer.json"
+      ],
+      "payload_members": [
+        "id",
+        "issue",
+        "removed"
+      ]
     },
     {
       "event_type": "node.changed",

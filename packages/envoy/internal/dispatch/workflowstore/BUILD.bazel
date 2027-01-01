@@ -8,6 +8,7 @@ go_library(
         "attestations.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
+        "milestones.go",
         "people.go",
         "people_asks.go",
         "people_notices.go",

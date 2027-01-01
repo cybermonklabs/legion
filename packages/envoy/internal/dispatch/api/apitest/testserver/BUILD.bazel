@@ -305,6 +305,7 @@ go_library(
         "routes_v2_tour_me.go",
         "routes_v2_tour_merge_bot.go",
         "routes_v2_tour_merge_window.go",
+        "routes_v2_tour_milestones.go",
         "routes_v2_tour_misc.go",
         "routes_v2_tour_node_operations.go",
         "routes_v2_tour_nodes.go",

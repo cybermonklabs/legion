@@ -30,13 +30,7 @@ func JudgesEventType(eventType string) bool { return slices.Contains(judgedEvent
 func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column, judgedEventTypes) }
 
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
-	classes = beforeCheckIns(classes)
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed" || kind == roleFailedEventType
-	}), withoutCheckInEvents(ownerlessEventTypes))
-	classes["events"] = events
-	return classes
+	return beforeCheckIns(classes, "node.changed", roleFailedEventType)
 }
 
 // RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.

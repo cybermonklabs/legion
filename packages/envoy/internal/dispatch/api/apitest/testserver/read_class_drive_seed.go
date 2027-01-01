@@ -382,6 +382,8 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["spec"] = issue.PrimaryArtifactID
 	w.Values["specRef"] = url.QueryEscape("dispatch://" + issue.Key + "/spec")
 	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"route": "session:" + session, "assignee": ada}, http.StatusOK)
+	w.As(t, alice, http.MethodPut, "/api/v2/issues/"+issue.Key+"/milestones/"+DriveMilestoneID,
+		map[string]any{"name": "Evaluation available"}, http.StatusOK)
 	w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "A child the drive issue holds", "parent": issue.Key,
 	}, http.StatusCreated)

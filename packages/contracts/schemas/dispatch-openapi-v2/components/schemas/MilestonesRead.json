@@ -1,0 +1,15 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "milestones": {
+      "items": {
+        "$ref": "#/components/schemas/MilestoneRead"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "milestones"
+  ],
+  "type": "object"
+}

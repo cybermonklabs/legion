@@ -29,6 +29,7 @@ import (
 )
 
 const (
+	milestoneCrossProjectPath        = "/issues/{key}/milestones/{id}"
 	workflowWaitDeclarationRoute     = "PUT /api/v2/issues/{key}/workflow/waits/{id}"
 	workflowWaitAcknowledgementRoute = workflowWaitDeclarationRoute + "/acknowledgement"
 )
@@ -146,6 +147,10 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 			continue
 		}
 		response := crossProjectRequest(t, handler, route, target, owned)
+		if strings.HasSuffix(route.Pattern, milestoneCrossProjectPath) {
+			apitest.WantAccess(t, route.Method+" refuses another project's milestone", response, http.StatusNotFound, apicode.MilestoneNotFound)
+			continue
+		}
 		if strings.Contains(route.Pattern, "/architecture-sources/{owner}/{repo}") {
 			if code := apitest.ResponseCode(t, response); response.Code != http.StatusNotFound || code != "SOURCE_NOT_FOUND" {
 				t.Errorf("%s answers %d %s for another project's architecture source, want 404 SOURCE_NOT_FOUND: %s",
@@ -235,6 +240,7 @@ type crossProject struct {
 	issue, slug, message            string
 	documentSlug                    string
 	step, retro, plan               string
+	milestone                       string
 	architectureSource              string
 	specSource                      string
 	attestationKey, attestations    string
@@ -399,6 +405,10 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 	apitest.PutStepOK(t, handler, issue.Key, owned.retro, apitest.WithFields(apitest.RetroIdentity(apitest.DaemonSessionOf("TEST"), 1), map[string]any{"started_at": apitest.StepStart}))
 	owned.plan = uuid.NewString()
 	apitest.PutPlanRecordOK(t, handler, issue.Key, owned.plan, apitest.DefaultPlanBody(apitest.DaemonSessionOf("TEST"), 1))
+	owned.milestone = testserver.DriveMilestoneID
+	milestone := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue.Key+"/milestones/"+owned.milestone,
+		map[string]any{"name": "A milestone of this project"}, "alice")
+	apitest.RequireTaken(t, "seed a milestone of this project", milestone, http.StatusOK)
 	owned.documentSlug = testserver.CreateProjectDocument(t, handler, "TEST", "Notes", "# Notes\n\nA passage of the project's own document.\n").Slug
 	owned.architectureSource = "acme/arch"
 	if _, err := database.Pool.Exec(t.Context(), `
@@ -463,6 +473,7 @@ func crossProjectPath(t *testing.T, route core.ApiRouteForTest, owned crossProje
 		{"/issues/{key}/steps/{id}/rating", "{id}", owned.retro},
 		{"/issues/{key}/steps/{id}", "{id}", owned.step},
 		{"/issues/{key}/plans/{id}", "{id}", owned.plan},
+		{milestoneCrossProjectPath, "{id}", owned.milestone},
 		{"/issues/{key}/workflow/waits/{id}", "{id}", owned.wait.id},
 		{"/projects/{key}/architecture-sources/{owner}/{repo}", "{owner}/{repo}", owned.architectureSource},
 		{"/projects/{key}/spec-sources/{owner}/{repo}", "{owner}/{repo}", owned.specSource},
@@ -576,6 +587,8 @@ func ownedNamed(answer string, owned crossProject) string {
 func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRouteForTest, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch unversionedRoute(route) {
+	case "PUT " + milestoneCrossProjectPath:
+		return apitest.DispatchRequest(t, handler, route.Method, target, map[string]any{"done": true}, "alice")
 	case "PUT /issues/{key}/steps/{id}", "PUT /issues/{key}/steps/{id}/commit-set":
 		return apitest.SessionRequest(t, handler, route.Method, target, map[string]any{"actor": apitest.DaemonSessionOf(owned.otherKey)})
 	case "PUT /issues/{key}/steps/{id}/rating":

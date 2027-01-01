@@ -3737,6 +3737,182 @@ describe("write recipients negotiation", () => {
   });
 });
 
+describe("milestone writes", () => {
+  const path = "/api/v2/issues/DSP-1/milestones/first-eval";
+  const milestone = {
+    id: "first-eval",
+    name: "First evaluation",
+    order: Number.MAX_SAFE_INTEGER + 1,
+    tasks: [],
+    missing_tasks: [],
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    updated_at: "2026-12-01T00:00:00Z",
+    updated_by: actor,
+    write_recipients: { known: true, items: [], event_ids: [] },
+  };
+
+  function listen(reply: (attempt: number, key: string) => Response | Promise<Response>) {
+    const requests: {
+      method: string;
+      path: string;
+      key: string;
+      prefer: string | null;
+      body: unknown;
+    }[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const key = request.headers.get("Idempotency-Key") ?? "";
+        requests.push({
+          method: request.method,
+          path: new URL(request.url).pathname,
+          key,
+          prefer: request.headers.get("Prefer"),
+          body: await request.json(),
+        });
+        return reply(requests.length, key);
+      },
+    });
+    onTestFinished(() => server.stop(true));
+    return { requests, url: server.url.href };
+  }
+
+  const tasks = ["T2"];
+  const writtenMilestone = { ...milestone, created: false, tasks, dropped_tasks: ["T1"] };
+  test.each([
+    {
+      action: "set",
+      method: "PUT",
+      body: { actor, name: milestone.name, tasks },
+      answer: writtenMilestone,
+    },
+    { action: "remove", method: "DELETE", body: { actor }, answer: milestone },
+  ])(
+    "$action retries two NO_ROUTE responses with the same key",
+    async ({ method, body, answer }) => {
+      const { requests, url } = listen((attempt, key) =>
+        attempt <= 2
+          ? Response.json(
+              { code: "NO_ROUTE", error: `no route for ${method} ${path}` },
+              { status: 404 }
+            )
+          : Response.json(answer, { headers: { "Idempotency-Key": key } })
+      );
+      const waits: number[] = [];
+      const client = new DispatchClient(url, bearerCredential("secret"), fetch, {
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      });
+      const written =
+        method === "PUT"
+          ? await client.putMilestone("DSP-1", milestone.id, body)
+          : await client.removeMilestone("DSP-1", milestone.id, body);
+
+      expect(written).toEqual(answer);
+      const key = requests[0]?.key;
+      expect(key).toBeTruthy();
+      const sent = {
+        method,
+        path,
+        key,
+        prefer: 'return=representation; include="dispatch-recipients"',
+        body,
+      };
+      expect(requests).toEqual([sent, sent, sent]);
+      expect(waits).toHaveLength(2);
+      for (const [index, delay] of [1_000, 2_000].entries()) {
+        expect(waits[index]).toBeGreaterThanOrEqual(delay * 0.75);
+        expect(waits[index]).toBeLessThanOrEqual(delay * 1.25);
+      }
+    }
+  );
+
+  test("a milestone update refuses a successful response that echoes its bearer token", async () => {
+    const token = fixtureSecret("mile");
+    const { requests, url } = listen((_attempt, key) =>
+      Response.json({ ...writtenMilestone, name: token }, { headers: { "Idempotency-Key": key } })
+    );
+    const client = new DispatchClient(url, bearerCredential(token));
+
+    await expect(
+      client.putMilestone("DSP-1", milestone.id, { actor, name: milestone.name })
+    ).rejects.toBeInstanceOf(DispatchCredentialEchoError);
+    expect(requests).toHaveLength(1);
+  });
+
+  test("a milestone removal refuses an escaped proof echoed from an earlier request", async () => {
+    const token = fixtureSecret("mile");
+    const earlierProof = fixtureSecret("earlier");
+    const laterProof = fixtureSecret("later");
+    const credential: RequestCredential = {
+      scheme: "DPoP",
+      headers: () => ({
+        Authorization: `DPoP ${token}`,
+        DPoP: requests.length === 0 ? earlierProof : laterProof,
+      }),
+      secret: () => token,
+    };
+    const escaped = `\\u${earlierProof.charCodeAt(0).toString(16).padStart(4, "0")}${earlierProof.slice(1)}`;
+    const { requests, url } = listen((attempt, key) =>
+      attempt === 1
+        ? Response.json({ code: "NO_ROUTE", error: `no route for DELETE ${path}` }, { status: 404 })
+        : new Response(
+            JSON.stringify({ ...milestone, name: earlierProof }).replace(earlierProof, escaped),
+            { headers: { "Content-Type": "application/json", "Idempotency-Key": key } }
+          )
+    );
+    const client = new DispatchClient(url, credential, fetch, { sleep: async () => {} });
+
+    await expect(client.removeMilestone("DSP-1", milestone.id, { actor })).rejects.toBeInstanceOf(
+      DispatchCredentialEchoError
+    );
+    expect(requests).toHaveLength(2);
+  });
+
+  test("removal is sent again under the same key after the first HTTP attempt times out", async () => {
+    const first = Promise.withResolvers<void>();
+    const stalled = Promise.withResolvers<Response>();
+    const { requests, url } = listen((attempt, key) => {
+      if (attempt === 1) {
+        first.resolve();
+        return stalled.promise;
+      }
+      return Response.json(milestone, { headers: { "Idempotency-Key": key } });
+    });
+    onTestFinished(() => stalled.resolve(new Response(null, { status: 503 })));
+    let cut: (() => void) | undefined;
+    const client = new DispatchClient(url, bearerCredential("secret"), fetch, {
+      writeRetry: {
+        ...DISPATCH_WRITE_RETRY,
+        pause: async () => {},
+        armSilence: (_ms, fire) => {
+          cut = fire;
+          return () => {
+            cut = undefined;
+          };
+        },
+      },
+    });
+    const written = settled(
+      "the removal",
+      client.removeMilestone("DSP-1", milestone.id, { actor }).catch((error: unknown) => error)
+    );
+    await settled("the first removal request", first.promise);
+    expect(cut).toBeDefined();
+    cut?.();
+
+    expect(await written).toEqual(milestone);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.key).toBeTruthy();
+    expect(requests[1]).toEqual(requests[0]);
+  });
+});
+
 interface SilentAsk {
   readonly socket: Socket;
   readonly credential: string;
