@@ -4,6 +4,8 @@ export interface Pace {
   readonly wait?: Wait;
   readonly hold?: "blocked" | "repair";
   readonly closedUntil?: number;
+  /** @internal The newest try whose answer has named the wait. */
+  readonly namedTo?: number;
   readonly refused?: number;
 }
 
@@ -37,6 +39,28 @@ export function named(before: Pace, ms: number, now: number, random: () => numbe
     ...(hold === "blocked" ? { hold } : {}),
   };
 }
+
+export const namedTo = (
+  call: number,
+  before: Pace,
+  ms: number,
+  { now, random }: { readonly now: number; readonly random: () => number }
+): Pace => ({
+  ...named(before, ms, now, random),
+  namedTo: Math.max(call, before.namedTo ?? 0),
+});
+
+/** @internal The page of a newer try ends the read, and with it the wait that an older try has heard. Where a try is still out
+ * after that one (`open`), its usual pause holds the next one. */
+export const withoutWaitOf = (
+  before: Pace,
+  call: number,
+  open: number | undefined,
+  { now, random }: { readonly now: number; readonly random: () => number }
+): Pace => {
+  if (before.namedTo === undefined || before.namedTo >= call) return before;
+  return open === undefined ? {} : sent({}, open, now, random);
+};
 
 export function longer({ wait }: Pace, other: Pace): Pace {
   return wait !== undefined && wait.until > (other.wait?.until ?? -Infinity)
@@ -84,20 +108,21 @@ export function notBefore({ wait, ...pace }: Pace, time: number): Pace {
 }
 
 export function opened(before: Pace, now: number): Pace {
-  const { hold, closedUntil } = before;
+  const { hold, closedUntil, namedTo } = before;
   if (hold === "blocked") return answered(before, now);
   if (closedUntil === undefined || now >= closedUntil) return {};
   const wait = { since: now, missingSince: closedUntil, tries: 0, until: closedUntil };
-  return { wait, closedUntil };
+  return { wait, closedUntil, ...(namedTo === undefined ? {} : { namedTo }) };
 }
 
 export function heard(pace: Pace, now: number): Pace {
   return pace.wait === undefined ? pace : { wait: startAgain(pace.wait, now) };
 }
 
-export function readAtOnce(before: Pace, now: number): Pace | undefined {
+/** @internal The pause of a read that found no list belongs to its mailbox, so with `isLeft` only the number of such reads counts on. */
+export function readAtOnce(before: Pace, now: number, isLeft = false): Pace | undefined {
   const { refused } = before;
-  if ((refused ?? 0) >= 2) return undefined;
+  if ((refused ?? 0) >= 2 && !isLeft) return undefined;
   const pace = unmoved(before, opened(before, now), now);
   if (refused === undefined || pace.wait === undefined) return pace;
   return { ...pace, refused, wait: { ...pace.wait, tries: refused } };
@@ -133,6 +158,12 @@ export function idle(before: Pace, now: number): Pace {
   return wait.since === until
     ? before
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
+}
+
+/** @internal The call is wanted and waits for something else than its own pause. */
+export function heldUp(before: Pace, now: number): Pace {
+  const wait = { since: now, missingSince: now, tries: 0, until: now };
+  return before.wait === undefined ? { ...before, wait } : before;
 }
 
 export function wanted(before: Pace, now: number): Pace {

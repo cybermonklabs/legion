@@ -38,6 +38,19 @@ function says(b: Bench, one: SessionItem, word: "done" | "not-now"): void {
   b.judge.said(name, word, isGap, b.now);
 }
 
+function comesLive(n: number): Bench {
+  const b = begins();
+  b.copies = [copy(n)];
+  b.judge.live("mailbox-1", BigInt(n), ID(n));
+  b.judge.liveCopy({ mailbox_id: "mailbox-1", copy: copy(n) }, true, b.seen);
+  return b;
+}
+
+const inMode = (b: Bench): Bench["seen"] => ({
+  ...b.seen,
+  copies: b.seen.copies.map((one) => ({ ...one, mode: "steer" })),
+});
+
 function rests(b: Bench): readonly string[] {
   const own = b.judge.copy();
   own.rests(b.seen);
@@ -229,15 +242,70 @@ test("while a read from the start is owed, the page of a read from before a seco
   }
 });
 
-test("a put-off copy that another program of the host has handled comes again, unless the host takes its mode no more", () => {
-  for (const modes of [["steer"], ["btw"]]) {
+test("the receipt for a message goes at once where it came live in this mailbox, also after a not now in the one before", () => {
+  const unsent = "receipts: a place that was never sent does not go at once";
+  for (const isPutOff of [false, true]) {
     const b = begins(1);
     gives(b, item(1));
-    says(b, item(1), "not-now");
-    b.host = { ...b.host, handled: new Set([ID(1)]), modes };
-    b.now += 5_000;
-    const own = b.judge.copy();
-    own.rests({ ...b.seen, copies: b.seen.copies.map((one) => ({ ...one, mode: "steer" })) });
-    expect(own.faults).toEqual(modes.includes("steer") ? [late] : []);
+    if (isPutOff) says(b, item(1), "not-now");
+    b.store = "mailbox-2";
+    b.copies = [];
+    b.judge.live("mailbox-2", 0n, ID(9));
+    b.read([]);
+    b.copies = [copy(1)];
+    b.judge.live("mailbox-2", 1n, ID(1));
+    b.judge.liveCopy({ mailbox_id: "mailbox-2", copy: copy(1) }, true, b.seen);
+    gives(b, item(1));
+    says(b, item(1), "done");
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).toContain(unsent);
+  }
+});
+
+test("a read goes once more 5 seconds after a second not now that has dropped the one before", () => {
+  const b = begins();
+  b.store = "mailbox-2";
+  b.judge.live("mailbox-2", 1n, ID(1));
+  b.read([copy(1)]);
+  gives(b, item(1));
+  b.judge.connects(b.now);
+  b.read([copy(1), copy(2)]);
+  gives(b, item(2));
+  says(b, item(1), "not-now");
+  b.now += 5_000;
+  const asks = b.send(read);
+  says(b, item(2), "not-now");
+  b.answer(asks, page([copy(1), copy(2)], b.store));
+  b.now += 4_999;
+  expect(rests(b)).not.toContain(late);
+  b.now += 1;
+  expect(rests(b)).toContain(late);
+});
+
+test("a put-off copy that another program of the host has handled comes again, unless it only came live and the host takes its mode no more", () => {
+  for (const isLive of [false, true])
+    for (const modes of [["steer"], ["btw"]]) {
+      const b = isLive ? comesLive(1) : begins(1);
+      gives(b, item(1));
+      says(b, item(1), "not-now");
+      b.host = { ...b.host, handled: new Set([ID(1)]), modes };
+      b.now += 5_000;
+      const own = b.judge.copy();
+      own.rests(inMode(b));
+      expect(own.faults).toEqual(isLive && modes.includes("btw") ? [] : [late]);
+    }
+});
+
+test("NF6: a message in a mode that the host does not take is the library's to refuse where it only came live, and the host's where a page has brought it", () => {
+  const toHost = "8: the host gets a message for a mode that it does not take";
+  const byLibrary = "8: the library refuses by itself what is for the host to answer";
+  for (const isLive of [false, true]) {
+    const b = isLive ? comesLive(1) : begins(1);
+    b.host = { ...b.host, modes: ["btw"] };
+    const [given, refused] = [b.judge.copy(), b.judge.copy()];
+    given.given(item(1), inMode(b));
+    refused.turnsAway(ID(1), inMode(b));
+    expect(given.faults).toEqual(isLive ? [toHost] : []);
+    expect(refused.faults).toEqual(isLive ? [] : [byLibrary]);
   }
 });

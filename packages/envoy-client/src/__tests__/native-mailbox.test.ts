@@ -325,7 +325,7 @@ describe("gaps and the independent receipt check", () => {
   test("rule 4: all three checks reject an unsafe finished receipt", () => {
     const state = complete(page(newMailbox("s"), [copy(5), copy(6)], 6).state, "m5", true);
     expect(isSafe(state, [], new Map(), spot(5))).toBe(true);
-    expect(isSafe(state, [{ store: "m1", spot: spot(5) }], new Map(), spot(5))).toBe(false);
+    expect(isSafe(state, [{ id: "m5", store: "m1", spot: spot(5) }], new Map(), spot(5))).toBe(false);
     expect(isSafe(state, [], new Map([["m5", { store: "m1", spot: spot(5) }]]), spot(5))).toBe(
       false
     );
@@ -336,7 +336,7 @@ describe("gaps and the independent receipt check", () => {
     expect(
       isSafe(
         state,
-        [{ store: "old", spot: spot(1) }],
+        [{ id: "old", store: "old", spot: spot(1) }],
         new Map([["old", { store: "old", spot: spot(1) }]]),
         spot(5)
       )

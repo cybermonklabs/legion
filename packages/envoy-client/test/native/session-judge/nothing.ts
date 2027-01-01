@@ -1,5 +1,6 @@
 import { NOT_CONFIRMING } from "./confirming";
 import type { Facts, Had } from "./facts";
+import { NO_BURST } from "./list-burst";
 import { NOT_OVERTAKEN } from "./overtaken";
 import { NOTHING_LACKING } from "./projects";
 import { NO_RECEIPTS } from "./receipts";
@@ -20,6 +21,7 @@ export const NOTHING: Facts = {
   hasGapWord: false,
   elsewhere: new Map(),
   bad: new Map(),
+  isListMalformed: false,
   freed: new Set(),
   isCut: false,
   hasRead: false,
@@ -46,6 +48,7 @@ export const NOTHING: Facts = {
   noList: undefined,
   lost: undefined,
   logHeard: undefined,
+  askedLogs: new Set(),
   holdsList: false,
   listResetThrough: 0,
   signIn: 0,
@@ -91,7 +94,7 @@ export const NOTHING: Facts = {
   owedAt: undefined,
   receiptOwedAt: undefined,
   signedAt: 0,
-  burst: { at: 0, calls: 0 },
+  burst: NO_BURST,
   listStores: undefined,
   confirmedList: undefined,
   lostLists: [],

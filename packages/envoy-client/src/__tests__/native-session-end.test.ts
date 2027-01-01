@@ -88,6 +88,28 @@ test("EN3: a late answer to any list-end try completes only this ending", () => 
   expect(hasEnded(rig.state, rig.now)).toBe(true);
 });
 
+for (const isFirst of [true, false])
+  test(`EN3: a bad_request to the ${isFirst ? "first" : "newest"} try of a list end answers it, and the host is told once`, () => {
+    const rig = idle();
+    rig.event({ kind: "end", withinMs: 5_000 }).run().advance(250);
+    const tries = rig.calls("list").slice(-2);
+    expect(tries.map(({ request }) => request.request)).toMatchObject([
+      { end: true },
+      { end: true },
+    ]);
+    const [first, newest] = tries;
+    if (first === undefined || newest === undefined) throw new Error("no two tries");
+    const before = rig.acts.length;
+    const answer = { request_id: "wrong", refusal: { code: "bad_request" } } as const;
+    const told = { kind: "tell", notice: { kind: "call-unfit", call: "list" } } as const;
+    rig.event({ kind: "answer", call: (isFirst ? first : newest).call, answer }).run();
+    expect(rig.acts.slice(before)).toEqual([told]);
+    rig.event({ kind: "answer", call: (isFirst ? newest : first).call, answer }).run();
+    expect(rig.advance(4_000).acts.slice(before)).toEqual([told]);
+    rig.event({ kind: "presence-ended" }).run();
+    expect(hasEnded(rig.state, rig.now)).toBe(true);
+  });
+
 test("EN3: unavailable list ends repeat after the short pause, not the named wait", () => {
   const rig = idle().event({ kind: "end", withinMs: 5000 }).run();
   const first = rig.last("list");
@@ -211,6 +233,53 @@ test("EN4: close reads the next page where a refusal without an answer waits for
   expect(presenceEnds(rig)).toBe(1);
 });
 
+test.each([0, 1])(
+  "EN4: close with 16 messages open and %d more waiting ends in its time without the refusal that a later page would show",
+  (waiting) => {
+    const copies = Array.from({ length: 18 + waiting }, (_, n) => copy(n + 1));
+    const rig = new Rig().start().answer("mail", page(copies));
+    ack(rig.word("m1", "handled")).word("m16", "never");
+    expect(messages(rig)).toHaveLength(18);
+    rig
+      .event({ kind: "down" })
+      .event({ kind: "close", withinMs: 10_000 })
+      .event({ kind: "up" })
+      .run();
+    const before = rig.calls("refuse").length;
+    const shown = rig.answer("mail", page(copies.slice(1, 15), 15n, { more: true })).state;
+    const reads = rig.calls("mail").length;
+    expect(shown.attempts.map(({ kind }) => kind)).not.toContain("mail");
+    for (const at of [5_000, 7_999]) rig.advance(at);
+    expect(presenceEnds(rig)).toBe(0);
+    rig.advance(8_000);
+    expect(presenceEnds(rig)).toBe(1);
+    expect(rig.calls("mail")).toHaveLength(reads);
+    expect(rig.calls("refuse")).toHaveLength(before);
+    const places = rig
+      .calls("receipt")
+      .flatMap(({ request }) => (request.verb === "receipt" ? [...request.request.places] : []));
+    expect(places.every(([, { seq }]) => seq < 16n)).toBe(true);
+  }
+);
+
+test("EN4: close reads on for the refusal once the host has finished one of its 16 messages", () => {
+  const copies = Array.from({ length: 18 }, (_, n) => copy(n + 1));
+  const rig = new Rig().start().answer("mail", page(copies));
+  ack(rig.word("m1", "handled")).word("m16", "never");
+  rig
+    .event({ kind: "down" })
+    .event({ kind: "close", withinMs: 10_000 })
+    .event({ kind: "up" })
+    .run();
+  const before = rig.calls("refuse").length;
+  rig.answer("mail", page(copies.slice(1, 15), 15n, { more: true }));
+  const reads = rig.calls("mail").length;
+  rig.word("m17", "handled");
+  expect(rig.calls("mail")).toHaveLength(reads + 1);
+  rig.answer("mail", page(copies.slice(15)));
+  expect(rig.calls("refuse")).toHaveLength(before + 1);
+});
+
 function endsWithTheRefusal(rig: Rig): void {
   const before = rig.calls("refuse").length;
   rig.answer("mail", page([copy(3)]));
@@ -228,6 +297,15 @@ test("EN4: close reads the page with a refused message also behind a copy that t
   const rig = refusedAcrossABreak([copy(2)]);
   expect(presenceEnds(rig)).toBe(0);
   endsWithTheRefusal(rig);
+});
+
+test("EN4: a session that ends keeps no message of the pages on the way to a refused one, and its place stays below them", () => {
+  const rig = refusedAcrossABreak([copy(2)]);
+  expect(rig.state.row.entries.flatMap(({ key }) => (key === "m2" ? [key] : []))).toEqual([]);
+  endsWithTheRefusal(rig);
+  const { request } = rig.last("receipt");
+  if (request.verb !== "receipt") throw new Error("no receipt");
+  expect(request.request.places.get(session)?.seq).toBe(1n);
 });
 
 test("EN4: the 5 seconds of a not now hold no read of a session that ends", () => {
