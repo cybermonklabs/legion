@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/oldlog"
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // recordBefore gives what the records say while that of a session still lacks its handover.
@@ -57,12 +59,14 @@ func TestATakeoverFollowsAHandoverThatOnlyTheRowNames(t *testing.T) {
 
 func TestAHandoverThatIsReadLiveFollowsTheListsBelowTheStart(t *testing.T) {
 	rig := newRig(t)
-	rig.begun()
 	direct, through, middle, next := rig.name(0), rig.name(1), rig.named(1, false), rig.foreign()
 	for _, session := range []string{direct, through, middle, next} {
 		rig.list(session)
 	}
-	rig.entry(fanouttest.FixtureListEntry{Session: next, Kind: route.EntryMoveBackEnd, Change: 1}, nil)
+	passed := rig.entry(fanouttest.FixtureListEntry{Session: next, Kind: route.EntryMoveBackEnd, Change: 1}, nil)
+	rig.putPlace(native.FanoutPlace{
+		LogID: rig.logID, LogSeq: passed, LogAt: rig.storedAt(bus.Stream, passed).UnixNano(), MailboxID: rig.mailboxID, Began: &native.FanoutBegan{LogID: rig.logID},
+	})
 	rig.runFromRecords("first", recordBefore{rig: rig, next: next})
 
 	rig.handover(direct, next, nil)
