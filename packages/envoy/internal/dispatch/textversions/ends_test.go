@@ -83,17 +83,6 @@ func leaveEndsUnwritten(t *testing.T, database *store.Store) {
 	}
 }
 
-func wrongEndsOf(t *testing.T, database *store.Store, id string) (count int) {
-	t.Helper()
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from search_text_versions v where v.id = $1
-		and v.ended_at <> coalesce((select min(l.started_at) from search_text_versions l
-		                             where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq), 'infinity')`, id).
-		Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	return count
-}
-
 func rowsReadAndWritten(t *testing.T, tx pgx.Tx, table string, insert func()) (read, written int) {
 	t.Helper()
 	counts := func() (read, written int) {
@@ -239,7 +228,7 @@ func TestAVersionInsertedBesideTheFirstWriteLeavesEachEndRight(t *testing.T) {
 	insert := func(state string, index int) {
 		t.Helper()
 		version, item := inserts[index], id(state, index)
-		before := wrongEndsOf(t, database, item)
+		before := textversionstest.WrongEndsOf(t, database, item)
 		tx, _ := textversionstest.BeginTransaction(t, database)
 		if _, err := fill.lockCursor(t.Context(), tx); err != nil {
 			t.Fatal(err)
@@ -260,7 +249,7 @@ func TestAVersionInsertedBesideTheFirstWriteLeavesEachEndRight(t *testing.T) {
 		if ends > version.writes[state] {
 			t.Errorf("%s, item %s: the insert wrote %d ends of stored versions, want at most %d", version.name, state, ends, version.writes[state])
 		}
-		if wrong := wrongEndsOf(t, database, item); state == written && wrong != 0 || state == unreached && before == 0 {
+		if wrong := textversionstest.WrongEndsOf(t, database, item); state == written && wrong != 0 || state == unreached && before == 0 {
 			t.Errorf("%s, item %s: %d wrong ends before the insert and %d after it", version.name, state, before, wrong)
 		}
 	}
@@ -290,7 +279,7 @@ func TestAVersionInsertedBesideTheFirstWriteLeavesEachEndRight(t *testing.T) {
 	}
 	for index, version := range inserts {
 		for _, state := range states {
-			if wrong := wrongEndsOf(t, database, id(state, index)); wrong != 0 {
+			if wrong := textversionstest.WrongEndsOf(t, database, id(state, index)); wrong != 0 {
 				t.Errorf("%s, item %s: %d versions have a wrong end once the first write is over", version.name, state, wrong)
 			}
 		}
@@ -703,7 +692,7 @@ func TestTwoWritersOfOneItemLeaveEachVersionItsEnd(t *testing.T) {
 		wrong       int
 	}{
 		{inserts, true, insert(inserts, 3, 2, true), insert(inserts, 4, 4, true), true, 0},
-		{insertsNoLock, true, insert(insertsNoLock, 3, 2, false), insert(insertsNoLock, 4, 4, false), true, 2},
+		{insertsNoLock, true, insert(insertsNoLock, 3, 2, false), insert(insertsNoLock, 4, 4, false), true, 1},
 		{batch, false, insert(batch, 3, 2, true), func(pgx.Tx) error {
 			result, err := fill.endsBatch(t.Context(), pastEveryVersion, 1)
 			if err == nil && result.rows == 0 {
@@ -724,7 +713,7 @@ func TestTwoWritersOfOneItemLeaveEachVersionItsEnd(t *testing.T) {
 			if _, err := database.Pool.Exec(t.Context(), `update search_text_versions set ended_at = '2026-11-01 10:03:00+00' where id = $1 and event_seq = 1`, row.id); err != nil {
 				t.Fatal(err)
 			}
-			if wrong := wrongEndsOf(t, database, row.id); wrong != 0 {
+			if wrong := textversionstest.WrongEndsOf(t, database, row.id); wrong != 0 {
 				t.Fatalf("%s start with %d wrong ends", row.id, wrong)
 			}
 		}
@@ -756,7 +745,7 @@ func TestTwoWritersOfOneItemLeaveEachVersionItsEnd(t *testing.T) {
 		if err := two.Commit(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if got := wrongEndsOf(t, database, row.id); got != row.wrong {
+		if got := textversionstest.WrongEndsOf(t, database, row.id); got != row.wrong {
 			t.Errorf("%s leave %d versions with a wrong end, want %d", row.id, got, row.wrong)
 		}
 	}

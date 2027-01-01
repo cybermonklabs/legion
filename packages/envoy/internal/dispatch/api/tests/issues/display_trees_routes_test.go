@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apicheckins "github.com/sjawhar/envoy/internal/dispatch/api/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -190,8 +191,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: conversations.CommentBodyV2ForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: conversations.CommentBodyBlockV2ForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: bodyMode, Reads: "GET /api/v2/comments/{id}/body", Only: nil},
 	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads and the workflow read", Only: nil},
-	{Row: report.PlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
-	{Row: report.PlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan and the finished plans of a project", Only: nil},
+	{Row: report.PlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan, the finished plans of a project and include=plan_facts of the issue lists", Only: nil},
+	{Row: report.PlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's plan, the finished plans of a project and include=plan_facts of the issue lists", Only: nil},
 	{Row: report.AttemptPlanTask{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
 	{Row: report.AttemptPlanTask{}, Field: "RolePrompt", Form: apitest.TreeSibling, Mode: nil, Reads: "the workflow read's attempts", Only: nil},
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
@@ -293,6 +294,7 @@ var plainTextFields = []plainTextField{
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
+	{core.HeldMessages{}, "Reason", plainFixedWord},
 	{core.GoingActionV2{}, "Description", plainProgramWords},
 	{envoy.Session{}, "MachineLabel", plainProgramWords},
 	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
@@ -327,9 +329,9 @@ var plainTextFields = []plainTextField{
 	{deliverymodel.DeliverySettings{}, "LastError", plainProgramWords},
 	{goingplan.Row{}, "Reason", plainProgramWords},
 	{legion.HeldIssue{}, "Reason", plainProgramWords},
-	{api.CheckInViewForTest{}, "Prompt", plainUndrawn},
-	{api.CheckInReminderViewForTest{}, "Text", plainUndrawn},
-	{api.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
+	{apicheckins.CheckInViewForTest{}, "Prompt", plainUndrawn},
+	{apicheckins.CheckInReminderViewForTest{}, "Text", plainUndrawn},
+	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
