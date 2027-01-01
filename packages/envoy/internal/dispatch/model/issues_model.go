@@ -132,7 +132,7 @@ type DuplicateCandidate struct {
 // null for every other outcome. Force is whether the create asked for `force`.
 //
 // Spec is the spec as sent, held for a refused create alone, which has no issue to hold it ("" for
-// one that sent none); it is absent from a page (NearCopyChecksPage) and from every other row.
+// one that sent none); it is absent from a list of checks and from every other row.
 // SpecSHA256 is the spec's sha256 in hex on every row. Issue is the issue the create wrote, null
 // for a refusal. Candidates are the candidates the gate read at or above NudgeScore, at most
 // five, best score first, with each one's title as it then stood; RefuseScore and NudgeScore are
@@ -173,18 +173,6 @@ type NearCopyCheckCandidate struct {
 	Key   string  `json:"key"`
 	Title string  `json:"title"`
 	Score float64 `json:"score"`
-}
-
-// NearCopyChecksPage is GET /api/v1/near-copy-checks: one project's near-copy gate answers
-// recorded within [From, To), oldest first, at most the page's limit. Project, From and To echo
-// the query, From and To null when not given. NextAfter is the id to pass as ?after= for the
-// next page, null when this page holds the last row the window selects.
-type NearCopyChecksPage struct {
-	Project   string          `json:"project"`
-	From      *time.Time      `json:"from"`
-	To        *time.Time      `json:"to"`
-	Checks    []NearCopyCheck `json:"checks"`
-	NextAfter *string         `json:"next_after"`
 }
 
 // IssueChild is a child item embedded in an issue detail response. The subtree counts

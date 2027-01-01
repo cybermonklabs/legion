@@ -2,15 +2,14 @@ package upkeep_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -160,9 +159,7 @@ func TestAPlainSQLWriteOfAVectorRowIsCountedOnce(t *testing.T) {
 	assert("updated the stored window")
 	tx := begin(t, f, pgx.RepeatableRead)
 	_, err := tx.Exec(t.Context(), `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "25001" {
-		t.Fatalf("a vector row's model changed under REPEATABLE READ: %v, want SQLSTATE 25001", err)
-	}
+	sqlState(t, err, pgerrcode.ActiveSQLTransaction)
 	must(t, tx.Rollback(t.Context()))
 	tx = begin(t, f, pgx.ReadCommitted)
 	exec(t, tx, `update embeddings set model='older-model' where kind='document_block' and id=$1`, first)
