@@ -358,6 +358,9 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if errors.Is(err, errPeerReadPending) {
 		return false, nil
 	}
+	if s.Tester == TesterBuild && s.SHA != "" && len(s.Pushes) > 0 && !s.Pushes[len(s.Pushes)-1].SentAt.IsZero() {
+		b.buildPassFailed.Store(s.Repo, err != nil)
+	}
 	if moved {
 		return moved, err
 	}
