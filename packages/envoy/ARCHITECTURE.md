@@ -3873,6 +3873,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A generation orders the holders of one lease alone, so a write that a second loop or a request also makes, such as a workflow run's reading or the end of a sign-in, carries a condition of its own.
   The merge bot's landing is fenced under the merge window's lease, but no fence reaches GitHub.
   So the landing checks its fence right before each `merge-bot` success it posts and each failure a sweep posts, and a later landing takes back a success that a former holder still delivers within two minutes of its intent.
+  Right before each such success and each merge call, and at each landing step once its sent merges settle, the landing also reads the operator's stop of its repository (`merge_bot_operator_stops`, set with `PATCH /api/v2/settings`), so a stop set during a landing holds its next call with no restart; a stop that cannot be read holds it too.
   The sweep at the next start of a process takes back one that comes later.
   What GitHub did with a merge is recorded without a fence, since the former holder that made the call may be the only process that knows it.
   A merge on another commit than the one the bot read is recorded in one transaction with the stop of its landing, so no holder reads the merge without the stop.

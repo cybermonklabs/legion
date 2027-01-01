@@ -132,6 +132,40 @@ the bot serves, for every UTC day it ran there in `stage`, `drain` or `land` mod
 flight when no staging has a null `ended_at` and the journal's newest row is the drain's own
 `drained` row.
 
+### An operator's stop
+
+A change of mode takes a deploy and a restart. To stop a repository's landings at once, with
+neither, set the operator's stop:
+
+```sh
+dispatch merge-bot-stop --repo <owner/name> --reason "<why>"
+dispatch merge-bot-resume --repo <owner/name> --reason "<why>"
+```
+
+The commands send `PATCH /api/v2/settings` with `{"merge_bot": {"<owner/name>": {"stopped": true,
+"reason": "<why>"}}}`, or `"stopped": false` to resume. A reason is required both ways, at most 500
+characters. Any person may stop or resume, with their own sign-in or a token that acts for them, and
+so may the owner proxy. A restricted member may not, and neither may a credential that acts for no
+person. A repeat of the state that stands changes nothing.
+
+The bot reads the stop right before each `merge-bot` success it posts and each merge call it sends,
+and at each landing step once the merges it sent settle. So a stop set during a landing holds the
+next merge call of that landing; a call already sent is not taken back. While the stop stands the
+bot sends no merge call and posts no success. It still settles the merges it sent, takes back each
+success that no merge holds, and keeps its stagings: a passed staging waits and lands after the
+resume. A stop that the bot cannot read holds the landing too. Drain sends no merge call either
+way. `GET /api/v2/settings?include=merge_bot` shows the stop of each repository that the bot
+serves, and `dispatch merge-bot-stops` (`GET /api/internal/merge-bot/stops`) lists who stopped and
+resumed each repository, when and why, newest first.
+
+While the branch ruleset requires `merge-bot` from the bot's App, a stopped or off bot means no
+pull request merges except through the ruleset's bypass, since only the bot posts that success,
+right before its own merge. To halt merging in an incident, set the stop and keep the requirement.
+To give merging back to people, set the stop first, wait until the journal shows no merge call
+without its result, and then remove `merge-bot` and `merge-window` from the ruleset in one change.
+Removing the requirement first opens the branch at once to merges that the bot did not test, while
+a merge call the bot is about to send can still go out.
+
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
 [ParseModes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/modes.go),
