@@ -159,9 +159,7 @@ test("while it files, the File row turns into Filing in its project with a spinn
     for (let step = 0; step < 6 && box.getAttribute("aria-activedescendant") !== row.id; step++) {
       await bar.user.keyboard("{ArrowDown}");
     }
-    expect(screen.getByTestId("search-keyboard-hints").textContent?.startsWith("Enter")).toBe(
-      false
-    );
+    expect(screen.getByTestId("search-keyboard-hints").textContent?.startsWith("↵")).toBe(false);
     await bar.user.keyboard("{Enter}");
     await flush();
     expect(bar.sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(1);
