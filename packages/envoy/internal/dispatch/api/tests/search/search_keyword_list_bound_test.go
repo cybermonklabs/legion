@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -31,7 +30,7 @@ type keywordListReadsAhead struct {
 }
 
 func readsKeywordList(statement string) bool {
-	return strings.HasSuffix(statement, core.SearchKeywordListReadOrderForTest)
+	return strings.HasSuffix(statement, searchkit.SearchKeywordListReadOrderForTest)
 }
 
 func (d *keywordListReadsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
