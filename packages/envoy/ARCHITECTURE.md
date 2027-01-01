@@ -1478,7 +1478,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The events are the only record of a request: no table, setting or sweep holds a second copy, and `UnsubscribeRequests` (`internal/dispatch/api/core/unsubscribe_requests.go`) is the one definition of an open request, which the list, the removal, the program's question and its report all use.
 
 - A Dispatch process whose roles include `worker` runs the push sender, under one renewable hold, woken by event commits and a timer.
-  It records waiting asks and their deliveries together, then checks the Inbox rule again before sending to a device.
+  It records waiting asks and their deliveries together, then reads what waits for the person again before sending to a device.
+  The message is made from that second read alone, its title, question, count and waiting list, so it tells nothing of an ask that the person can no longer see.
   It claims a delivery in one transaction, calls the push service with no transaction open, and records the outcome in another only while its claim stands.
   A sign-out never waits on the push service.
   When the push service accepts a message and the process stops, loses its hold or gets no answer before it commits the send, the message can be sent again.

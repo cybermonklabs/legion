@@ -261,10 +261,6 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 			if got := sender[askID]; got != want {
 				t.Errorf("the sender's read of %s gives %q, want %q", askID, got, want)
 			}
-			got, err := platform.AskWaitsOn(ctx, database.Pool, askID, person, now)
-			if err != nil || got != (want != "") {
-				t.Errorf("the sender's recheck of %s for %s = %t, %v; want %t, nil", askID, person, got, err, want != "")
-			}
 		}
 		for _, row := range rows {
 			if row.WaitingOnPerson == "" {
