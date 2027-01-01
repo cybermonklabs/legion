@@ -170,7 +170,15 @@ func stopKeptReaders() ([]error, int) {
 	return problems, stopped
 }
 
+// StartReader starts the shipped reader with a batch period of 100 ms, so a test that waits for its
+// messages does not wait for the shipped period too.
 func (s *Store) StartReader(t testing.TB) {
+	t.Helper()
+	s.StartReaderOn(t, promptConfig(t, countedConfig(t, telemetry.ReaderConfig)))
+}
+
+// StartShippedReader starts the reader with every setting it ships with.
+func (s *Store) StartShippedReader(t testing.TB) {
 	t.Helper()
 	s.StartReaderOn(t, countedConfig(t, telemetry.ReaderConfig))
 }
@@ -179,19 +187,23 @@ const filterLabel = "per_session_copies"
 
 var dropsMessages = regexp.MustCompile(`(?m)^( *)- (mapping: .*deleted\(\).*)$`)
 
-var batchPeriod = regexp.MustCompile(`(?m)^( *period: ).*$`)
-
 func countedConfig(t testing.TB, shipped []byte) []byte {
 	t.Helper()
 	if n := len(dropsMessages.FindAllIndex(shipped, -1)); n != 1 {
 		t.Fatalf("the shipped reader's configuration has %d mappings that drop messages, want the one that the harness counts", n)
 	}
-	if n := len(batchPeriod.FindAllIndex(shipped, -1)); n != 1 {
-		t.Fatalf("the shipped reader's configuration has %d batch periods, want the one that the harness shortens", n)
-	}
 	labelled := dropsMessages.ReplaceAll(shipped, []byte("${1}- label: "+filterLabel+"\n${1}  ${2}"))
-	prompt := batchPeriod.ReplaceAll(labelled, []byte("${1}100ms"))
-	return append([]byte("metrics:\n  json_api: {}\n"), prompt...)
+	return append([]byte("metrics:\n  json_api: {}\n"), labelled...)
+}
+
+var batchPeriod = regexp.MustCompile(`(?m)^( *period: ).*$`)
+
+func promptConfig(t testing.TB, config []byte) []byte {
+	t.Helper()
+	if n := len(batchPeriod.FindAllIndex(config, -1)); n != 1 {
+		t.Fatalf("the reader's configuration has %d batch periods, want the one that the harness shortens", n)
+	}
+	return batchPeriod.ReplaceAll(config, []byte("${1}100ms"))
 }
 
 func (s *Store) StartReaderOn(t testing.TB, config []byte) {

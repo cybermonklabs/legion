@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -63,7 +62,7 @@ func TestTheReaderStoresABacklogInFullBatches(t *testing.T) {
 
 	publish("backlog", backlog, 0)
 	began := time.Now()
-	store.StartReaderOn(t, telemetry.ReaderConfig)
+	store.StartShippedReader(t)
 	testwait.Until(t, "the reader to store the backlog", func() (string, bool) {
 		inserts, rows := stored("backlog")
 		if inserts > mostInserts {
