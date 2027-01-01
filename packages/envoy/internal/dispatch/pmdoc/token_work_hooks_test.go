@@ -24,7 +24,7 @@ func TestComparingTwoTokensReadsEachBlockOnce(t *testing.T) {
 	if err != nil || same {
 		t.Fatalf("SameToken = %t, %v, want false", same, err)
 	}
-	if read > nodes {
+	if read != nodes {
 		t.Errorf("the comparison of two documents of %d nodes reads %d, want each once", nodes, read)
 	}
 }

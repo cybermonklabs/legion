@@ -32,6 +32,7 @@ import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote, type WriteFailure, writeFailure } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
+import { ReadWaitLine, useReadWait } from "../writes/read-hold";
 import { ASK_DECLINE_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, type TextMarks } from "./ask-text";
 import {
@@ -84,6 +85,7 @@ function DeclineDialog({
   out,
   palette,
   project,
+  readWait,
   refused,
   saving,
 }: {
@@ -97,6 +99,7 @@ function DeclineDialog({
   out: DeclineOut | undefined;
   palette: AskPalette;
   project?: string;
+  readWait: string | null;
   saving: boolean;
 }): ReactNode {
   const tones = TONES[palette];
@@ -108,6 +111,7 @@ function DeclineDialog({
     if (!saving) onClose();
   };
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
+  const refusal = left < 0 ? NOTE_TOO_LONG : (readWait ?? undefined);
   const send = () => {
     if (!held && left >= 0) onSubmit(note.trim());
   };
@@ -186,11 +190,12 @@ function DeclineDialog({
           </Button>
           <Button
             {...marks?.pageChrome}
-            {...refusedFor(left < 0 ? NOTE_TOO_LONG : undefined)}
+            {...refusedFor(refusal)}
             onClick={(event) => {
               armHeldClick(event);
               send();
             }}
+            onClickCapture={refusal === undefined ? undefined : send}
             pending={held}
             variant="primary"
             wrap
@@ -198,6 +203,7 @@ function DeclineDialog({
             {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
           </Button>
         </AppDialogActions>
+        <ReadWaitLine mark={marks?.pageChrome} />
       </AppDialog>
     </PaletteScope>
   );
@@ -282,6 +288,7 @@ function DeclineView({
   write,
 }: DeclineDrawn & { write: OutstandingAnswerWrite<DeclinePress> }): ReactNode {
   const question = useQuestionLabel(ask);
+  const readWait = useReadWait();
   const held = useHeldDecline(ask.id);
   const out = useDeclineOut(ask.id);
   const [retried, setRetried] = useState<HeldDecline | undefined>(undefined);
@@ -335,6 +342,7 @@ function DeclineView({
           out={out}
           palette={palette}
           project={ask.anchor_artifact?.project}
+          readWait={readWait}
           refused={refused}
           saving={saving}
         />
