@@ -1,5 +1,5 @@
 #!/bin/bash
-# The installer sets log, record and key_file before copying or running this body.
+# The installer writes log, record and key_file into the generated command before this body.
 export -n log record key_file
 set -o pipefail
 umask 077

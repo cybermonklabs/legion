@@ -405,6 +405,41 @@ set -T
   });
 }
 
+// The installer's preflight runs the key command the profile runs, so a key directory where that
+// file cannot run (a noexec mount, say) is refused before the profile exists.
+test("install-key-file-model-route.sh refuses a key command that cannot run, before it writes the profile", () => {
+  const install = (runnable: boolean) => {
+    const dir = scene("");
+    const key = path.join(dir, "key");
+    writeFileSync(key, "fixture-key\n", { mode: 0o600 });
+    const home = path.join(dir, "omp-home");
+    mkdirSync(path.join(home, ".omp"), { recursive: true });
+    const startup = path.join(dir, "startup.sh");
+    writeFileSync(
+      startup,
+      runnable
+        ? ""
+        : 'chmod() { case $2 in */anthropic-key) command chmod 0600 "$2" ;; *) command chmod "$@" ;; esac; }\n'
+    );
+    const ran = Bun.spawnSync(
+      [
+        "/bin/bash",
+        path.join(import.meta.dir, "install-key-file-model-route.sh"),
+        ...["--profile", "route-test", "--home", home, "--dest", path.join(dir, "record")],
+        ...["--key-dir", path.join(dir, "key-dir"), "--key-file", key],
+      ],
+      { env: { BASH_ENV: startup, HOME: dir, PATH: "/usr/bin:/bin" }, timeout: SPAWN_LIMIT_MS }
+    );
+    return {
+      code: ran.exitCode,
+      profile: existsSync(path.join(home, ".omp/profiles/route-test/agent/models.yml")),
+      refusal: ran.stderr.toString().includes("the preflight got no key"),
+    };
+  };
+  expect(install(true)).toEqual({ code: 0, profile: true, refusal: false });
+  expect(install(false)).toEqual({ code: 1, profile: false, refusal: true });
+});
+
 test("composed-workflows starts the live proof with the selected checkout and evidence directory", () => {
   const dir = scene("");
   const checkout = path.join(dir, "checkout");
