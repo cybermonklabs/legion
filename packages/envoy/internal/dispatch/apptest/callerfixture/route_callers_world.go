@@ -57,10 +57,10 @@ import (
 )
 
 const (
-	callerRestricted   = "restricted@example.com"
-	callerOutsider     = "outsider@example.com"
+	CallerRestricted   = "restricted@example.com"
+	CallerOutsider     = "outsider@example.com"
 	CallerOtherProject = "OTHER"
-	callerOtherSession = "ses_caller_other0001"
+	CallerOtherSession = "ses_caller_other0001"
 	callerSentSession  = "ses_caller_sent00001"
 )
 
@@ -169,6 +169,7 @@ type CallerWorld struct {
 	Database                       *store.Store
 	Deps                           core.Deps
 	Served                         *api.ServerForTest
+	Beside                         []core.ApiRouteForTest
 	broker                         *ciphertokentest.StubBroker
 	Key                            *testserver.BrokerCaller
 	cookies                        map[string]*http.Cookie
@@ -487,11 +488,8 @@ func (w *CallerWorld) ForCaller(t *testing.T, mount CallerMount, kind CapturedCa
 		selected = &copy
 		w.SignIns[name] = selected
 	}
-	for _, route := range testserver.ServedRoutes(selected.Served) {
-		if route.Method == mount.Method && route.Pattern == mount.Pattern {
-			mount.Route = route
-			return selected, mount
-		}
+	if served, ok := mount.ServedBy(testserver.ServedRoutes(selected.Served)); ok {
+		return selected, served
 	}
 	t.Fatalf("the concrete %s server mounts no %s", name, mount.Name())
 	return nil, CallerMount{}
@@ -552,21 +550,14 @@ func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	if err != nil {
 		t.Fatalf("read the results repository's GitHub address: %v", err)
 	}
-	arch := (&apitest.FakeGitHubApp{
-		Installations: map[string]string{callerArchRepo: "read"},
-		Repos:         map[string]*apitest.FakeArchitectureRepo{callerArchRepo: {Commit: apitest.ShaArch, Files: apitest.ArchFiles()}},
-		Workflows: map[string]string{
-			".github/workflows/deploy.yml":    ".github/workflows/deploy.yml",
-			".github/workflows/pr-checks.yml": ".github/workflows/pr-checks.yml",
-		},
-	}).Handler(t)
+	arch := apitest.GrantedArchitecture(t, callerArchRepo)
 	mux := http.NewServeMux()
 	mux.Handle("/repos/"+apitest.SpecResultsRepository+"/", httputil.NewSingleHostReverseProxy(resultsBase))
 	mux.Handle("POST /app/installations/{id}/access_tokens", arch)
 	mux.Handle("/repos/"+callerArchRepo, arch)
 	mux.Handle("/repos/"+callerArchRepo+"/", arch)
 	mux.HandleFunc("/", tour.Serve)
-	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return githubtest.Server(t, githubtest.Spec{Handle: tour.Counted(mux.ServeHTTP)})
 }
 
 func (w *CallerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) {
@@ -588,11 +579,11 @@ func (w *CallerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, i
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: status=%d body=%s", CallerOtherProject, created.Code, apitest.CutBody(created.Body.String()))
 	}
-	testserver.SeedMember(t, w.Database, w.Deps, callerRestricted, "restricted", CallerOtherProject)
-	testserver.SeedMember(t, w.Database, w.Deps, callerOutsider, "full", "")
+	testserver.SeedMember(t, w.Database, w.Deps, CallerRestricted, "restricted", CallerOtherProject)
+	testserver.SeedMember(t, w.Database, w.Deps, CallerOutsider, "full", "")
 	sessions := peoplestore.NewPgSessionStore(w.Database.Pool)
 	w.cookies = map[string]*http.Cookie{}
-	for _, login := range []string{"alice", callerRestricted, callerOutsider} {
+	for _, login := range []string{"alice", CallerRestricted, CallerOutsider} {
 		generation, err := sessions.EnsureSession(context.Background(), login)
 		if err != nil {
 			t.Fatalf("start %s's browser session: %v", login, err)
@@ -745,6 +736,7 @@ func (w *CallerWorld) PersonalToken(t *testing.T, scopes ...string) string {
 
 func (w *CallerWorld) Brokered(t *testing.T, send CallerSend, token string) *http.Request {
 	t.Helper()
+	send = send.AtItsCase(t)
 	signed := w.Key.Caller.Signed(t, send.Method, apitest.TestServerURL+send.Target, token)
 	return send.Request(t, signed.Header.Get("Authorization"), signed.Header.Get("DPoP"))
 }
@@ -773,9 +765,10 @@ func (w *CallerWorld) projectsOf(t *testing.T) []string {
 
 func (w *CallerWorld) servedRoute(t *testing.T, mount CallerMount) core.ApiRouteForTest {
 	t.Helper()
-	routes := api.ServerRoutesForTest(w.Served)
+	routes := slices.Concat(api.ServerRoutesForTest(w.Served), w.Beside)
+	method, pattern, _ := mount.Address()
 	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
-		return route.Method == mount.Method && route.Pattern == mount.Pattern
+		return route.Method == method && route.Pattern == pattern
 	})
 	if at < 0 {
 		t.Fatalf("the served server mounts no %s", mount.Name())

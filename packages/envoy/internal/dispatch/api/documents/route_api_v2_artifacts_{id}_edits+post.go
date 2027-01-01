@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -33,8 +34,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
-		Handler:  (&Server{Server: s}).editArtifactV2,
-		Resource: "edits", Kind: routing.KindCollection,
+		Handler:    (&Server{Server: s}).editArtifactV2,
+		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+		Resource:   "edits", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.EditArtifactResponseV2{}, Advice: displaymodel.WriteAdvice{},

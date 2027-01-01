@@ -26,12 +26,13 @@ import (
 type IssueWorkflowSnapshot struct {
 	*workflowstore.TaskWorkflow
 	report.WorkflowIssueFacts
-	Plan               *model.PlanRecord                 `json:"plan"`
-	People             workflowstore.WorkflowPeople      `json:"people"`
-	Asks               []workflowIssueAsk                `json:"asks" nullable:"false"`
-	Approval           documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
-	OpeningPullRequest *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
-	LegacyMergedPulls  []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
+	Plan                 *model.PlanRecord                 `json:"plan"`
+	People               workflowstore.WorkflowPeople      `json:"people"`
+	Asks                 []workflowIssueAsk                `json:"asks" nullable:"false"`
+	Approval             documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
+	OpeningPullRequest   *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
+	LegacyMergedPulls    []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
+	MergeBindingRefusals []string                          `json:"merge_binding_refusals,omitempty" description:"Refusals for this issue's open pull requests with two confirmed task bindings."`
 }
 
 func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *model.Actor) (answer IssueWorkflowSnapshot, err error) {
@@ -61,6 +62,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 			return err
 		}
 		if caller != nil {
+			answer.MergeBindingRefusals = workflow.MergeBindingRefusals()
 			if caller.Kind == "session" && caller.Proven {
 				answer.LegacyMergedPulls, err = workflow.ReadLegacyMergedPulls(ctx, tx, caller.ID)
 				if err != nil {
@@ -235,8 +237,7 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 // review commits, held retros) and ReportCustody's rule that every current non-testing checker
 // names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
 // its report states. A live report that names no commit is judged at its pull request's head now.
-func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
-	task := workflowstore.PlanTask(a.Definition)
+func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, task workflowstore.PlanTask, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
 	}
@@ -268,9 +269,9 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		}
 		return core.TaskDecision{Decision: report.TaskDecision(facts.Verdict)}, nil
 	}
-	reviewing := report.IsReviewTaskRole(task.Role, task.Type)
-	if reviewing && placement.Revision != "" && facts.Commit == "" {
-		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a review task requires the commit it reviewed")
+	reviewing := task.ReviewsWork()
+	if (reviewing || len(task.Attests) > 0 && !task.Testing()) && placement.Revision != "" && facts.Commit == "" {
+		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a check task requires the commit it checked")
 	}
 	checking := reviewing || task.Checking()
 	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {

@@ -21,9 +21,7 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 		answer := &SchemaAnswer{HeldAnswer: HoldAnswer(w)}
 		ctx, violations := apirefusal.HoldViolations(context.WithValue(ctx, decodedWriteSchemaKey{}, true))
 		value := step(answer, r.WithContext(ctx))
-		if s.DecodedWriteStepped != nil {
-			s.DecodedWriteStepped()
-		}
+		s.Hooks.afterDecodedWriteStep()
 		staged := attempted{answer: answer, value: value, violations: violations}
 		if answer.Code == apicode.StaleEpoch {
 			return staged, store.ErrFenceRefused
