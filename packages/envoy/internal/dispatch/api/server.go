@@ -645,7 +645,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
 	s.NameSteps = apiusecases.Of(s.Server).WithOtherInvocationSteps
 	apiissues2.RegisterIssueMapsState(s.Server)
-	apigraph.RegisterQuestionsState(s.Server, deps)
+	registerQuestionsState(s, deps)
 	apidelivery2.RegisterCheckStatesState(s.Server)
 	s.NatsExit.Ctx, s.NatsExit.Expire = context.WithCancel(context.Background())
 	s.GithubSnippets.Exit = s.NatsExit.Ctx
