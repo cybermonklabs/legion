@@ -194,6 +194,10 @@ A required check run that a CI record of the head holds and the rollup does not 
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 A sweep that leaves a retry mark wakes the readiness repair, which can run in another process and sleeps while nothing is owed.
+Where GitHub fails a batch of the readiness repair's reads, the repair still reads the repository's other batches, unless GitHub refused the batch for its rate limit or the run is out of time.
+It then runs again within a minute: the failure also takes away the run after 2 seconds that a member of a landing in that repository asks for.
+A read that succeeds and still keeps facts unread marks the pull request for the readiness repair to read again, at a time it records: a minute later, and after each such read in a row twice as long, at most an hour.
+Those recorded times and the ones of the questions for a conflict result count apart: the first such read after a run of conflict questions records a minute, and the first conflict question after such a read records 5 seconds.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 

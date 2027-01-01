@@ -766,10 +766,11 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		wait := windowReadinessRetry
 		if pending {
 			wait = windowConflictRetry
-			if held == nil || held.Base != o.Base || !held.MergeabilityPending {
-				fence.Retries = 0
-			}
 		}
+		if fence.Pending != pending || pending && (held == nil || held.Base != o.Base) {
+			fence.Retries = 0
+		}
+		fence.Pending = pending
 		fence.Retry = pending || !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
 		if fence.Retry {
 			fence.Retries++
