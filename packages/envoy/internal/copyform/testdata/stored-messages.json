@@ -21,6 +21,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
       }
     },
@@ -44,6 +45,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
       }
     },
@@ -67,6 +69,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -88,6 +91,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
       }
     },
@@ -109,6 +113,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
       }
     },
@@ -130,6 +135,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -151,6 +157,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -172,6 +179,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt é eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -193,6 +201,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -214,7 +223,34 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.agent.ACME.ses_a",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
+      }
+    },
+    {
+      "name": "an event that two projects protect",
+      "log_id": "lNOTIFICATIONS.0a1b",
+      "log_seq": 90177,
+      "stored_at": 1798387190123456789,
+      "subject": "notifications.dispatch.agent.ACME.ses_a",
+      "first_subject": "notifications.dispatch.agent.ACME.ses_a",
+      "header": {},
+      "data": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"type\\\":\\\"issue.updated\\\",\\\"issue_key\\\":\\\"ACME-1\\\",\\\"project\\\":\\\"ACME\\\",\\\"protected_projects\\\":[\\\"HIDE\\\",\\\"PRIV\\\"],\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"payload\\\":{\\\"title\\\":\\\"Visible title\\\"}}\",\"trace_id\":\"trace-1\"}",
+      "shown": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"type\\\":\\\"issue.updated\\\",\\\"issue_key\\\":\\\"ACME-1\\\",\\\"project\\\":\\\"ACME\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"payload\\\":{\\\"title\\\":\\\"Visible title\\\"}}\",\"trace_id\":\"trace-1\"}",
+      "want": {
+        "kind": "message",
+        "message_id": "0ab50982822e3187e94e2ce8270e657ba12510e49fced78ec37c39df43760238",
+        "first_at": 1798387190123,
+        "publication_digest": "6c51713a4e3b0f7b053a93b299fd815bbb7b48e5e05f30c084dbed2581f752ce",
+        "publisher": "dispatch",
+        "mention_dedupe_keys": {},
+        "origin_subject": "notifications.dispatch.agent.ACME.ses_a",
+        "origin_project": "ACME",
+        "protected_projects": [
+          "HIDE",
+          "PRIV"
+        ],
+        "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"type\\\":\\\"issue.updated\\\",\\\"issue_key\\\":\\\"ACME-1\\\",\\\"project\\\":\\\"ACME\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"payload\\\":{\\\"title\\\":\\\"Visible title\\\"}}\",\"trace_id\":\"trace-1\"}"
       }
     },
     {
@@ -235,6 +271,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "envoy.roles.v1.send.dispatch.ses_a",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -256,6 +293,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.push",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -277,6 +315,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -298,6 +337,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.ci.acme",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.ci.acme\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -319,6 +359,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.envoy.notice.ACME.ses_a",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"envoy\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.notice.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -340,6 +381,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.envoy.brokerwake.ses_a",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"envoy\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.brokerwake.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -361,6 +403,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.legion.acme.input.v1.ses_a.instruction",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.legion.acme.input.v1.ses_a.instruction\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -382,6 +425,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.legion.acme.ACME-1",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.legion.acme.ACME-1\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -403,6 +447,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.envoy.github_rate._app.5341305",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"legion-daemon\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._app.5341305\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -424,6 +469,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.envoy.github_rate._none.dispatch",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rate._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -445,6 +491,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.envoy.github_rates._none.dispatch",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.envoy.github_rates._none.dispatch\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -466,6 +513,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.updated",
         "origin_project": "PRIV",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.issue.PRIV.PRIV-7.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -487,6 +535,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.plan.recorded",
         "origin_project": "PRIV",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.record.PRIV.PRIV-7.plan.recorded\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -511,6 +560,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.agent.ses_c",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"sender\":{\"session_id\":\"ses_sender\"}}"
       }
     },
@@ -534,6 +584,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.agent.ses_c",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -557,6 +608,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.agent.ses_c",
         "origin_project": "PRIV",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.issue.PRIV.PRIV-7.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -578,6 +630,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.agent.ses_c",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -601,6 +654,7 @@
         },
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_b\":\"mention-b\"}}"
       }
     },
@@ -624,6 +678,7 @@
         },
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"m-a\",\"bad.session\":\"m-b\"}}"
       }
     },
@@ -646,6 +701,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.team.alpha",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.team.alpha\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_b\":\"%PAD%\"}}"
       }
     },
@@ -667,6 +723,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.pull_request",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
       }
     },
@@ -688,6 +745,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.pull_request",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
       }
     },
@@ -710,6 +768,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.pull_request",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
       }
     },
@@ -732,6 +791,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -754,6 +814,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"%PAD%\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -776,6 +837,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -798,6 +860,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\n\"event_id\":\"evt-1\",\n\"source\":\"agent\",\n\"source_event_id\":\"src-1\",\n\"topic\":\"notifications.dispatch.project.ACME.updated\",\n\"dedupe_key\":\"dedupe-1\",\n\"issued_at\":1798387190000,\n\"payload_summary\":\"a summary\",\n\"payload\":\"%PAD%\",\n\"trace_id\":\"trace-1\"}"
       }
     },
@@ -820,6 +883,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999956 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999956,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -842,6 +906,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 1000361 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":1000361,\\\"frame_size\\\":1000409,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -864,6 +929,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.OTHER.renamed\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.OTHER.renamed, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.OTHER.renamed\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -886,6 +952,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"dispatch\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -908,6 +975,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.push",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.widgets.push, 999949 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999949,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/widgets\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -930,6 +998,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.my_lib.push",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.my_lib.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.my_lib.push, 999949 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.my_lib.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999949,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/my.lib\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -952,6 +1021,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.my_lib.ci.check_run",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.my_lib.ci.check_run\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.my_lib.ci.check_run, 999937 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.my_lib.ci.check_run\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999937,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/my.lib\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -974,6 +1044,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.push",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.widgets.push, 999941 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999941,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"cut\\\":[\\\"repo\\\"]}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -996,6 +1067,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.push",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.github.acme.widgets.push\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.github.acme.widgets.push, 999949 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.github.acme.widgets.push\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999949,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"github\\\",\\\"payload_summary\\\":\\\"a summary\\\",\\\"repo\\\":\\\"acme/widgets\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -1020,6 +1092,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.agent.ses_c",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.role.ACME.reviewer, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.role.ACME.reviewer\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -1042,6 +1115,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.agent.ses_c",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.role.ACME.reviewer\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.role.ACME.reviewer, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.role.ACME.reviewer\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -1064,6 +1138,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"holder_epoch\":4,\"payload_summary\":\"a message too large to deliver: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee… on notifications.dispatch.project.ACME.updated, 999954 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999954,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"source_session\\\":\\\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss…\\\",\\\"payload_summary\\\":\\\"a\\\",\\\"cut\\\":[\\\"event_id\\\",\\\"source_session\\\",\\\"payload_summary\\\",\\\"role\\\",\\\"trace_id\\\"]}\",\"trace_id\":\"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt…\"}"
       }
     },
@@ -1086,6 +1161,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"…\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -1108,6 +1184,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.github.acme.widgets.pull_request",
         "origin_project": "",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"github\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.github.acme.widgets.pull_request\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a shown summary\",\"payload\":\"{\\\"text\\\":\\\"hello\\\"}\",\"trace_id\":\"trace-1\",\"github_event\":\"pull_request\"}"
       }
     },
@@ -1132,6 +1209,7 @@
         },
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"…\\\"}\",\"trace_id\":\"trace-1\",\"mention_dedupe_keys\":{\"ses_a\":\"mention-a\"}}"
       }
     },
@@ -1155,6 +1233,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"text\\\":\\\"visible\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -1178,6 +1257,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 999965 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":999965,\\\"frame_size\\\":1000001,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"a summary\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     },
@@ -1203,6 +1283,7 @@
         },
         "origin_subject": "notifications.dispatch.project.ACME.updated",
         "origin_project": "ACME",
+        "protected_projects": [],
         "body": "{\"event_id\":\"c4e9c0adc05e9ddb1c93193d4d62eb19\",\"source\":\"envoy\",\"source_event_id\":\"evt-1\",\"topic\":\"notifications.dispatch.project.ACME.updated\",\"dedupe_key\":\"envoy.too_large.c4e9c0adc05e9ddb1c93193d4d62eb19\",\"issued_at\":1798387190123,\"payload_summary\":\"a message too large to deliver: evt-1 on notifications.dispatch.project.ACME.updated, 1000009 bytes\",\"payload\":\"{\\\"reason\\\":\\\"too_large\\\",\\\"event_id\\\":\\\"evt-1\\\",\\\"original_topic\\\":\\\"notifications.dispatch.project.ACME.updated\\\",\\\"stream_seq\\\":90177,\\\"size\\\":1000009,\\\"frame_size\\\":1000051,\\\"max_payload\\\":1000000,\\\"source\\\":\\\"agent\\\",\\\"payload_summary\\\":\\\"one issue\\\"}\",\"trace_id\":\"trace-1\"}"
       }
     }

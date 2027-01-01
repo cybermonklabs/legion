@@ -3,6 +3,7 @@ import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
 import type {
   ApprovalGateLine,
+  Artifact,
   Ask,
   AskUrgency,
   InboxRow,
@@ -14,7 +15,13 @@ import type {
 import { askUrgency } from "../../components/list/urgency-words";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
-import type { DispatchReferenceRoute } from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import {
+  askInDocument,
+  commentInDocument,
+  type DispatchReferenceRoute,
+  documentAddress,
+} from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
 import { askIssueKey } from "./ask-name";
 
@@ -197,4 +204,32 @@ export function answeredReferenceRoute(answered: AnsweredAsk): DispatchReference
     project: document.project,
     slug: document.slug,
   };
+}
+
+export function askPagePath(ask: InboxRow): string | undefined {
+  if (ask.document !== undefined) {
+    const { project, slug } = ask.document;
+    return buildProjectPath({ item: { id: ask.id, kind: "ask" }, kind: "document", project, slug });
+  }
+  const key = askIssueKey(ask);
+  return key === null ? undefined : buildIssuePath({ id: ask.id, key, kind: "ask" });
+}
+
+export function rowDocumentAddress(
+  row: InboxListRow | undefined,
+  artifacts: readonly Artifact[] | null | undefined
+): string | undefined {
+  if (row?.kind === "ask") {
+    const item = askInDocument(row.ask);
+    return item === undefined
+      ? undefined
+      : (documentAddress(item, artifacts) ?? askPagePath(row.ask));
+  }
+  if (row?.kind !== "thread") return undefined;
+  const thread = inboxThreadRow(row.thread);
+  const item =
+    thread.kind === "comment"
+      ? commentInDocument({ anchor: thread.anchor, id: thread.thread_id })
+      : undefined;
+  return item === undefined ? undefined : (documentAddress(item, artifacts) ?? thread.ref);
 }

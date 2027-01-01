@@ -190,6 +190,7 @@ import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
+  askPagePath,
   type InboxListRow,
   rowApprovalGate,
   rowId,
@@ -213,7 +214,7 @@ import { PhoneInboxBar } from "./PhoneInboxBar";
 import { PhoneBackButton } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
-import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
+import { ApprovalLines, waitingRequestLead } from "./ReadingPaneHead";
 import {
   type InboxNarrowing,
   narrowingOf,
@@ -534,7 +535,7 @@ const InboxCardRow = memo(function InboxCardRow({
 }): ReactNode {
   const gate = rowApprovalGate(row);
   const [near, nearRef] = useNearScreen();
-  const requestDocuments = useRequestDocuments(ask.approval, near && ask.state === "open");
+  const requestDocuments = useRequestDocuments(ask, near && ask.state === "open");
   const author = ask.last_reply?.author;
   const agentText = useAgentText(author, ask.waiting_on);
   return (

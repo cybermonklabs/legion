@@ -3,6 +3,9 @@
     "artifact": {
       "type": "string"
     },
+    "block_range": {
+      "$ref": "#/components/schemas/AnchorBlockRange"
+    },
     "mark_id": {
       "type": "string"
     },
@@ -10,6 +13,10 @@
       "type": "integer"
     },
     "quote": {
+      "type": "string"
+    },
+    "source_snapshot": {
+      "description": "Base64-encoded Yjs snapshot of the live source for a project document comment without a mark.",
       "type": "string"
     }
   },
