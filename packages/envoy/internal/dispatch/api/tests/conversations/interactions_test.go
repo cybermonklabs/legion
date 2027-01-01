@@ -934,9 +934,7 @@ func TestTheWordsThatADecisionTakesOutStandInAVersion(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Decide over an edit", "The quick brown fox")
 			document := issue.PrimaryArtifactID
 			apitest.ReviewDocument(t, handler, document, "alice", "approved", "")
-			apitest.WriteBrowserMark(t, database, documentService, document, docs.MarkSpec{
-				Kind: docs.MarkSuggestion, ID: "m-decided", Attrs: apitest.BrowserSuggestionAttrs("m-decided", "user:alice", row.kind),
-			}, "brown")
+			apitest.WriteCraftedMark(t, database, documentService, document, apitest.BrowserSuggestion("m-decided", "user:alice", row.kind), "brown")
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 				"body": "Decide this.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-decided"}, "suggestion": map[string]string{"replace_with": "red"},
 			}, "alice")

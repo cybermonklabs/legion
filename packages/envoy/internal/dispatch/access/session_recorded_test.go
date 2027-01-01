@@ -69,7 +69,7 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	if err := storetest.MigrateThrough(ctx, database, historicalSessionRows); err != nil {
 		t.Fatalf("make the rows of the other listed sessions: %v", err)
 	}
-	if err := database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateOlderEvents(ctx, database); err != nil {
 		t.Fatalf("apply the later migrations: %v", err)
 	}
 	exec(`update key_fill_control set paused = false`)
@@ -160,9 +160,11 @@ func TestARowThatOnlyAMigrationMadeShowsNoAgent(t *testing.T) {
 	want("after a use", inside, with(byNobody, byPerson, inPublic, inPrivate, withLostList, byOutsider, byTwo)...)
 
 	outOfSight, err := CopiesOutOfSight(ctx, database.Pool, []SessionCopy{
-		{byOutsider, "PRIV"}, {byOutsider, "PUB"}, {withLostList, "PRIV"}, {byTwo, "PRIV"}, {byPerson, "PRIV"}, {byNobody, "PRIV"},
+		{Session: byOutsider, Project: "PRIV"}, {Session: byOutsider, Project: "PUB"}, {Session: withLostList, Project: "PRIV"},
+		{Session: byTwo, Project: "PRIV"}, {Session: byPerson, Project: "PRIV"}, {Session: byNobody, Project: "PRIV"},
 	})
-	if want := map[SessionCopy]bool{{byOutsider, "PRIV"}: true, {withLostList, "PRIV"}: true}; err != nil || !maps.Equal(outOfSight, want) {
-		t.Errorf("after a use, the copies whose agent's person may not see the project are %v (%v), want %v", outOfSight, err, want)
+	unseen := map[SessionCopy]bool{{Session: byOutsider, Project: "PRIV"}: true, {Session: withLostList, Project: "PRIV"}: true}
+	if err != nil || !maps.Equal(outOfSight, unseen) {
+		t.Errorf("after a use, the copies whose agent's person may not see the project are %v (%v), want %v", outOfSight, err, unseen)
 	}
 }

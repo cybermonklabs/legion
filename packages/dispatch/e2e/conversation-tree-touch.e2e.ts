@@ -366,7 +366,7 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
   const address = page.url();
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   const rewrites: string[] = [];
-  await page.route(`**/api/v2/asks/${id}/rewrites`, (route) => {
+  await page.route(`**/api/v2/asks/${id}/rewrite`, (route) => {
     rewrites.push(route.request().method());
     return route.abort();
   });
@@ -393,7 +393,7 @@ test("tree-touch-answer-keys: letters typed while an answer option holds the foc
     await expect(chosen, "the choice stands").toBeChecked();
   }
   await page.keyboard.press("r");
-  await expect.poll(() => rewrites, "r asked for no rewrite").toEqual(["POST"]);
+  await expect.poll(() => rewrites, "r asked for no rewrite").toEqual(["PUT"]);
 });
 
 // SLOW(>=2s): one page load with an open question.

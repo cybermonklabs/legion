@@ -2,20 +2,13 @@ package usecases
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-
+	"fmt"
 	"net/http"
-
 	"strings"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -25,6 +18,10 @@ func (s *Server) JudgeIDPrefixes(ctx context.Context, q core.Queryer, caller cor
 		return requestkit.LayerJudgement{Refusal: err}, nil
 	}
 	return requestkit.LayerJudgement{Undecided: !readable}, nil
+}
+
+func (s *Server) JudgeFullMembersOnly(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
+	return requestkit.LayerJudgement{Refusal: apiaccess.FullMembersOnlyRefusal(*step.Route, caller.Viewer)}, nil
 }
 
 func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
@@ -134,76 +131,27 @@ func (*Server) JudgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCalle
 	return requestkit.LayerJudgement{}, nil
 }
 
-func (s *Server) JudgeStepTargets(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
-	readable, err := s.stepTargetsReadable(ctx, q, caller, step)
-	return requestkit.LayerJudgement{Undecided: !readable}, err
-}
-
-func (s *Server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (bool, error) {
+// JudgeStepTargets reads the issue that a route's path names. It fails for a path that names another
+// kind of object, until it judges that kind too.
+func (*Server) JudgeStepTargets(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
 	segments := strings.Split(step.Route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
-		of := requestkit.PathObjectOf(segments[index-1], segments[index])
-		if of == routing.ProjectPathNone || of == routing.ProjectPathSession && step.Route.ProjectOf != routing.ProjectPathSession {
-			continue
+		switch requestkit.PathObjectOf(segments[index-1], segments[index]) {
+		case routing.ProjectPathNone:
+		case routing.ProjectPathIssue:
+			found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathIssue, step.Path, caller.Viewer)
+			if err != nil || !found || !sees {
+				return requestkit.LayerJudgement{Undecided: true}, err
+			}
+			held, err := core.IssueHeld(ctx, q, step.Path.PathValue("key"))
+			if err != nil || !held {
+				return requestkit.LayerJudgement{Undecided: true}, err
+			}
+		default:
+			return requestkit.LayerJudgement{}, fmt.Errorf("no layer judges the object %s that %s %s names", segments[index], step.Route.Method, step.Route.Pattern)
 		}
-		found, sees, err := core.ReadCallerRow(ctx, q, of, step.Path, caller.Viewer)
-		if err != nil || !found || !sees {
-			return false, err
-		}
-		held, err := s.stepTargetHeld(ctx, q, of, step.Path.PathValue(strings.Trim(segments[index], "{}")))
-		if err != nil || !held {
-			return false, err
-		}
 	}
-	return bodyProjectReadable(ctx, q, caller, step)
-}
-
-func bodyProjectReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (bool, error) {
-	if step.Route.Scope != routing.ScopeProjectInBody || step.Decoded == nil {
-		return true, nil
-	}
-	var body struct {
-		Project string `json:"project"`
-	}
-	if json.Unmarshal(step.Decoded.Raw, &body) != nil {
-		return true, nil
-	}
-	project := strings.TrimSpace(body.Project)
-	if project == "" {
-		return true, nil
-	}
-	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathProject, core.StepPath{"key": project}, caller.Viewer)
-	return found && sees, err
-}
-
-func (s *Server) stepTargetHeld(ctx context.Context, q core.Queryer, of routing.ProjectPath, value string) (bool, error) {
-	switch of {
-	case routing.ProjectPathIssue:
-		return core.IssueHeld(ctx, q, value)
-	case routing.ProjectPathProject:
-		_, err := s.LoadProject(ctx, q, value)
-		return heldUnlessNotFound(err)
-	case routing.ProjectPathArtifact:
-		_, err := core.LoadArtifactRowByID(ctx, q, value)
-		return heldUnlessNotFound(err)
-	case routing.ProjectPathAsk:
-		return s.AskReads().In(q).Held(ctx, value)
-	case routing.ProjectPathComment:
-		return conversationkit.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
-	case routing.ProjectPathMessage:
-		return conversationkit.HeldV2(ctx, q, value, "message", conversationkit.MessageHeldSQL)
-	case routing.ProjectPathResult:
-		return conversationkit.HeldV2(ctx, q, value, "check result", apiissues.ResultHeldSQL)
-	}
-	return true, nil
-}
-
-func heldUnlessNotFound(err error) (bool, error) {
-	var refusal *apicode.Refused
-	if errors.As(err, &refusal) && refusal.Code.Status() == http.StatusNotFound {
-		return false, nil
-	}
-	return err == nil, err
+	return requestkit.LayerJudgement{}, nil
 }
 
 func (s *Server) JudgeSeenTarget(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {

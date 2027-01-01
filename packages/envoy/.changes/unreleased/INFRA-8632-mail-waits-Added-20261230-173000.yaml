@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Envoy's read service tells an operator when a session's mail waits although its host could take it.
+  `envoy_catchup_oldest_owed_seconds` is the age of the oldest copy that no program of a session has,
+  and the alert `envoy_catchup_mail_waits` fires when it is above 15 minutes; the log names the session.
+  A copy counts only from the second look at it on, at least 60 seconds after the first, and not while
+  each program of the session has 16 copies that it has not confirmed. No heartbeat waits for a look.
+  `alerts/README.md` says what to do. No session gets its mail from the service yet.
+time: 2026-12-30T17:30:00Z
+custom:
+  Issue: INFRA-8632
