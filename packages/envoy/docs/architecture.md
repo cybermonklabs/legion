@@ -5239,9 +5239,11 @@ A session can have it where the attempt names it, or where it held the role at t
 `delivery_intents.holder_epoch_at_send` is the epoch of that session's claim, or null where the read told none.
 A try whose answer was lost keeps both values through the later ones (`stampTry`).
 The two columns decide copies alone: they give nobody the right to reply, and no delivery line shows them.
-Where `holder_at_send` is null, any session can have the mention, so each copy goes under the mention's key, until a later try is kept.
-A session that gets such a copy and takes the role later drops the mention when that comes, and has the text alone.
-Where nobody held the role, or a later try was kept, the mention goes to the role's next holder, so a copy goes under its own key, and a session that has the mention after all sees the comment twice.
+Where `holder_at_send` is null, any session can have the mention.
+A copy takes the mention's key only once nothing of that mention can still come (`mayStillCome`), since a session that got such a copy first would drop the mention when it comes, and have the text alone.
+So while the next try is pending and goes out before the copy, the copy for each session that can have the mention waits.
+Where that try goes out only after the copy, because a later attempt stands in its place, the copy goes under its own key, since a wait would hold both back.
+Where the role service keeps the mention, for the role's next holder, the copy goes under its own key too, and a session that has the mention after all sees the comment twice.
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
 At `service` the copy for the session that holds the role waits while an attempt of the role is pending, whomever that attempt names, since the role service takes the next try to that session (`copyWaitsForIntentAttempt`).
 While the role service keeps a mention, the session that held the role at the send gets no copy of its own while it still holds the role under the same epoch and takes the mention's mode, since the mention comes to it (`keptMentionComesTo`).

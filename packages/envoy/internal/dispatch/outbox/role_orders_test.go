@@ -220,6 +220,11 @@ var namedOrders = []order{
 	{reader: aFollows, copies: copiesLast, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
 	{reader: noCopies, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
 	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryLost, then: thenLeaves, next: nextRetryEnds},
+	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: stoppedNothing, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: tryVanished, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsNoAnswer, try: tryVanished, then: thenBack, next: nextTry},
+	{reader: aFollows, copies: copiesSecond, read: readsHolder, try: stoppedNothing, then: thenBack, next: nextRetry},
 }
 
 // everyOrder is every order of part, those of namedOrders last, and how many each row of impossibleOrders leaves
@@ -265,7 +270,7 @@ var orderLimits = []struct {
 	ends orderCounts
 	is   func(o order, wrong string) bool
 }{
-	{"a turn after a kept post or an answer that nobody knows can show the post, or its comment, once more to the session that has it, since each way of sending has keys of its own", orderCounts{ofMessages: 60, besideFollowerLost: 111, besideRouteLost: 96, beforeFollower: 17, beforeFollowerLost: 111, beforeRoute: 17, beforeRouteLost: 96, endedFollower: 17, endedFollowerLost: 128, endedRoute: 17, endedRouteLost: 96}, func(o order, wrong string) bool {
+	{"a turn after a kept post or an answer that nobody knows can show the post, or its comment, once more to the session that has it, since each way of sending has keys of its own", orderCounts{ofMessages: 60, besideFollowerLost: 128, besideRouteLost: 96, beforeFollower: 17, beforeFollowerLost: 128, beforeRoute: 17, beforeRouteLost: 96, endedFollower: 17, endedFollowerLost: 128, endedRoute: 17, endedRouteLost: 96}, func(o order, wrong string) bool {
 		has := "a"
 		if (o.try == tryKept || o.try == stoppedKept) && (o.then == thenGives || o.then == thenReplaced) {
 			has = "f"
@@ -300,19 +305,17 @@ var orderLimits = []struct {
 		unknown := o.try == stoppedKept && o.then == thenAway && (o.next == nextAge || o.next == nextRetry && o.reader == aHoldsRoute)
 		return unknown && wrong == "a has the text of the post alone, by a copy"
 	}},
-	{"where Dispatch could not read who held the role at a send whose answer nobody knows, the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{beforeFollowerLost: 18, beforeRouteLost: 18, endedFollowerLost: 2, endedRouteLost: 2}, func(o order, wrong string) bool {
+	{"where Dispatch could not read who held the role at a send whose answer nobody knows, the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{beforeFollowerLost: 1, beforeRouteLost: 1, endedFollowerLost: 2, endedRouteLost: 2}, func(o order, wrong string) bool {
 		return o.answerLost() && o.read == readsNoAnswer && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"
 	}},
-	{"after an answer that nobody knows and a next try that was kept, each copy goes under a key of its own, since a session that took one under the mention's key before the mention would lose the mention, so the session that has it already is shown the comment again", orderCounts{besideFollowerLost: 6, beforeFollowerLost: 6, endedFollowerLost: 16}, func(o order, wrong string) bool {
-		// The copy of the session that the attempt names, and that of the role's holder, wait for the next try.
-		waits := o.copies == copiesLast || o.read == readsHolder && o.try == tryLost
-		decidedOnceKept := o.then == thenLeaves && o.read != readsNobody && waits || o.then == thenAway && o.read == readsNoMode
+	{"after an answer that nobody knows and a next try that was kept, each copy goes under a key of its own, since a session that took one under the mention's key before the mention would lose the mention, so the session that has it already is shown the comment again", orderCounts{besideFollowerLost: 22, beforeFollowerLost: 23, endedFollowerLost: 16}, func(o order, wrong string) bool {
+		decidedOnceKept := o.then == thenLeaves && o.read != readsNobody || o.then == thenAway && o.read == readsNoMode
 		return !o.fromListener && o.answerLost() && o.reader == aFollows && decidedOnceKept && wrong == "a is shown the comment again as a copy"
 	}},
 	{"where Dispatch's own read found nobody before a send whose answer nobody knows, the mention was most likely kept, so each copy goes under a key of its own, and a session that has the mention after all is shown the comment again", orderCounts{besideFollowerLost: 55, besideRouteLost: 16, beforeFollowerLost: 57, beforeRouteLost: 18, endedFollowerLost: 57, endedRouteLost: 18}, func(o order, wrong string) bool {
 		return !o.fromListener && o.answerLost() && o.read == readsNobody && (shownBoth(wrong) || wrong == "f is shown the comment again as a copy")
 	}},
-	{"a kept mention holds back the copy of that session alone which held the role at the send, by Dispatch's own read, so another one that the mention comes to is shown both", orderCounts{besideFollower: 20, besideFollowerLost: 10, beforeFollower: 22, beforeFollowerLost: 14, beforeRoute: 10, beforeRouteLost: 4, endedFollower: 23, endedFollowerLost: 14, endedRoute: 10, endedRouteLost: 4}, func(o order, wrong string) bool {
+	{"a kept mention holds back the copy of that session alone which held the role at the send, by Dispatch's own read, so another one that the mention comes to is shown both", orderCounts{besideFollower: 20, besideFollowerLost: 11, beforeFollower: 22, beforeFollowerLost: 15, beforeRoute: 10, beforeRouteLost: 4, endedFollower: 23, endedFollowerLost: 14, endedRoute: 10, endedRouteLost: 4}, func(o order, wrong string) bool {
 		kept := o.try == tryKept || o.try == stoppedKept || o.fromListener && o.read == readsNobody
 		later := slices.Contains([]orderThen{thenGives, thenReplaced, thenReturned}, o.then)
 		return kept && later && wrong == "f is shown the comment again as a copy" ||
@@ -336,6 +339,9 @@ var orderLimits = []struct {
 	}},
 	{"nothing tells Dispatch that a session read a kept mention, so a copy that goes after it gave the role up shows it the comment again", orderCounts{beforeFollower: 3, endedFollower: 3}, func(o order, wrong string) bool {
 		return o.try == tryKept && o.then == thenReads && wrong == "a is shown the comment again as a copy"
+	}},
+	{"after an answer that nobody knows a person's Retry goes in the place of that try, which is sent again where the Retry fails, so a copy that goes meanwhile goes under a key of its own, and the session that has the mention already is shown the comment again", orderCounts{besideFollowerLost: 13, beforeFollowerLost: 13}, func(o order, wrong string) bool {
+		return !o.fromListener && o.answerLost() && o.reader == aFollows && o.next == nextRetry && wrong == "a is shown the comment again as a copy"
 	}},
 }
 
@@ -419,7 +425,7 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 	playEveryOrder(t, endedRouteLost)
 }
 
-var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 738, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 569, endedFollowerLost: 738, endedRoute: 568, endedRouteLost: 737}
+var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 569, endedFollowerLost: 738, endedRoute: 568, endedRouteLost: 737}
 
 // playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
 // ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them

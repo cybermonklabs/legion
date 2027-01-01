@@ -247,8 +247,8 @@ func (w *orderWorld) publish(session, streamID string, item contracts.Envelope) 
 }
 
 // awaitCopies holds a send of the post until each copy that waits for no answer to it has gone, so that
-// those copies are decided while the try is on its way. The copies of the role's holder and of the
-// session that the attempt names wait for the answer.
+// those copies are decided while the try is on its way. The copies of the role's holder, of the session that
+// the attempt names, and of each that can have the post by an earlier try wait for the answer.
 func (w *orderWorld) awaitCopies(ctx context.Context) {
 	for {
 		w.mu.Lock()
@@ -256,7 +256,7 @@ func (w *orderWorld) awaitCopies(ctx context.Context) {
 		if w.owes && !w.held && w.order.reader != noCopies {
 			for _, session := range []string{w.a, w.f} {
 				follows := session == w.f || w.order.reader == aFollows
-				waits = waits || follows && !w.copied[session] && w.holders[w.role] != session && w.named != session
+				waits = waits || follows && !w.copied[session] && w.holders[w.role] != session && w.named != session && !w.mayHave(session)
 			}
 		}
 		changed := w.changed
@@ -275,6 +275,12 @@ func (w *orderWorld) awaitCopies(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// mayHave is whether session can have the post by the first try, as far as Dispatch can tell, once that try's answer
+// is lost. The caller holds w.mu.
+func (w *orderWorld) mayHave(session string) bool {
+	return w.lost && (w.order.read == readsNoAnswer || w.order.read != readsNobody && session == w.a)
 }
 
 // takes is whether the role service hands a message to a role's holder now, and does not keep it.
