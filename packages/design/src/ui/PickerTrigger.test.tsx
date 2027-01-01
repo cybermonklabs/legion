@@ -24,7 +24,7 @@ test("a trigger cuts a long value and keeps the whole of it in a tooltip, and wh
   expect(whole.classList.contains("truncate")).toBe(false);
 });
 
-test.each(["plain", "bare"] as const)(
+test.each(["plain", "bare", "head", "head-tight"] as const)(
   "a %s trigger shows what it is given, with no arrow, cut or tooltip of its own",
   (look) => {
     render(
@@ -41,7 +41,7 @@ test.each(["plain", "bare"] as const)(
   }
 );
 
-test.each(["field", "compact", "plain", "bare"] as const)(
+test.each(["field", "compact", "plain", "bare", "head", "head-tight"] as const)(
   "a %s trigger that is disabled says so, takes no press and no focus",
   (look) => {
     let presses = 0;

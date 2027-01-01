@@ -7,7 +7,7 @@ import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 import { useTooltipsOn } from "./TooltipsOff";
 
-export type PickerTriggerLook = "field" | "compact" | "plain" | "bare";
+export type PickerTriggerLook = "field" | "compact" | "plain" | "bare" | "head" | "head-tight";
 
 export type PickerTriggerProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -21,9 +21,14 @@ export type PickerTriggerProps = Omit<
 
 const WRAPS = "h-auto! min-h-9 py-1 md:min-h-7";
 
+const HEAD =
+  "ds-control inline-flex h-7 min-w-0 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium not-aria-disabled:hover:bg-page-hair aria-disabled:cursor-not-allowed aria-disabled:not-data-palette:text-ink-disabled aria-disabled:data-palette:text-page-quiet pointer-coarse:h-9";
+
 const OWN_WORDS: Readonly<Partial<Record<PickerTriggerLook, string>>> = {
   plain: `${buttonLook("plain", false)} ${APP_HEIGHT_FLOOR_OFF} min-w-9! justify-center md:min-w-7!`,
   bare: `${CONTROL_TARGET} ${APP_HEIGHT_FLOOR_OFF} inline-flex min-w-0 max-w-full cursor-pointer items-center self-stretch rounded-[inherit] any-pointer-coarse:min-w-11 aria-disabled:cursor-default aria-disabled:opacity-60`,
+  head: HEAD,
+  "head-tight": `${HEAD} @max-card-head-tight/askhead:min-w-7 @max-card-head-tight/askhead:justify-center @max-card-head-tight/askhead:px-1`,
 };
 
 export function PickerTrigger({

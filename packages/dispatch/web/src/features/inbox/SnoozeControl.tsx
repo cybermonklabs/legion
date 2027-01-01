@@ -83,7 +83,7 @@ export function SnoozePick({
         optionLabel={(id) => SNOOZE_PRESETS.find((preset) => preset.id === id)?.label}
         options={PRESET_IDS}
         searchLabel="Search snooze times"
-        triggerLook={look === "design" ? "plain" : "bare"}
+        triggerLook={look === "design" ? "head-tight" : "bare"}
       >
         {look === "design" ? (
           <span className="inline-flex items-center gap-1">

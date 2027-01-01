@@ -320,10 +320,6 @@ html[data-issue-page-drawn] {
   }
 }
 
-[data-ask-card-head] button[data-design-focus][aria-haspopup="listbox"] {
-  --color-surface-hover: var(--color-page-hair);
-}
-
 @media (width >= 48rem) and (any-pointer: coarse) {
   [data-ask-head-controls] [data-inbox-mark]::before {
     content: "";
@@ -331,9 +327,9 @@ html[data-issue-page-drawn] {
     inset: -15px 0 -15px -29px;
   }
 
-  [data-ask-head-priority]:not(:first-child) button[aria-haspopup]::before {
+  [data-ask-head-controls] > [data-ask-head-priority]:not(:first-child) .ds-control::before {
     left: 0;
-    translate: 0 -50%;
+    transform: translateY(-50%);
   }
 }
 
@@ -375,10 +371,7 @@ html[data-issue-page-drawn] {
     transform: translate(-50%, -50%);
   }
 
-  .ds-press-below
-    :is(.ds-control, [data-head-assign] button, button[aria-haspopup="listbox"]):not(
-      [role="menu"] *
-    )::before {
+  .ds-press-below :is(.ds-control, [data-head-assign] button):not([role="menu"] *)::before {
     top: calc(50% + 4px);
     z-index: var(--layer-rail-overlap);
   }

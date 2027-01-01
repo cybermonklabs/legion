@@ -142,7 +142,7 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${waitsForAnswer && !disabled ? "opacity-50" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${(variant === "design" && disabled) || (waitsForAnswer && !disabled) ? "opacity-50" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
@@ -167,7 +167,7 @@ export function PriorityEditor({
           restoreFocusTo={menu.restoreFocusTo}
           searchLabel="Search priorities"
           triggerDescribedBy={levelWords === null ? undefined : sourceId}
-          triggerLook={variant === "design" ? "plain" : "bare"}
+          triggerLook={variant === "design" ? "head" : "bare"}
           value={value}
         >
           {variant === "design" ? (
