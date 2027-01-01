@@ -45,7 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -572,7 +572,7 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	t := r.t
 	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_imported_tester")
 	start := r.awaitClaimantLaunch(tester.token, tester.generation-1)
-	workspace, err := sandbox.WorkspaceDir(start.Repository, start.Issue)
+	workspace, err := rolestart.WorkspaceDir(start.Repository, start.Issue)
 	if err != nil || start.Generation != tester.generation {
 		t.Fatalf("read the original tester's workspace from launch %d: %s, %v", start.Generation, workspace, err)
 	}
