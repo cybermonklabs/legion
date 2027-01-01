@@ -580,10 +580,22 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
-			rig, standIn, frame := newSilentRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			relay := expiryRelay(t)
+			var fake *clocktest.Fake
+			if row.ended {
+				fake = clocktest.New(time.Now())
+				relay.relays.clock = fake
+			}
+			rig, standIn, frame := silentRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.ended {
 				frame = rig.nextShown(t, standIn, frame)
 				rig.removeConsumer(t)
+				awaitLines(t, relay, "session relay pull ended; restarting at the ack floor", rig.sessionID, 1)
+				firstRetry := fake.Now().Add(relayRetryFirst)
+				fake.AwaitArmedAt(t, "the relay's retry after its pull ended", firstRetry)
+				fake.Set(firstRetry)
+				outlastMissingConsumer(t, fake, firstRetry)
+				awaitLines(t, relay, relayPausedWithNoConsumer, rig.sessionID, 1)
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
 					rig.relays.runs.mu.Lock()
 					defer rig.relays.runs.mu.Unlock()
