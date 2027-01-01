@@ -389,7 +389,7 @@ func (s *Server) markInboxReadUnder(
 // going_requests row, whose foreign key cascades to its going_events rows. It deletes no row of
 // graph_nodes or graph_tuples.
 //
-// A write made for a run (store.WithRun, which withinGoingRun puts on a request that names its
+// A write made for a run (store.WithRun, which WithinGoingRun puts on a request that names its
 // run, and which every write phase built for that request carries) adds no statement and no
 // lock: the append graphstore.QueueWrite and graphstore.QueueCaused queue reads, in its own
 // statement, which of the nodes the write marks changed already hold that run's changed_by_run

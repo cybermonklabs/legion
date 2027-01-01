@@ -338,6 +338,11 @@ func TestAParentApprovalConfirmsNoHiddenParentToAnUnlistedPersonsToken(t *testin
 	approve("the unlisted person's token while the parent is public", unlisted, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
 	rig.MakePrivate(t)
 	approve("the unlisted person's token while the parent is private", unlisted, http.StatusForbidden, apicode.ParentApproverRequired)
+	const personForm = "the unlisted person's token in the person form"
+	answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(personForm, answer)
+	approve(personForm+" while the parent is private", personForm, http.StatusForbidden, apicode.ParentApproverRequired)
 	approve("a member's token while the parent is private", apitest.NamingToken, http.StatusConflict, apicode.ParentApprovalNeedsPerson)
 }
 
@@ -367,6 +372,8 @@ func TestAPrivateProjectsDaemonWritesByItsListForAPersonWhoDoesNotSeeIt(t *testi
 	}{
 		{"an issue's title", http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by the daemon"}, http.StatusOK},
 		{"a question about the project", http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "What is open?", "project": apitest.PrivateTestProject}, http.StatusCreated},
+		{"the project's delivery rank", http.MethodPost, "/api/v2/projects/" + apitest.PrivateTestProject + "/delivery-rank",
+			map[string]any{"returned": []string{}, "starting": []string{rig.Private.Issue}}, http.StatusOK},
 		{"a comment on a document by its id", http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by the daemon."}, http.StatusForbidden},
 	} {
 		if sent := rig.Send(t, daemon, write.method, write.path, write.body); sent.Code != write.status {
@@ -437,6 +444,26 @@ func TestAPrivateProjectsDaemonRepeatsItsQuestionByItsListAndItsIssueByItsPerson
 	}
 }
 
+func TestTheCapabilityCheckOfADaemonsHiddenParentDeniesNoWriteThatIsTaken(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
+	const daemon = "the private project's daemon's token, acting for the unlisted person"
+	answer := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
+	answer.Person = apitest.UnlistedPerson
+	rig.Broker.Says(daemon, answer)
+	parent := map[string]any{"parent": rig.Private.Issue}
+	asked := rig.Send(t, daemon, http.MethodPost, apitest.CapabilityChecksPath, map[string]any{
+		"command": "dispatch_issue_update", "targets": map[string]any{"issue": rig.Public.Issue}, "policy": parent,
+	})
+	apitest.RequireTaken(t, "the daemon asks the check", asked, http.StatusOK)
+	step := apitest.OneStep(t, daemon, apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, asked))
+	if step.Verdict != "at-call" || step.Reason != "TARGET_NOT_READABLE" {
+		t.Errorf("the check of a hidden parent by the daemon's token: %+v, want at-call TARGET_NOT_READABLE", step)
+	}
+	apitest.RequireTaken(t, "the daemon puts the public issue under the hidden parent",
+		rig.Send(t, daemon, http.MethodPatch, "/api/v2/issues/"+rig.Public.Issue, parent), http.StatusOK)
+}
+
 func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{})
@@ -459,6 +486,8 @@ func TestAJobsTokenNamingAPrivateProjectWritesItsDocumentByIDAndItsIssue(t *test
 		}{
 			{http.MethodPost, "/api/v1/artifacts/" + rig.Private.Document + "/comments", map[string]any{"body": "A note by a job."}, http.StatusCreated},
 			{http.MethodPatch, "/api/v1/issues/" + rig.Private.Issue, map[string]any{"title": "Retitled by a job"}, http.StatusOK},
+			{http.MethodPost, "/api/v2/projects/" + apitest.PrivateTestProject + "/delivery-rank",
+				map[string]any{"returned": []string{}, "starting": []string{rig.Private.Issue}}, http.StatusOK},
 		} {
 			want := write.status
 			if !job.writes {

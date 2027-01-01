@@ -559,6 +559,11 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		return `update graph_nodes set made_by = '` + author + `'` + request + `;
 			update going_requests set author = '` + author + `', card_person = '` + model.CanonicalLogin(login) + `'` + request
 	}
+	migrating, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = migrating.Close(context.WithoutCancel(t.Context())) })
 	for _, test := range []struct{ name, write, want string }{
 		{"every row equal to the graph", `select 1`, ``},
 		{"a short answer without a node", `delete from graph_nodes` + request, `short answer ` + factsRequest + ` has no node`},
@@ -590,7 +595,7 @@ func TestOneSourceFactsStopTheMigrationAtARowThatDiffers(t *testing.T) {
 		{"two rows", `delete from graph_nodes where kind = 'interaction'`, `queued run ` + factsRun + ` has no node; short answer ` + factsRequest + ` has no node`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tx, err := database.Pool.Begin(t.Context())
+			tx, err := migrating.Begin(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}

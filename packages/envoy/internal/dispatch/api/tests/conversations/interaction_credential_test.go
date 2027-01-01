@@ -317,7 +317,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	return run, comment
 }
 
-// before the run is checked (withinGoingRun, answerRefusedRun), and the issue holds that one
+// before the run is checked (WithinGoingRun, answerRefusedRun), and the issue holds that one
 func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Handler, server *api.ServerForTest, database *store.Store, alice interactionCredential, issue, run string) {
 	ctx := context.Background()
 	const key = "a-comment-repeated-after-its-run-ended"

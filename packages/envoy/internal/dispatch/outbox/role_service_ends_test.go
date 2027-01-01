@@ -14,9 +14,14 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -33,8 +39,44 @@ const (
 	deadLetter      = "dispatch outbox: event reached dead-letter threshold"
 )
 
+type contractRoles struct{ told *toldRoles }
+
+func (contractRoles) MaxPayload() int64 { return native.RoleServiceRequestMaxBytes }
+
+func (s contractRoles) Request(ctx context.Context, body []byte, _ func() bool) (envoybus.RoleServiceAnswer, error) {
+	sent, err := native.DecodeRoleSendRequest(body)
+	if err != nil {
+		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read %s: %w", body, err)
+	}
+	request := rolesend.Request{
+		Role: sent.Role, PublicationID: sent.PublicationID, Projects: sent.Projects, ConnectedOnly: sent.DeliveryMode == native.RoleDeliveryConnectedOnly,
+	}
+	if err := json.Unmarshal(sent.Envelope, &request.Envelope); err != nil {
+		return envoybus.RoleServiceAnswer{}, fmt.Errorf("the role service cannot read the envelope %s: %w", sent.Envelope, err)
+	}
+	told := s.told.Send(ctx, request)
+	if told.Reason == rolesend.MaybeStored {
+		return envoybus.RoleServiceAnswer{}, context.DeadlineExceeded
+	}
+	answer := map[string]any{"publication_id": sent.PublicationID, "outcome": told.Outcome}
+	if told.EventID != "" {
+		answer["event_id"] = told.EventID
+	}
+	if told.Reason != "" {
+		answer["reason"] = told.Reason
+	}
+	if told.Holder != "" {
+		answer["holder"] = map[string]any{"session": told.Holder}
+	}
+	if told.Outcome == rolesend.Unavailable {
+		answer["retry_after_ms"] = native.RoleUnavailableRetryMS
+	}
+	encoded, err := json.Marshal(answer)
+	return envoybus.RoleServiceAnswer{Body: encoded}, err
+}
+
 // servedRig is Dispatch's outbox and API server on one database and a real stream. At service both
-// send to told, which puts what it answers stored on the role's kept lane, as the listener does. The test moves the stored times (age) and makes the passes (pass), so no row waits.
+// send to told, which puts what it answers stored on the role's kept lane, as the listener does.
 type servedRig struct {
 	*roleRig
 	handler  http.Handler
@@ -52,7 +94,13 @@ func newServedRig(t *testing.T, service bool, change ...func(*Deps)) *servedRig 
 	if !service {
 		return newRigSending(t, nil, change...)
 	}
-	return newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told }, change...)
+	return newRigSending(t, func(rig *servedRig) rolesend.Sender {
+		caller, err := dispatchenvoy.NewRoleCaller("example-dispatch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return dispatchenvoy.NewRoleSender(caller, contractRoles{rig.told}, clock.Real(), slog.New(slog.DiscardHandler))
+	}, change...)
 }
 
 // newRigSending is the rig at service with sender's Sender, or at listener where sender is nil.
@@ -95,6 +143,18 @@ func (rig *servedRig) pass(t *testing.T) {
 	rig.exec(t, `update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null`)
 	rig.exec(t, `update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	rig.outbox.scan(t.Context(), unfenced{})
+}
+
+// passWithNoRecord is a pass of a process that is gone once its sends have left: none of them is recorded.
+func (rig *servedRig) passWithNoRecord(t *testing.T) {
+	t.Helper()
+	rig.exec(t, `
+		create function refuse_the_record() returns trigger language plpgsql as $$ begin raise exception 'the process is gone'; end $$;
+		create trigger refuse_the_record before update on delivery_intents for each row
+		when (new.attempt_count > old.attempt_count or new.state <> old.state) execute function refuse_the_record()
+	`)
+	rig.pass(t)
+	rig.exec(t, `drop trigger refuse_the_record on delivery_intents; drop function refuse_the_record()`)
 }
 
 func (rig *servedRig) age(t *testing.T, by time.Duration) {
@@ -253,6 +313,66 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		}
 	})
 
+	for _, row := range []struct {
+		name     string
+		firstTry func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost
+		says     []string
+	}{
+		{"expired after a lost answer", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
+			rig.told.tell(maybeStored)
+			post := write(t)
+			rig.pass(t)
+			return post
+		}, []string{mayBeThere, "(`expired`), but an earlier try may have arrived", lookFirst}},
+		{"expired after a try that left no record", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
+			post := write(t)
+			if _, err := rig.database.Pool.Exec(t.Context(), `update delivery_intents set first_tried_at = now() where post_id = $1`, post.id); err != nil {
+				t.Fatalf("leave the mark of a process that was killed after its send: %v", err)
+			}
+			return post
+		}, []string{mayBeThere, "(`expired`), but an earlier try may have arrived", lookFirst}},
+		{"expired after a try that never left", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.NotSent})
+			post := write(t)
+			rig.pass(t)
+			return post
+		}, []string{notDelivered, "(`expired`)", sendAgain}},
+		{"expired after a failed try and one that left no record", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
+			rig.told.tell(unavailable)
+			post := write(t)
+			rig.pass(t)
+			rig.passWithNoRecord(t)
+			if sends := len(rig.askedFor(post)); sends != 2 {
+				t.Fatalf("the %s was sent %d times, want 2", post.kind, sends)
+			}
+			return post
+		}, []string{mayBeThere, "(`expired`), but an earlier try may have arrived", lookFirst}},
+		{"expired after a failed try and one that never left", func(t *testing.T, rig *servedRig, write func(*testing.T) sentPost) sentPost {
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.NotSent}, unavailable)
+			post := write(t)
+			rig.pass(t)
+			rig.pass(t)
+			return post
+		}, []string{notDelivered, "(`expired`)", sendAgain}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+			for _, write := range []func(*testing.T) sentPost{rig.comment, rig.message} {
+				post := row.firstTry(t, rig, write)
+				rig.told.tell(stored)
+				rig.pass(t)
+				copies := keptLane(t, rig.client, rig.mention)
+				if len(copies) == 0 {
+					t.Fatalf("Envoy keeps no copy of the %s after its second try", post.kind)
+				}
+				expire(t, rig.client, rig.mention, copies[len(copies)-1])
+				rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+				rig.requirePostTold(t, post, row.says...)
+			}
+		})
+	}
+
 	t.Run("expired", func(t *testing.T) {
 		t.Parallel()
 		rig := newServedRig(t, true)
@@ -263,10 +383,18 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		if len(copies) != 1 {
 			t.Fatalf("the role's kept lane holds %d copies of the comment, want one", len(copies))
 		}
-		for range 2 {
-			expire(t, rig.client, rig.mention, copies[0])
-			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+		notice, err := json.Marshal(expire(t, rig.client, rig.mention, copies[0]))
+		if err != nil {
+			t.Fatal(err)
 		}
+		rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+		if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(rig.mention), notice, natsgo.MsgId("the same notice again")); err != nil {
+			t.Fatalf("store the same notice under a second message id: %v", err)
+		}
+		if notices := storedCopies(t, rig.client, envoybustest.KeptExpiredSubject(rig.mention)); notices != 2 {
+			t.Fatalf("the stream holds %d notices of the copy, want the two that the test stored", notices)
+		}
+		rig.outbox.passKeptExpiries(t.Context(), unfenced{})
 		rig.requirePostTold(t, post, notDelivered, "(`expired`)", sendAgain)
 
 		event := rig.event(t)
@@ -403,6 +531,25 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		}
 		rig.requireEventTold(t, event, notDelivered, "(`too_large`)", written(event))
 
+		const quotes = 150_000
+		event = rig.event(t)
+		rig.exec(t, `update events set payload = jsonb_set(payload, '{title}', to_jsonb(repeat('"', $2))) where id = $1`, event.ID, quotes)
+		event.Payload = map[string]any{"title": strings.Repeat(`"`, quotes)}
+		whole, err := envelope(event, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if encoded, err := json.Marshal(whole); err != nil || len(encoded) >= native.RoleServiceRequestMaxBytes {
+			t.Fatalf("the envelope has %d bytes (%v), want one that fits where its request does not", len(encoded), err)
+		}
+		rig.told.tell(stored)
+		rig.pass(t)
+		if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 1 || !payloadLeftOut(t, asked[0]) {
+			t.Fatalf("the event whose request is too large was sent by %+v, want once and without its payload", asked)
+		}
+		if publishedAt(t, rig.database, event.ID) == nil {
+			t.Error("the event is still owed after its small copy arrived")
+		}
 		if told := undeliveredComments(t, rig.database); len(told) != 1 {
 			t.Errorf("the undelivered comments are %+v, want that of the refused event alone", told)
 		}
@@ -454,6 +601,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 	}{
 		{"expired", noReadSeen, "was recorded", lookFirst},
 		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
+		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
 		{"a_later_word", mayBeThere, "`a_later_word`", lookFirst},
 	} {
 		t.Run("ended, "+row.word, func(t *testing.T) {
@@ -470,6 +618,9 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 			rig.pass(t)
 			rig.pass(t)
 			rig.requireEventTold(t, event, row.opens, row.says, row.advice, written(event))
+			if sends := len(rig.asked(fmt.Sprint(event.ID))); sends != 2 {
+				t.Errorf("the event was sent %d times, want no send after the final answer to the second", sends)
+			}
 		})
 	}
 }
@@ -768,5 +919,5 @@ func TestABatchIsRecordedWhenTheEndsOfItsCopiesUseUpTheirTime(t *testing.T) {
 	setSendEndsTime(t, &rig.outbox.deps, 0)
 	rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 	rig.pass(t)
-	rig.requireEventTold(t, refusedCopy, notDelivered, "(`key_taken`)", written(refusedCopy), sendAgain)
+	rig.requireEventTold(t, refusedCopy, mayBeThere, "(`key_taken`)", written(refusedCopy), lookFirst)
 }
