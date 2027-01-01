@@ -306,15 +306,22 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 // a root Dispatch shows with the legion label and no parent, the roots it re-admits on a person's todo
 // (admit.NativeOrdinaryRootAdmission). So the child's todo waits for no root: as any handed-over child's todo under a
 // tree that is not live, it re-admits the child as a tree of its own (admit.Admission.orphan).
+//
+// In the "late" cases the person's edit lands just after the daemon's first read of the root's row, which still
+// shows the reopened root with the label and no parent. The child's todo then waits for the root, and the daemon's
+// next reads find the edit: the root is not re-admitted, so the child must not stay behind its todo.
 func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		labelled bool
 		moved    bool
+		late     bool
 	}{
 		{name: "a person removed the root's legion label after the reopen"},
 		{name: "a person moved the root under another issue after the reopen", labelled: true, moved: true},
+		{name: "a person removed the root's legion label after the daemon read the reopened root", late: true},
+		{name: "a person moved the root under another issue after the daemon read the reopened root", labelled: true, moved: true, late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -343,7 +350,17 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 			delegated := dispatch.WorkflowTask{ID: "child", BlockID: childTaskKey, Role: "implementer", ChildIssue: child, Needs: []string{}}
 			plan := &dispatch.WorkflowPlan{ID: "bf4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b74", Source: "owner", Generation: 1,
 				ArtifactID: new(docID("ineligible-root-plan")), Version: new(1), Tasks: []dispatch.WorkflowTask{completed, delegated}}
+			var armed, edited atomic.Bool
+			var commitEdit func()
 			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+				if tc.late && armed.Load() && req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+root &&
+					req.URL.RawQuery == "exclude=artifacts" && edited.CompareAndSwap(false, true) {
+					// The daemon's first read of the root's row after the child's todo: it answers the row as it stands, and
+					// the person's edit commits before the daemon can read the root again.
+					r.board.ServeHTTP(w, req)
+					commitEdit()
+					return true
+				}
 				r.board.mu.Lock()
 				var snapshot dispatch.WorkflowSnapshot
 				switch {
@@ -404,27 +421,40 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 			testwait.Eventually(t, "the boot's first task roster pass", func() bool {
 				return strings.Contains(r.logs.String(), bootPassLine)
 			})
-			r.board.place(child, "todo", root, true)
-			r.board.place(root, "in_progress", under, tc.labelled)
-			for _, move := range stored {
-				var header struct {
+			header := func(event json.RawMessage) (id, seq int64) {
+				var fields struct {
 					ID  int64 `json:"id"`
 					Seq int64 `json:"seq"`
 				}
-				if err := json.Unmarshal(move.event, &header); err != nil {
+				if err := json.Unmarshal(event, &fields); err != nil {
 					t.Fatal(err)
 				}
-				r.board.storeEvent(move.key, header.ID, move.event)
-				r.board.feed(move.key, header.Seq)
+				return fields.ID, fields.Seq
 			}
-			var header struct {
-				ID int64 `json:"id"`
+			r.board.place(child, "todo", root, true)
+			if tc.late {
+				// Dispatch shows the rule's reopen, and the person's edit waits for the daemon's first read of the root's row.
+				r.board.place(root, "in_progress", "", true)
+				last := stored[len(stored)-1]
+				stored = stored[:len(stored)-1]
+				lastID, lastSeq := header(last.event)
+				commitEdit = func() {
+					r.board.place(root, "in_progress", under, tc.labelled)
+					r.board.storeEvent(last.key, lastID, last.event)
+					r.board.feed(last.key, lastSeq)
+				}
+			} else {
+				r.board.place(root, "in_progress", under, tc.labelled)
 			}
-			if err := json.Unmarshal(childMove, &header); err != nil {
-				t.Fatal(err)
+			for _, move := range stored {
+				id, seq := header(move.event)
+				r.board.storeEvent(move.key, id, move.event)
+				r.board.feed(move.key, seq)
 			}
+			childMoveID, _ := header(childMove)
+			armed.Store(true)
 			subject := dispatchSubject(child, "issue.updated")
-			r.publishEnvelope(subject, dispatchEnvelope(subject, header.ID, childMove))
+			r.publishEnvelope(subject, dispatchEnvelope(subject, childMoveID, childMove))
 
 			ownTree := func() bool {
 				got := readIssue(t, r.st.Pool(), child)
@@ -433,8 +463,11 @@ func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) 
 			if !testwait.Holds(30*time.Second, 100*time.Millisecond, ownTree) {
 				got := readIssue(t, r.st.Pool(), child)
 				t.Fatalf("after the child's todo: child %s/%s (Dispatch %s) generation %d at %d in tree %s; want it re-admitted at generation %d as a tree of its own, "+
-					"since the daemon re-admits no root Dispatch shows without the legion label or under a parent\nlog:\n%s",
-					got.Phase, got.Status, got.DispatchStatus, got.Generation, got.LastDispatchSeq, got.Tree, closedChild.Generation+1, r.logs.String())
+					"since the daemon re-admits no root Dispatch shows without the legion label or under a parent (edit after the daemon's read of the root: %t)\nlog:\n%s",
+					got.Phase, got.Status, got.DispatchStatus, got.Generation, got.LastDispatchSeq, got.Tree, closedChild.Generation+1, edited.Load(), r.logs.String())
+			}
+			if tc.late {
+				t.Logf("the person's edit landed after the daemon's first read of the root's row: %t", edited.Load())
 			}
 		})
 	}
