@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -92,7 +93,7 @@ func (w *comparisonWorld) send(method, target string, body map[string]any) *http
 	return apitest.AgentRequest(w.T, w.handler, method, target, body, "agent-token")
 }
 
-func (w *comparisonWorld) keyed(token, target, key string, body map[string]any) *httptest.ResponseRecorder {
+func (w *comparisonWorld) keyed(token, target, key string, body map[string]any, invocation ...string) *httptest.ResponseRecorder {
 	w.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
@@ -102,6 +103,10 @@ func (w *comparisonWorld) keyed(token, target, key string, body map[string]any) 
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Idempotency-Key", key)
+	for _, id := range invocation {
+		request.Header.Set(contracts.DispatchInvocationIDHeader, id)
+		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+	}
 	response := httptest.NewRecorder()
 	w.handler.ServeHTTP(response, request)
 	return response
@@ -661,16 +666,19 @@ func TestAskComparisonIsTiedOnceByARepeatedCreate(t *testing.T) {
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesFirst})
 	w.answered(w.earlier, "May I push the branch?", secretAnswer)
 	token := apitest.MintPersonalToken(t, w.handler, "alice", "helper", nil).Token
-	keyed := func(target, key string, body map[string]any) *httptest.ResponseRecorder {
+	keyed := func(target, key string, body map[string]any, invocation ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		return w.keyed(token, target, key, body)
+		return w.keyed(token, target, key, body, invocation...)
 	}
 	id := uuid.NewString()
-	for range 2 {
-		tried := keyed("/api/v2/issues/"+w.next+"/asks?dry_run=true", "the-create", w.body(map[string]any{"comparison": id}))
+	for _, invocation := range [][]string{nil, nil, {"the-command"}} {
+		tried := keyed("/api/v2/issues/"+w.next+"/asks?dry_run=true", "the-create", w.body(map[string]any{"comparison": id}), invocation...)
 		if verdict := w.verdict(tried, id); apitest.Replayed(tried) || tried.Header().Get("Idempotency-Key") != "" {
-			t.Errorf("the dry run under a request key answers %+v as kept or keyed, want it run as without one", verdict)
+			t.Errorf("the dry run under a request key and the invocation %v answers %+v as kept or keyed, want it run as without them", invocation, verdict)
 		}
+	}
+	if kept := w.count("request_keys"); kept != 0 {
+		t.Errorf("the dry runs keep %d answers under their request key, want none", kept)
 	}
 
 	asked := w.count("asks")

@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
-			return core.KeyedRoute{Unkeyed: true}, core.V2Query[askroutes.CreateAskQuery](r).DryRun
+			return core.KeyedRoute{Unkeyed: true, WritesNothing: true}, core.V2Query[askroutes.CreateAskQuery](r).DryRun
 		},
 		Replay: core.ReplayKeptOrRecovered(s, (&server{Server: s}).replayIssueAskV2),
 		Refusals: core.AskOpenRefusals(
