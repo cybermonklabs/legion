@@ -440,6 +440,48 @@ test("install-key-file-model-route.sh refuses a key command that cannot run, bef
   expect(install(false)).toEqual({ code: 1, profile: false, refusal: true });
 });
 
+// The manual credential proof's teardown: a Docker removal the daemon does not confirm fails a run
+// that had passed, after the rest of the teardown has run, and an earlier failure keeps its status.
+const credential = scriptFunctions(path.join(import.meta.dir, "../dispatch-compose-credential.sh"));
+for (const [name, runStatus, composeStatus, imageStatus, exit, named] of [
+  ["a run whose removals Docker confirms", 0, 0, 0, 0, []],
+  ["an unconfirmed Compose removal", 0, 1, 0, 1, ["Compose project dcc-test"]],
+  ["an unconfirmed image removal", 0, 0, 137, 137, ["the Envoy image fixture-tag"]],
+  ["an earlier failure", 2, 1, 137, 2, ["Compose project dcc-test", "the Envoy image fixture-tag"]],
+] as const) {
+  test(`dispatch-compose-credential's cleanup exits ${exit} after ${name}`, () => {
+    const wanted: readonly string[] = named;
+    const dir = scene("");
+    const ran = run(
+      dir,
+      `${credential("teardown")}
+${credential("cleanup")}
+work=$STATE/work evidence=$STATE/evidence project=dcc-test image_tag=fixture-tag image_built=true
+database_made=true database=fixture stack_pid= stack_tmp=
+mkdir -p "$work" "$evidence" && printf 'fixture\\n' >"$work/compose.env"
+compose() { printf 'compose %s\\n' "$1" >>"$LOG"; [ "$1" != down ] || return "$COMPOSE_STATUS"; }
+credential_docker() { printf 'docker %s %s\\n' "$3" "$4" >>"$LOG"; return "$IMAGE_STATUS"; }
+psql_env() { printf 'psql %s\\n' "$*" >>"$LOG"; }
+(cleanup ${runStatus}) >/dev/null
+printf 'exit %s\\n' "$?" >>"$LOG"`,
+      { COMPOSE_STATUS: String(composeStatus), IMAGE_STATUS: String(imageStatus) }
+    );
+    expect({
+      lines: ran.lines,
+      named: wanted.filter((resource) => ran.stderr.includes(`confirm removal of ${resource}`)),
+    }).toEqual({
+      lines: [
+        "compose logs",
+        "compose down",
+        "docker image rm",
+        "psql pg_dsn -Xq -c drop database if exists fixture with (force)",
+        `exit ${exit}`,
+      ],
+      named: wanted,
+    });
+  });
+}
+
 test("composed-workflows starts the live proof with the selected checkout and evidence directory", () => {
   const dir = scene("");
   const checkout = path.join(dir, "checkout");
