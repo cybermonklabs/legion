@@ -12,7 +12,7 @@ export function Skeleton({ className, line = "words" }: SkeletonProps) {
     <div
       {...usePaletteMark()}
       aria-hidden="true"
-      className={`animate-pulse rounded-md bg-surface-hover motion-reduce:animate-none ${HEIGHT[line]} ${className ?? ""}`}
+      className={`animate-pulse rounded-md bg-surface-hover ${HEIGHT[line]} ${className ?? ""}`}
     />
   );
 }
