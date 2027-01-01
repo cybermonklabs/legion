@@ -1,5 +1,5 @@
 // Package credentials finds the credentials in a text, for a writer that must leave them out of
-// what it publishes or records: the pull-request result line Dispatch writes and the command a
+// what it publishes or records: the result lines Dispatch answers for a check and the command a
 // broker's release records.
 //
 // It runs gitleaks' default rule set, the gitleaks.toml of the release packages/envoy/go.mod
@@ -65,22 +65,24 @@ func CurlCredentialOption(arg string) bool {
 	return slices.ContainsFunc(CurlCredentialLongOptions, func(option string) bool { return strings.HasPrefix(option, name) })
 }
 
-// curlOption is a curl option that takes a credential, after a blank: a cluster of short options
-// (letters, digits and #, as in -4b and -#u) to its first letter of CurlCredentialShortOptions,
-// whose value is the rest of the cluster or else the next word, as curl and the broker's reader of
-// an argument vector read it (-u<token>:, whose letters may hold a b or an x), or any prefix of one
-// of CurlCredentialLongOptions (--proxy-u reads as --proxy-user, as curl reads it), before a blank
-// or =. curlValue is its value: the word after it as a shell reads it, of quoted and unquoted parts
-// up to a blank outside quotes (joe:"my pass"), where a backslash keeps the character after it in
-// the word, a blank among them (a=1\;\ sid=…), and the inside of a word that one pair of quotes
-// holds whole. A quote that no quote closes runs to the line's end. A value may start with -: curl
-// takes the word after the option whatever it is (--oauth2-bearer -R7q9…), and curlSpans reads
-// such a word as an option too, as the broker's reader of an argument vector does, so the cluster
-// of curl -oindex, whose first of those letters is the x at its end, hides its -b and the cookie
-// after it.
+// curlOption is a curl option that takes a credential, after a blank or a line break: a cluster of
+// short options (letters, digits and #, as in -4b and -#u) to its first letter of
+// CurlCredentialShortOptions, whose value is the rest of the cluster or else the next word, as curl
+// and the broker's reader of an argument vector read it (-u<token>:, whose letters may hold a b or
+// an x), or any prefix of one of CurlCredentialLongOptions (--proxy-u reads as --proxy-user, as
+// curl reads it), before a blank or =. curlValue is its value: the word after it as a shell reads
+// it, of quoted and unquoted parts up to a blank outside quotes (joe:"my pass"), where a backslash
+// keeps the character after it in the word, a blank among them (a=1\;\ sid=…), also a quote inside
+// double quotes ("sid=a\" b"), and the inside of a word that one pair of quotes holds whole. A
+// quote that no quote closes runs to the line's end. A value may start with -: curl takes the word
+// after the option whatever it is (--oauth2-bearer -R7q9…), and curlSpans reads such a word as an
+// option too, as the broker's reader of an argument vector does, so the cluster of curl -oindex,
+// whose first of those letters is the x at its end, hides its -b and the cookie after it. A letter
+// of those inside the value of another short option is read as one too (the u of -oout.txt), as
+// that reader reads it: more is hidden, not less.
 const (
-	curlOption = `[ \t](?:-[0-9A-Za-z#]*?[<curl-short-options>][ \t]*|--(?:<curl-long-options>)(?:[ \t]+|=))`
-	curlValue  = `(?:"([^"\r\n]*)"(?:\s|$)|'([^'\r\n]*)'(?:\s|$)|((?:"[^"\r\n]*"?|'[^'\r\n]*'?|\\[^\r\n]?|[^\s"'\x60\\])+))`
+	curlOption = `[ \t\r\n](?:-[0-9A-Za-z#]*?[<curl-short-options>][ \t]*|--(?:<curl-long-options>)(?:[ \t]+|=))`
+	curlValue  = `(?:"((?:[^"\\\r\n]|\\[^\r\n])*)"(?:\s|$)|'([^'\r\n]*)'(?:\s|$)|((?:"(?:[^"\\\r\n]|\\[^\r\n])*"?|'[^'\r\n]*'?|\\[^\r\n]?|[^\s"'\x60\\])+))`
 )
 
 // curlOptionAt is curlOption with its slots filled from credentials.go's lists, cookieOptionAt is
@@ -181,28 +183,30 @@ func gitleaksConfig(extra string) (config.Config, error) {
 // gitleaksEnd is how most of gitleaks' rules end a token: before a blank, a quote, a backtick, a ;,
 // an escaped line break or the text's end. azureEnd is how its Azure client secret rule ends one.
 // openEnd, which openEnded puts in the place of gitleaksEnd, ends a token before any character
-// that is no ASCII letter or digit. azureOpenEnd, which it puts in the place of azureEnd, also ends
-// one at a word boundary without reading the mark there: that rule reads the blank, quote or
-// assignment's mark before a secret, so a second secret one blank after a first needs that blank
-// left to its start. openStart, which openEnded puts in the place of a \b before a token, also
-// starts one after a _.
+// that is no ASCII letter or digit. azureOpenEnd, which it puts in the place of azureEnd, ends one
+// at a word boundary without reading the mark there, or before a mark that is no blank: that rule
+// reads the blank, quote or assignment's mark before a secret, so a second secret one blank after a
+// first needs that blank left to its start. A secret that ends in a - . or ~ before a blank so
+// ends before that mark, which stays outside its span. openStart, which openEnded puts in the place
+// of a \b before a token, also starts one after a _.
 const (
 	gitleaksEnd  = `(?:[\x60'"\s;]|\\[nr]|$)`
 	azureEnd     = `(?:$|[\\'"\x60\s<),])`
 	openEnd      = `(?:[^0-9A-Za-z]|$)`
-	azureOpenEnd = `(?:\b|$|[^0-9A-Za-z])`
+	azureOpenEnd = `(?:\b|$|[^0-9A-Za-z\s])`
 	openStart    = `(?:\b|_)`
 )
 
 // closingEnd is where gitleaks' generic-api-key rule ends a value in the detector: where gitleaks
 // ends it, and also before a run of the ASCII marks that close a word in prose or Markdown (a
 // clause, a sentence, a bracket, an emphasis, a table's cell) that a blank, the text's end or a
-// mark beyond ASCII follows (set auth=…, ok; (key=…); auth=…”), and before a comma or a & that
-// starts the next name and its = or : (auth=…,mode=fast). The rule does not take openEnd: one of
+// mark beyond ASCII follows (set auth=…, ok; (key=…); auth=…”), and before a comma or a &
+// (auth=…,mode=fast). It takes that comma or & and no more, so the next name and its mark are left
+// to the next finding (auth=…,auth=…). The rule does not take openEnd: one of
 // its two forms of value holds letters, digits, + and / alone, and the other also . = and -, so
 // openEnd would let it take the start of a path, a host name or a URL after a key's word, up to the
 // first mark its value cannot hold (token: login.example.com/api).
-const closingEnd = `(?:[\x60'"\s;]|\\[nr]|[),.:!?\]}>*|~]*(?:\s|$|[^\x00-\x7F\p{L}\p{N}\p{M}])|[,&][\w.-]+[=:])`
+const closingEnd = `(?:[\x60'"\s;]|\\[nr]|[),.:!?\]}>*|~]*(?:\s|$|[^\x00-\x7F\p{L}\p{N}\p{M}])|[,&])`
 
 // rewritten are the rules whose regex openEnded cannot open as their shape asks, each as gitleaks
 // writes it and as the detector runs it. The Sourcegraph rule also reads 40 hex digits alone where
@@ -432,29 +436,42 @@ func secretSpans(d *detect.Detector, text string) [][]int {
 var curlWord = stdregexp.MustCompile(`\bcurl\b`)
 
 // curlSpans is the span of the value of each curl option that takes a credential in text, on each
-// line from the word curl to the line's end (curlValues). It reads a line whatever the rules find
-// on it: gitleaks' global allowlist drops a value such as $HTTPS_PROXY, /tmp/jar or x, and a rule
-// matches once from the word curl, so a reader that started from a rule's finding would print the
-// later values of curl -x $HTTPS_PROXY -b sid=…. On a line that holds --cookie, it also reads each
-// --cookie alone (cookieOptionAt) over the whole line, with or without the word curl before it, as
-// a command a log prints over several lines puts one on a line of its own, also at the line's start
-// and after a quoted value; a cookie that holds the word curl (sid=a1-curl-z9) is read whole. It
-// reads no -b there: the -b of another command (git checkout -b) names no cookie. Where both read
-// one value, Spans merges the two spans.
+// line from the word curl to the line's end (curlValues), and on each line after a curl line that
+// ends in a \, which a shell joins to it (curl \ then -4b sid=… on the next line). It reads a line
+// whatever the rules find on it: gitleaks' global allowlist drops a value such as $HTTPS_PROXY,
+// /tmp/jar or x, and a rule matches once from the word curl, so a reader that started from a rule's
+// finding would print the later values of curl -x $HTTPS_PROXY -b sid=…. On a line that holds
+// --cookie, it also reads each --cookie alone (cookieOptionAt) over the whole line, with or without
+// the word curl before it, as a command a log prints over several lines puts one on a line of its
+// own, also at the line's start and after a quoted value; a cookie that holds the word curl
+// (sid=a1-curl-z9) is read whole. It reads no -b there: the -b of another command (git checkout -b)
+// names no cookie. Where both read one value, Spans merges the two spans.
 func curlSpans(text string) [][]int {
 	var found [][]int
+	continued := false
 	for start := 0; start < len(text); {
-		end := len(text)
+		end, next := len(text), len(text)
 		if i := strings.IndexAny(text[start:], "\r\n"); i >= 0 {
-			end = start + i
+			end, next = start+i, start+i+1
+			if text[end] == '\r' && next < len(text) && text[next] == '\n' {
+				next++
+			}
 		}
-		if strings.Contains(text[start:end], "--cookie") {
+		line := text[start:end]
+		if strings.Contains(line, "--cookie") {
 			found = append(found, curlValues(text, start, end, cookieOptionAt)...)
 		}
-		if at := curlWord.FindStringIndex(text[start:end]); at != nil {
-			found = append(found, curlValues(text, start+at[1], end, curlOptionAt())...)
+		from := -1
+		if continued {
+			from = start - 1
+		} else if at := curlWord.FindStringIndex(line); at != nil {
+			from = start + at[1]
 		}
-		start = end + 1
+		if from >= 0 {
+			found = append(found, curlValues(text, from, end, curlOptionAt())...)
+		}
+		continued = from >= 0 && strings.HasSuffix(strings.TrimRight(line, " \t"), `\`)
+		start = next
 	}
 	return found
 }

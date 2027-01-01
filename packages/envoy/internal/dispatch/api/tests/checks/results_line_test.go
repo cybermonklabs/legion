@@ -420,12 +420,13 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 	}
 }
 
-// TestResultLinesKeepAWordThatHoldsAnAtAsWritten: a word that holds @ is no credential, so the
-// recorded line and ci's line keep it as written: a GitHub login or team after @, an email
+// TestResultLinesKeepAWordThatHoldsAnAtAsWritten: a word that holds @ and no part of a credential
+// stays as written in the recorded line and in ci's line: a GitHub login or team after @, an email
 // address and a Dispatch person reference. The routes promise the reading's words as written but
 // for each word that holds part of a credential (checkkit.ResultLineText), and #13316 kept
 // addresses and references on purpose; Dispatch answers the line to its caller and writes it to
-// GitHub nowhere. The control: a word that holds a credential after the same mention is dropped.
+// GitHub nowhere. The controls: a credential after the same mention is dropped, and so is a URL
+// whose user and password stand before its @, which is one word with its credential.
 func TestResultLinesKeepAWordThatHoldsAnAtAsWritten(t *testing.T) {
 	t.Parallel()
 	check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "k1"}})
@@ -436,6 +437,7 @@ func TestResultLinesKeepAWordThatHoldsAnAtAsWritten(t *testing.T) {
 		{"Mailed alice@example.com and @legion/contracts.", "Mailed alice@example.com and @legion/contracts."},
 		{"Owner dispatch://person/alice@example.com agreed.", "Owner dispatch://person/alice@example.com agreed."},
 		{"Asked @alice for " + token + " today.", "Asked @alice for … today."},
+		{"Cloned https://me:pw1@example.com as @alice.", "Cloned … as @alice."},
 	} {
 		recorded := issues.CheckResultLineForTest(check, displaymodel.CheckResult{
 			Role: "implementer", Verdict: "pass", CommitSHA: apitest.HeadCommit, Observed: row.reading,

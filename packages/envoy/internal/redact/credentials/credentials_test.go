@@ -111,6 +111,11 @@ func TestSpansFindsATokenThatAClosingMarkFollows(t *testing.T) {
 	if got, want := Spans("used "+azure+" "+azure2), [][]int{{len("used "), second - 1}, {second, second + len(azure2)}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("Spans = %v in two Azure client secrets with one blank between them, want %v", got, want)
 	}
+	dashed := azure2[:len(azure2)-1] + "-"
+	after := len("used ") + len(dashed) + 1
+	if got, want := Spans("used "+dashed+" "+azure2), [][]int{{len("used "), after - 2}, {after, after + len(azure2)}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Spans = %v in two Azure client secrets, the first ending in -, with one blank between them, want %v", got, want)
+	}
 	for _, text := range []string{"used the registry, and it failed (twice).", "see [the notes]: **done**!", "ran \u201cmake\u201d \u2014 ok\u2026", "set k_value=1&b=2/next"} {
 		if got := Spans(text); got != nil {
 			t.Errorf("the control: Spans = %v in %q, want none", got, text)
@@ -120,9 +125,9 @@ func TestSpansFindsATokenThatAClosingMarkFollows(t *testing.T) {
 
 // TestSpansFindsAnAssignedValueThatAClosingMarkFollows: a value that gitleaks' generic-api-key rule
 // reads after auth=, key=, access=, creds: or MY_AUTH= is found whole before a run of closing marks
-// that a blank, the text's end or a mark beyond ASCII follows, and before a comma or a & that
-// starts the next name and its mark (auth=…,mode=fast). The control: gitleaks' own rule misses the
-// value before a comma and a blank, so the test can fail.
+// that a blank, the text's end or a mark beyond ASCII follows, and before a comma or a &
+// (auth=…,mode=fast), which leaves the next assignment to its own finding (auth=…,auth=…). The
+// control: gitleaks' own rule misses the value before a comma and a blank, so the test can fail.
 func TestSpansFindsAnAssignedValueThatAClosingMarkFollows(t *testing.T) {
 	t.Parallel()
 	value := "Xk29" + "Lm7Qa4" + "Zr81Vw"
@@ -142,6 +147,11 @@ func TestSpansFindsAnAssignedValueThatAClosingMarkFollows(t *testing.T) {
 		if got, want := Spans(text), [][]int{{len(row.before), len(row.before) + len(value)}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("Spans = %v in %q, want %v", got, row.before+"…"+row.after, want)
 		}
+	}
+	other := "Qp61" + "Nb9Hs4" + "Xy38Ct"
+	second := len("auth=") + len(value) + len(",auth=")
+	if got, want := Spans("auth="+value+",auth="+other), [][]int{{len("auth="), len("auth=") + len(value)}, {second, second + len(other)}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Spans = %v in two assigned values a comma parts, want %v", got, want)
 	}
 	cfg, err := gitleaksConfig("")
 	if err != nil {
@@ -207,13 +217,15 @@ func TestSpansFindsATokenThatAnUnderscoreGluesToAWord(t *testing.T) {
 // found, also after an earlier one on its line whose value gitleaks' global allowlist drops (a
 // variable, a path, one letter); a value that starts with -, which curl takes, and which is read
 // as an option too, so the cluster of curl -oindex, which ends in the letter of -x, hides its -b
-// and the cookie after it; a value of quoted and unquoted parts, whole, and one with a blank after
-// a backslash, which a shell keeps in the word; a cluster that holds a digit or a # (-4b, -sS4u);
-// a value attached to the first letter of a cluster that takes one, as curl and the broker's
-// reader of an argument vector read it (-u<token>:, whose letters may hold b or x); and each
-// --cookie of a line with no curl, after a quoted one, at the start of a later line of the text,
-// and whole where its value holds the word curl. The control: a -b after another command is no
-// cookie.
+// and the cookie after it; a value of quoted and unquoted parts, whole, one with a blank after a
+// backslash, which a shell keeps in the word, and one with an escaped quote inside double quotes;
+// a cluster that holds a digit or a # (-4b, -sS4u); a value attached to the first letter of a
+// cluster that takes one, as curl and the broker's reader of an argument vector read it
+// (-u<token>:, whose letters may hold b or x); the options on a line that a \ at the end of a curl
+// line continues, with either line break; and each --cookie of a line with no curl, after a quoted
+// one, at the start of a later line of the text, and whole where its value holds the word curl.
+// The controls: a -b after another command is no cookie, and neither is a -b on the line after a
+// curl line that ends in no \.
 func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -238,6 +250,9 @@ func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 		{"curl -#u me:pw1 https://h", []string{"me:pw1"}},
 		{`curl -b a=1\;\ sid=c00k1e https://h`, []string{`a=1\;\ sid=c00k1e`}},
 		{"curl -uTbxQm29Lk4Zr81Vw: https://h", []string{"TbxQm29Lk4Zr81Vw:"}},
+		{`curl -b "sid=ab\" TailOfCookie73" https://h`, []string{`sid=ab\" TailOfCookie73`}},
+		{"curl \\\n-4b sid=c00k1e https://h", []string{"sid=c00k1e"}},
+		{"curl -s \\\r\n-u me:pw1 h", []string{"me:pw1"}},
 	} {
 		var want [][]int
 		for _, secret := range row.secrets {
@@ -250,6 +265,20 @@ func TestSpansFindsEachCurlOptionOfALine(t *testing.T) {
 	}
 	if got := Spans("git checkout -b fix/session-cookie && git push -u origin fix"); got != nil {
 		t.Errorf("the control: Spans = %v in git's options, want none", got)
+	}
+	if got := Spans("curl -s https://h\n-b sid=c00k1e"); got != nil {
+		t.Errorf("the control: Spans = %v in a -b on the line after a curl line that ends in no \\, want none", got)
+	}
+}
+
+// TestSpansFindsATelegramTokenWhoseColonIsPercentEncoded: a URL may carry the colon of a Telegram
+// bot token as %3A, and the token is found whole.
+func TestSpansFindsATelegramTokenWhoseColonIsPercentEncoded(t *testing.T) {
+	t.Parallel()
+	const bot = "GET https://api.telegram.org/bot"
+	token := "7304918265" + "%3A" + "AA" + strings.Repeat("Hk3q_", 6) + "Zr8"
+	if got, want := Spans(bot+token+"/getMe"), [][]int{{len(bot), len(bot) + len(token)}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("Spans = %v in a Telegram token whose colon is %%3A, want %v", got, want)
 	}
 }
 
@@ -371,8 +400,10 @@ func missed(t *testing.T, extra string) []string {
 // TestGitleaksDefaultRulesAloneFindTheseShapes: gitleaks' default rule set, with the reader of a
 // curl line beside it (curlSpans), finds each shape it has a rule for with no rule of
 // credentials.toml beside it, the JWT and the Anthropic API key among them, so neither needs a rule
-// of that file. It misses the shapes each rule of the file is for, which
-// TestEachExtraRuleHasAShapeThatFailsWithoutIt holds rule by rule.
+// of that file. Its generic-api-key rule, which the detector ends before a & too (closingEnd), also
+// finds a query parameter that another parameter follows where the parameter's name holds one of
+// its words (api_key, token, key, password, secret, credential). It misses the shapes each rule of
+// the file is for, which TestEachExtraRuleHasAShapeThatFailsWithoutIt holds rule by rule.
 func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 	t.Parallel()
 	want := []string{
@@ -381,7 +412,6 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"an Azure SAS signature",
 		"a password with marks in an ADO.NET connection string",
 		"a password in a URL",
-		"an api_key query parameter another parameter follows",
 		"a Go database DSN's user and password",
 		"a Basic Authorization header",
 		"a Cookie header",
@@ -397,16 +427,9 @@ func TestGitleaksDefaultRulesAloneFindTheseShapes(t *testing.T) {
 		"a Slack d cookie",
 		"a URL-encoded Slack d cookie",
 		"an X-Amz-Credential query parameter",
-		"the access_token query parameter another parameter follows",
-		"the token query parameter another parameter follows",
-		"the key query parameter another parameter follows",
 		"the sig query parameter another parameter follows",
 		"the signature query parameter another parameter follows",
-		"the password query parameter another parameter follows",
-		"the secret query parameter another parameter follows",
 		"the X-Amz-Signature query parameter another parameter follows",
-		"the X-Amz-Security-Token query parameter another parameter follows",
-		"the X-Goog-Credential query parameter another parameter follows",
 		"a PGPASSWORD that starts with true",
 		"a --password= flag that holds false",
 		"a URL password that ends with null",
@@ -747,7 +770,7 @@ func TestEachRuleThatKeepsAStartOrAnEndIsListed(t *testing.T) {
 		"google-oauth-client-secret":                  "its secret may hold _ and -, and any other mark ends it",
 		"private-key-cut":                             "a cut key runs to the text's end",
 		"assigned-secret":                             "a quoted value ends at its quote or the line's end",
-		"azure-ad-client-secret":                      "\\b: a secret that ends in a letter or digit leaves the mark after it to the next one's start",
+		"azure-ad-client-secret":                      "\\b or a mark that is no blank: a secret leaves the blank after it to the next one's start",
 	}
 	starts, ends := keptEdges(t, detector().Config.Rules)
 	if want := slices.Sorted(maps.Keys(keptStarts)); !reflect.DeepEqual(starts, want) {
