@@ -119,7 +119,7 @@ var runtimeControls = map[string]runtimeControl{
 		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:\n\t\treturn \"earlier attempts not recorded\", true"}}},
 	"results-warm-record-no-digest": {"results", "warm-record", "server", []runtimeMutation{{runtimeBot + "bot_view.go",
 		"facts.Records[pr.Number] = version", "_ = version"}}},
-	"agent-pass-for-red-group": {"group-ci-and-results", "ci-ok-red-with-agent-pass", "server", []runtimeMutation{
+	"agent-pass-for-red-group": {"group-ci-and-results", "ci-ok-red-with-an-agent-pass", "server", []runtimeMutation{
 		{runtimeBot + "ready.go", "type IssueResults struct {", "type IssueResults struct {\n\tCurrentAgentPass bool"},
 		{"packages/envoy/internal/dispatch/api/delivery/gate_results.go", "results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)", `results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
 	for _, check := range atHead {
