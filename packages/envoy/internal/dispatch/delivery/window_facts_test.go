@@ -637,20 +637,26 @@ func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
 	}
 }
 
-// A force push of a branch other than the default is recorded, and wakes the window where an open
-// pull request has that branch as its base, in a database that has no pull_request_window_files:
-// the record reads pull_request_heads alone to choose the wake. Such a branch that no open pull
-// request has as its base is recorded and wakes nothing.
+// The migrations leave no pull_request_window_files and no merge_window_current_file_lists, which
+// only the statement that recorded a base move before #21194 still read. A force push of a branch
+// other than the default is recorded there, and wakes the window where an open pull request has
+// that branch as its base: the record reads pull_request_heads alone to choose the wake. Such a
+// branch that no open pull request has as its base is recorded and wakes nothing.
 //
-// Fails where the record also reads pull_request_window_files: the statement fails, so the move is
-// not recorded and nothing wakes.
+// Fails where the migrations leave the table or its view, or where the record reads the table: the
+// statement fails, so the move is not recorded and nothing wakes.
 func TestAForcePushIsRecordedAndWakesTheWindowWithNoFileListTable(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedWindowRepository(t, ctx, pool)
 	seedWindowHead(t, ctx, pool, "acme/widgets", 9, "release")
-	if _, err := pool.Exec(ctx, `drop table if exists pull_request_window_files cascade`); err != nil {
+	var table, view *string
+	if err := pool.QueryRow(ctx, `select to_regclass('public.pull_request_window_files')::text,
+		to_regclass('public.merge_window_current_file_lists')::text`).Scan(&table, &view); err != nil {
 		t.Fatal(err)
+	}
+	if table != nil || view != nil {
+		t.Fatalf("the migrated database holds pull_request_window_files %v and merge_window_current_file_lists %v; want neither", table != nil, view != nil)
 	}
 	for _, row := range []struct {
 		name, branch string
