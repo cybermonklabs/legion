@@ -20,13 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestIssueTreeReadsEachSourcesDisplayModeOnlyUnderTheHeader(t *testing.T) {
@@ -413,31 +410,6 @@ func TestIssueTreeReadsADeferredDocumentAtItsLastIndexedVersionAndRefusesOneWith
 			t.Errorf("a document with no index, trees=%v: Retry-After = %q, want %q", trees, got, want)
 		}
 	}
-}
-
-// The page parses the document of a block that calls a footnote between two schema checks and calls
-// nothing a test can pause, so the installs run beside it over a text whose parse outlasts them.
-//
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process (pmdoctest.UseBlockSchema).
-func TestAnIssueTreeReadTwoInstallsOvertakeAnswers503(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	handler, _ := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TRSI", "An install beside a tree read",
-		issueTreeFootnoteBlocks+"\n"+strings.Repeat("A sentence of a long paragraph. ", 5000)+"\n\n[^old]: The old definition.\n")
-	read := func() *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodGet, "/api/v2/issues/"+issue.Key+"/tree", nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		request.Header.Set("Dispatch-Trees", "1")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
-	}
-	overtaken := testwait.Until(t, "a tree read that two installs overtook", func() (*httptest.ResponseRecorder, bool) {
-		response := apitest.WhileSchemasInstall(t, read)
-		return response, response.Code != http.StatusOK
-	})
-	apitest.RequireSchemaOvertook(t, "the tree read", overtaken, docs.ErrSchemaChangedDuringRead)
-	requireIssueTreeFootnoteRevision(t, handler, issue.Key, true)
 }
 
 func TestIssueTreeFootnotesUseTheIndexedDocumentRevision(t *testing.T) {

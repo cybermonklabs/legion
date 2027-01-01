@@ -10,9 +10,6 @@ body: |-
     `selected_trees`, and the reason an ask was closed with, as `reason_tree`.
 
   The Conversation tab draws a chosen label and a closing reason from these trees.
-
-  The API description of that read now names the 503 `DOC_SERVICE_UNAVAILABLE`, which it could
-  already answer.
 time: 2027-01-01T00:30:00Z
 custom:
     Issue: INFRA-7366
