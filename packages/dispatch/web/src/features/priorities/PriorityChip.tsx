@@ -38,7 +38,7 @@ export function PriorityChip({
       className={
         titled
           ? "group flex min-w-0 items-baseline gap-2"
-          : `${CONTROL_TARGET} group inline-flex shrink-0 items-center max-md:min-w-0!`
+          : `${CONTROL_TARGET} group inline-flex shrink-0 items-center min-w-0!`
       }
       title={tooltips ? (inherited ? `${whole}, inherited from an issue above` : whole) : undefined}
       to={priorityPath(id)}
