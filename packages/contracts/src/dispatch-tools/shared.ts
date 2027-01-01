@@ -88,7 +88,7 @@ const WRITE_REFUSAL_RETRY =
   "On OVERLOADED or EDIT_QUEUE_FULL with no uncertain outcome, wait for Retry-After before resending. Check any separate picture uploads before resending the whole command.";
 
 const WRITE_RECIPIENTS_RULE =
-  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty. " +
+  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty, among the events and recipients that you may see. " +
   "An unknown or missing audience does not mean nobody. Claims and routes may change before publication. Check the delivery record for the outcome.";
 
 const ASK_QUESTION_CONTRACT =
