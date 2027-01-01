@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -125,12 +127,19 @@ func (rig *DelegationAPIRig) RequireActor(t *testing.T, what string, actor model
 	}
 }
 
+func profileStrictDelegationScene(t *testing.T) bool {
+	return strings.HasPrefix(t.Name(), "TestDelegationForbiddenOperations/strict_primary_and_secondary_project_targets/")
+}
+
 func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string) string {
 	t.Helper()
 	published, stop := rig.Deps.Events.Subscribe()
 	defer stop()
+	started := time.Now()
 	RelayBesideOnce(t, rig.Database)
+	ready := time.Now()
 	id := create()
+	created := time.Now()
 	for {
 		event := testwait.Receive(t, "the relay's message.delivery receipt for "+id, published)
 		if event.Type == "" {
@@ -138,6 +147,10 @@ func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string
 		}
 		if receipt, ok := event.Payload.(model.MessageDeliveryEventPayload); ok &&
 			event.Type == "message.delivery" && receipt.MessageID == id && receipt.Attempt == 1 {
+			if profileStrictDelegationScene(t) {
+				t.Logf("strict delivery phase: relay=%d create=%d receipt=%d",
+					ready.Sub(started).Nanoseconds(), created.Sub(ready).Nanoseconds(), time.Since(created).Nanoseconds())
+			}
 			return id
 		}
 	}
@@ -145,6 +158,7 @@ func (rig *DelegationAPIRig) DeliveredMessage(t *testing.T, create func() string
 
 func (rig *DelegationAPIRig) Scene(t *testing.T, project apitest.ProjectFixture) apitest.DelegationScene {
 	t.Helper()
+	started := time.Now()
 	scene := apitest.DelegationScene{ProjectFixture: project}
 	scene.Comment = SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{"body": "A remark on " + project.Key + "."})
 	scene.Message = apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{"body": "A note on " + project.Key + "."}, "alice").ID
@@ -153,7 +167,12 @@ func (rig *DelegationAPIRig) Scene(t *testing.T, project apitest.ProjectFixture)
 	scene.Mentioned = SeededID(t, rig.BrokerTokenRig, "mentioned comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{
 		"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.Subject}},
 	})
+	commentCreated := time.Now()
 	SettledCommentDeliveries(t, rig.Database, scene.Mentioned)
+	if profileStrictDelegationScene(t) {
+		t.Logf("strict delegation scene phase: initial_writes=%d comment_settlement=%d",
+			commentCreated.Sub(started).Nanoseconds(), time.Since(commentCreated).Nanoseconds())
+	}
 	scene.Delivered = rig.DeliveredMessage(t, func() string {
 		return apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{
 			"body": "An issue delivery.", "target": "session:" + rig.Subject, "delivery": "btw",
