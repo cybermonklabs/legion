@@ -1,5 +1,3 @@
-//go:build testhooks
-
 package testserver
 
 import (
@@ -9,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -51,7 +49,7 @@ func NewGoogleHold(t *testing.T) *GoogleHold {
 	hold := &GoogleHold{
 		t:        t,
 		Database: database,
-		People:   peoplestore.NewPgPeopleStore(database.Pool, apitest.TestSigningKey, nil),
+		People:   peoplestore.NewPgPeopleStore(database.Pool, auth.SingleSigningKey("signing-key"), nil),
 		Sessions: peoplestore.NewPgSessionStore(database.Pool),
 		Google:   google,
 		Flow:     flow,

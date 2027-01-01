@@ -26,17 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func holdPerson(t *testing.T, database *store.Store, email, earlier string) {
-	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), `
-		update people set held_since = clock_timestamp(), held_earlier_sub = nullif($2, '')
-		where email = $1
-	`, email, earlier)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("hold %s: %v (%d rows)", email, err, tag.RowsAffected())
-	}
-}
-
 func releasePerson(t *testing.T, database *store.Store, email string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `update people set held_since = null, held_earlier_sub = null where email = $1`, email); err != nil {

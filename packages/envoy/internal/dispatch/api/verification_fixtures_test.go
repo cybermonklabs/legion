@@ -4,24 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -48,32 +44,6 @@ func agentRequest(t *testing.T, handler http.Handler, method, target string, bod
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-func AwaitArmedAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time) {
-	t.Helper()
-	testwait.Until(t, what+" armed for "+at.Format(time.RFC3339Nano), func() ([]time.Time, bool) {
-		armed := fake.Armed()
-		return armed, slices.ContainsFunc(armed, at.Equal)
-	})
-}
-
-func awaitArmedCountAt(t testing.TB, fake *clocktest.Fake, what string, at time.Time, count int) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%s armed %d times for %s", what, count, at.Format(time.RFC3339Nano)), func() ([]time.Time, bool) {
-		armed := fake.ArmedChannelTimers()
-		return armed, armedCountAt(armed, at) >= count
-	})
-}
-
-func armedCountAt(armed []time.Time, at time.Time) int {
-	count := 0
-	for _, deadline := range armed {
-		if deadline.Equal(at) {
-			count++
-		}
-	}
-	return count
 }
 
 func awaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
@@ -316,24 +286,6 @@ type credentialRelay struct {
 
 const credentialTestAccountToken = "dispatch-account-token"
 
-func DriveHeartbeats(t testing.TB, served *server, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
-	t.Helper()
-	at := first
-	for range n {
-		checkHeartbeatsAt(t, served, fake, at, at.Add(every), sockets)
-		at = at.Add(every)
-	}
-	awaitArmedCountAt(t, fake, "the sockets' next check", at, sockets)
-	return at
-}
-
-func PresentedHeaders(presented *http.Request) http.Header {
-	headers := http.Header{}
-	headers.Set("Authorization", presented.Header.Get("Authorization"))
-	headers.Set("DPoP", presented.Header.Get("DPoP"))
-	return headers
-}
-
 func mintAgentToken(t *testing.T, handler http.Handler) access.CreateAgentTokenResponse {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "delivery-probe"}, "alice")
@@ -341,83 +293,6 @@ func mintAgentToken(t *testing.T, handler http.Handler) access.CreateAgentTokenR
 		t.Fatalf("mint an agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	return decodeBody[access.CreateAgentTokenResponse](t, response)
-}
-
-func (c *SocketClient) CloseCode(t *testing.T) (code, messages int) {
-	t.Helper()
-	messages = c.awaitEnd(t)
-	var closed *gws.CloseError
-	if errors.As(c.err, &closed) {
-		return closed.Code, messages
-	}
-	t.Logf("the socket ended with an error that carries no close code: %v", c.err)
-	return 0, messages
-}
-
-func (c *SocketClient) awaitEnd(t *testing.T) int {
-	t.Helper()
-	messages := 0
-	return testwait.Until(t, "the socket's end (messages taken so far)", func() (int, bool) {
-		for {
-			select {
-			case <-c.frames:
-				messages++
-			case <-c.Ended:
-				return messages + len(c.frames), true
-			default:
-				return messages, false
-			}
-		}
-	})
-}
-
-func newSocketClient(conn *gws.Conn) *SocketClient {
-	return &SocketClient{conn: conn, frames: make(chan []byte, 4096), Ended: make(chan struct{})}
-}
-
-func (c *SocketClient) read() *SocketClient {
-	go func() {
-		defer close(c.Ended)
-		for {
-			kind, data, err := c.conn.ReadMessage()
-			if err != nil {
-				c.err = err
-				return
-			}
-			if kind != gws.TextMessage {
-				c.err = fmt.Errorf("a message of kind %d", kind)
-				return
-			}
-			c.frames <- data
-		}
-	}()
-	return c
-}
-
-func WithBearer(token string) http.Header {
-	return http.Header{"Authorization": {"Bearer " + token}}
-}
-
-type liveSocketRig struct {
-	Database *store.Store `json:"-" dispatch:"private"`
-	Served   *server      `json:"-" dispatch:"private"`
-	url      string
-}
-
-type SocketClient struct {
-	conn   *gws.Conn
-	frames chan []byte
-	Ended  chan struct{} `json:"-" dispatch:"private"`
-	err    error
-}
-
-func (c *SocketClient) Open() bool {
-	select {
-	case <-c.Ended:
-		return false
-	default:
-		return true
-	}
 }
 
 type TestServerOptions struct {
@@ -464,42 +339,6 @@ func newRegisteredTestServer(t testing.TB, options TestServerOptions) (http.Hand
 		deps.LiveSocketPingClock = options.LiveSocketPingClock
 	})
 	return handler, database, served.Deps, served
-}
-
-func NewLiveSocketRig(t *testing.T, options TestServerOptions) *liveSocketRig {
-	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	httpServer := httptest.NewServer(handler)
-	t.Cleanup(httpServer.Close)
-	return &liveSocketRig{Database: database, Served: served, url: "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/ws/live"}
-}
-
-func (rig *liveSocketRig) Dial(t *testing.T, header http.Header) *SocketClient {
-	t.Helper()
-	conn, response, err := gws.DefaultDialer.DialContext(testwait.Context(t), rig.url, header)
-	if err != nil {
-		t.Fatalf("open %s: %v (response %v)", rig.url, err, response)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-	return newSocketClient(conn).read()
-}
-
-func (c *SocketClient) SentNothingUnread(t *testing.T, what string) {
-	t.Helper()
-	for {
-		select {
-		case data := <-c.frames:
-			var frame struct{ Type string }
-			if err := json.Unmarshal(data, &frame); err != nil || frame.Type != "heartbeat" {
-				t.Fatalf("%s: the socket sent %.200s", what, data)
-			}
-		default:
-			if !c.Open() {
-				t.Fatalf("%s: the socket ended (%v)", what, c.err)
-			}
-			return
-		}
-	}
 }
 
 type approveOnlyRig struct {

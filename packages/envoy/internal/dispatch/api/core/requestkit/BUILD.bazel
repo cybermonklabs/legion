@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 # keep
 exports_files(
@@ -155,22 +155,5 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-    ],
-)
-
-go_test(
-    name = "requestkit_test",
-    srcs = ["held_person_test.go"],
-    embed = [":requestkit"],
-    deps = [
-        "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api",
-        "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/testwait",
-        "@com_github_gorilla_websocket//:websocket",
     ],
 )
