@@ -29,9 +29,11 @@ row() { # row <tag> <head|base> <1|10> <closes> <rate> [sample]
 }
 takeover() {
   createdb -T order_x10 row_take
+  psql -Xqc "update projects set owner = (select min(email) from people where member_kind = 'full') where owner is null" row_take
   (cd $root/packages/envoy/cmd/dispatch && TAKEOVER_SERVER_BINARY=$bins/envoy-dispatch ORDER_DB=row_take timeout 1200 $bins/takeover -test.run 'TestTakeoverProbe$' -test.count=1 -test.timeout 19m) > $out/takeover.log 2>&1 || echo "the takeover ended with $?"
   grep -E '^(TAKEOVER|---|FAIL|PASS|panic)|takeover_probe_test.go' $out/takeover.log | cut -c1-260
 }
+[ "${ONLY:-}" = takeover ] && { takeover; grep -o '"severity":"ERROR".*' $out/takeover.log | cut -c1-400 | tail -5; echo "== done $(date -u +%H:%M:%S)"; exit 0; }
 row a1 head 1 60 1; row b1 base 1 60 1; row a2 head 1 60 8; row b2 base 1 60 8
 row a3 head 10 60 1; row a4 head 10 60 8
 takeover
