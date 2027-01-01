@@ -2655,6 +2655,12 @@ case $verb in
         ;;
       # The copy's seed-finish log: its wait for each work, each followed by its settled read, the
       # lines stamped as loadgen's logger stamps them, a second apart from the read on.
+      "sed -n s/"*" /work/logs/copy-multiply.log")
+        printf 'replica %d took %s; %d replicas left, so the multiply ends at about 2026-12-21T04:00:00Z; the index builds are not in that forecast\n' 1 2h1m0s 2 2 2h2m0s 1
+        ;;
+      "cat /work/logs/copy-multiply.log")
+        printf '2026/12/20 01:02:03.000000 [copy] replica %d took %s; %d replicas left, so the multiply ends at about 2026-12-21T04:00:00Z; the index builds are not in that forecast\n' 1 2h1m0s 2 2 2h2m0s 1 3 2h3m0s 0
+        ;;
       "cat /work/logs/copy-seed-finish.log")
         i=0
         for line in "waiting for a server with the job search upkeep to end Dispatch's search_upkeep: its first count" \
@@ -3858,6 +3864,12 @@ case $sql in
   "select record::text from loadtest_restore.source") cat -- "$FAKE_DIR/restore-source" || exit 1 ;;
   "select pg_database_size('dispatch')") echo "${FAKE_RESTORED_BYTES:-10737418240}" ;;
   "select to_char(now() at time zone 'UTC', "*) date -u +%Y-%m-%dT%H:%M:%S.%3NZ ;;
+  "select (select coalesce(sum(write_bytes), 0)::bigint from pg_stat_io "*)
+    [ -z "${FAKE_WRITTEN_FAIL:-}" ] || exit 1
+    echo x >>"$FAKE_DIR/written-reads"
+    wal=$(wc -l <"$FAKE_DIR/written-reads")
+    echo "$((wal * wal * 1073741824)) $((wal * 536870912))"
+    ;;
   # shellcheck disable=SC2086 # FAKE_NEIGHBOUR_DBS is a list of names, one a line here
   "select datname from pg_database where datname like"*) [ -z "${FAKE_NEIGHBOUR_DBS:-}" ] || printf '%s\n' $FAKE_NEIGHBOUR_DBS ;;
   # FAKE_DROP_HELD: each neighbour database's first drop fails with this error, as while another holds it.
@@ -4208,7 +4220,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES FAKE_KILL_REPLACES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_TIER_FAIL FAKE_SCRATCH_TIER_KEPT FAKE_WRITTEN_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -4329,7 +4341,7 @@ reset_fake() {
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake"/job.migrate-* "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" \
     "$fake/run-objects.json" "$fake/events.json" "$fake/upkeep-runs" \
-    "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" \
+    "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" "$fake/written-reads" \
     "$fake/cloudsql-dispatch-db" "$fake/hnsw-runs" "$fake/hnsw-m1-pids" "$fake/hnsw-m1-left" "$fake/prewarm-runs" "$fake/job-files-runs" "$fake/judge-input-runs" "$fake/runner-cps" "$fake/kept-periods.json" \
     "$fake/neighbour-runs" "$fake/graph-runs" "$fake/graph-stall-logs" "$fake/fill-read" "$fake/fill-resumed" "$fake/fill-paused-after-multiply" "$fake/search-build-reads" "$fake/named.yaml" "$fake"/*-lock.json "$fake/mark-ready-runs" \
     "$fake/before-probed" "$fake/before-running" "$fake/before-lock" "$fake"/catalog.*.yaml "$fake/catalog-events" \
@@ -11606,6 +11618,13 @@ m10=$(awk '/^sh -c # hnsw-count$/ { n++ } n == 2' "$fake/hnsw-runs")
 grep -qxF 'psql dispatch drop index public."meaning_vectors_p0_hnsw"' "$fake/pod-calls" && grep -qxF 'psql dispatch drop index public."meaning_vectors_p1_hnsw"' "$fake/pod-calls" &&
   grep -qxF 'psql dispatch drop index public."meaning_vectors_p1_issue_hnsw"' "$fake/pod-calls" && grep -qxF 'psql dispatch drop index public."catalog_document_graph"' "$fake/pod-calls" ||
   fail "prepare did not drop each meaning graph on dispatch: $(cat "$fake/pod-calls")"
+grep -qE 'VACUUM \(FREEZE, ANALYZE\) took [0-9]+ s, in which the server wrote 3.0 GiB of tables and indexes and 0.5 GiB of log$' "$tmp/out" &&
+  grep -qE 'CHECKPOINT took [0-9]+ s, in which the server wrote 7.0 GiB of tables and indexes and 0.5 GiB of log$' "$tmp/out" ||
+  fail "prepare's log does not say how long the freeze and the checkpoint took and what they wrote: $(grep ' took ' "$tmp/out")"
+[ "$(grep -c 'copy: replica [12] took 2h[12]m0s; [12] replicas left, so the multiply ends at about ' "$tmp/out")" = 2 ] &&
+  [ "$(grep -c 'copy: 30 hours after the restore began at 2026-12-19T10:00:00Z the sets of the copy are not all written, for which nothing stops: replica 1 took 2h1m0s; replica 2 took 2h2m0s$' "$tmp/out")" = 1 ] &&
+  grep -qF 'copy: every set of the copy is written: replica 1 took 2h1m0s; replica 2 took 2h2m0s; replica 3 took 2h3m0s' "$tmp/out" ||
+  fail "prepare's log does not say each set once it is written, once that they are late, and all of them at the end: $(grep 'replica' "$tmp/out")"
 [ "$(grep -c 'VACUUM (FREEZE, ANALYZE)\|CHECKPOINT' "$fake/pod-calls")" = 2 ] && grep -q '^psql dispatch VACUUM (FREEZE, ANALYZE)$' "$fake/pod-calls" ||
   fail "prepare did not freeze and checkpoint database dispatch once each: $(cat "$fake/pod-calls")"
 pq_options=$(
@@ -11860,9 +11879,10 @@ FAKE_SCRATCH_TIER_FAIL=db-custom-2-7680 run_cluster prepare "${up_args[@]}" --di
   fail "a finished copy that could not be made smaller failed its prepare (exit $RC), or nothing says so: $(tail -n 5 "$tmp/out")"
 
 prepare_stop_setup "$tmp/root-prepare-ready-tier-kept"
-FAKE_SCRATCH_TIER_KEPT=db-custom-32-212992 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680
+FAKE_WRITTEN_FAIL=1 FAKE_SCRATCH_TIER_KEPT=db-custom-32-212992 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --ready-tier db-custom-2-7680
 ((RC == 0)) && grep -qF "the finished copy $inst was not brought to db-custom-2-7680" "$tmp/out" && ! grep -qF "waits for its clones at" "$tmp/out" ||
   fail "a finished copy that the tool answers at its old tier is said to be small, or failed its prepare (exit $RC): $(tail -n 5 "$tmp/out")"
+grep -qE 'CHECKPOINT took [0-9]+ s; what the server wrote could not be read$' "$tmp/out" || fail "a freeze whose bytes cannot be read does not say so: $(grep ' took ' "$tmp/out")"
 pass "prepare --ready-tier brings the finished copy to that tier once it is frozen and its records are in the log, keeps the tier of its build in prepare.json, and keeps the copy, saying so, where the tier could not be set or the tool answers another; a tier that is none is refused before anything is made"
 }
 
