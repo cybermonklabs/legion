@@ -1,0 +1,11 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -9576,7 +9576,6 @@
+           return scope.admission.closed;
+         },
+         enter() {
+-          vars.lastInputAt = process.hrtime.bigint();
+           return scope.admission.closed ? scope.admission.wait() : undefined;
+         },
+       },

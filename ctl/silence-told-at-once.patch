@@ -1,0 +1,13 @@
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -1942,8 +1942,7 @@
+         case "presence-silent":
+           return outage.silent("presence", notice.since);
+         case "mail-silent":
+-          silentSince = notice.since;
+-          return tellSilence();
++          return outage.silent("mail", notice.since);
+         case "presence-answers":
+           mailFlows();
+           return outage.answers("presence");

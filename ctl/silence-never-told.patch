@@ -1,0 +1,11 @@
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -1907,7 +1907,6 @@
+     }
+     inHand.delete(carried);
+     reply();
+-    tellSilence();
+   };
+ 
+   let hasLeft = false;

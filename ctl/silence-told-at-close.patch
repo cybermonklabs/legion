@@ -1,0 +1,11 @@
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -2180,7 +2180,6 @@
+         });
+     },
+     async close() {
+-      silentSince = undefined;
+       outage.libraryStopped();
+       closing.abort(new DOMException(CLOSED, "AbortError"));
+       await Promise.allSettled([...queued].map((placed) => placed.takeBack()));

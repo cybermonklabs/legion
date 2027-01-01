@@ -1,0 +1,11 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -6687,7 +6687,6 @@
+         return true;
+       },
+     });
+-    if (scope.admission.closed) delivery.hold();
+     if (restored.position !== undefined) delivery.restore(restored.position);
+     drainingFollows.clear();
+     for (const topic of Object.keys(restored.position?.ended ?? {})) drainingFollows.add(topic);

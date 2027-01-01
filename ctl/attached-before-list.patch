@@ -1,0 +1,12 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -9477,7 +9477,7 @@
+       sessionID,
+       records,
+       session,
+-      isAttached: false,
++      isAttached: true,
+       earlier: { cards: [] },
+       unnamedStops: new Set(),
+       directMail: new Map(),

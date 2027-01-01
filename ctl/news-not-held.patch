@@ -1,0 +1,12 @@
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -1674,7 +1674,7 @@
+   ): Promise<NewsWord> => {
+     const ends = AbortSignal.any([closing.signal, leaving.signal, carried.off.signal]);
+     const opens = untilOpen(carried, ends);
+-    if (opens !== undefined) await opens;
++    opens?.catch(() => undefined);
+     if (given.kind === "unreadable") {
+       await bound(before, carried.off.signal);
+       await checked;

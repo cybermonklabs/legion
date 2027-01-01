@@ -1,0 +1,11 @@
+diff --git a/packages/pi-envoy/extensions/envoy.ts b/packages/pi-envoy/extensions/envoy.ts
+--- a/packages/pi-envoy/extensions/envoy.ts
++++ b/packages/pi-envoy/extensions/envoy.ts
+@@ -12742,7 +12742,6 @@
+   const envoyBusy = (): boolean =>
+     heldSessions.size > 0 ||
+     (vars.relay?.delivery.unsettled() ?? 0) > 0 ||
+-    (nativeOf(vars)?.session.unsettled() ?? 0) > 0 ||
+     unwritten.waiting() > 0 ||
+     askCheckBusy() ||
+     admission.waiting > 0;

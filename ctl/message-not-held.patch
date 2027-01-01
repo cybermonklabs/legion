@@ -1,0 +1,15 @@
+diff --git a/packages/envoy-client/src/host/session-mail-host.ts b/packages/envoy-client/src/host/session-mail-host.ts
+--- a/packages/envoy-client/src/host/session-mail-host.ts
++++ b/packages/envoy-client/src/host/session-mail-host.ts
+@@ -1489,10 +1489,7 @@
+     carried.takeBack = () => leave(entry);
+     try {
+       const opens = untilOpen(carried, entry.signal);
+-      if (opens !== undefined) {
+-        await opens;
+-        entry.arrivedAt = now();
+-      }
++      opens?.catch(() => undefined);
+       const word = await prepare(entry);
+       if (word !== undefined) return word;
+       await bound(before, entry.signal);
