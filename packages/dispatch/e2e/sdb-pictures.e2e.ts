@@ -201,6 +201,7 @@ async function wholeShot(
 ): Promise<void> {
   const start = page.viewportSize() ?? { height: 900, width: 1440 };
   let height = start.height;
+  let previous = Number.POSITIVE_INFINITY;
   for (let round = 0; round < 5; round += 1) {
     const over = await scope.evaluate((root, countPage) => {
       let most = countPage ? document.documentElement.scrollHeight - window.innerHeight : 0;
@@ -216,6 +217,13 @@ async function wholeShot(
     }, withPage);
     console.log(`SDB-WHOLE ${name} round=${round} height=${height} overflow=${over}`);
     if (over <= 2) break;
+    if (over >= previous - 2) {
+      // A row at least a window tall grows with the window, so the overflow never shrinks: the
+      // window of the round before already holds the whole page.
+      console.log(`SDB-WHOLE ${name} the page grows with the window; taken at height=${height}`);
+      break;
+    }
+    previous = over;
     height = Math.min(8_000, height + over + 24);
     await page.setViewportSize({ height, width: start.width });
     await page.waitForTimeout(800);
