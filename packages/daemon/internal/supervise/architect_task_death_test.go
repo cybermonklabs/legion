@@ -12,10 +12,10 @@ import (
 // An architect whose process dies while it holds a task of its own (an operator's, say) takes no death relaunch of
 // its machine (died): its machine leaves it to the task roster, queued with its process ended (taskProcessDied), as
 // it leaves any exact task claim that holds no task of its own (INFRA-10393). The machine relaunches a worker other
-// than an architect that holds a task of its own, since the roster's pass leaves such a worker; that is the control,
-// a tester, which starts once. The test fails while died() relaunches an architect that holds its own task: the
-// architect's launch gate refuses a relaunch that nobody asked for (launchGated), so the architect is then neither
-// started nor queued for the roster.
+// than an architect that holds a task of its own, since the roster's pass starts such a worker only for a role that an
+// agent program runs; that is the control, a tester, which starts once. The test fails while died() relaunches an
+// architect that holds its own task: the architect's launch gate refuses a relaunch that nobody asked for
+// (launchGated), so the architect is then neither started nor queued for the roster.
 func TestAnArchitectThatDiesHoldingATaskOfItsOwnTakesNoDeathRelaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

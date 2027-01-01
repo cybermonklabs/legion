@@ -11,13 +11,14 @@ import (
 )
 
 // A task worker whose process dies starts again through its machine only when it holds a task of its own (an
-// operator's, the workflow's or a start row's) (INFRA-10393). The task roster's pass leaves such a worker
-// (runSelectedTask), so its machine starts it once, as after a prompt retirement. A worker that holds its task
-// launch's delivery, or no task, stays the roster's: its death queues it with its task kept for the roster
-// (EndKeptTask), charges no launch failure, asks the roster for nothing, and its machine starts nothing. The roster's
-// next pass then starts the worker that holds its launch's delivery as the next launch of its task, and starts nothing
-// for the worker whose task is reported. The worker that holds its own task is bound to its tree's lifecycle, so the
-// death's route alone decides its start, not the tree's admission (TestATaskOnlyWorkerThatHoldsAnOperatorsTaskStartsAgainOnce).
+// operator's, the workflow's or a start row's) (INFRA-10393). The task roster's pass starts such a worker only for a
+// role that an agent program runs (runSelectedTask), so its machine starts it once, as after a prompt retirement. A
+// worker that holds its task launch's delivery, or no task, stays the roster's: its death queues it with its task kept
+// for the roster (EndKeptTask), charges no launch failure, asks the roster for nothing, and its machine starts nothing.
+// The roster's next pass then starts the worker that holds its launch's delivery as the next launch of its task, and
+// starts nothing for the worker whose task is reported. The worker that holds its own task is bound to its tree's
+// lifecycle, so the death's route alone decides its start, not the tree's admission
+// (TestATaskOnlyWorkerThatHoldsAnOperatorsTaskStartsAgainOnce).
 func TestADeadTaskWorkerStartsThroughItsMachineOnlyForATaskOfItsOwn(t *testing.T) {
 	t.Parallel()
 	const (
@@ -73,7 +74,8 @@ func TestADeadTaskWorkerStartsThroughItsMachineOnlyForATaskOfItsOwn(t *testing.T
 			if tc.hold == ownTask {
 				if rig.starts() != before+1 || asks.count() != asked {
 					t.Fatalf("after the death of the tester that holds %s it made %d process starts and its machine asked the roster %d times; "+
-						"want exactly one start by its machine and no ask: the roster's pass leaves a worker that holds a task of its own\n%s",
+						"want exactly one start by its machine and no ask: the roster's pass starts a worker that holds a task of its own only for a "+
+						"role that an agent program runs\n%s",
 						tc.hold, rig.starts()-before, asks.count()-asked, asks.log())
 				}
 				// Duplicates: the started tester boots and is sent the operator's task again, and a later roster pass starts nothing more.

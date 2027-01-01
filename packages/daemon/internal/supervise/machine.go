@@ -2503,8 +2503,10 @@ func (m *Machine) launchPastTaskGate(ctx context.Context, charged, exempt, reque
 
 // holdsMachineTask reports whether p is a task the machine owes the claim itself (an operator's, the workflow's or a
 // start row's task), not the delivery of a task launch or the notice of a relaunch. The task roster starts a task
-// worker's process for its task launch, and its pass leaves a worker that holds such a task (runSelectedTask), so
-// the machine starts that worker itself, as it starts any claim: after a retirement for prompt failures, say.
+// worker's process for its task launch, but its pass starts a worker that holds such a task only for a role that an
+// agent program runs (runSelectedTask), so the machine starts that worker itself, as it starts any claim: after a
+// retirement for prompt failures, say. Only one start is made: each start runs under the machine's lock, and the
+// roster's start refuses a launch under way and starts nothing for a running process (startTaskProcess).
 func holdsMachineTask(p *Delivery) bool {
 	return p != nil && p.TaskLaunch == nil && !p.Relaunch()
 }
@@ -2634,8 +2636,8 @@ func (m *Machine) TaskStartWait() error {
 // says that the roster's pass asked this machine to start the claim's task process (StartTaskProcess). The machine
 // makes a start it was asked for that the pass did not make, as it did before the roster owned task process starts: a
 // start row's start of a worker whose attempt's report Dispatch holds, say, or of a worker that holds a task of its
-// own (an operator's, the workflow's or a start row's), which the roster's pass does not start (runSelectedTask). It
-// makes none for a claim whose start no longer stands (taskStartStands).
+// own (an operator's, the workflow's or a start row's), which the roster's pass starts only for a role that an agent
+// program runs (runSelectedTask). It makes none for a claim whose start no longer stands (taskStartStands).
 //
 // It returns whether the machine still asks for the start, so that the pass keeps the ask for its next pass over the
 // claim's issue (answerTaskStarts). A start the pass asked for that has not launched (the wake pacing holds it, say)
@@ -3835,7 +3837,10 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
 		exact, err := m.deps.TaskClaim(ctx, m.claim.Token)
 		// A worker other than an architect that holds a task of its own (an operator's, the workflow's or a start
 		// row's) is relaunched by its machine, as after a prompt retirement (launchGated): the task roster's pass
-		// leaves such a worker (runSelectedTask), so a queued one would stay down.
+		// starts such a worker only for a role that an agent program runs, so a queued worker of another role would
+		// stay down. For an agent program's role both may try, but only one start is made: each start runs under the
+		// machine's lock, the roster's start refuses a launch under way and starts nothing for a running process
+		// (startTaskProcess), and it drops the machine's armed relaunch (letGo).
 		ownTask := m.claim.Role != claim.RoleArchitect && holdsMachineTask(m.claim.Pending)
 		if err != nil || exact && !ownTask {
 			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind))

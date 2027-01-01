@@ -812,8 +812,8 @@ func passTurnWait(t *testing.T, rig *readyWorkerRig) {
 }
 
 // A task-only worker that holds an operator's task starts again exactly once when its process dies, and when its
-// plugin is stale (INFRA-10393). The roster's pass leaves a worker that holds a task of its own (runSelectedTask), so
-// its machine must start it, as it starts the worker after a prompt retirement
+// plugin is stale (INFRA-10393). The roster's pass starts a worker that holds a task of its own only for a role that an
+// agent program runs (runSelectedTask), so its machine must start it, as it starts the worker after a prompt retirement
 // (TestATaskOnlyWorkerRetiredForPromptFailuresStartsAgainOnce). Each relaunch is checked with the tree's lifecycle,
 // which refuses a claim it never bound, so the launch check first admits the claim to that lifecycle. The control is
 // a tree whose cleanup is reserved: it refuses the admission as it refuses a bound worker's launch check, and nothing
