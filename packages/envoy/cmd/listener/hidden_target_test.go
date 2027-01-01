@@ -1040,18 +1040,23 @@ func TestALookupWhoseAgentReadFailsAnswersARecordedSessionAsAMissingOne(t *testi
 
 func TestAListOfUnresponsiveSessionsShowsAVisibleOneWhileAnotherAgentReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	const recordedShown = "ses_infra_recorded"
+	const recordedShown, recordedSilent = "ses_infra_recorded", "ses_infra_recorded_silent"
 	h := newHiddenTargetRig(t)
-	registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, recordedShown)
+	registerScoped(t, h.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, recordedShown, recordedSilent)
+	silence, err := h.tap.SubscribeSync(bus.DeliverSubject(recordedSilent))
+	if err != nil {
+		t.Fatalf("hear the probes of %s without an answer: %v", recordedSilent, err)
+	}
+	t.Cleanup(func() { _ = silence.Unsubscribe() })
 	probed := h.answerProbes(t, noTarget, shownHiddenAgent, recordedShown)
 	h.deps.clock = clock.Real()
 	h.agentReadsUnanswered(t, shownHiddenAgent)
 	started := time.Now()
-	rows := listed(t, h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+shownHiddenAgent+","+recordedShown, ""))
+	rows := listed(t, h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+strings.Join([]string{shownHiddenAgent, recordedShown, recordedSilent}, ","), ""))
 	took := time.Since(started)
 	if _, shown := rows[recordedShown]; !shown {
-		t.Errorf("the list answered after %s without %s, which has no agent entry, is recorded in INFRA and answers its probe, while the agent read of %s did not answer; want it listed inside the list's bound, %s",
-			took, recordedShown, shownHiddenAgent, sendRequestBound(roleHolderReadTimeout))
+		t.Errorf("the list answered after %s without %s, which has no agent entry, is recorded in INFRA and answers its probe, while the agent read of %s did not answer and the probe of %s met silence; want it listed",
+			took, recordedShown, shownHiddenAgent, recordedSilent)
 	}
 	if _, found := rows[shownHiddenAgent]; found || probed[shownHiddenAgent].Load() != 0 {
 		t.Errorf("the list shows %s: %t, after %d probes, while its agent read does not answer; want it left out and not probed", shownHiddenAgent, found, probed[shownHiddenAgent].Load())

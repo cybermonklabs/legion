@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -743,13 +745,16 @@ func TestTheListJudgesASessionThatRegistersWhileItIsProbedByItsNewProject(t *tes
 		}},
 	} {
 		for _, row := range []struct {
-			name, project string
-			namesPRIV     bool
-			shown         bool
+			name, project   string
+			namesPRIV       bool
+			hidesTheEarlier bool
+			shown           bool
 		}{
-			{"private_project", "PRIV", false, false},
-			{"control_public_project", "PUB", false, true},
-			{"control_token_names_PRIV", "PRIV", true, true},
+			{"private_project", "PRIV", false, false, false},
+			{"public_project_while_the_earlier_one_turns_private", "NEXT", false, true, false},
+			{"control_public_project", "PUB", false, false, true},
+			{"control_another_public_project", "NEXT", false, false, true},
+			{"control_token_names_PRIV", "PRIV", true, false, true},
 		} {
 			t.Run(order.name+"/"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -764,8 +769,14 @@ func TestTheListJudgesASessionThatRegistersWhileItIsProbedByItsNewProject(t *tes
 					answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, "/v1/sessions"+asked.query, token, ""))
 					testwait.Receive(t, "the list to probe "+asked.target+" once it looked at the public record", probing)
 					order.registers(t, rig, asked.target, row.project)
+					if row.hidesTheEarlier {
+						rig.makePrivate(t, "PUB")
+					}
 					release()
 					answer := testwait.Receive(t, "the list to answer once its probe did", answers)
+					if row.hidesTheEarlier {
+						rig.makePublic(t, "PUB")
+					}
 					info, shown := listed(t, answer)[asked.target]
 					if shown != row.shown || shown && (info.Title != oneRegistrations["PUB"].title || info.State != session.Unresponsive || !info.FromRecord) {
 						t.Errorf("GET /v1/sessions%s shows %s %t as %+v, want shown %t, from its public record: %s",
@@ -811,13 +822,15 @@ func TestAListThatCannotLookAtARecordAgainShowsNoRowOfIt(t *testing.T) {
 func TestAFailedProbeNamesNoSessionThatRegistersUnderAPrivateProjectMeanwhile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, project string
-		namesPRIV     bool
-		status        int
+		name, project   string
+		namesPRIV       bool
+		hidesTheEarlier bool
+		status          int
 	}{
-		{"private_project", "PRIV", false, http.StatusOK},
-		{"control_public_project", "PUB", false, http.StatusServiceUnavailable},
-		{"control_token_names_PRIV", "PRIV", true, http.StatusServiceUnavailable},
+		{"private_project", "PRIV", false, false, http.StatusOK},
+		{"control_public_project", "PUB", false, false, http.StatusServiceUnavailable},
+		{"control_public_project_while_the_earlier_one_turns_private", "NEXT", false, true, http.StatusServiceUnavailable},
+		{"control_token_names_PRIV", "PRIV", true, false, http.StatusServiceUnavailable},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -834,12 +847,85 @@ func TestAFailedProbeNamesNoSessionThatRegistersUnderAPrivateProjectMeanwhile(t 
 				testwait.Receive(t, "the list to probe "+asked.target+" once it looked at the public record", probing)
 				requireStatus(t, oneRegistrations[row.project].register(t, rig, asked.target), http.StatusOK, "the registration of "+asked.target+" under "+row.project)
 				awaitRecordUnder(t, rig, asked.target, row.project)
+				if row.hidesTheEarlier {
+					rig.makePrivate(t, "PUB")
+				}
 				release()
 				answer := testwait.Receive(t, "the list to answer once its probe failed", answers)
+				if row.hidesTheEarlier {
+					rig.makePublic(t, "PUB")
+				}
 				requireStatus(t, answer, row.status, "GET /v1/sessions"+asked.query)
 				if named, want := strings.Contains(answer.Body.String(), asked.target), row.status != http.StatusOK; named != want {
 					t.Errorf("GET /v1/sessions%s names %s %t, want %t: %s", asked.query, asked.target, named, want, answer.Body.String())
 				}
+			}
+		})
+	}
+}
+
+func TestAListJudgesALegionAgentByWhatHoldsOnceItHasProbed(t *testing.T) {
+	t.Parallel()
+	const target = "ses_agent_judged_again"
+	agentOn := func(project, issue string) legionagents.Entry {
+		agent := legionAgentEntry(target, issue, "tester")
+		agent.LegionProject, agent.RoleToken = project, legionclaim.RoleToken(project, issue, "tester")
+		return agent
+	}
+	onPRIV, onPUB := agentOn("priv", "PRIV-7"), agentOn("pub", "PUB-7")
+	turnsPrivate := func(t *testing.T, rig *privateRig, _ *legionagents.Store) { t.Helper(); rig.makePrivate(t, "PRIV") }
+	readFails := func(_ *testing.T, rig *privateRig, _ *legionagents.Store) {
+		rig.deps.handoff.agents = newLegionAgentRegistry(nil)
+	}
+	for _, row := range []struct {
+		name      string
+		agent     legionagents.Entry
+		private   string
+		namesPRIV bool
+		probe     error
+		meanwhile func(t *testing.T, rig *privateRig, agents *legionagents.Store)
+		status    int
+		named     bool
+	}{
+		{name: "its_project_turns_private_and_no_other_was", agent: onPRIV, meanwhile: turnsPrivate, status: http.StatusOK},
+		{name: "its_project_turns_private_as_another_was", agent: onPRIV, private: "OTHER", meanwhile: turnsPrivate, status: http.StatusOK},
+		{name: "its_project_turns_private_and_the_probe_fails", agent: onPRIV, private: "OTHER", probe: bus.ErrReconnecting, meanwhile: turnsPrivate, status: http.StatusOK},
+		{name: "its_issue_moves_to_a_private_project", agent: onPUB, private: "PRIV", meanwhile: func(t *testing.T, _ *privateRig, agents *legionagents.Store) {
+			t.Helper()
+			putLegionAgent(t, agents, onPRIV)
+		}, status: http.StatusOK},
+		{name: "its_entry_cannot_be_read", agent: onPUB, private: "PRIV", meanwhile: readFails, status: http.StatusServiceUnavailable},
+		{name: "its_entry_cannot_be_read_and_the_probe_fails", agent: onPUB, private: "PRIV", probe: bus.ErrReconnecting, meanwhile: readFails, status: http.StatusServiceUnavailable},
+		{name: "control_its_project_stays_public", agent: onPUB, private: "PRIV", status: http.StatusOK, named: true},
+		{name: "control_the_token_names_its_project", agent: onPRIV, namesPRIV: true, meanwhile: turnsPrivate, status: http.StatusOK, named: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			agents := withLegionAgent(t, rig.deps, row.agent)
+			token := rig.namedToken(privIntruder, "INFRA")
+			if row.namesPRIV {
+				token = rig.personToken(privIntruder, "INFRA", "PRIV")
+			}
+			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the caller's registration")
+			stopUnderPUB(t, rig, target)
+			if row.private != "" {
+				rig.makePrivate(t, row.private)
+			}
+			probing, release := holdSnapshotProbeFor(t, rig, func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+				return &natsgo.Msg{}, row.probe
+			})
+			const path = "/v1/sessions?include=unresponsive"
+			answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, http.MethodGet, path, token, ""))
+			testwait.Receive(t, "the list to probe "+target+" once it judged its agent", probing)
+			if row.meanwhile != nil {
+				row.meanwhile(t, rig, agents)
+			}
+			release()
+			answer := testwait.Receive(t, "the list to answer once its probe did", answers)
+			requireStatus(t, answer, row.status, "GET "+path)
+			if named := strings.Contains(answer.Body.String(), target); named != row.named {
+				t.Errorf("GET %s names %s %t, want %t: %s", path, target, named, row.named, answer.Body.String())
 			}
 		})
 	}
