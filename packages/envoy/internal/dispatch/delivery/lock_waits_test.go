@@ -97,6 +97,10 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		}
 		return nil
 	}
+	movesOwedAgain := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := oweMovesAgainIn(ctx, tx, "3333333333333333333333333333333333333333")
+		return err
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "a close's check of a repository's deploys behind a deploy write (LockCheckedDeploys)", Hold: deploys, Wait: checkedProgramSet},
@@ -115,6 +119,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
+		{Name: "the owed moves of the parent pull requests behind another pass (oweMovesAgainIn)", Hold: movesOwedAgain, Wait: movesOwedAgain},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {
 		requireRepositoryBranchWriteWait(t, database.Pool, repo)
