@@ -208,7 +208,7 @@ export const FANOUT_GAP_HEADER_MAX_BYTES = headerBlockMaxBytes(SESSION_LIVE_GAP)
 const FIRST_AT = {
   name: "first_at",
   go: "FirstAt",
-  kind: "ms",
+  kind: "int",
   doc: "When the message was first published, in milliseconds since 1970.",
 } as const;
 
@@ -308,7 +308,7 @@ export const COPY_WIRE_FORMS = {
     {
       name: "since",
       go: "Since",
-      kind: "ms",
+      kind: "int",
       doc: "Since when mail may be missing, in milliseconds since 1970: for row_lost, 72 hours before the gap is written (calls v77), and for copy_missing, when the log stored the message.",
     },
   ],

@@ -25,13 +25,14 @@ export function IconButton({
 }: IconButtonProps) {
   const shown = count !== undefined && count.value > 0 ? count : undefined;
   const look: SquareLook = variant === "secondary-small" ? { variant } : { fill, variant };
+  const filled = props["aria-pressed"] === true;
   const drawn =
     variant === "secondary-small" ? (
       <span className="*:inline-block *:size-[1em]">
-        <Icon name={icon} />
+        <Icon filled={filled} name={icon} />
       </span>
     ) : (
-      <Icon name={icon} />
+      <Icon filled={filled} name={icon} />
     );
   return (
     <PressButton

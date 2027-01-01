@@ -468,14 +468,6 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "CISTATE" }
   },
   {
-    "pattern": "$KV.envoy_privacy_answer.>",
-    "writers": ["dispatch-outbox", "topology", "held-operator"],
-    "except": [],
-    "class": "may-join",
-    "writer_accounts": { "first-hold": ["CLIENTS", "JETSTREAM"], "containment": ["CLIENTS", "STORE"] },
-    "capture_account": { "first-hold": "JETSTREAM", "containment": "STORE" }
-  },
-  {
     "pattern": "$O.envoy_intake_bodies.>",
     "writers": ["intake-receiver"],
     "except": [],

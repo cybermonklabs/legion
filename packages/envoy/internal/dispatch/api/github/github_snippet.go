@@ -23,8 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type gitHubSnippetQuery struct {
@@ -79,14 +80,14 @@ type gitHubSnippetLines struct {
 	Lines  []string `json:"lines"`
 }
 
-func gitHubSnippetOwnerRules() []store.OwnerRule {
-	return []store.OwnerRule{
+func gitHubSnippetOwnerRules() []ownerrule.Rule {
+	return []ownerrule.Rule{
 		dispatchgithub.OwnerReadsSnippetAuthority, dispatchgithub.OwnerClaimsSnippetRead,
 		dispatchgithub.OwnerReadsSnippetCache, dispatchgithub.OwnerPublishesSnippetRead,
 	}
 }
 
-var gitHubSnippetReadClass = core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI,
+var gitHubSnippetReadClass = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory,
 	WriteNote: "Writes only GitHub file/ref caches, visibility decisions, reader proofs and finite read claims, which cache GitHub state and change no Dispatch project or document, " +
 		"and, for a verified browser person whose linked GitHub account's access token has expired, that token's refresh in github_connections (github.Connections.Refresh): " +
 		"the claim of the connection, then the rotated sealed token pair, reconnect_required with both tokens removed, or the claim's release where GitHub spent nothing. " +
@@ -180,7 +181,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		return
 	}
 	if !named {
-		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
 	owner, name, _ = strings.Cut(repository, "/")
@@ -200,19 +201,19 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		return
 	}
 	if verdict, _ := dispatchgithub.Judge(authority.State); verdict == dispatchgithub.Deny {
-		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
 	httpanswer.DeclareReadBound(w, snippetReadBound)
 	file, err := s.GithubSnippets.Read(r.Context(), s.Deps.GitHub, pool, reader, as, authority.Generation, owner, name, query.Blob, segments)
 	if err != nil {
 		warn("dispatch: the file of a GitHub snippet could not be read", err)
-		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
 	lines, held := gitHubSnippetLinesOf(file.Content, first, last)
 	if !held {
-		core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+		routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 		return
 	}
 	var grant dispatchgithub.Grant
@@ -220,7 +221,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		reader, err = s.currentSnippetReader(r.Context(), reader)
 		if err != nil {
 			warn("dispatch: the linked reader of a GitHub snippet could not be read again before its lines were answered", err)
-			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
 		authority, err = snippetAuthority(r.Context(), pool, repository, reader)
@@ -234,7 +235,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 			break
 		}
 		if verdict == dispatchgithub.Deny || checks >= 2 {
-			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
 		httpanswer.DeclareReadBound(w, snippetReadBound)
@@ -243,13 +244,13 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, query 
 		endWait()
 		if err != nil {
 			warn("dispatch: the authority of a GitHub snippet's repository could not be checked again", err)
-			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
+			routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
 	}
 	w.Header().Set(contracts.GitHubSnippetRepositoryIDHeader, strconv.FormatInt(authority.RepositoryID, 10))
 	w.Header().Set(contracts.GitHubSnippetValidityMSHeader, strconv.FormatInt(grant.Validity(authority.Now).Milliseconds(), 10))
-	core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.Commit, Path: file.Path, Lines: lines}})
+	routing.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{Snippet: &gitHubSnippetLines{Commit: file.Commit, Path: file.Path, Lines: lines}})
 }
 
 func gitHubSnippetLinesOf(content string, first, last int) ([]string, bool) {

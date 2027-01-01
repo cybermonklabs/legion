@@ -616,7 +616,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 		{name: "recheck/shared/success", operation: "recheck_authority", shared: true},
 		{name: "recheck/shared/error", operation: "recheck_authority", fail: true, shared: true},
 		{name: "recheck/other_process", operation: "recheck_authority", shared: true, otherProcess: true},
-		{name: "recheck/held_statement", operation: "recheck_authority", statement: "insert into github_read_claims as c"},
+		{name: "recheck/held_statement", operation: "recheck_authority", statement: "insert into duty_holds "},
 		{name: "recheck/held_authority_statement", operation: "recheck_authority", statement: "select clock_timestamp(), coalesce(g.generation, 0)"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -59,6 +59,9 @@ func (s *server) listPersonSignIns(w http.ResponseWriter, r *http.Request, _, _ 
 // sign-ins by trying ids. The revoking person is the one the request names, which the broker
 // takes on the caller's word as every relayed revoke does: a revoke only takes power away. Where
 // operator names an account, that account is recorded as the one who revoked.
+//
+// The line it logs names the thumbprint of that box key, on a repeat too: once the broker's database
+// is restored from a backup, the log is the only list of the sign-ins revoked since.
 func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, callerName, operator string) {
 	id, ok := pathUUID(w, r, "id", "SIGNIN_ID_INPUT", "sign-in")
 	if !ok {
@@ -72,7 +75,7 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	person := record.CanonicalLogin(body.Person)
-	ended, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, operator)
+	revoked, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, operator)
 	switch {
 	case errors.Is(err, store.ErrNoSignIn):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no sign-in of that person has that id")
@@ -81,8 +84,9 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		writeInternal(w, "revoke person sign-in", err)
 		return
 	}
-	slog.Info("person sign-in revoked", "caller", callerName, "person", person, "signin", id, "tokens_ended", ended)
-	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: ended})
+	slog.Info("person sign-in revoked", "caller", callerName, "person", person, "signin", id,
+		"thumbprint", revoked.Thumbprint, "tokens_ended", revoked.Tokens)
+	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: revoked.Tokens})
 }
 
 // revokePersonSignInBody is POST /v1/person-signins/{id}/revoke's body.
