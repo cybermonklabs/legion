@@ -144,6 +144,9 @@
         "string"
       ]
     },
+    "plan_facts": {
+      "$ref": "#/components/schemas/PlanFacts"
+    },
     "primary_artifact_id": {
       "type": "string"
     },
