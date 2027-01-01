@@ -3984,8 +3984,11 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation, end
 		// row's) is relaunched by its machine, as after a prompt retirement (launchGated): the task roster's pass
 		// starts such a worker only for a role that an agent program runs, so a queued worker of another role would
 		// stay down. For an agent program's role both may try, but only one start is made: each start runs under the
-		// machine's lock, the roster's start refuses a launch under way and starts nothing for a running process
-		// (startTaskProcess), and it drops the machine's armed relaunch (letGo).
+		// machine's lock, and the roster's start refuses a launch under way and starts nothing for a running process
+		// (startTaskProcess). A roster's start that finds the machine's relaunch armed writes the claim's next
+		// generation (writeTry), so the armed relaunch's timer, which carries the generation it was armed in, is
+		// dropped as stale when it fires (fence). The start also lets the ended process go (letGo), which disarms that
+		// relaunch. Either one stops a second start.
 		ownTask := m.claim.Role != claim.RoleArchitect && holdsMachineTask(m.claim.Pending)
 		if err != nil || exact && !ownTask {
 			return errors.Join(err, m.taskProcessDied(ctx, observation.Cause.Kind, endRecorded))
