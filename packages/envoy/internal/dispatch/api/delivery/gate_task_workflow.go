@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -230,7 +231,7 @@ func (g *GateReader) settleJoinedTaskMergesOnce(ctx context.Context, issue strin
 	if !w.Open || !w.Plan.TaskForm() {
 		return nil
 	}
-	openJoined := apiMoveCore.HasJoinedMerge(w)
+	openJoined := legionkit.HasJoinedMerge(w)
 	for _, c := range candidates {
 		pull := w.Pull(c.repo, c.number)
 		if pull == nil || pull.Head != c.head {

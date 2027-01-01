@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -224,7 +225,7 @@ func TestCreateExternalIssueIsIdempotentDuringConcurrentCreation(t *testing.T) {
 	}
 	if err := database.Pool.QueryRow(context.Background(), `
 		select count(*) from issue_external_links where url = $1
-	`, core.ExternalURLForTest("owner/repo", "777")).Scan(&linkRows); err != nil {
+	`, issuekit.ExternalURLForTest("owner/repo", "777")).Scan(&linkRows); err != nil {
 		t.Fatalf("count external links: %v", err)
 	}
 	if issueRows != 1 || linkRows != 1 {
@@ -1298,7 +1299,7 @@ func TestIssuePatchKeepsOtherURLPathsCaseSensitive(t *testing.T) {
 	}
 }
 
-// the first write (refuseTakenExternalLinks), and the request's own repeat is refused there, in
+// the first write (RefuseTakenExternalLinks), and the request's own repeat is refused there, in
 func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -1515,7 +1516,7 @@ func TestExternalIssueLinkWritersWaitAndReadTheCommittedOwner(t *testing.T) {
 	}
 }
 
-// are read before the patch's first write (refuseTakenExternalLinks), and the components in its
+// are read before the patch's first write (RefuseTakenExternalLinks), and the components in its
 func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewComponentTreeServer(t)
@@ -1565,7 +1566,7 @@ func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing
 	}
 }
 
-// write (refuseTakenExternalLinks): a URL that is no absolute HTTP(S) URL ahead of one another
+// write (RefuseTakenExternalLinks): a URL that is no absolute HTTP(S) URL ahead of one another
 func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
