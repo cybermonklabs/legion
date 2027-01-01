@@ -8,6 +8,7 @@ import { readAfterOwnEdit } from "../../api/corrected-post";
 import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
+import { sameRead } from "../../api/read-purpose";
 import type {
   Actor,
   Anchor,
@@ -344,15 +345,20 @@ async function readIssueMarginComments(
   artifact: string,
   signal: AbortSignal
 ): Promise<CommentWithTrees[]> {
+  const same = sameRead();
   const comments: CommentWithTrees[] = [];
+  const readBefore = (cursor: string | undefined) =>
+    same(() =>
+      api.listCommentThreads(
+        key,
+        { artifact, before: cursor, limit: MAX_THREAD_PAGE_LIMIT },
+        undefined,
+        signal
+      )
+    );
   let before: string | null = null;
   do {
-    const page = await api.listCommentThreads(
-      key,
-      { artifact, before: before ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
-      undefined,
-      signal
-    );
+    const page = await readBefore(before ?? undefined);
     for (const { comment, replies } of page.threads ?? []) {
       comments.push(comment);
       if (replies !== null) {
