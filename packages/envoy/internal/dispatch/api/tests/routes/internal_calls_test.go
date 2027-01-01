@@ -74,23 +74,8 @@ func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 	} {
 		t.Run(broken.why, func(t *testing.T) {
 			t.Parallel()
-			registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
-			rows := core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))
-			changed := 0
-			planted := slices.Clone(*rows)
-			for at, build := range planted {
-				planted[at] = func(s *core.Server) core.RouteRow {
-					declared := build(s)
-					if declared.Method+" "+declared.Pattern == broken.row {
-						broken.change(&declared)
-						changed++
-					}
-					return declared
-				}
-			}
-			*rows = planted
-			if refusal := testserver.RegisterRefusalOf(t, registries); changed == 0 || !strings.Contains(refusal, broken.want) {
-				t.Errorf("the server started with the %d changed rows, or refused them with %q, want a refusal that says %q", changed, refusal, broken.want)
+			if refusal := changedRowRefusal(t, broken.row, broken.change); !strings.Contains(refusal, broken.want) {
+				t.Errorf("the server refused the changed row with %q, want a refusal that says %q", refusal, broken.want)
 			}
 		})
 	}

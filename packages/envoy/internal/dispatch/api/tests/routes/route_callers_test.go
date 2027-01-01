@@ -194,23 +194,7 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 	}
 	for _, plant := range rowPlants {
 		t.Run(plant.why, func(t *testing.T) {
-			registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
-			planted := slices.Clone((*core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))))
-			index := slices.IndexFunc(planted, func(build func(*core.Server) core.RouteRowForTest) bool {
-				built := build(&core.Server{})
-				return built.Method+" "+built.Pattern == plant.row
-			})
-			if index < 0 {
-				t.Fatalf("no row file declares %s", plant.row)
-			}
-			build := planted[index]
-			planted[index] = func(s *core.Server) core.RouteRowForTest {
-				built := build(s)
-				plant.change(&built)
-				return built
-			}
-			(*core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))) = planted
-			refusal := testserver.RegisterRefusalOf(t, registries)
+			refusal := changedRowRefusal(t, plant.row, plant.change)
 			method, pattern, _ := strings.Cut(plant.row, " ")
 			for _, version := range plant.versions {
 				refused(t, refusal, method+" "+version+pattern)
