@@ -240,7 +240,7 @@ func TestAClientThatLeavesASwitchIsNoErrorOfTheServer(t *testing.T) {
 		body   map[string]any
 	}{
 		"/api/v2/issues/{key}/results": {"/api/v2/issues/" + issue + "/results", nil},
-		"/api/v2/results":              {"/api/v2/results", map[string]any{"kind": "check", "issue": issue}},
+		"/api/v2/switched-results":     {"/api/v2/switched-results", map[string]any{"kind": "check", "issue": issue}},
 	} {
 		left, leave := context.WithCancel(t.Context())
 		leave()
@@ -270,7 +270,7 @@ func TestAFailureToReadTheCallerIsLoggedOnceAtASwitch(t *testing.T) {
 	})
 	handler := testserver.BesideRows(rig.Served, rig.Handler, switchedResultsRow(t, rig.Served))
 	answer := httptest.NewRecorder()
-	handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/api/v2/results", strings.NewReader(`{"kind":"check"}`)))
+	handler.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/api/v2/switched-results", strings.NewReader(`{"kind":"check"}`)))
 	if faults := apitest.ErrorLines(logged); answer.Code != http.StatusInternalServerError || len(faults) != 1 {
 		t.Errorf("answered %d %s with %d ERROR lines, want 500 and one:\n%s", answer.Code, answer.Body.String(), len(faults), strings.Join(faults, "\n"))
 	}
@@ -293,7 +293,7 @@ func TestTheServerStartsWithATryThatOnlyACaseServes(t *testing.T) {
 	}{
 		{"/api/v2/issues/" + rig.issue + "/results/dry-run", `{` + switchedRest + `}`, http.StatusNotFound},
 		{"/api/v1/issues/" + rig.issue + "/results/dry-run", `{` + switchedRest + `}`, http.StatusOK},
-		{"/api/v2/results?dry_run=true", rig.check(""), http.StatusOK},
+		{"/api/v2/switched-results?dry_run=true", rig.check(""), http.StatusOK},
 	} {
 		if answer := rig.post(t, tried.target, tried.body, ""); answer.Code != tried.status {
 			t.Errorf("POST %s: answered %d %s, want %d", tried.target, answer.Code, answer.Body.String(), tried.status)

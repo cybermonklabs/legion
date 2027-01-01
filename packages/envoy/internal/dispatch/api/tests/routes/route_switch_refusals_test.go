@@ -79,7 +79,7 @@ func TestARefusalOfASwitchReadsTheBodyAndNamesTheEndOfTheToken(t *testing.T) {
 		header.Set("Content-Type", "application/json")
 		header.Set("Authorization", "Bearer "+sent.bearer)
 		half := len(sent.body) / 2
-		answer, body := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, "/api/v2/results", header, len(sent.body), sent.body[:half]).Finish(sent.body[half:])
+		answer, body := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, "/api/v2/switched-results", header, len(sent.body), sent.body[:half]).Finish(sent.body[half:])
 		if answer.StatusCode != sent.status || answer.Close {
 			t.Errorf("%s: answered %d %s, and the connection closes: %t, want %d on a connection that stays", sent.name, answer.StatusCode, body, answer.Close, sent.status)
 		}
@@ -147,7 +147,7 @@ func TestASwitchAnswersAtTheAddressOfAProgram(t *testing.T) {
 	})
 	rig := newSwitchRigOn(t, registering(registries))
 	held := rig.written(t)
-	for _, target := range []string{"/api/internal/made-up-calls", "/api/internal/made-up-results", "/api/v2/results"} {
+	for _, target := range []string{"/api/internal/made-up-calls", "/api/internal/made-up-results", "/api/v2/switched-results"} {
 		if tried := rig.post(t, target+"?dry_run=true", rig.check(""), ""); tried.Code != http.StatusOK || rig.written(t) != held {
 			t.Errorf("a try at %s: answered %d %s, and the store holds %s", target, tried.Code, tried.Body.String(), rig.written(t))
 		}
@@ -157,7 +157,7 @@ func TestASwitchAnswersAtTheAddressOfAProgram(t *testing.T) {
 		held = rig.written(t)
 	}
 	key := uuid.NewString()
-	first, again := rig.post(t, "/api/v2/results", rig.check(""), key), rig.post(t, "/api/internal/made-up-results", rig.check(""), key)
+	first, again := rig.post(t, "/api/v2/switched-results", rig.check(""), key), rig.post(t, "/api/internal/made-up-results", rig.check(""), key)
 	if first.Code != http.StatusCreated || !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() || rig.written(t) != oneMore(held) {
 		t.Errorf("one key at both addresses: answered %d %s\nand then %d %s, and the store holds %s", first.Code, first.Body.String(), again.Code, again.Body.String(), rig.written(t))
 	}

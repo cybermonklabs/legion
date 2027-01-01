@@ -300,7 +300,6 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityClasses.stampSQL("workflow_run_reports") },
 		RowSecurityLeftToFillSQL,
 		RowSecurityRoleFailedSQL,
-		RowSecurityTestReportRecordedSQL,
 		RowSecurityPrimaryKeyReadSQL,
 		RowSecurityUnseenReadersSQL,
 		checkInRowSecuritySQL,
@@ -310,6 +309,7 @@ func generatedStatements(t *testing.T) []string {
 		RowSecurityDirectPostLookupsSQL,
 		RowSecurityClosedRowsSQL,
 		RowSecurityReplyPreviewsSQL,
+		RowSecurityTestReportRecordedSQL,
 	} {
 		text, err := render()
 		if err != nil {

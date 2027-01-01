@@ -497,7 +497,7 @@ func requireRefusedNaming(t *testing.T, what string, answer *httptest.ResponseRe
 }
 
 // POST /api/v2/results takes one kind of result yet, test_report. A body that names no kind, or
-// names another one, is 400 RESULT_INPUT with a message that names the field kind, and stores
+// names another one, is 400 INVALID_INPUT with a message that names the field kind, and stores
 // nothing. check and spec_check, which the route is to take later, are refused alike for now.
 func TestAResultOfNoKindOrAnotherKindIsRefusedNamingKind(t *testing.T) {
 	t.Parallel()
@@ -513,7 +513,7 @@ func TestAResultOfNoKindOrAnotherKindIsRefusedNamingKind(t *testing.T) {
 	} {
 		body := pushReport()
 		change(body)
-		requireRefusedNaming(t, name, rig.send(t, token, body), http.StatusBadRequest, "RESULT_INPUT", "kind")
+		requireRefusedNaming(t, name, rig.send(t, token, body), http.StatusBadRequest, "INVALID_INPUT", "kind")
 	}
 	rig.requireNothingStored(t, "a result of no kind or of another kind")
 }
@@ -521,7 +521,7 @@ func TestAResultOfNoKindOrAnotherKindIsRefusedNamingKind(t *testing.T) {
 // A report names its project in its body, and a results token writes only its own project: a
 // project that it may not write is 403 PROJECT_SCOPE, and a project that does not exist, or a
 // private one that the token's person does not see, is 404 PROJECT_NOT_FOUND. A body that names
-// no project is 400 RESULT_INPUT with a message that names the field project. Each refusal comes
+// no project is 400 INVALID_INPUT with a message that names the field project. Each refusal comes
 // before the report's repository is held to the project's, and stores nothing.
 func TestAReportNamesItsProjectInItsBody(t *testing.T) {
 	t.Parallel()
@@ -547,8 +547,8 @@ func TestAReportNamesItsProjectInItsBody(t *testing.T) {
 		{"another project that is not private", func(body map[string]any) { body["project"] = other }, http.StatusForbidden, "PROJECT_SCOPE", ""},
 		{"a project that does not exist", func(body map[string]any) { body["project"] = "NOPE" }, http.StatusNotFound, "PROJECT_NOT_FOUND", ""},
 		{"a private project the token's person does not see", func(body map[string]any) { body["project"] = hidden }, http.StatusNotFound, "PROJECT_NOT_FOUND", ""},
-		{"no project", func(body map[string]any) { delete(body, "project") }, http.StatusBadRequest, "RESULT_INPUT", "project"},
-		{"an empty project", func(body map[string]any) { body["project"] = " " }, http.StatusBadRequest, "RESULT_INPUT", "project"},
+		{"no project", func(body map[string]any) { delete(body, "project") }, http.StatusBadRequest, "INVALID_INPUT", "project"},
+		{"an empty project", func(body map[string]any) { body["project"] = " " }, http.StatusBadRequest, "INVALID_INPUT", "project"},
 	} {
 		body := pushReport()
 		row.change(body)
@@ -624,7 +624,7 @@ func TestTheSameReportInAnotherOrderAndCaseAnswersItsFirstReceipt(t *testing.T) 
 }
 
 // A test report has no dry run. dry_run in the query is 400 QUERY_KEY_UNKNOWN naming it, since the
-// route declares no query, and dry_run in the body, true or false, is 400 RESULT_INPUT naming it.
+// route declares no query, and dry_run in the body, true or false, is 400 INVALID_INPUT naming it.
 // Neither stores anything.
 func TestATestReportRefusesADryRun(t *testing.T) {
 	t.Parallel()
@@ -635,7 +635,7 @@ func TestATestReportRefusesADryRun(t *testing.T) {
 	for _, value := range []bool{true, false} {
 		body := pushReport()
 		body["dry_run"] = value
-		requireRefusedNaming(t, fmt.Sprintf("dry_run %t in the body", value), rig.send(t, token, body), http.StatusBadRequest, "RESULT_INPUT", "dry_run")
+		requireRefusedNaming(t, fmt.Sprintf("dry_run %t in the body", value), rig.send(t, token, body), http.StatusBadRequest, "INVALID_INPUT", "dry_run")
 	}
 	rig.requireNothingStored(t, "a report that asks for a dry run")
 }
@@ -663,7 +663,7 @@ func TestAPullRequestsReportIsBoundToItsCheckRunsHead(t *testing.T) {
 	rig.RefusedWith(t, rig.send(t, pullToken("97"), report(specResultsOtherCommit)), http.StatusForbidden, "CHECK_RUN_NOT_THE_RUNS")
 	rig.RefusedWith(t, rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit)), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
 	rig.RefusedWith(t, rig.send(t, pullToken("97"), apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{apitest.SpecResultsCommit})),
-		http.StatusBadRequest, "RESULT_INPUT")
+		http.StatusBadRequest, "INVALID_INPUT")
 	rig.RefusedWith(t, rig.send(t, pullToken("97"), apitest.TestReportBody(testReportMerge, "main", "pull_request", nil)),
 		http.StatusForbidden, "REPORT_NOT_THE_RUNS")
 	rig.requireNothingStored(t, "a pull request's report that is not bound")

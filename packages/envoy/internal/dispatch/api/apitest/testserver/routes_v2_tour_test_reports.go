@@ -17,7 +17,7 @@ func testReportsTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/results", Status: http.StatusCreated,
 			Setup:             TestReportByItsPublisher,
-			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 		},
 	}
 }

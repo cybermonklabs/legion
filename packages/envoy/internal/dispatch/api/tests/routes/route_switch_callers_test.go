@@ -66,7 +66,7 @@ func switchedResultsRow(t *testing.T, served *api.ServerForTest) core.RouteRowFo
 
 func resultsRowOf(entry func(pattern string) core.RouteRowForTest) core.RouteRowForTest {
 	row := core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/results", Versions: routing.OnlyV2,
+		Method: http.MethodPost, Pattern: "/switched-results", Versions: routing.OnlyV2,
 		Description: "Record one result of one check.",
 		Resource:    "results", Kind: routing.KindCollection, Key: "{id}",
 		By: core.CaseChoice{Value: "kind"}, Cases: core.Cases{}, DryRun: core.Cases{},
@@ -104,7 +104,7 @@ func (result switchedResult) atTheSwitch(t *testing.T, send callerfixture.Caller
 		t.Fatalf("read the body of %s: %v", result.mount(), err)
 	}
 	body["kind"], body[result.owner] = result.kind, strings.Split(send.Target, "/")[4]
-	send.Raw, send.Body, send.Target = nil, body, "/api/v2/results"
+	send.Raw, send.Body, send.Target = nil, body, "/api/v2/switched-results"
 	if result.dryRun {
 		send.Target += "?dry_run=true"
 	}

@@ -49,15 +49,15 @@ A pull request cannot change these settings: they are part of Dispatch's deploym
 
 The publisher job sends `POST /api/v2/results` with its results token, one report for each run attempt.
 The body names `kind` `test_report` and the report's `project`, the key of the project, beside the report's own members.
-A body that names no `kind`, or another kind, is `400 RESULT_INPUT`.
-A test report has no dry run: a body that names `dry_run` is `400 RESULT_INPUT`, and a `dry_run` query parameter is `400 QUERY_KEY_UNKNOWN`.
+A body that names no `kind`, or another kind, is `400 INVALID_INPUT`.
+A test report has no dry run: a body that names `dry_run` is `400 INVALID_INPUT`, and a `dry_run` query parameter is `400 QUERY_KEY_UNKNOWN`.
 Dispatch reads who sent the report from the token's GitHub claims and its own records only.
 It does not ask GitHub.
 Dispatch takes the report only when all of these are true:
 
 - The token is a results token (else `403 RESULTS_SCOPE_REQUIRED`).
 
-- The body names a `project` (else `400 RESULT_INPUT`) that the token may write.
+- The body names a `project` (else `400 INVALID_INPUT`) that the token may write.
   A project that the token may not write is `403 PROJECT_SCOPE`.
   A project that does not exist, or a private project that the token's person does not see, is `404 PROJECT_NOT_FOUND`.
 
@@ -83,7 +83,7 @@ Dispatch takes the report only when all of these are true:
 Beside `kind` and `project`, the report names `repository`, `commit`, `parents`, `run_id`, `run_attempt`, `run_kind`, `event`, `inventory` and `outcomes`.
 Its `repository`, `run_id`, `run_attempt`, `event` and `run_kind` must match the token's run (else `403 REPORT_NOT_THE_RUNS`).
 Its `commit` is the commit the run tested, which is the token's `sha` (else `403 COMMIT_NOT_THE_RUNS`).
-Dispatch refuses a member it does not know, at any depth, with `400 RESULT_INPUT`.
+Dispatch refuses a member it does not know, at any depth, with `400 INVALID_INPUT`.
 
 A pull request's run tests GitHub's merge commit M.
 Its report names M's two parents in `parents`: the base commit, then the pull request's head H.

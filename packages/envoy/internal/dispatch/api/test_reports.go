@@ -98,12 +98,12 @@ func readResultHead(body []byte) (resultHead, []byte, error) {
 	var head resultHead
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(body, &members); err != nil || members == nil {
-		return head, nil, core.Errorf(apicode.ResultInput, "a result is a JSON object that names its kind and its project")
+		return head, nil, core.Errorf(apicode.InvalidInput, "a result is a JSON object that names its kind and its project")
 	}
 	for name, into := range map[string]*string{"kind": &head.kind, "project": &head.project} {
 		if raw, named := members[name]; named {
 			if err := json.Unmarshal(raw, into); err != nil {
-				return head, nil, core.Errorf(apicode.ResultInput, "%s is a string: %v", name, err)
+				return head, nil, core.Errorf(apicode.InvalidInput, "%s is a string: %v", name, err)
 			}
 		}
 		delete(members, name)
@@ -120,11 +120,11 @@ func readResultHead(body []byte) (resultHead, []byte, error) {
 func resultKindRefused(kind string) error {
 	switch {
 	case kind == "":
-		return core.Errorf(apicode.ResultInput, "kind names the kind of result the body is, and this body names none: the one kind this operation takes yet is %s", resultKindTestReport)
+		return core.Errorf(apicode.InvalidInput, "kind names the kind of result the body is, and this body names none: the one kind this operation takes yet is %s", resultKindTestReport)
 	case len(kind) > 64:
-		return core.Errorf(apicode.ResultInput, "kind names a kind of %d bytes, and the one kind of result this operation takes yet is %s", len(kind), resultKindTestReport)
+		return core.Errorf(apicode.InvalidInput, "kind names a kind of %d bytes, and the one kind of result this operation takes yet is %s", len(kind), resultKindTestReport)
 	}
-	return core.Errorf(apicode.ResultInput, "kind is %q, and the one kind of result this operation takes yet is %s", kind, resultKindTestReport)
+	return core.Errorf(apicode.InvalidInput, "kind is %q, and the one kind of result this operation takes yet is %s", kind, resultKindTestReport)
 }
 
 // postResult takes one result, of the kind that its body names, from a CI job's results token.
@@ -167,7 +167,7 @@ func (s *server) postResult(w http.ResponseWriter, r *http.Request) {
 func (s *server) resultProject(r *http.Request, actor model.Actor, named string) (*http.Request, string, error) {
 	project := strings.ToUpper(strings.TrimSpace(named))
 	if project == "" {
-		return r, "", core.Errorf(apicode.ResultInput, "project names the project the result is of, and this body names none")
+		return r, "", core.Errorf(apicode.InvalidInput, "project names the project the result is of, and this body names none")
 	}
 	private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 	if err != nil {
@@ -203,7 +203,7 @@ func (s *server) resultProject(r *http.Request, actor model.Actor, named string)
 // refusal. members are the body's members other than kind and project.
 func (s *server) postTestReport(w http.ResponseWriter, r *http.Request, actor model.Actor, project string, head resultHead, members []byte) {
 	if head.dryRun {
-		s.WriteHandlerError(w, r, core.Errorf(apicode.ResultInput,
+		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidInput,
 			"dry_run: a %s has no dry run, so Dispatch refuses one and records nothing", resultKindTestReport))
 		return
 	}
@@ -256,38 +256,38 @@ func (s *server) postTestReport(w http.ResponseWriter, r *http.Request, actor mo
 }
 
 // readTestReportInput decodes the body strictly: a member that the report's schema does not
-// declare, at any depth, is 400 RESULT_INPUT, since a report's words are its evidence.
+// declare, at any depth, is 400 INVALID_INPUT, since a report's words are its evidence.
 func readTestReportInput(body []byte) (cireportwire.TestReportInput, error) {
 	var input cireportwire.TestReportInput
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
-		return input, core.Errorf(apicode.ResultInput, "the test report does not hold to its schema: %v", err)
+		return input, core.Errorf(apicode.InvalidInput, "the test report does not hold to its schema: %v", err)
 	}
 	if _, _, err := refs.SplitGitHubRepo(input.Repository); err != nil {
-		return input, core.Errorf(apicode.ResultInput, "repository %q is not a GitHub owner/name", input.Repository)
+		return input, core.Errorf(apicode.InvalidInput, "repository %q is not a GitHub owner/name", input.Repository)
 	}
 	if !commitid.Valid(input.Commit) {
-		return input, core.Errorf(apicode.ResultInput, "commit is the tested commit: %s", commitid.Words)
+		return input, core.Errorf(apicode.InvalidInput, "commit is the tested commit: %s", commitid.Words)
 	}
 	for _, parent := range input.Parents {
 		if !commitid.Valid(parent) {
-			return input, core.Errorf(apicode.ResultInput, "each of parents is a parent of the tested commit: %s", commitid.Words)
+			return input, core.Errorf(apicode.InvalidInput, "each of parents is a parent of the tested commit: %s", commitid.Words)
 		}
 	}
 	if input.RunID <= 0 || input.RunAttempt <= 0 || input.RunAttempt > math.MaxInt32 {
-		return input, core.Errorf(apicode.ResultInput, "run_id and run_attempt name a positive GitHub Actions run and attempt")
+		return input, core.Errorf(apicode.InvalidInput, "run_id and run_attempt name a positive GitHub Actions run and attempt")
 	}
 	switch input.RunKind {
 	case testReportPullRequest, testReportGroup, testReportMain:
 	default:
-		return input, core.Errorf(apicode.ResultInput, "run_kind is pull_request, group or main")
+		return input, core.Errorf(apicode.InvalidInput, "run_kind is pull_request, group or main")
 	}
 	if strings.TrimSpace(input.Event) == "" {
-		return input, core.Errorf(apicode.ResultInput, "event names the event that started the run")
+		return input, core.Errorf(apicode.InvalidInput, "event names the event that started the run")
 	}
 	if input.RunKind == testReportPullRequest && len(input.Parents) != 2 {
-		return input, core.Errorf(apicode.ResultInput,
+		return input, core.Errorf(apicode.InvalidInput,
 			"a pull_request report names both parents of the tested merge commit, the base and the pull request's head, and this one names %d", len(input.Parents))
 	}
 	return input, nil

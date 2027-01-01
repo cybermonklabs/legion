@@ -139,7 +139,7 @@ func TestASwitchRefusesARequestWhoseCaseOrTargetIsInDoubt(t *testing.T) {
 			"INVALID_QUERY", []string{"dry_run", "spec_check"}},
 		{"a body that is no object", "", `["check"]`, "INVALID_JSON", nil},
 	} {
-		requireRefused(t, doubt.name, rig.post(t, "/api/v2/results"+doubt.target, doubt.body, ""), http.StatusBadRequest, doubt.code, doubt.words...)
+		requireRefused(t, doubt.name, rig.post(t, "/api/v2/switched-results"+doubt.target, doubt.body, ""), http.StatusBadRequest, doubt.code, doubt.words...)
 	}
 	both := faultList()
 	both.By, both.Cases = core.CaseChoice{Sent: []string{"issue", "agent"}}, core.Cases{"issue": both.Cases["issue"], "agent": both.Cases["all"]}
@@ -166,11 +166,11 @@ func TestASwitchRefusesARequestWhoseCaseOrTargetIsInDoubt(t *testing.T) {
 		{"a null member of another kind", rig.check(`,"carried_from":null`)},
 		{"a member that no kind declares", rig.check(`,"colour":"red"`)},
 	} {
-		if answer := rig.post(t, "/api/v2/results", taken.body, ""); answer.Code != http.StatusCreated {
+		if answer := rig.post(t, "/api/v2/switched-results", taken.body, ""); answer.Code != http.StatusCreated {
 			t.Errorf("%s: answered %d %s, want 201", taken.name, answer.Code, answer.Body.String())
 		}
 	}
-	requireRefused(t, "a member that no kind declares, to a case that refuses one", rig.post(t, "/api/v2/results",
+	requireRefused(t, "a member that no kind declares, to a case that refuses one", rig.post(t, "/api/v2/switched-results",
 		`{"kind":"carry",`+issue+`"check":"k1","commit":"`+apitest.FormerB+`","carried_from":"`+apitest.FormerA+`","reason":"Nothing it reads changed.","colour":"red"}`, ""),
 		http.StatusBadRequest, "RESULT_INPUT", "colour")
 	if written := rig.written(t); written != "3 results, 3 events" {
@@ -190,10 +190,10 @@ func TestASwitchAnswersAHiddenOrMisnamedTargetAsOneThatIsNotThere(t *testing.T) 
 		}
 		return `{"kind":"check","issue":` + string(encoded) + `,` + switchedRest + `}`
 	}
-	absent := rig.post(t, "/api/v2/results", at("OPEN-99999"), "")
+	absent := rig.post(t, "/api/v2/switched-results", at("OPEN-99999"), "")
 	requireRefused(t, "an issue that is not there", absent, http.StatusNotFound, "ISSUE_NOT_FOUND")
 	for _, name := range []string{rig.issue + "/results", rig.issue + "/../" + rig.other, "..", "%2F", rig.issue + "?dry_run=true", rig.issue + "#k1", "{key}", "{slug}", rig.issue + "\x00"} {
-		answer := rig.post(t, "/api/v2/results", at(name), "")
+		answer := rig.post(t, "/api/v2/switched-results", at(name), "")
 		if answer.Code != absent.Code && answer.Code != http.StatusBadRequest || answer.Code == http.StatusNotFound && apitest.RefusalCode(answer.Body.Bytes()) != "ISSUE_NOT_FOUND" {
 			t.Errorf("the issue %q: answered %d %s, want the refusal of an issue that is not there", name, answer.Code, answer.Body.String())
 		}
@@ -204,9 +204,9 @@ func TestASwitchAnswersAHiddenOrMisnamedTargetAsOneThatIsNotThere(t *testing.T) 
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, "stranger@example.com", "full", "")
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"kind": "check", "issue": rig.other})
-	hidden := outsider.send(t, "/api/v2/results", body, uuid.NewString())
+	hidden := outsider.send(t, "/api/v2/switched-results", body, uuid.NewString())
 	body["issue"] = "HIDDEN-99999"
-	missing := outsider.send(t, "/api/v2/results", body, uuid.NewString())
+	missing := outsider.send(t, "/api/v2/switched-results", body, uuid.NewString())
 	requireRefused(t, "an issue of a hidden project", hidden, http.StatusNotFound, "ISSUE_NOT_FOUND")
 	same := strings.ReplaceAll(missing.Body.String(), "HIDDEN-99999", rig.other)
 	if hidden.Body.String() != same || fmt.Sprint(withoutRequestID(hidden.Header())) != fmt.Sprint(withoutRequestID(missing.Header())) {
@@ -239,11 +239,11 @@ func TestATokenForOneProjectWritesNoResultInAnotherThroughASwitch(t *testing.T) 
 	}
 	old := agent.send(t, "/api/v2/issues/"+rig.other+"/results", rest(nil), uuid.NewString())
 	requireRefused(t, "the route of the case", old, http.StatusForbidden, "PROJECT_SCOPE")
-	switched := agent.send(t, "/api/v2/results", rest(map[string]any{"kind": "check", "issue": rig.other}), uuid.NewString())
+	switched := agent.send(t, "/api/v2/switched-results", rest(map[string]any{"kind": "check", "issue": rig.other}), uuid.NewString())
 	if switched.Code != old.Code || switched.Body.String() != old.Body.String() {
 		t.Errorf("the switch: %d %s\nthe route of the case: %d %s", switched.Code, switched.Body.String(), old.Code, old.Body.String())
 	}
-	if answer := agent.send(t, "/api/v2/results", rest(map[string]any{"kind": "check", "issue": rig.issue}), uuid.NewString()); answer.Code != http.StatusCreated {
+	if answer := agent.send(t, "/api/v2/switched-results", rest(map[string]any{"kind": "check", "issue": rig.issue}), uuid.NewString()); answer.Code != http.StatusCreated {
 		t.Errorf("the token's own project: answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 	if written := rig.written(t); written != "1 results, 1 events" {
@@ -254,7 +254,7 @@ func TestATokenForOneProjectWritesNoResultInAnotherThroughASwitch(t *testing.T) 
 func TestASwitchKeepsOneWriteUnderOneKey(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
-	const address = "/api/v2/results"
+	const address = "/api/v2/switched-results"
 	old := "/api/v2/issues/" + rig.issue + "/results"
 	carry := `{"kind":"carry","issue":"` + rig.issue + `","check":"k1","commit":"` + apitest.FormerB + `","carried_from":"` + apitest.FormerA + `","reason":"Nothing it reads changed."}`
 	elsewhere := strings.Replace(rig.check(""), rig.issue, rig.other, 1)
@@ -322,15 +322,15 @@ func TestASwitchGivesAKeptAnswerToNoOtherCaller(t *testing.T) {
 	rig := newSwitchRig(t)
 	body, key := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"kind": "check", "issue": rig.issue}), uuid.NewString()
 	agent := agentOfThePerson(t, rig.BrokerTokenRig, "an agent of the person", repeatsOpen)
-	first := agent.send(t, "/api/v2/results", body, key)
+	first := agent.send(t, "/api/v2/switched-results", body, key)
 	requireWritten(t, "the first write", first, http.StatusCreated)
 	readOnly := agentHolding(t, rig.BrokerTokenRig, "the same person's agent with a read-only token", readsAlone)
-	requireRefused(t, readOnly.name, readOnly.send(t, "/api/v2/results", body, key), http.StatusForbidden, "READ_ONLY_TOKEN")
+	requireRefused(t, readOnly.name, readOnly.send(t, "/api/v2/switched-results", body, key), http.StatusForbidden, "READ_ONLY_TOKEN")
 	testserver.SeedMember(t, rig.Database, rig.Deps, "stranger@example.com", "full", "")
 	stranger := agentHolding(t, rig.BrokerTokenRig, "an agent of another person", func(says *ciphertoken.Introspection) {
 		says.Person, says.Projects = "stranger@example.com", []string{repeatsOpen}
 	})
-	if answer := stranger.send(t, "/api/v2/results", body, key); answer.Body.String() == first.Body.String() || isKeptAnswer(answer, http.StatusCreated) {
+	if answer := stranger.send(t, "/api/v2/switched-results", body, key); answer.Body.String() == first.Body.String() || isKeptAnswer(answer, http.StatusCreated) {
 		t.Errorf("%s got the kept answer of the first caller: %d %s", stranger.name, answer.Code, answer.Body.String())
 	}
 }
@@ -350,7 +350,7 @@ func TestASwitchRefusesACredentialBeforeItReadsTheBody(t *testing.T) {
 		if waits {
 			header.Set("Expect", "100-continue")
 		}
-		response, answer := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, "/api/v2/results", header, 512<<10, nil).Answer()
+		response, answer := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, "/api/v2/switched-results", header, 512<<10, nil).Answer()
 		if response.StatusCode != http.StatusUnauthorized {
 			t.Errorf("a body that never comes (Expect %v): answered %d %s, want 401", waits, response.StatusCode, answer)
 		}
@@ -368,10 +368,10 @@ func TestAServerServesARouteWithCasesFromItsTable(t *testing.T) {
 	})
 	rig := newSwitchRigOn(t, registering(registries))
 	before := rig.written(t)
-	if tried := rig.post(t, "/api/v2/results?dry_run=true", rig.check(""), ""); tried.Code != http.StatusOK || rig.written(t) != before {
+	if tried := rig.post(t, "/api/v2/switched-results?dry_run=true", rig.check(""), ""); tried.Code != http.StatusOK || rig.written(t) != before {
 		t.Errorf("a try: answered %d %s, and the store went from %s to %s", tried.Code, tried.Body.String(), before, rig.written(t))
 	}
-	if first := rig.post(t, "/api/v2/results", rig.check(""), uuid.NewString()); first.Code != http.StatusCreated || rig.written(t) != oneMore(before) {
+	if first := rig.post(t, "/api/v2/switched-results", rig.check(""), uuid.NewString()); first.Code != http.StatusCreated || rig.written(t) != oneMore(before) {
 		t.Errorf("a write: answered %d %s, and the store went from %s to %s", first.Code, first.Body.String(), before, rig.written(t))
 	}
 	document := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, "/api/v2/openapi", nil), apitest.BrokerTestPerson))
@@ -384,10 +384,10 @@ func TestAServerServesARouteWithCasesFromItsTable(t *testing.T) {
 	if err := json.Unmarshal(document.Body.Bytes(), &served); err != nil {
 		t.Fatalf("read the document of the API: %v", err)
 	}
-	if names := slices.Sorted(maps.Keys(served.Paths["/api/v2/results"]["post"].Cases)); !slices.Equal(names, []string{"carry", "check", "spec_check"}) {
+	if names := slices.Sorted(maps.Keys(served.Paths["/api/v2/switched-results"]["post"].Cases)); !slices.Equal(names, []string{"carry", "check", "spec_check"}) {
 		t.Errorf("the document of the API names the cases %q", names)
 	}
-	refusals := served.Paths["/api/v2/results"]["post"].Refusals
+	refusals := served.Paths["/api/v2/switched-results"]["post"].Refusals
 	for _, result := range switchedResults {
 		for code := range served.Paths["/api/v2"+result.entry]["post"].Refusals {
 			if _, named := refusals[code]; !named {

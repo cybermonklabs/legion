@@ -341,10 +341,10 @@ func TestARefusalOfASwitchNamesTheStepsThatAreDone(t *testing.T) {
 	}{
 		{"the gates", reader, "/api/v2/issues/" + rig.issue + "/comments", "/api/v2/made-up-comments",
 			map[string]any{"body": "Hello."}, map[string]any{"issue": rig.issue, "body": "Hello."}, http.StatusForbidden},
-		{"the choice of the case", writer, "", "/api/v2/results", nil, map[string]any{"kind": "poll", "issue": rig.issue}, http.StatusBadRequest},
+		{"the choice of the case", writer, "", "/api/v2/switched-results", nil, map[string]any{"kind": "poll", "issue": rig.issue}, http.StatusBadRequest},
 	} {
 		id := uuid.NewString()
-		first := step(writer, id, "/api/v2/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"kind": "check", "issue": rig.issue}))
+		first := step(writer, id, "/api/v2/switched-results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"kind": "check", "issue": rig.issue}))
 		requireWritten(t, "the first step", first, http.StatusCreated)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
 		refused := step(refusal.token, id, refusal.target, refusal.body)
