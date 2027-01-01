@@ -50,7 +50,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.WordsChangedBody{}}},
 			Also:     []core.RouteAnswer{askDryRunAnswer},
 		},
-		Authorities: append(routing.AnyoneChanges("question", "options", "multiple", "urgency", "delete_count", "words_revision"), askAskedOfAuthority),
+		Authorities: append(routing.AnyoneChanges("question", "options", "multiple", "urgency", "delete_count", "words_revision", "authored_question", "ref", "pictures", "uploads"), askAskedOfAuthority),
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		WritesContent: true,
 		IDs:           v2AskIDs(),
