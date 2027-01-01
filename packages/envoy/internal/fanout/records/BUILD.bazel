@@ -31,8 +31,10 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "chain_live_test.go",
         "decode_test.go",
         "records_live_test.go",
+        "restored_live_test.go",
         "sessions_live_test.go",
     ],
     deadline = 60,  # keep
@@ -43,6 +45,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/catchup/stores",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/look",
         "//packages/envoy/internal/fanout/route",
@@ -52,6 +55,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
