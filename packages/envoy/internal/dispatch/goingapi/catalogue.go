@@ -44,9 +44,11 @@ import (
 // asks for one of them; Edits says the write changes a document's text by a batch the bar
 // builds from a person's words; Evented says each change the write makes appends an event, so
 // a write that answers 2xx and names no event in its write_recipients changed nothing; Copied
-// names the body members a write takes from the record its path names; and Leaves, on a write
-// with no Undo, says what an Undo of the run leaves behind of it, so its row says so before the
-// person approves it.
+// names the body members a write takes from the record its path names; Leaves, on a write with no
+// Undo, says what an Undo of the run leaves behind of it, so its row says so before the person
+// approves it; and Unfilled names the members that the bar leaves out of every write it builds,
+// each with why a person's words give it none ("request_id": "it names the request an agent's
+// attempt answered").
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -76,6 +78,7 @@ type Declared struct {
 	Evented       bool
 	Copied        Copied
 	Leaves        Leaves
+	Unfilled      map[string]string
 }
 
 // Leaves is what an Undo of the run leaves behind of a write that has no Undo: LeavesNothing says
@@ -256,9 +259,9 @@ type Parameter struct {
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
 // Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
-// Lead, Same, Beyond, Edits, Evented, Copied and Leaves are as the route declares them, Records naming each
-// read, Copied its read and Same a write by the name of its operation in the catalogue, and Of a
-// served pattern; Needs holds the arm's.
+// Lead, Same, Beyond, Edits, Evented, Copied, Leaves and Unfilled are as the route declares them,
+// Records naming each read, Copied its read and Same a write by the name of its operation in the
+// catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -298,6 +301,7 @@ type Operation struct {
 	Evented       bool
 	Copied        Copied
 	Leaves        Leaves
+	Unfilled      map[string]string
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -387,6 +391,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		case !operation.Copied.Made() && (len(operation.Copied.Members) != 0 || operation.Copied.Options != "" || operation.Copied.Rest != ""),
 			(operation.Copied.Options == "") != (operation.Copied.Labels == ""):
 			return Catalogue{}, fmt.Errorf("%s copies members from a record with no read of it, or names options without their labels: %+v", operation.Name, operation.Copied)
+		case slices.Contains(slices.Collect(maps.Values(operation.Unfilled)), ""):
+			return Catalogue{}, fmt.Errorf("%s leaves members out of the writes the bar builds and gives no reason for one: %v", operation.Name, operation.Unfilled)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,

@@ -195,6 +195,7 @@ func goingAPIOperations(
 		Evented:       route.Going.Evented,
 		Copied:        goingAPICopied(route.Going.Copied),
 		Leaves:        route.Going.Leaves,
+		Unfilled:      route.Going.Unfilled,
 	}
 	if shared.Leaves != goingapi.LeavesNothing && shared.Undo.Made() {
 		return nil, nil, fmt.Errorf("its declaration says what an Undo leaves of it (%s), and gives it an Undo", shared.Leaves)
