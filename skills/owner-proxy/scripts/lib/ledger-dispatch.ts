@@ -1,15 +1,20 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import {
-  captureCommand,
-  captureDispatchLedgerCommand,
-  type DispatchGet,
-  dispatchApiAnswer,
-} from "./commands.ts";
+import { captureDispatchLedgerCommand, type DispatchGet } from "./commands.ts";
 import { datedDays } from "./entry-format.ts";
+import { acquireExclusiveFlock } from "./file-flock.ts";
 import { field, stringField } from "./json.ts";
-import type { LedgerBackend, LedgerSnapshot } from "./ledger.ts";
+import type { InsertResult, LedgerBackend, LedgerInsert, LedgerSnapshot } from "./ledger.ts";
+import {
+  createProjectDay,
+  type DayCreateResult,
+  dayHeading,
+  dayOfDocument,
+  dispatchLedgerGet,
+  ledgerCommandTimeoutMs,
+  readCanonicalProjectDay,
+} from "./ledger-day-create.ts";
 import {
   type CommandText,
   type RecordDocument,
@@ -19,8 +24,10 @@ import {
   recordSectionPlacement,
   recordSlug,
 } from "./record-doc.ts";
+import { checkWakeDeadline } from "./wake-deadline.ts";
 
 type Scope = "issue" | "project";
+
 interface Edit {
   scope: Scope;
   key: string;
@@ -29,83 +36,102 @@ interface Edit {
   after: string;
   markdown: string;
 }
+type Placement = Pick<Edit, "after" | "markdown">;
+type BatchEdit = Omit<Edit, keyof Placement> & { inserts: readonly Placement[] };
+
 export interface DispatchLedgerDeps {
   get: DispatchGet;
-  create(project: string, name: string, content: string): Promise<CommandText>;
+  create(project: string, name: string, content: string): Promise<DayCreateResult>;
   insert(edit: Edit): Promise<CommandText>;
+  insertBatch?(edit: BatchEdit): Promise<CommandText>;
 }
 
-const timeoutMs = 30_000;
+async function sendEdit(edit: BatchEdit): Promise<CommandText> {
+  const result = await captureDispatchLedgerCommand(
+    [
+      "dispatch",
+      "doc-edit",
+      `--${edit.scope}`,
+      edit.key,
+      "--artifact",
+      edit.slug,
+      "--precondition-json",
+      JSON.stringify({ document: edit.token }),
+      "--ops-json-file",
+      "-",
+    ],
+    {
+      timeoutMs: ledgerCommandTimeoutMs,
+      stdin: JSON.stringify(edit.inserts.map((placement) => ({ op: "insert", ...placement }))),
+    }
+  );
+  return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
+}
+
 const dispatch: DispatchLedgerDeps = {
-  async get(path) {
-    const result = await captureCommand(["dispatch", "api", "--path", path], { timeoutMs });
-    return dispatchApiAnswer(result.code, result.stdout, result.stderr);
+  get: dispatchLedgerGet,
+  create: createProjectDay,
+  insert(edit) {
+    const { after, markdown, ...target } = edit;
+    return sendEdit({ ...target, inserts: [{ after, markdown }] });
   },
-  async create(project, name, content) {
-    const result = await captureDispatchLedgerCommand(
-      ["dispatch", "artifact", "--project", project, "--name", name, "--content", content],
-      { timeoutMs }
-    );
-    return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
-  },
-  async insert(edit) {
-    const result = await captureDispatchLedgerCommand(
-      [
-        "dispatch",
-        "doc-edit",
-        `--${edit.scope}`,
-        edit.key,
-        "--artifact",
-        edit.slug,
-        "--precondition-json",
-        JSON.stringify({ document: edit.token }),
-        "--ops-json-file",
-        "-",
-      ],
-      {
-        timeoutMs,
-        stdin: JSON.stringify([{ op: "insert", after: edit.after, markdown: edit.markdown }]),
-      }
-    );
-    return { ok: result.code === 0, text: (result.stderr || result.stdout).trim() };
-  },
+  insertBatch: sendEdit,
 };
 
-async function withProjectControlLock<T>(
-  project: string,
-  action: () => Promise<T>,
-  waitForRelease: boolean
-): Promise<T> {
-  const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  const dir = join(state, "owner-proxy", "ledger-locks");
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const child = Bun.spawn(
-    [
-      "flock",
-      "--exclusive",
-      ...(waitForRelease ? [] : ["--wait", "30", "--conflict-exit-code", "75"]),
-      "--no-fork",
-      join(dir, `${project}.lock`),
-      "sh",
-      "-c",
-      "printf 'locked\\n' && exec cat >/dev/null",
-    ],
-    { stdin: "pipe", stdout: "pipe", stderr: "pipe" }
-  );
-  const ready = child.stdout.getReader();
-  const error = new Response(child.stderr).text();
-  try {
-    if ((await ready.read()).done) {
-      if ((await child.exited) === 75)
-        throw new Error("The Dispatch ledger control lock stayed busy");
-      throw new Error((await error).trim() || "Could not lock the Dispatch ledger");
-    }
-    return await action();
-  } finally {
-    child.stdin.end();
-    ready.releaseLock();
-    await child.exited;
+function resultOf(answer: CommandText): InsertResult {
+  if (answer.ok) return { status: "sent" };
+  if (/^PRECONDITION_FAILED:/m.test(answer.text)) return { status: "stale" };
+  if (/^(CAP_EXCEEDED|FORBIDDEN|UNAUTHORIZED|INVALID_OP):/m.test(answer.text))
+    return { status: "rejected", reason: answer.text };
+  return { status: "ambiguous", reason: answer.text };
+}
+
+function batchPlacements(
+  doc: RecordDocument,
+  inserts: readonly LedgerInsert[],
+  dated: boolean
+): Placement[] {
+  const days = new Map<string, Map<string, string[]>>();
+  for (const { day, section, rendered } of inserts) {
+    const sections = days.get(day) ?? new Map<string, string[]>();
+    const rows = sections.get(section) ?? [];
+    rows.push(rendered.trimEnd());
+    sections.set(section, rows);
+    days.set(day, sections);
   }
+  const existingDays = new Set(datedDays(doc.markdown));
+  const placements = new Map<string, { entries: string[]; sections: string[] }>();
+  const newDays: string[] = [];
+  for (const [day, sections] of days) {
+    if (dated && !existingDays.has(day)) {
+      const contents = [...sections].map(
+        ([section, rows]) => `## ${section}\n\n${rows.join("\n\n")}`
+      );
+      newDays.push(`# ${day}\n\n${contents.join("\n\n")}`);
+      continue;
+    }
+    for (const [section, rows] of sections) {
+      const rendered = rows.join("\n\n");
+      const { after, markdown } = recordSectionPlacement(
+        doc,
+        section,
+        rendered,
+        dated ? day : undefined
+      );
+      const grouped = placements.get(after) ?? { entries: [], sections: [] };
+      (markdown === rendered ? grouped.entries : grouped.sections).push(markdown);
+      placements.set(after, grouped);
+    }
+  }
+  if (newDays.length) {
+    const end = placements.get("end") ?? { entries: [], sections: [] };
+    end.sections.push(...newDays);
+    placements.set("end", end);
+  }
+  return [...placements].map(([after, { entries, sections }]) => ({
+    after,
+    markdown: [...entries, ...sections].join("\n\n"),
+  }));
 }
 
 export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch): LedgerBackend {
@@ -121,7 +147,11 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   const dated = slug !== undefined;
 
   async function readExisting(day: string): Promise<RecordDocument | null> {
-    if (scope === "project") return readRecordDocument(deps.get, key, slug ?? recordSlug(day), ref);
+    if (scope === "project") {
+      return slug
+        ? readRecordDocument(deps.get, key, slug, ref)
+        : readCanonicalProjectDay(deps.get, key, day, ref);
+    }
     const response = await deps.get(`/api/v1/issues/${key}/artifacts/${slug}`);
     const id = stringField(response.body, "id");
     if (response.status !== 200 || !id || field(response.body, "kind") !== "doc") {
@@ -129,11 +159,60 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
     }
     return readDocumentText(deps.get, id, ref);
   }
+
+  async function createDay(day: string): Promise<InsertResult> {
+    const created = await deps.create(key, recordName(day), dayHeading(day));
+    if ("status" in created) {
+      return created.status === "confirmed"
+        ? { status: "stale" }
+        : { status: "ambiguous", reason: created.detail };
+    }
+    return (await readExisting(day))
+      ? { status: "stale" }
+      : { status: "ambiguous", reason: created.text || "New day did not read back" };
+  }
+
+  const sendBatch = deps.insertBatch;
+  const insertBatch: LedgerBackend["insertBatch"] =
+    sendBatch &&
+    (async (snapshot, inserts) => {
+      const day = inserts[0]?.day;
+      if (!day) return { status: "sent" };
+      if (!dated && inserts.some((entry) => entry.day !== day))
+        return {
+          status: "rejected",
+          reason: "An atomic project ledger batch must use one daily document",
+        };
+      if (!snapshot.token && !dated) return createDay(day);
+      return resultOf(
+        await sendBatch({
+          scope,
+          key,
+          slug: slug ?? recordSlug(day),
+          token: snapshot.token,
+          inserts: batchPlacements(snapshot as RecordDocument, inserts, dated),
+        })
+      );
+    });
   return {
     dated,
+    reuseWriteSnapshot: true,
+    insertBatch,
     ...(!dated && {
-      serializeControl: <T>(action: () => Promise<T>, waitForRelease: boolean) =>
-        withProjectControlLock(key, action, waitForRelease),
+      async serializeControl<T>(action: () => Promise<T>, waitForRelease: boolean): Promise<T> {
+        checkWakeDeadline();
+        const state = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+        const directory = join(state, "owner-proxy", "ledger-locks");
+        await mkdir(directory, { recursive: true, mode: 0o700 });
+        const lock = await open(join(directory, `${key}.lock`), "a", 0o600);
+        try {
+          if (!(await acquireExclusiveFlock(lock.fd, waitForRelease ? Infinity : 30_000)))
+            throw new Error("The Dispatch ledger control lock stayed busy");
+          return await action();
+        } finally {
+          await lock.close();
+        }
+      },
     }),
     async days() {
       if (dated) {
@@ -146,9 +225,8 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
         throw new Error(`Could not list ledger documents of ${ref}`);
       return response.body.flatMap((artifact) => {
         const day =
-          field(artifact, "kind") === "doc" &&
-          /^owner-proxy-record-(\d{4}-\d\d-\d\d)\.md$/.exec(stringField(artifact, "name"));
-        return day ? [day[1] as string] : [];
+          field(artifact, "kind") === "doc" && dayOfDocument(stringField(artifact, "name"));
+        return day ? [day] : [];
       });
     },
     async read(day) {
@@ -158,12 +236,7 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
       return { markdown: "", token: "" };
     },
     async insert(snapshot: LedgerSnapshot, day, section, rendered) {
-      if (!snapshot.token && !dated) {
-        const created = await deps.create(key, recordName(day), `# Owner proxy record ${day}\n`);
-        return (await readExisting(day))
-          ? { status: "stale" }
-          : { status: "ambiguous", reason: created.text || "New day did not read back" };
-      }
+      if (!snapshot.token && !dated) return createDay(day);
       const doc = snapshot as RecordDocument;
       const answer = await deps.insert({
         scope,
@@ -172,12 +245,7 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
         token: doc.token,
         ...recordSectionPlacement(doc, section, rendered, dated ? day : undefined),
       });
-      if (answer.ok) return { status: "sent" };
-      if (/^PRECONDITION_FAILED:/m.test(answer.text)) return { status: "stale" };
-      if (/^(CAP_EXCEEDED|FORBIDDEN|UNAUTHORIZED|INVALID_OP):/m.test(answer.text)) {
-        return { status: "rejected", reason: answer.text };
-      }
-      return { status: "ambiguous", reason: answer.text };
+      return resultOf(answer);
     },
   };
 }

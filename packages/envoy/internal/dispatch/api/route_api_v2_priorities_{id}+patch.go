@@ -13,7 +13,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPatch, Pattern: "/priorities/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: fmt.Sprintf("Write one priority's title, description or owner, and move its order, "+
 			"a bearer naming its session in actor: each field named is "+
 			"written and each left out is left alone. rank is the priority this one lands above and "+
@@ -36,10 +36,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one whose priority is gone.", contracts.IssueTitleMax, priorityChangedQuoteMax),
 		Handler:  (&server{Server: s}).patchPriorityV2,
 		Resource: "priorities", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchPriorityInput{}},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
-		Scope:    core.ScopeDeploymentForAPI,
-		IDs:      &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, core.RankInvalidRefusal, priorityWrittenRefusal},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: patchPriorityInput{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.Priority{}},
+		Scope:       core.ScopeDeploymentForAPI,
+		IDs:         &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityMissingRefusal, priorityInputRefusal, core.RankInvalidRefusal, priorityWrittenRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

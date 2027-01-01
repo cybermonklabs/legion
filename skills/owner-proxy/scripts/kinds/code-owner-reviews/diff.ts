@@ -1,11 +1,13 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
-import type { GitHubRead } from "../github/transport.ts";
+import { githubAnsweredWithoutFact, githubJson } from "../github/request.ts";
+import { type GitHubRead, githubReadError, githubResponsePath } from "../github/transport.ts";
+import { type PullTarget, pullPath } from "./review-api.ts";
 
-function diffCount(value: unknown, name: string): number {
+function diffCount(value: unknown, name: string, path: string): number {
   const count = field(value, name);
   if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
-    throw new Error(`GitHub pull request diff did not report ${name}`);
+    throw githubReadError(path, `pull request diff did not report ${name}`);
   }
   return count;
 }
@@ -49,25 +51,35 @@ function completePatch(patch: string, additions: number, deletions: number): boo
 export async function readFullDiff(
   read: GitHubRead,
   config: ProxyConfig,
-  repository: string,
+  target: PullTarget,
   base: string,
   head: string,
   pull: unknown
 ) {
-  const fileCount = diffCount(pull, "changed_files");
-  const expectedAdditions = diffCount(pull, "additions");
-  const expectedDeletions = diffCount(pull, "deletions");
-  const response = await read(
-    config,
-    repository,
-    `/repos/${repository}/compare/${base}...${head}?per_page=1`
-  );
-  if (!response.ok) throw new Error(`GitHub comparison returned HTTP ${response.status}`);
-  const comparison: unknown = await response.json();
+  const { repository } = target;
+  const pullRequest = pullPath(target);
+  const fileCount = diffCount(pull, "changed_files", pullRequest);
+  const expectedAdditions = diffCount(pull, "additions", pullRequest);
+  const expectedDeletions = diffCount(pull, "deletions", pullRequest);
+  const route = `/repos/${repository}/compare/${base}...${head}?per_page=1`;
+  const response = await read(config, repository, route);
+  const actual = githubResponsePath(response) ?? route;
+  if (!response.ok) throw githubReadError(actual, `comparison returned HTTP ${response.status}`);
+  const comparison = await githubJson(response, actual, "comparison reply is not JSON");
   const rows = field(comparison, "files");
-  if (stringField(field(comparison, "base_commit"), "sha") !== base || !Array.isArray(rows)) {
-    throw new Error("GitHub did not return files for the bound comparison");
-  }
+  const actualBase = stringField(field(comparison, "base_commit"), "sha");
+  if (actualBase && actualBase !== base)
+    await githubAnsweredWithoutFact(
+      response,
+      actual,
+      "returned a different base for the pull request diff"
+    );
+  if (!actualBase || !Array.isArray(rows))
+    return githubAnsweredWithoutFact(
+      response,
+      actual,
+      "did not return files for the bound comparison"
+    );
   const names = new Set<string>();
   const files = [];
   let additions = 0;
@@ -77,17 +89,21 @@ export async function readFullDiff(
     const status = stringField(row, "status");
     const previousFilename = stringField(row, "previous_filename");
     const patch = stringField(row, "patch");
-    const added = diffCount(row, "additions");
-    const removed = diffCount(row, "deletions");
+    const added = diffCount(row, "additions", actual);
+    const removed = diffCount(row, "deletions", actual);
     if (
       !filename ||
       !status ||
       names.has(filename) ||
       (status === "renamed" && !previousFilename) ||
-      diffCount(row, "changes") !== added + removed ||
+      diffCount(row, "changes", actual) !== added + removed ||
       !completePatch(patch, added, removed)
     ) {
-      throw new Error("GitHub pull request diff has a missing or incomplete file patch");
+      return githubAnsweredWithoutFact(
+        response,
+        actual,
+        "pull request diff has a missing or incomplete file patch"
+      );
     }
     names.add(filename);
     files.push({ filename, status, ...(previousFilename && { previousFilename }), patch });
@@ -99,7 +115,11 @@ export async function readFullDiff(
     additions !== expectedAdditions ||
     deletions !== expectedDeletions
   ) {
-    throw new Error("GitHub pull request diff does not cover all changed files and lines");
+    await githubAnsweredWithoutFact(
+      response,
+      actual,
+      "pull request diff does not cover all changed files and lines"
+    );
   }
   return files;
 }

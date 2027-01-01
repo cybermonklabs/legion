@@ -318,6 +318,15 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 	g.answer(w, http.StatusCreated, refAnswer(ref, sha))
 }
 
+func (g *GitRepo) PreviewMerge(base, head, at string) (string, error) {
+	tree, err := g.git("merge-tree", "--write-tree", "--end-of-options", base, head)
+	if err != nil {
+		return "", err
+	}
+	env := append(slices.Clone(g.env), "GIT_AUTHOR_DATE="+at, "GIT_COMMITTER_DATE="+at)
+	return g.gitWith(env, "Test merge\n", "commit-tree", "-p", base, "-p", head, "-F", "-", "--end-of-options", firstLine(tree))
+}
+
 func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 	var merge struct {
 		Base          string `json:"base"`

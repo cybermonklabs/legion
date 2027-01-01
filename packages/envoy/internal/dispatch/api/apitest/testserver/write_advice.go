@@ -20,64 +20,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type TestWriteAdvice struct {
-	IssueStatus             string                            `json:"issue_status"`
-	SessionWritesSinceHuman int                               `json:"session_writes_since_human"`
-	YourOpenAsks            []apitest.TestAdviceAsk           `json:"your_open_asks"`
-	DecisionBlocks          *int                              `json:"decision_blocks"`
-	DecisionBlocksAdded     *int                              `json:"decision_blocks_added"`
-	SupersededApproval      *core.SupersededApprovalForTest   `json:"superseded_approval"`
-	MovedApprovalRequest    *core.MovedApprovalRequestForTest `json:"moved_approval_request"`
-	LegionManagedStatus     *bool                             `json:"legion_managed_status"`
-	UnparsedOpeners         *struct {
-		Count    int      `json:"count"`
-		Examples []string `json:"examples"`
-	} `json:"unparsed_openers"`
+type AdviceLimitProbe struct {
+	Read    string
+	last    sync.Map
+	started atomic.Int64
 }
 
-type testAdviceEnvelope struct {
-	Advice *TestWriteAdvice `json:"advice"`
+func (p *AdviceLimitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	last, _ := p.last.Swap(conn, data.SQL)
+	if last == store.StatementTimeoutSetting(core.AdviceBoundForTest) && strings.Contains(data.SQL, p.Read) {
+		p.started.Add(1)
+	}
+	return ctx
 }
 
-func CreateAdviceIssue(t *testing.T, handler http.Handler, project, title string, spec *string) struct {
-	Key               string           `json:"key"`
-	PrimaryArtifactID string           `json:"primary_artifact_id"`
-	Advice            *TestWriteAdvice `json:"advice"`
-} {
+func (*AdviceLimitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (p *AdviceLimitProbe) RequireLimitedRead(t *testing.T) {
 	t.Helper()
-	body := map[string]any{"project": project, "title": title, "force": true}
-	if spec != nil {
-		body["spec"] = *spec
+	if started := p.started.Load(); started != 1 {
+		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.Read, core.AdviceBoundForTest)
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[struct {
-		Key               string           `json:"key"`
-		PrimaryArtifactID string           `json:"primary_artifact_id"`
-		Advice            *TestWriteAdvice `json:"advice"`
-	}](t, response)
-}
-
-func AdviceFromResponse(t *testing.T, responseCode int, responseBody string) *TestWriteAdvice {
-	t.Helper()
-	if responseCode != http.StatusCreated && responseCode != http.StatusOK {
-		t.Fatalf("write: status=%d body=%s", responseCode, responseBody)
-	}
-	var envelope testAdviceEnvelope
-	if err := json.Unmarshal([]byte(responseBody), &envelope); err != nil {
-		t.Fatalf("decode advice response %q: %v", responseBody, err)
-	}
-	if envelope.Advice == nil {
-		t.Fatalf("response omitted advice: %s", responseBody)
-	}
-	return envelope.Advice
 }
 
 func NewFailingAdviceHandler(t *testing.T, query string, suggestionTimeout time.Duration) (http.Handler, *store.Store) {
@@ -131,25 +100,57 @@ func newFailingAdviceHandlerLoggingTo(t *testing.T, query string, suggestionTime
 	return handler, database
 }
 
-type AdviceLimitProbe struct {
-	Read    string
-	last    sync.Map
-	started atomic.Int64
+type TestWriteAdvice struct {
+	IssueStatus             string                             `json:"issue_status"`
+	SessionWritesSinceHuman int                                `json:"session_writes_since_human"`
+	YourOpenAsks            []apitest.TestAdviceAsk            `json:"your_open_asks"`
+	DecisionBlocks          *int                               `json:"decision_blocks"`
+	DecisionBlocksAdded     *int                               `json:"decision_blocks_added"`
+	SupersededApproval      *displaymodel.SupersededApproval   `json:"superseded_approval"`
+	MovedApprovalRequest    *displaymodel.MovedApprovalRequest `json:"moved_approval_request"`
+	LegionManagedStatus     *bool                              `json:"legion_managed_status"`
+	UnparsedOpeners         *struct {
+		Count    int      `json:"count"`
+		Examples []string `json:"examples"`
+	} `json:"unparsed_openers"`
 }
 
-func (p *AdviceLimitProbe) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	last, _ := p.last.Swap(conn, data.SQL)
-	if last == store.StatementTimeoutSetting(core.AdviceBoundForTest) && strings.Contains(data.SQL, p.Read) {
-		p.started.Add(1)
-	}
-	return ctx
+type testAdviceEnvelope struct {
+	Advice *TestWriteAdvice `json:"advice"`
 }
 
-func (*AdviceLimitProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (p *AdviceLimitProbe) RequireLimitedRead(t *testing.T) {
+func CreateAdviceIssue(t *testing.T, handler http.Handler, project, title string, spec *string) struct {
+	Key               string           `json:"key"`
+	PrimaryArtifactID string           `json:"primary_artifact_id"`
+	Advice            *TestWriteAdvice `json:"advice"`
+} {
 	t.Helper()
-	if started := p.started.Load(); started != 1 {
-		t.Fatalf("%d reads with %q started under the server's limit of %s, want 1", started, p.Read, core.AdviceBoundForTest)
+	body := map[string]any{"project": project, "title": title, "force": true}
+	if spec != nil {
+		body["spec"] = *spec
 	}
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return apitest.DecodeBody[struct {
+		Key               string           `json:"key"`
+		PrimaryArtifactID string           `json:"primary_artifact_id"`
+		Advice            *TestWriteAdvice `json:"advice"`
+	}](t, response)
+}
+
+func AdviceFromResponse(t *testing.T, responseCode int, responseBody string) *TestWriteAdvice {
+	t.Helper()
+	if responseCode != http.StatusCreated && responseCode != http.StatusOK {
+		t.Fatalf("write: status=%d body=%s", responseCode, responseBody)
+	}
+	var envelope testAdviceEnvelope
+	if err := json.Unmarshal([]byte(responseBody), &envelope); err != nil {
+		t.Fatalf("decode advice response %q: %v", responseBody, err)
+	}
+	if envelope.Advice == nil {
+		t.Fatalf("response omitted advice: %s", responseBody)
+	}
+	return envelope.Advice
 }

@@ -1,5 +1,31 @@
 # The listener's test data
 
+## dispatch-frames.json
+
+The frames, events and requests that Dispatch makes of the listener come from this file, which Dispatch's own test writes, so a listener test that needs one imports no package of Dispatch.
+It holds frames and events as Dispatch's types write them, the JSON keys of `model.Event` and `model.MessageEventPayload`, the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
+`TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once Dispatch writes otherwise.
+The test compares values, not bytes, so the formatter may lay the file out.
+The command, from `packages/envoy`, then the formatter from the repository root:
+
+```sh
+go test -count=1 -run '^TestTheListenersDispatchFramesAreWhatDispatchWrites$' ./internal/dispatch/envoy/ -update
+bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/listener/testdata/dispatch-frames.json
+```
+
+## send-maybe-stored-answers.json and stalled-session-read-answer.json
+
+These hold the listener's own answers that Dispatch's tests read: the send route's 503 for a send whose publish went out and was never acknowledged, and for one that sent nothing (`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored`), and the registry route's answer to a read of a session whose record the session bucket cannot give (`TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer`).
+A send's error is cut to the listener's own prefix, which names what went wrong; the stalled read's error is kept whole, with the session's id in it written as `ses_fixture_target`.
+The stalled read's answer also says how long the listener waited for the bucket before it gave that answer, which Dispatch's test holds under Dispatch's own windows.
+`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it.
+Each test fails once the listener answers otherwise, and writes its file again with `-update`, from `packages/envoy`, then the formatter from the repository root:
+
+```sh
+go test -count=1 -run '^(TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored|TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer)$' ./cmd/listener/ -update
+bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/listener/testdata/send-maybe-stored-answers.json packages/envoy/cmd/listener/testdata/stalled-session-read-answer.json
+```
+
 ## The recipient count's cost
 
 `BenchmarkRecipientCountsOnBroadTopics` (`recipients_bench_test.go`) times `recipientCounts` on the topics of `broadTopics`, which 50 live sessions follow, beside 20,000 or 200,000 remembered sessions that stopped a day ago and follow neither topic, with the interest rows on 1 or 50 machines.

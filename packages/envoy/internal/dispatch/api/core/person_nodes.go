@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -185,7 +186,10 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	defer tx.Rollback(ctx)
 	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
 	var shown bool
-	if err := tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown); err != nil {
+	stop := AuthTimeOf(ctx).Span()
+	err = tx.QueryRow(ctx, personPageShownQuery, login, seen).Scan(&shown)
+	stop()
+	if err != nil {
 		return PersonNodes{}, false, err
 	}
 	if !shown {
@@ -233,7 +237,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 }
 
 func PersonNodeTitleTrees(rows []PersonNode, trees bool) {
-	ShapeBuilt(trees, func(reader *DisplayTreeReader) {
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
 		for index := range rows {
 			row := &rows[index]
 			reader.FirstLineIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title, row.TitlePiece)

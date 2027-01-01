@@ -100,7 +100,7 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, int64(tail.Sequence), intake.DispatchConsumerPosition{})
+	}, barrierThrough(t, consumers, tail.Sequence), intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
@@ -170,7 +170,7 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, int64(ack.Sequence), intake.DispatchConsumerPosition{})
+	}, barrierThrough(t, consumers, ack.Sequence), intake.DispatchConsumerPosition{})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
@@ -226,12 +226,12 @@ func TestPollHoldReleaseRetriesAFailedPositionRead(t *testing.T) {
 	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, 5), intake.DispatchConsumerPosition{Source: heldSource})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
-	reader := &failingPositionReader{failures: 3, position: intake.DispatchConsumerPosition{AckFloorStream: 5}}
+	reader := &failingPositionReader{failures: 3, position: intake.DispatchConsumerPosition{AckFloorStream: 5, Source: heldSource}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 20 * time.Millisecond,
@@ -270,13 +270,13 @@ func TestPollHoldReleaseRetriesAFailedApplyOfAnUnchangedPosition(t *testing.T) {
 	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, 5), intake.DispatchConsumerPosition{Source: heldSource})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
 	failing := &failingOnceHandler{}
-	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true}}
+	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 5, Idle: true, Source: heldSource}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, failing},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 20 * time.Millisecond,
@@ -306,14 +306,15 @@ func TestPollHoldReleaseKeepsAReplacementHoldAtTheSameTarget(t *testing.T) {
 	listing := []dispatch.IssueSummary{
 		{Key: root, ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 	}
-	reconcileAdmission(t, pool, admission, listing, target, intake.DispatchConsumerPosition{})
-	original, originalTarget := admission.HoldTarget()
-	if !admission.HoldsIssue(root) || original == 0 || originalTarget != target {
-		t.Fatalf("reconcile left hold (%d, %d), want %s held at %d", original, originalTarget, root, target)
+	barrier := intake.BarrierAt(heldSource, target)
+	reconcileAdmission(t, pool, admission, listing, barrier, intake.DispatchConsumerPosition{})
+	original, originalTarget := admission.HoldBarrier()
+	if !admission.HoldsIssue(root) || original == 0 || originalTarget != barrier {
+		t.Fatalf("reconcile left hold (%d, %s), want %s held at %d", original, originalTarget, root, target)
 	}
 
 	reader := gatedPositionReader{
-		targets: make(chan int64),
+		targets: make(chan intake.RecoveryBarrier),
 		replies: make(chan intake.DispatchConsumerPosition, 1),
 	}
 	committed := make(chan struct{})
@@ -334,25 +335,25 @@ func TestPollHoldReleaseKeepsAReplacementHoldAtTheSameTarget(t *testing.T) {
 		testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 	})
 
-	if got := testwait.Receive(t, "the poller's first position read", reader.targets); got != target {
-		t.Fatalf("first read asked for %d, want %d", got, target)
+	if got := testwait.Receive(t, "the poller's first position read", reader.targets); got != barrier {
+		t.Fatalf("first read asked for %s, want %d", got, target)
 	}
 	listing[0].LastSeq++
-	reconcileAdmission(t, pool, admission, listing, target, intake.DispatchConsumerPosition{})
-	replacement, replacementTarget := admission.HoldTarget()
-	if !admission.HoldsIssue(root) || replacement == original || replacementTarget != target {
-		t.Fatalf("reconcile left hold (%d, %d), want %s held at %d under a new version", replacement, replacementTarget, root, target)
+	reconcileAdmission(t, pool, admission, listing, barrier, intake.DispatchConsumerPosition{})
+	replacement, replacementTarget := admission.HoldBarrier()
+	if !admission.HoldsIssue(root) || replacement == original || replacementTarget != barrier {
+		t.Fatalf("reconcile left hold (%d, %s), want %s held at %d under a new version", replacement, replacementTarget, root, target)
 	}
 
-	position := intake.DispatchConsumerPosition{AckFloorStream: target - 1, CoveredThrough: target}
+	position := intake.DispatchConsumerPosition{AckFloorStream: target - 1, CoveredThrough: target, Source: heldSource}
 	reader.replies <- position
 	testwait.Receive(t, "the first position fact to commit after admission", committed)
 	if !admission.HoldsIssue(root) {
 		t.Fatalf("the stale position read released the replacement hold for %s", root)
 	}
 
-	if got := testwait.Receive(t, "the poller's fresh position read", reader.targets); got != target {
-		t.Fatalf("fresh read asked for %d, want %d", got, target)
+	if got := testwait.Receive(t, "the poller's fresh position read", reader.targets); got != barrier {
+		t.Fatalf("fresh read asked for %s, want %d", got, target)
 	}
 	reader.replies <- position
 	testwait.Eventually(t, "the fresh position read to release the replacement hold", func() bool {
@@ -360,12 +361,40 @@ func TestPollHoldReleaseKeepsAReplacementHoldAtTheSameTarget(t *testing.T) {
 	})
 }
 
+const heldSource = intake.DispatchSource("the Dispatch consumer")
+
+func heldPosition(admission *admit.Admission, ackFloorStream int64) intake.DispatchConsumerPosition {
+	version, _ := admission.HoldBarrier()
+	return intake.DispatchConsumerPosition{AckFloorStream: ackFloorStream, HoldVersion: version, Source: heldSource}
+}
+
+func dispatchSourceOf(t *testing.T, consumers *intake.Consumers) intake.DispatchSource {
+	t.Helper()
+	position, err := consumers.DispatchPosition(testwait.Context(t), intake.NoBarrier())
+	if err != nil {
+		t.Fatalf("read the running Dispatch consumer: %v", err)
+	}
+	return position.Source
+}
+
+func barrierThrough(t *testing.T, consumers *intake.Consumers, sequence uint64) intake.RecoveryBarrier {
+	t.Helper()
+	return intake.BarrierAt(dispatchSourceOf(t, consumers), int64(sequence))
+}
+
+type noNewTarget struct{}
+
+func (noNewTarget) DispatchTarget(context.Context) (intake.RecoveryBarrier, error) {
+	return intake.RecoveryBarrier{}, errors.New("a new target was read for a hold whose consumer still runs")
+}
+
 type gatedPositionReader struct {
-	targets chan int64
+	noNewTarget
+	targets chan intake.RecoveryBarrier
 	replies chan intake.DispatchConsumerPosition
 }
 
-func (r gatedPositionReader) DispatchPosition(ctx context.Context, target int64) (intake.DispatchConsumerPosition, error) {
+func (r gatedPositionReader) DispatchPosition(ctx context.Context, target intake.RecoveryBarrier) (intake.DispatchConsumerPosition, error) {
 	select {
 	case r.targets <- target:
 	case <-ctx.Done():
@@ -397,7 +426,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	const target = 40
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, target, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, target), intake.DispatchConsumerPosition{Source: heldSource})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
@@ -411,7 +440,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	} {
 		positions := &positionCounter{admission: admission}
 		if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:"+control.name,
-			intake.DispatchConsumerPosition{AckFloorStream: control.floor}, engine, admission, positions); err != nil {
+			heldPosition(admission, control.floor), engine, admission, positions); err != nil {
 			t.Fatalf("apply the %s control position: %v", control.name, err)
 		}
 		if short := positions.shortOf(target); !slices.Equal(short, []int64{control.floor}) {
@@ -452,16 +481,17 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 }
 
 type movingPositionReader struct {
+	noNewTarget
 	mu    sync.Mutex
 	floor int64
 	reach int64
 }
 
-func (r *movingPositionReader) DispatchPosition(context.Context, int64) (intake.DispatchConsumerPosition, error) {
+func (r *movingPositionReader) DispatchPosition(context.Context, intake.RecoveryBarrier) (intake.DispatchConsumerPosition, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.floor = min(r.floor+1, r.reach)
-	return intake.DispatchConsumerPosition{AckFloorStream: r.floor}, nil
+	return intake.DispatchConsumerPosition{AckFloorStream: r.floor, Source: heldSource}, nil
 }
 
 type positionCounter struct {
@@ -518,6 +548,7 @@ func (h *failingOnceHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake
 }
 
 type failingPositionReader struct {
+	noNewTarget
 	mu       sync.Mutex
 	failures int
 	calls    int
@@ -532,7 +563,9 @@ func (f *failingPositionReader) park() (release func()) {
 	f.mu.Unlock()
 	return func() {
 		f.mu.Lock()
-		f.gate = nil
+		if f.gate == gate {
+			f.gate = nil
+		}
 		f.mu.Unlock()
 		close(gate)
 	}
@@ -812,9 +845,10 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 		t.Fatal("the backlog root was admitted, want only the todo root")
 	}
 }
-func (f *failingPositionReader) DispatchPosition(ctx context.Context, _ int64) (intake.DispatchConsumerPosition, error) {
+func (f *failingPositionReader) DispatchPosition(ctx context.Context, _ intake.RecoveryBarrier) (intake.DispatchConsumerPosition, error) {
 	f.mu.Lock()
-	gate := f.gate
+	f.calls++
+	failed, gate := f.calls <= f.failures, f.gate
 	f.mu.Unlock()
 	if gate != nil {
 		select {
@@ -823,12 +857,11 @@ func (f *failingPositionReader) DispatchPosition(ctx context.Context, _ int64) (
 			return intake.DispatchConsumerPosition{}, ctx.Err()
 		}
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls++
-	if f.calls <= f.failures {
+	if failed {
 		return intake.DispatchConsumerPosition{}, errors.New("injected transient failure")
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.position, nil
 }
 
@@ -850,12 +883,12 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 	}
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 5, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, 5), intake.DispatchConsumerPosition{Source: heldSource})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
-	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false}}
+	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{Source: heldSource}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log,
@@ -887,7 +920,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Title: "race", Status: "todo", Rank: "A", HandedOver: false, LastSeq: 1},
-	}, 10, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, 10), intake.DispatchConsumerPosition{Source: heldSource})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind unlabeled record, want it held")
 	}
@@ -929,7 +962,7 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 				t.Fatal("LEGION-RACE already slotted before pending cleared, want it recorded but not yet promoted (that transaction's own promote still saw it held)")
 			}
 		})
-		_, err := admission.Apply(ctx, tx, intake.DispatchConsumerPosition{AckFloorStream: 10})
+		_, err := admission.Apply(ctx, tx, heldPosition(admission, 10))
 		return err
 	}); err != nil {
 		t.Fatalf("apply position fact: %v", err)
@@ -957,7 +990,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-RACE", ResolvedRepo: "sjawhar/legion", Title: "race", Status: "todo", Rank: "A", HandedOver: false, LastSeq: 1},
-	}, 10, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
+	}, intake.BarrierAt(heldSource, 10), intake.DispatchConsumerPosition{Source: heldSource})
 	if !admission.Held() {
 		t.Fatal("Held() = false after seeding a behind unlabeled record, want it held")
 	}
@@ -986,7 +1019,7 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 				t.Fatalf("apply the racing event: %v", err)
 			}
 		})
-		_, err := admission.Apply(ctx, tx, intake.DispatchConsumerPosition{AckFloorStream: 10})
+		_, err := admission.Apply(ctx, tx, heldPosition(admission, 10))
 		return err
 	}); err != nil {
 		t.Fatalf("apply position fact: %v", err)
@@ -1017,7 +1050,7 @@ func waitPollClosingPass(t *testing.T, pool *store.Pool) {
 	})
 }
 
-func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admission, summaries []dispatch.IssueSummary, target int64, position intake.DispatchConsumerPosition) {
+func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admission, summaries []dispatch.IssueSummary, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) {
 	t.Helper()
 	listed := make([]intake.DispatchIssue, len(summaries))
 	for i, summary := range summaries {
@@ -1077,7 +1110,7 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeWhileTheRootBehindItTakesAFreeSlot(t 
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
-	}, int64(tail.Sequence), intake.DispatchConsumerPosition{})
+	}, barrierThrough(t, consumers, tail.Sequence), intake.DispatchConsumerPosition{})
 	drainFixtureRank(t, pool, admission, &outboxDispatch{}, engine, admission)
 
 	if !admission.Held() {

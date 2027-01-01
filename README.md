@@ -43,12 +43,12 @@ bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # on
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bun x --no-install tsgo --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
-go -C packages/daemon test ./...                             # the Legion daemon; its leanlink package needs `lean` and `lake` on PATH
-go -C packages/envoy test -tags testhooks -timeout 20m ./...  # Envoy, Dispatch's server and the Secrets Broker; without the tag, it leaves out the tests constrained by it (packages/envoy/README.md)
-go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./...  # the Legion daemon; its leanlink package needs `lean` and `lake` on PATH
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -timeout 20m ./...  # Envoy, Dispatch's server and the Secrets Broker; without the tag, it leaves out the tests constrained by it (packages/envoy/README.md)
+go -C packages/daemon test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
-bazel test //packages/envoy/checks/subject-order:all          # check the order of Dispatch's subjects (depguard)
+bazel test //packages/envoy/checks/subject-order:all          # check the order of Dispatch's subjects (depguard), and that production code imports no test support (revive)
 (cd packages/daemon && go build ./cmd/legion && go build ./cmd/legiond)  # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
@@ -84,7 +84,7 @@ that name it by the same URL take it one test at a time, under any `-p`; on darw
 `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise after `go -C packages/envoy build -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2` with `GOWORK=off`
+and otherwise after `GOWORK=off go -C packages/envoy build $(packages/envoy/scripts/nats-server-stamp.sh) -o "$TMPDIR/nats-server" github.com/nats-io/nats-server/v2`
 (the nats-server `packages/envoy/go.mod` links: the nats-server fork's release, 2.15.4 with its interest-retention fixes),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
 on ports no other role of the pod holds.

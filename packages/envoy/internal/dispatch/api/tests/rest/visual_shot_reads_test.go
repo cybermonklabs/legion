@@ -33,6 +33,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -48,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -229,6 +231,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 		"/api/v2/me":                                  "/api/v2/me",
+		"/api/v2/me/inbox":                            "/api/v2/me/inbox",
 		"/api/v2/me/push":                             "/api/v2/me/push",
 		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
 	}
@@ -250,7 +253,7 @@ func shotRead(t *testing.T, handler http.Handler, served *api.ServerForTest, sta
 	ctx := context.WithValue(context.Background(), apitest.CountedRead{}, true)
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	request.AddCookie(cookie)
-	request.Header.Set(core.DisplayTreesHeaderForTest, "1")
+	request.Header.Set(texttrees.Header, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	testwait.Returns(t, "the work the read of "+target+" detached to end", api.ServerDetachedForTest(served).Wait)
@@ -411,7 +414,7 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 			if frame.Sub == sub {
 				return
 			}
-		case core.LiveError:
+		case dispatchwire.LiveError:
 			if frame.Sub == sub || frame.Sub == "" {
 				t.Fatalf("the live view %s was refused: %s %s", sub, frame.Code, frame.Message)
 			}

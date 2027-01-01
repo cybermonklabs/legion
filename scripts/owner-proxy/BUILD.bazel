@@ -1,5 +1,7 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_WIRE_MATRIX = "__tests__/github-wire-wake-matrix.test.ts"
 
 _DATA = glob(
     ["**"],
@@ -17,14 +19,60 @@ _CHECK_DATA = glob(["**"]) + [
     "//skills:owner_proxy_files",
 ]
 
+[
+    bun_test(
+        name = "bun_test_" + test_file.removeprefix("__tests__/").removesuffix(".test.ts").replace("/", "_").replace("-", "_"),
+        size = "small",
+        srcs = [test_file],
+        bun_args = [
+            "--preload",
+            "./scripts/owner-proxy/test-environment.ts",
+            "scripts/owner-proxy/" + test_file,
+        ] + (["--max-concurrency=8"] if test_file == "__tests__/judge-live-stages.test.ts" else []),
+        data = _DATA,
+        directory = "",
+        env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
+        script = None,
+    )
+    for test_file in glob(
+        ["**/*.test.ts"],
+        exclude = [_WIRE_MATRIX],
+    )
+]
+
 bun_test(
-    name = "bun_test",
+    name = "bun_test_github_wire",
     size = "small",
-    srcs = glob(["**/*.test.ts"]),
-    bun_args = ["scripts/owner-proxy/"],
-    data = _DATA,
+    timeout = "short",
+    srcs = [_WIRE_MATRIX],
+    bun_args = [
+        "--preload",
+        "./scripts/owner-proxy/test-environment.ts",
+        "--concurrent",
+        "--max-concurrency",
+        "2",
+        "--test-name-pattern",
+        "'^a genuine named review |^periodic 503 deployment gate proof .*/attempts/.*jobs\\?page='",
+        "scripts/owner-proxy/" + _WIRE_MATRIX,
+    ],
+    data = glob(
+        [
+            "__tests__/github-deployment-packet-*.ts",
+            "__tests__/github-wire-*.ts",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "__tests__/fixtures/dispatch-attestation.ts",
+        "__tests__/github-wire-inventory.json",
+        "test-environment.ts",
+        "//skills:owner_proxy_files",
+        "//skills:owner_proxy_reader_skills",
+    ],
     directory = "",
+    env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
+    install = False,
     script = None,
+    shard_count = 1,
 )
 
 bun_script_test(
@@ -58,8 +106,9 @@ bun_script_test(
         "-p",
         "scripts/owner-proxy",
     ],
-    data = _CHECK_DATA,
+    data = _CHECK_DATA + ["//packages/envoy-client:srcs"],
     directory = "",
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 

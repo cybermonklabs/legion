@@ -2,7 +2,8 @@ import { join } from "node:path";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { utcTime } from "../../lib/entry.ts";
 import { field, stringField } from "../../lib/json.ts";
-import type { GitHubRead } from "./transport.ts";
+import { decodeGitHubBody, githubAnsweredWithoutFact, githubJson } from "./request.ts";
+import { type GitHubRead, githubReadError, githubResponsePath } from "./transport.ts";
 
 export interface ArchitectureAtRevision {
   repository: string;
@@ -36,30 +37,43 @@ export async function readGitHubArchitecture(
   const base = `/repos/${repository}`;
   for (const path of documents) {
     const encoded = path.split("/").map(encodeURIComponent).join("/");
-    const response = await read(
-      config,
-      repository,
-      `${base}/contents/${encoded}?ref=${revision}`,
-      "application/vnd.github.raw+json"
-    );
+    const route = `${base}/contents/${encoded}?ref=${revision}`;
+    const response = await read(config, repository, route, "application/vnd.github.raw+json");
     if (response.status === 404) continue;
-    if (!response.ok) throw new Error(`GitHub ${path} returned HTTP ${response.status}`);
+    const actual = githubResponsePath(response) ?? route;
+    if (!response.ok)
+      throw githubReadError(actual, `architecture document returned HTTP ${response.status}`);
+    let text: string;
+    try {
+      text = await decodeGitHubBody(response, async () =>
+        new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer())
+      );
+    } catch (error) {
+      throw githubReadError(actual, error);
+    }
     fetched.push({
       repository,
       path,
       revision,
       link: `https://github.com/${repository}/blob/${revision}/${encoded}`,
-      text: new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer()),
+      text,
     });
   }
   if (!fetched.length) return [];
-  const metadata = await read(config, repository, `${base}/git/commits/${revision}`);
+  const route = `${base}/git/commits/${revision}`;
+  const metadata = await read(config, repository, route);
+  const actual = githubResponsePath(metadata) ?? route;
   if (!metadata.ok)
-    throw new Error(`GitHub architecture revision returned HTTP ${metadata.status}`);
-  const commit: unknown = await metadata.json();
+    throw githubReadError(actual, `architecture revision returned HTTP ${metadata.status}`);
+  const commit = await githubJson(metadata, actual, "architecture revision reply is not JSON");
   if (stringField(commit, "sha") !== revision)
-    throw new Error("GitHub returned a different architecture revision");
-  const date = utcTime(field(field(commit, "committer"), "date"), "architecture revision date");
+    await githubAnsweredWithoutFact(metadata, actual, "returned a different architecture revision");
+  let date: string;
+  try {
+    date = utcTime(field(field(commit, "committer"), "date"), "architecture revision date");
+  } catch (error) {
+    return githubAnsweredWithoutFact(metadata, actual, error);
+  }
   return fetched.map((document) => ({ ...document, date }));
 }
 

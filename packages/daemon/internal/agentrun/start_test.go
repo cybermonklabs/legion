@@ -142,7 +142,7 @@ func TestOrderToEndTheAgent(t *testing.T) {
 		r.host.last = make(chan struct{})
 		release := sync.OnceFunc(func() { close(r.host.last) })
 		defer release()
-		r.host.refuse("all", true)
+		r.daemon.dispatchAway(true)
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
 			r.save(report())
@@ -158,13 +158,13 @@ func TestOrderToEndTheAgent(t *testing.T) {
 			t.Fatalf("the runner returned %v while a process of the program was left", err)
 		default:
 		}
-		r.host.refuse("all", false)
+		r.daemon.dispatchAway(false)
 		release()
 		if err := r.over(); err != nil {
 			t.Fatalf("the runner returned %v after the order to end", err)
 		}
 		wantReasons(t, r, launcherwire.EndReasonInterrupted)
-		if len(r.host.ran("resend")) == 0 {
+		if len(r.daemon.reports) == 0 {
 			t.Fatal("the saved report was not sent at the end of the agent")
 		}
 	})

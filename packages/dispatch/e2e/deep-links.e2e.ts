@@ -288,7 +288,7 @@ test("a document link followed while the page before it is still downloading its
   try {
     const page = await context.newPage();
     const transportCode = await holdFirstRequest(page, /\/assets\/transport-[^/]+\.js$/u);
-    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`);
+    await page.goto(`/issues/${issue.key}/spec?comment=${comments[0].id}`, { waitUntil: "commit" });
     const held = await transportCode.held;
 
     const link = `/issues/${issue.key}/artifacts/${secondarySlug}?comment=${comments[1].id}`;
@@ -701,7 +701,9 @@ test("a resolving reference above a linked card does not end the hold", async ({
 test("the margin stops holding a landed card once the reader works the document", async ({
   browser,
 }) => {
-  const { comment, issue, markId } = await seedLongDocument("Paragraph 1: surrounding context");
+  const commented = "Paragraph 1: surrounding context";
+  const uncommented = "Paragraph 2: surrounding context";
+  const { comment, issue, markId } = await seedLongDocument(commented);
   const context = await asUser(browser, "alice");
 
   try {
@@ -716,9 +718,7 @@ test("the margin stops holding a landed card once the reader works the document"
     const landed = await landingSettled(sheet);
     expect(landed.scrollTop).toBe(0);
 
-    for (const paragraph of [0, 2, 3]) {
-      await documentEditor(page).getByText(`Paragraph ${paragraph}: surrounding context`).click();
-    }
+    await documentEditor(page).getByText(uncommented).click();
     await selectEditorText(page, "Paragraph 4: surrounding context");
 
     await seedAsks(issue.key, 3, async (askId) => {

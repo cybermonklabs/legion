@@ -1,0 +1,19 @@
+# proxy-watch-skips-passed-moments: the watch is armed from a reading's end, so it skips each moment
+# that passed while the reading ran, and a revocation in it waits for the moment after those.
+# must fail: TestAGrantThatChangesDuringAReadingEndsTheCallsThatDependOnIt
+# must fail: TestTheWatchBeginsOneReadingInEachIntervalOfItsGrid
+# must fail: TestOneGrantsCarriedCallsShareOneRead
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -394,7 +394,8 @@
+ 	}
+ 	// Counted from the read's start and not from now: a moment that passed while the read ran fires
+ 	// at once, and the read it starts sees what this one was too early to see.
+-	g.due = nextWatch(g.due, start, s.watch)
++	// MUTANT: from the reading's end.
++	g.due = nextWatch(g.due, now, s.watch)
+ 	g.timer.ResetAt(g.due)
+ 	return true
+ }

@@ -7,7 +7,6 @@ import {
   pendingEnvironments,
   pendingGate,
   positiveId,
-  runOf,
   sha,
 } from "./api.ts";
 import type { JudgedDeploymentJob } from "./rule.ts";
@@ -43,7 +42,7 @@ export function boundDeployment(work: WorkItem) {
 type DeploymentBinding = ReturnType<typeof boundDeployment>;
 
 export async function readBoundRun(api: DeploymentReads, bound: DeploymentBinding) {
-  const run = runOf(await api.json(`/actions/runs/${bound.runId}`));
+  const run = await api.run(bound.runId);
   if (
     run.id !== bound.runId ||
     run.attempt !== bound.attempt ||

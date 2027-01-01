@@ -11,12 +11,9 @@ import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import {
   decisionUnsureText,
-  focusBorder,
   pageFailedText,
-  pageHairBorder,
   pageKindBullet,
   pageKindTag,
-  pagePaperBg,
   pageWordsText,
   primaryButton,
   textMutedOnSelectedCard,
@@ -58,7 +55,6 @@ import {
 const TONES = {
   main: {
     failed: dangerText,
-    field: undefined,
     filled: primaryButton,
     ink: textPrimaryOnSurface,
     level: decisionUnsureText,
@@ -70,7 +66,6 @@ const TONES = {
   },
   page: {
     failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
     filled: PAGE_LOOKS.primary,
     ink: pageInkText,
     level: pageQuietText,
@@ -325,6 +320,7 @@ export function DecisionCard({
           <ul className="space-y-1 text-sm" data-decision-statements="">
             {decision.links.map((link, index) => (
               <StatementLink
+                // biome-ignore lint/suspicious/noArrayIndexKey: one statement can be tied twice, so the key holds the index
                 key={`${link.block_id}:${index}`}
                 link={link}
                 marks={marks}
@@ -562,14 +558,13 @@ function ChangeForm({
       </blockquote>
       <MentionField
         body={body}
-        fieldClassName={tones.field}
         held={change.pending}
         issueKey={issueKey}
         label={DECISION_ACT_WORDS.your_change}
         labelClassName={`block text-sm ${tones.ink}`}
         onChange={(next) => onBody(next.body)}
         onKeyDown={(event) => submitOnModifiedEnter(event)}
-        rows={3}
+        start="noteThreeByTouch"
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {change.error === null ? null : (

@@ -113,13 +113,26 @@ func argv(paths Paths, args Args, legacy bool) ([]string, string) {
 	return append(argv, flag, args.Session, "--append-system-prompt-file", args.PromptFile), legionDir
 }
 
+// Server is a tool server of the agent: the command that runs it, and its whole environment.
+type Server struct {
+	Args    []string          `json:"args"`
+	Command string            `json:"command"`
+	Env     map[string]string `json:"env"`
+}
+
+// MCPServers are the tool servers of a Claude Code run, by name. A launcher that runs the program
+// itself takes them from here, and a run of today's way reads them from the document MCPConfig
+// writes.
+func MCPServers(bun, pluginDir, configDir string) map[string]Server {
+	return map[string]Server{MCPServer: {
+		Args:    []string{filepath.Join(pluginDir, "dist", "envoy-channel.js")},
+		Command: bun,
+		Env:     map[string]string{"CLAUDE_PLUGIN_DATA": filepath.Join(configDir, "envoy-plugin-data")},
+	}}
+}
+
 func MCPConfig(bun, pluginDir, configDir string) ([]byte, error) {
-	config := map[string]any{"mcpServers": map[string]any{MCPServer: map[string]any{
-		"command": bun,
-		"args":    []string{filepath.Join(pluginDir, "dist", "envoy-channel.js")},
-		"env":     map[string]string{"CLAUDE_PLUGIN_DATA": filepath.Join(configDir, "envoy-plugin-data")},
-	}}}
-	return json.Marshal(config)
+	return json.Marshal(map[string]any{"mcpServers": MCPServers(bun, pluginDir, configDir)})
 }
 
 func Environment(configDir string) []string {

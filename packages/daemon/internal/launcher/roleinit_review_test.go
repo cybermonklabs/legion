@@ -114,7 +114,7 @@ func TestAnAuthenticatedReviewerStartReadsTheRecordedComparison(t *testing.T) {
 	for n, label := range []string{"agent-authenticated-legacy", "agent-authenticated-recorded"} {
 		env := []string{"PATH=" + filepath.Dir(git) + ":" + plan.Path, "LEGION_WORKSPACE=" + ws.Dir,
 			"LEGION_ISSUE=ACME-1", workspace.ReviewBaseEnv + "=" + base, workspace.ReviewHeadEnv + "=" + head,
-			workspace.GitBaseURLVariable + "=https://127.0.0.1:1", reviewAgentEnv + "=" + label + " " + root}
+			workspace.GitBaseURLVariable + "=https://127.0.0.1:65536", reviewAgentEnv + "=" + label + " " + root}
 		if n == 1 {
 			env = append(env, fmt.Sprintf(`%s={"repository":"acme/widgets","repository_id":47,"pull_request":9,"base":%q,"head":%q,"merge_base":%q,"state":"proved"}`,
 				workspace.ReviewComparisonEnv, base, head, ancestor))
@@ -541,7 +541,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", s.located.Dir, third); err != nil {
+	// Git refuses this port at once. An address that does not answer is tried again for 110 seconds.
+	if err := generation("reviewer", "agent-reviewer3", s.located.Dir, third, workspace.GitBaseURLVariable+"=https://127.0.0.1:65536"); err != nil {
 		return err
 	}
 	for _, role := range []string{"tester", "implementer"} {

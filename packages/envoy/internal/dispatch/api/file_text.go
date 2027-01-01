@@ -4,71 +4,217 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// fileTextExtractorInterval is how often the extractor claims the owed rows of file_text. A
-// second, as the search items worker's, so a version the release before this one inserted, which
-// writes no file text, has its text within about a second of its commit.
-const fileTextExtractorInterval = time.Second
+const (
+	fileTextFreshGap   = 250 * time.Millisecond
+	fileTextBacklogGap = searchItemsWorkerGap
+
+	fileTextBacklogItemWait = 2 * time.Minute
+
+	// kept for one release: file-search-roll-repair
+	fileTextRollRetry = 10 * time.Second
+)
+
+// FileTextWakes are the wakes of the file text extractor's two lanes, registered on the process's
+// listener hub before the hub runs (cmd/dispatch's configureWakes): Fresh and Backlog each on
+// events.EventsChannel, which the queue row of a version that owes its text notifies at its commit, and
+// Membership on processes.MembershipChannel.
+type FileTextWakes struct {
+	Fresh, Backlog <-chan struct{}
+	// kept for one release: file-search-roll-repair
+	Membership <-chan struct{}
+}
 
 // RunFileTextExtractor writes the file text that uploads did not (store.ExtractFileTexts): the
-// version of each file stored before migration 20261224024627, and each version the release
-// before this one inserts during a roll. Every fileTextExtractorInterval it runs a batch, and runs
-// another at once while a batch comes back full (store.FileTextBatch), until ctx ends. objects is
-// the file store a row with no bytes is read from, nil where none is configured. The boot starts
-// it in every process whose roles include worker (cmd/dispatch/roles.go).
+// version of each file stored before migration 20261224024627, and each version the release before
+// this one inserts during a roll. It runs two woken loops (duty.RunWoken) until ctx ends, split at
+// the moment it starts on the database's clock (store.FileTextLane): the fresh lane reads the
+// versions owed since then, the backlog lane those owed before, so a new version never waits behind
+// the files stored before the migration. objects is the file store a row with no bytes is read
+// from, nil where none is configured, and commit the build this process serves. The boot starts it
+// in every process whose roles include worker (cmd/dispatch/roles.go), as it starts the search items
+// worker that writes what it queues.
 //
-// It takes no lease. A lease is a session lock held on one connection for the whole pass
-// (duty.Exclusive), and this pass waits on the network for as long as each read of the file store
-// takes: on the shared pool that connection would be one fewer for every request for that long
-// (store.Pool.Leases' comment), and on the lease pool it would be one more connection of every
-// process (store.LeasePoolSize, whose headroom is zero). Nothing here needs one. Each batch claims
-// its rows in one short statement (claimed_at, for a minute, `for update skip locked`), so two
-// processes read no file twice within a minute and a claim a stopped process left lapses on its
-// own; it holds no transaction and no connection while it reads a file; and each write is made
-// only while the row still owes the version read, so even two reads of one row write one right
-// answer. That is the search items worker's shape (RunSearchItemsWorker): it runs in every worker
-// process with no lease of the lease pool, its batches kept apart by the database itself.
+// Each lane runs one pass at start, one on each of its wakes, and one when its rows are next due
+// (store.FileTextDue): the end of another claim, a stopped process's or a failed read's backoff,
+// and the backlog's turn. With nothing owed it holds no timer and sends no statement; a wake that
+// owes it nothing costs one read.
 //
-// A batch that fails is logged and its claimed rows wait out their claim; ctx ending is how the
-// loop stops and is no failure.
-func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store) {
-	open := fileObjectOpener(objects)
-	tick := time.NewTicker(fileTextExtractorInterval)
-	defer tick.Stop()
-	for {
-		extractFileTexts(ctx, database, open)
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
+// The backlog lane writes one file's text at a time, waits until the search items queue holds none
+// of its own last file's items, for two minutes at most, since an item that cannot be written stays
+// queued, and ends the turn every process's backlog lane shares a pause
+// ahead, 30 s for each MiB of text it wrote (store.RunFileTextBacklogTurn). The worker writes a
+// file's item under the lock every search write waits for and holds it in proportion to the text,
+// about 1.3 s for 1 MiB of a service log on a quiet pod of two CPUs and 3 s on a busy one, so the
+// pause keeps thousands of old files to under a tenth of that lock's time.
+//
+// The backlog lane runs only while every live process serves commit (processes.EveryLiveServes),
+// and at its start and after each change of the registry's members it first owes, with
+// store.FileSearchAll alone, the item of each text file the search table lacks
+// (store.OweFileSearchItemsMissing): a process with another FileSearch leaves files out, and the
+// search items worker of a release before this one reads no file, so it deletes the item of a file
+// whose queue row it takes.
+// While another build serves it looks again every 10 s, since a process whose heartbeat lapses
+// notifies nothing.
+//
+// It takes no lease of the lease pool. Such a lease holds a connection for the whole pass
+// (duty.Exclusive), and a pass waits on the file store. Each batch claims its rows in one statement
+// for a minute, holds no connection while it reads a file, and writes a result only while the row
+// still owes that version.
+func RunFileTextExtractor(ctx context.Context, database *store.Store, objects files.Store, commit string, wakes FileTextWakes) { // kept for one release: file-search-roll-repair
+	// kept for one release: file-search-roll-repair
+	extractor := &fileTextExtractor{database: database, open: fileObjectOpener(objects), commit: commit, clock: clock.Real()}
+	var lanes sync.WaitGroup
+	// kept for one release: file-search-roll-repair
+	for _, lane := range []duty.WokenLoop{extractor.fresh(wakes.Fresh), extractor.backlog(ctx, wakes.Backlog, wakes.Membership)} {
+		lanes.Go(func() { duty.RunWoken(ctx, lane) })
 	}
+	lanes.Wait()
 }
 
-// extractFileTexts runs the extractor's batches until one claims fewer than a full batch
-// (store.FileTextBatch), fails, or ctx ends.
-func extractFileTexts(ctx context.Context, database *store.Store, open store.FileObjectOpener) {
-	for ctx.Err() == nil {
-		claimed, err := database.ExtractFileTexts(ctx, open)
+type fileTextExtractor struct {
+	database *store.Store
+	open     store.FileObjectOpener
+	// kept for one release: file-search-roll-repair
+	commit string
+	clock  clock.Clock
+
+	mu    sync.Mutex
+	since time.Time
+}
+
+func (e *fileTextExtractor) lanesSince(ctx context.Context) (time.Time, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.since.IsZero() {
+		since, err := e.database.FileTextLaneStart(ctx)
 		if err != nil {
-			if ctx.Err() == nil {
-				slog.Error("dispatch: a file text extractor batch failed; its claimed rows are claimed again once their claim lapses", "error", err)
-			}
-			return
+			return time.Time{}, err
 		}
-		if claimed < store.FileTextBatch {
-			return
-		}
+		e.since = since
 	}
+	return e.since, nil
 }
 
-// fileObjectOpener is the store's way to open the object objects holds under a hash
-// (store.FileObjectOpener), nil where objects is: no file store is configured.
+func (e *fileTextExtractor) loop(lane string, wake <-chan struct{}, gap time.Duration, pass func(context.Context) (time.Time, error)) duty.WokenLoop {
+	retry := duty.Backoff{First: searchItemsWorkerRetry, Max: searchItemsWorkerRetryMax}
+	return duty.WokenLoop{Wake: wake, MinGap: gap, Clock: e.clock, Pass: func(ctx context.Context) time.Time {
+		next, err := pass(ctx)
+		if err == nil || ctx.Err() != nil {
+			retry.Reset()
+			return next
+		}
+		slog.Error("dispatch: a file text extractor pass failed; what it claimed is claimed again once the claim ends", "lane", lane, "error", err)
+		return e.clock.Now().Add(retry.Next())
+	}}
+}
+
+func (e *fileTextExtractor) fresh(wake <-chan struct{}) duty.WokenLoop {
+	return e.loop("fresh", wake, fileTextFreshGap, func(ctx context.Context) (time.Time, error) {
+		since, err := e.lanesSince(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		lane := store.FileTextLane{Since: since}
+		for {
+			next, now, err := e.due(ctx, lane)
+			if err != nil || !now {
+				return next, err
+			}
+			result, err := e.database.ExtractFileTexts(ctx, e.open, lane)
+			if err != nil || result.Claimed == 0 {
+				return next, err
+			}
+		}
+	})
+}
+
+func (e *fileTextExtractor) backlog(ctx context.Context, wake, membership <-chan struct{}) duty.WokenLoop { // kept for one release: file-search-roll-repair
+	// kept for one release: file-search-roll-repair
+	var membersChanged atomic.Bool
+	membersChanged.Store(true)
+	// kept for one release: file-search-roll-repair
+	saidHeld := false
+	var wrote []string
+	var waitUntil time.Time
+	// kept for one release: file-search-roll-repair
+	return e.loop("backlog", duty.MergeWakes(ctx, wake, duty.FlagOnWake(ctx, membership, &membersChanged)), fileTextBacklogGap, func(ctx context.Context) (time.Time, error) {
+		since, err := e.lanesSince(ctx)
+		if err != nil {
+			return time.Time{}, err
+		}
+		// kept for one release: file-search-roll-repair
+		if membersChanged.Swap(false) {
+			uniform, err := e.oweItemsAfterRoll(ctx)
+			if err != nil || !uniform {
+				membersChanged.Store(true)
+			}
+			if err != nil {
+				return time.Time{}, err
+			}
+			if !uniform {
+				if !saidHeld {
+					slog.Info("dispatch: the file text extractor's backlog lane waits until no process of another build serves", "commit", e.commit)
+				}
+				saidHeld = true
+				return e.clock.Now().Add(fileTextRollRetry), nil
+			}
+			saidHeld = false
+		}
+		for {
+			next, now, err := e.due(ctx, store.FileTextLane{Since: since, Backlog: true})
+			if err != nil || !now {
+				return next, err
+			}
+			if len(wrote) > 0 && e.clock.Now().Before(waitUntil) {
+				queued, err := e.database.DocumentItemsQueued(ctx, wrote)
+				if err != nil || queued {
+					return next, err
+				}
+			}
+			result, err := e.database.RunFileTextBacklogTurn(ctx, e.open, since)
+			wrote, waitUntil = result.Texts, e.clock.Now().Add(fileTextBacklogItemWait)
+			if err != nil || len(result.Wrote) == 0 {
+				return next, err
+			}
+		}
+	})
+}
+
+func (e *fileTextExtractor) due(ctx context.Context, lane store.FileTextLane) (next time.Time, now bool, err error) {
+	wait, owed, err := e.database.FileTextDue(ctx, lane)
+	if err != nil || !owed {
+		return time.Time{}, false, err
+	}
+	return e.clock.Now().Add(wait), wait <= 0, nil
+}
+
+// kept for one release: file-search-roll-repair
+func (e *fileTextExtractor) oweItemsAfterRoll(ctx context.Context) (uniform bool, err error) {
+	uniform, err = processes.EveryLiveServes(ctx, e.database.Pool, e.commit)
+	if err != nil || !uniform {
+		return false, err
+	}
+	owed, err := e.database.OweFileSearchItemsMissing(ctx)
+	if err != nil {
+		return false, err
+	}
+	if owed > 0 {
+		slog.Info("dispatch: the file text extractor owes the search items of files the search table lacks", "files", owed)
+	}
+	return true, nil
+}
+
 func fileObjectOpener(objects files.Store) store.FileObjectOpener {
 	if objects == nil {
 		return nil

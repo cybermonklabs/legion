@@ -94,6 +94,8 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	}, "alice"); asked.Code != http.StatusCreated {
 		t.Fatalf("ask on HIDDEN's issue: %d %s", asked.Code, asked.Body.String())
 	}
+	apitest.RequireTaken(t, "name HIDDEN's session in the new-issue settings", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
+		"/api/v1/settings/new-issue", map[string]any{"label": "", "session": apitest.SightHiddenSession}, "alice"), http.StatusOK)
 	if sub := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": apitest.SightHidden, "title": "A HIDDEN sub-issue", "parent": issue.Key,
 	}, "alice"); sub.Code != http.StatusCreated {
@@ -130,9 +132,23 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
+	seedHiddenNearCopyCheck(t, f)
+	seedHiddenPriorities(t, tour, f)
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
+}
+
+func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
+	t.Helper()
+	check := f.Lookup(`select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`, apitest.SightHidden)
+	if check == "x" {
+		t.Fatal("HIDDEN's creates recorded no near-copy check")
+	}
+	f.WalkMarkers = append(f.WalkMarkers, check)
+	for _, version := range []string{"v1", "v2"} {
+		f.WalkValues["GET /api/"+version+"/near-copy-checks/{id} {id}"] = check
+	}
 }
 
 func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {

@@ -1,38 +1,34 @@
 import type { ProxyConfig } from "../../lib/config.ts";
-import { type ProxyEntry, utcTime } from "../../lib/entry.ts";
+import { utcTime } from "../../lib/entry.ts";
 import { asObject, field, stringField } from "../../lib/json.ts";
-import { type GitHubRead, githubPage } from "../github/transport.ts";
+import { timestampMicros } from "../../lib/timestamp.ts";
+import { githubSourceObservedAt, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
+import { type GitHubRead, GitHubReadError, githubPage } from "../github/transport.ts";
 import type { SourceItem } from "../registry.ts";
-import { type PullTarget, pullBinding, pullTarget, readPull, teamName } from "./review-api.ts";
+import {
+  activeReviewers,
+  type PullTarget,
+  pullBinding,
+  pullPath,
+  readPullResponse,
+  teamName,
+} from "./review-api.ts";
 import { ReviewScanDeadline } from "./scope.ts";
 
-function reviewers(config: ProxyConfig, repository: string, pull: unknown): Set<string> {
-  const users = field(pull, "requested_reviewers");
-  const teams = field(pull, "requested_teams");
-  if (!Array.isArray(users) || !Array.isArray(teams))
-    throw new Error("GitHub did not return the requested reviewers");
-  const owner = config.owner.github.toLowerCase();
-  const active = new Set<string>();
-  for (const user of users) {
-    const login = stringField(user, "login").toLowerCase();
-    if (!login) throw new Error("GitHub returned a requested reviewer without a login");
-    if (login === owner) active.add(login);
-  }
-  for (const team of teams) {
-    const name = teamName(team, repository);
-    if (!name) throw new Error("GitHub returned a requested team without a slug");
-    if (config.github.teams.some((allowed) => allowed.toLowerCase() === name)) active.add(name);
-  }
-  return active;
+export function reviewReadLabel(target: PullTarget, read: "arrival" | "verification"): string {
+  return `GitHub review ${read} for ${target.repository}#${target.number}`;
 }
 
 export type ArrivalCursor = {
   binding: string;
   revision: string;
   page: number;
+  pull_observed_at?: string;
   latest: Record<string, { at: string; requested: boolean }>;
-  malformed: boolean;
 };
+
+class ReviewHistoryPageUnreadable extends Error {}
 
 function resumeArrival(
   saved: unknown,
@@ -43,11 +39,12 @@ function resumeArrival(
   const page = field(saved, "page");
   if (
     field(saved, "binding") !== binding ||
+    field(saved, "malformed") === true ||
     typeof page !== "number" ||
     !Number.isSafeInteger(page) ||
     page < 1
   )
-    return { page: 1, binding, revision, latest: {}, malformed: false };
+    return { page: 1, binding, revision, latest: {} };
   const latest: ArrivalCursor["latest"] = Object.create(null);
   for (const [name, row] of Object.entries(asObject(field(saved, "latest")) ?? {})) {
     const at = stringField(row, "at");
@@ -55,39 +52,56 @@ function resumeArrival(
     if (active.has(name) && Number.isFinite(Date.parse(at)) && typeof requested === "boolean")
       latest[name] = { at, requested };
   }
-  return { page, binding, revision, latest, malformed: field(saved, "malformed") === true };
+  const pullObservedAt = stringField(saved, "pull_observed_at");
+  return {
+    page,
+    binding,
+    revision,
+    latest,
+    ...(timestampMicros(pullObservedAt) !== undefined && { pull_observed_at: pullObservedAt }),
+  };
 }
 
 async function requestArrival(
   read: GitHubRead,
   config: ProxyConfig,
-  { repository, number }: PullTarget,
+  target: PullTarget,
   active: Set<string>,
-  cursor: ArrivalCursor
+  cursor: ArrivalCursor,
+  observe: GitHubSourceScope["observeGitHubRead"]
 ) {
+  const { repository, number } = target;
+  const item = `https://github.com/${repository.toLowerCase()}/pull/${number}`;
+  const label = reviewReadLabel(target, "arrival");
   const latest = new Map(Object.entries(cursor.latest));
-  const path = `/repos/${repository}/issues/${number}/events?per_page=100`;
+  const base = `/repos/${repository}/issues/${number}/events?per_page=100`;
   while (true) {
-    const { body, next } = await githubPage(
-      read,
-      config,
-      repository,
-      cursor.page === 1 ? path : `${path}&page=${cursor.page}`
-    );
-    if (!Array.isArray(body)) throw new Error("GitHub review request history is not a list");
-    if (next && (next !== String(cursor.page + 1) || body.length === 0))
-      throw new Error("GitHub review request history returned an invalid next page");
+    const path = cursor.page === 1 ? base : `${base}&page=${cursor.page}`;
+    const { body, next } = await githubPage(read, config, repository, path)
+      .then(({ body, next }) => {
+        if (!Array.isArray(body)) throw new Error("GitHub review request history is not a list");
+        if (next && (next !== String(cursor.page + 1) || body.length === 0))
+          throw new Error("GitHub review request history returned an invalid next page");
+        return { body, next };
+      })
+      .catch((error) => {
+        observeGitHubReadFailure(observe, path, label, error, item);
+        if (error instanceof ReviewScanDeadline) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        throw new ReviewHistoryPageUnreadable(message, { cause: error });
+      });
+    let malformed = false;
     for (const event of body) {
       const action = stringField(event, "event");
       if (!action) {
-        cursor.malformed = true;
+        malformed = true;
         continue;
       }
       if (action !== "review_requested" && action !== "review_request_removed") continue;
       const name =
         teamName(field(event, "requested_team"), repository) ||
         stringField(field(event, "requested_reviewer"), "login").toLowerCase();
-      if (!name) cursor.malformed = true;
+      if (!name) malformed = true;
       if (!active.has(name)) continue;
       try {
         const at = utcTime(field(event, "created_at"), "review request time");
@@ -95,34 +109,24 @@ async function requestArrival(
         if (!prior || Date.parse(at) >= Date.parse(prior.at))
           latest.set(name, { at, requested: action === "review_requested" });
       } catch {
-        cursor.malformed = true;
+        malformed = true;
       }
     }
+    if (malformed) {
+      const message = "GitHub returned unreadable request history";
+      observe?.({ path, item, error: `${label}: ${message}` });
+      throw new ReviewHistoryPageUnreadable(message);
+    }
+    observe?.({ path, item });
     if (!next) break;
     cursor.page += 1;
     cursor.latest = Object.fromEntries(latest);
   }
   const waiting = [...latest.values()].filter(({ requested }) => requested).map(({ at }) => at);
   waiting.sort((left, right) => Date.parse(left) - Date.parse(right));
-  if (cursor.malformed || waiting.length !== active.size || !waiting[0])
+  if (waiting.length !== active.size || !waiting[0])
     throw new Error(`GitHub review request time is unreadable for ${repository}#${number}`);
   return waiting[0];
-}
-
-export function ownerPublications(records: readonly ProxyEntry[]): Set<string> {
-  return new Set(
-    records.flatMap((entry) => {
-      if (
-        entry.type !== "principle_update" ||
-        entry.destination !== "github" ||
-        !entry.principle_id ||
-        typeof entry.link !== "string"
-      ) {
-        return [];
-      }
-      return pullTarget(entry.link) ? [entry.link.toLowerCase()] : [];
-    })
-  );
 }
 
 interface PendingReview {
@@ -136,36 +140,85 @@ export async function readPending(
   config: ProxyConfig,
   target: PullTarget,
   project: string,
-  saved?: unknown
+  saved?: unknown,
+  observe?: GitHubSourceScope["observeGitHubRead"],
+  listedAt?: string
 ): Promise<PendingReview> {
-  const pull = await readPull(read, config, target);
-  const { item, head, base, state } = pullBinding(pull, target);
-  if (state !== "open") return { item: null };
-  const active = reviewers(config, target.repository, pull);
-  if (!active.size) return { item: null };
-  const observedAt = new Date().toISOString();
+  const path = pullPath(target);
+  const requestedItem = `https://github.com/${target.repository.toLowerCase()}/pull/${target.number}`;
+  function verificationFailed(error: unknown): never {
+    observeGitHubReadFailure(
+      observe,
+      path,
+      reviewReadLabel(target, "verification"),
+      error,
+      requestedItem
+    );
+    throw error;
+  }
+  const { item, head, base, active, date, responsePath } = await readPullResponse(
+    read,
+    config,
+    target
+  )
+    .then(({ body, date, path: responsePath }) => {
+      const binding = pullBinding(body, target);
+      const active =
+        binding.state === "open"
+          ? activeReviewers(config, target.repository, body)
+          : new Set<string>();
+      return { ...binding, active, date, responsePath };
+    })
+    .catch(verificationFailed);
   const cursor = resumeArrival(
     saved,
     JSON.stringify([item, head, base, [...active].sort()]),
     head,
     active
   );
+  let pullObservedAt: string | undefined;
+  let dateError: unknown;
   try {
-    const arrived = await requestArrival(read, config, target, active, cursor);
-    return { item: { item, project, revision: head, arrived } };
+    pullObservedAt = githubSourceObservedAt(responsePath, date);
+  } catch (error) {
+    dateError = error;
+  }
+  const firstPullObservedAt = cursor.pull_observed_at ?? pullObservedAt;
+  if (firstPullObservedAt !== undefined) cursor.pull_observed_at = firstPullObservedAt;
+  else if (timestampMicros(listedAt) === undefined) return verificationFailed(dateError);
+
+  observe?.({ path, item: requestedItem });
+  if (!active.size) return { item: null };
+  const observedItem = { item, project, revision: head };
+  const observedAt = new Date().toISOString();
+  let arrived: string;
+  try {
+    arrived = await requestArrival(read, config, target, active, cursor, observe);
   } catch (error) {
     const failure = error instanceof Error ? error.message : String(error);
-    if (error instanceof ReviewScanDeadline) return { item: null, failure, continuation: cursor };
+    if (error instanceof ReviewScanDeadline) {
+      return { item: null, ...(error.path !== undefined && { failure }), continuation: cursor };
+    }
     return {
       failure,
+      ...(error instanceof ReviewHistoryPageUnreadable && { continuation: cursor }),
       item: {
-        item,
-        project,
-        revision: head,
+        ...observedItem,
         arrived: null,
         observed_at: observedAt,
-        observation_source: `/repos/${target.repository}/pulls/${target.number}`,
+        observation_source: path,
       },
     };
   }
+  const arrivalTime = timestampMicros(arrived);
+  const sourceObservedAt = [listedAt, firstPullObservedAt, pullObservedAt].find((at) => {
+    const observedTime = timestampMicros(at);
+    return observedTime !== undefined && arrivalTime !== undefined && observedTime >= arrivalTime;
+  });
+  if (sourceObservedAt === undefined) {
+    return verificationFailed(
+      dateError ?? new GitHubReadError(responsePath, "Date header precedes the review request")
+    );
+  }
+  return { item: { ...observedItem, arrived, source_observed_at: sourceObservedAt } };
 }

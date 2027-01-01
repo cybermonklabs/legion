@@ -26,6 +26,8 @@ import (
 )
 
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run string, settings api.Settings) error {
+	w.selectedClaims = installSelectedClaimPublication(st, w.dispatchProject, w.projectID, w.clockNow)
+	w.selectedClaims.worker = w
 	var reset record.GateReset
 	var schemaVersion int64
 	startedAt := time.Now().UTC()

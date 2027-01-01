@@ -101,6 +101,26 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 			t.Fatalf("the read the bound ended logged %v, want no answer within the bound after %s", line, streamDrainBound)
 		}
 	})
+	t.Run("an agent that withholds its count holds each of two facts in a row for one bound alone", func(t *testing.T) {
+		walk := newTotalsWalk(t, func(ctx context.Context) (runtime.LaunchTotals, error) {
+			<-ctx.Done()
+			return runtime.LaunchTotals{}, context.Cause(ctx)
+		})
+		for fact := 1; fact <= 2; fact++ {
+			returned := walk.reads()
+			if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+				t.Fatalf("%d bounds armed while fact %d waits for the count, want one", readBoundsArmed(walk.clock), fact)
+			}
+			walk.clock.advance(streamDrainBound)
+			if fired := walk.clock.fire(streamDrainBound); fired != 1 {
+				t.Fatalf("firing the bound of fact %d ran %d timers, want its one", fact, fired)
+			}
+			testwait.Receive(t, fmt.Sprintf("the read of fact %d after its bound fired", fact), returned)
+		}
+		if _, total := walk.clock.armed(streamDrainBound); total != 2 {
+			t.Fatalf("the two facts armed %d bounds in all, want one each", total)
+		}
+	})
 	refused := func(context.Context) (runtime.LaunchTotals, error) {
 		return runtime.LaunchTotals{}, &stream.RefusedError{Claim: totalsPlanner, Command: shimwire.TypeModelTotals, Reason: shimwire.ModelTotalsExited}
 	}

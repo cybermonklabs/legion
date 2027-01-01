@@ -1,6 +1,10 @@
 import { field, stringField } from "../../lib/json.ts";
+import { GitHubSourceDeadline, observeGitHubReadFailure } from "../github/source-deadline.ts";
+import type { GitHubSourceScope } from "../github/source-observation.ts";
+import { githubReadError } from "../github/transport.ts";
 import {
   type DeploymentReads,
+  deploymentUrl,
   type Environment,
   instant,
   positiveId,
@@ -59,8 +63,28 @@ export async function gateProof(
   run: Run,
   environment: Environment,
   waiting = true,
-  progress = gateProofProgress()
+  progress = gateProofProgress(),
+  observe?: GitHubSourceScope["observeGitHubRead"]
 ): Promise<GateProof> {
+  const label = deploymentUrl(api.repository, run.id, environment.id);
+  async function decodePage(
+    endpoint: string,
+    page: number,
+    decode: (body: unknown, next: number | null) => void
+  ): Promise<number | null> {
+    const path = api.pagePath(endpoint, page);
+    try {
+      const { body, next } = await api.page(endpoint, page);
+      decode(body, next);
+      observe?.({ path, item: label });
+      return next;
+    } catch (error) {
+      observeGitHubReadFailure(observe, path, label, error, label);
+      if (error instanceof GitHubSourceDeadline) throw error;
+      throw githubReadError(path, error);
+    }
+  }
+
   const query = new URLSearchParams({
     sha: run.head,
     environment: environment.name,
@@ -68,85 +92,97 @@ export async function gateProof(
   });
   while (progress.deployments.length || progress.deploymentPage !== null) {
     if (!progress.deployments.length && progress.deploymentPage !== null) {
-      const { body, next } = await api.page(`/deployments?${query}`, progress.deploymentPage);
-      for (const deployment of rows(body, "deployments")) {
-        const id = positiveId(deployment.id);
-        if (
-          !id ||
-          deployment.sha !== run.head ||
-          deployment.environment !== environment.name ||
-          progress.seenDeployments.includes(id)
-        ) {
-          throw new Error(
-            "GitHub returned an invalid or repeated deployment for the commit and environment"
-          );
+      progress.deploymentPage = await decodePage(
+        `/deployments?${query}`,
+        progress.deploymentPage,
+        (body) => {
+          const pageIds = new Set<number>();
+          for (const deployment of rows(body, "deployments")) {
+            const id = positiveId(deployment.id);
+            if (
+              !id ||
+              deployment.sha !== run.head ||
+              deployment.environment !== environment.name ||
+              progress.seenDeployments.includes(id) ||
+              pageIds.has(id)
+            ) {
+              throw new Error(
+                "GitHub returned an invalid or repeated deployment for the commit and environment"
+              );
+            }
+            pageIds.add(id);
+          }
+          progress.seenDeployments.push(...pageIds);
+          progress.deployments.push(...pageIds);
         }
-        progress.seenDeployments.push(id);
-        progress.deployments.push(id);
-      }
-      progress.deploymentPage = next;
+      );
     }
     const [id] = progress.deployments;
     if (id === undefined) continue;
-    const { body, next } = await api.page(
+    const next = await decodePage(
       `/deployments/${id}/statuses?per_page=100`,
-      progress.statusPage
-    );
-    for (const status of rows(body, "deployment statuses")) {
-      if (
-        status.environment !== environment.name ||
-        stringField(status.creator, "login") !== "github-actions[bot]" ||
-        field(status.creator, "type") !== "Bot"
-      )
-        continue;
-      const at = instant(status.created_at);
-      for (const url of [status.log_url, status.target_url]) {
-        const job = jobLink(api.repository, run.id, url);
-        if (!job) continue;
-        const previous = progress.links[job];
-        const pending = (status.state === "waiting" || status.state === "pending") && at;
-        progress.links[job] =
-          pending && (!previous || Date.parse(pending) < Date.parse(previous))
-            ? pending
-            : (previous ?? null);
+      progress.statusPage,
+      (body) => {
+        for (const status of rows(body, "deployment statuses")) {
+          if (
+            status.environment !== environment.name ||
+            stringField(status.creator, "login") !== "github-actions[bot]" ||
+            field(status.creator, "type") !== "Bot"
+          )
+            continue;
+          const at = instant(status.created_at);
+          for (const url of [status.log_url, status.target_url]) {
+            const job = jobLink(api.repository, run.id, url);
+            if (!job) continue;
+            const previous = progress.links[job];
+            const pending = (status.state === "waiting" || status.state === "pending") && at;
+            progress.links[job] =
+              pending && (!previous || Date.parse(pending) < Date.parse(previous))
+                ? pending
+                : (previous ?? null);
+          }
+        }
       }
-    }
+    );
     progress.statusPage = next ?? 1;
     if (next === null) progress.deployments.shift();
   }
   if (!Object.keys(progress.links).length) return {};
   const endpoint = `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?per_page=100`;
   while (progress.jobPage !== null) {
-    const { body, next } = await api.page(endpoint, progress.jobPage);
-    const total = field(body, "total_count");
-    if (
-      typeof total !== "number" ||
-      !Number.isSafeInteger(total) ||
-      total < 0 ||
-      (progress.jobTotal !== null && progress.jobTotal !== total)
-    ) {
-      throw new Error("GitHub did not enumerate all jobs");
-    }
-    progress.jobTotal = total;
-    const jobs = rows(field(body, "jobs"), "jobs");
-    progress.jobsListed += jobs.length;
-    for (const job of jobs) {
-      const id = positiveId(job.id);
-      const name = stringField(job, "name");
+    progress.jobPage = await decodePage(endpoint, progress.jobPage, (body, next) => {
+      const total = field(body, "total_count");
       if (
-        !id ||
-        progress.links[id] === undefined ||
-        job.run_id !== run.id ||
-        job.head_sha !== run.head ||
-        !name ||
-        (waiting && job.status !== "waiting") ||
-        (job.run_attempt !== undefined && job.run_attempt !== run.attempt)
-      )
-        continue;
-      const arrived = job.status === "waiting" ? (progress.links[id] ?? undefined) : undefined;
-      if (progress.matches.length < 2) progress.matches.push({ id, name, arrived });
-    }
-    progress.jobPage = next;
+        typeof total !== "number" ||
+        !Number.isSafeInteger(total) ||
+        total < 0 ||
+        (progress.jobTotal !== null && progress.jobTotal !== total)
+      ) {
+        throw new Error("GitHub did not enumerate all jobs");
+      }
+      const jobs = rows(field(body, "jobs"), "jobs");
+      const listed = progress.jobsListed + jobs.length;
+      if (next === null && listed !== total)
+        throw new Error(`GitHub returned ${listed} of ${total} jobs`);
+      progress.jobTotal = total;
+      progress.jobsListed = listed;
+      for (const job of jobs) {
+        const id = positiveId(job.id);
+        const name = stringField(job, "name");
+        if (
+          !id ||
+          progress.links[id] === undefined ||
+          job.run_id !== run.id ||
+          job.head_sha !== run.head ||
+          !name ||
+          (waiting && job.status !== "waiting") ||
+          (job.run_attempt !== undefined && job.run_attempt !== run.attempt)
+        )
+          continue;
+        const arrived = job.status === "waiting" ? (progress.links[id] ?? undefined) : undefined;
+        if (progress.matches.length < 2) progress.matches.push({ id, name, arrived });
+      }
+    });
   }
   if (progress.jobsListed !== progress.jobTotal) {
     throw new Error(`GitHub returned ${progress.jobsListed} of ${progress.jobTotal} jobs`);

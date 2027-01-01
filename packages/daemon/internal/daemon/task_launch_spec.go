@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 type taskLaunchSpecKey struct{}
@@ -22,6 +23,7 @@ type taskLaunchSpecKey struct{}
 type taskLaunchSpec struct {
 	Definition          dispatch.WorkflowTask
 	Placement           report.Placement
+	ImportedWorktree    string
 	ConfirmedReviewBase *string
 	ReviewComparison    *report.ReviewComparison
 	Snapshot            dispatch.WorkflowSnapshot
@@ -30,6 +32,14 @@ type taskLaunchSpec struct {
 	PodUID              string
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
+}
+
+func (task taskLaunchSpec) taskWorktree(issue string) runtime.TaskWorktree {
+	name := task.ImportedWorktree
+	if name == "" {
+		name = workspace.NativeTaskWorktree(issue, task.Placement.PlaceKey)
+	}
+	return runtime.TaskWorktree{Name: name, Revision: task.Placement.Revision}
 }
 
 func taskRuntimeRole(name string) claim.Role {

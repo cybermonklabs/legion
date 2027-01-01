@@ -2,7 +2,7 @@ import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
 import type { DispatchRead } from "../dispatch/transport.ts";
 import type { ArgumentEntry } from "../github/packets.ts";
-import type { GitHubRead } from "../github/transport.ts";
+import { type GitHubRead, GitHubReadError, githubReadError } from "../github/transport.ts";
 import { type PullTarget, pullPath, reviewRows } from "./review-api.ts";
 
 export interface ReviewEvidence {
@@ -51,15 +51,20 @@ export async function readDecisionWords(
   decisions: readonly LinkedDecision[],
   evidence: ReviewEvidence[],
   argument: ArgumentEntry[],
-  invalidate: (path: string) => Promise<void>
+  invalidate: (path: string, reason?: string, answeredWithoutFact?: true) => Promise<void>
 ) {
   for (const { issue, id, ref } of decisions) {
     if (!id) continue;
     const path = `/api/v1/asks/${id}`;
-    const ask = field(await read(config, path), "ask");
+    const reply = await read(config, path).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Dispatch ${path}: ${message}`, { cause: error });
+    });
+    const ask = field(reply, "ask");
     if (field(ask, "id") !== id || field(ask, "issue_key") !== issue) {
-      await invalidate(path);
-      throw new Error("Dispatch did not return the linked decision");
+      const message = `Dispatch ${path}: did not return the linked decision`;
+      await invalidate(path, message, true);
+      throw new Error(message);
     }
     const answer = field(ask, "answer");
     if (stringField(answer, "user").toLowerCase() === config.owner.email.toLowerCase()) {
@@ -95,7 +100,7 @@ export async function readDiscussion(
   author: string,
   evidence: ReviewEvidence[],
   argument: ArgumentEntry[],
-  invalidate: (path: string) => Promise<void>
+  invalidate: (path: string, reason?: string, answeredWithoutFact?: true) => Promise<void>
 ) {
   const owner = config.owner.github.toLowerCase();
   const routes = [
@@ -104,34 +109,34 @@ export async function readDiscussion(
     [`${pullPath(target)}/comments`, "discussion_r"],
   ];
   const failures = new Set<string>();
-  const unreadPages = new Set<string>();
+  const unreadPages = new Map<string, { message: string; answered?: true }>();
   for (const [path, anchor] of routes) {
     let current = `${path}?per_page=100`;
     const pageRead: GitHubRead = (...args) => {
       current = args[2];
       return read(...args);
     };
-    const failed = (message: string) => {
+    const failed = (message: string, page = current, answered?: true) => {
       failures.add(message);
-      unreadPages.add(current);
+      if (answered || !unreadPages.has(page)) unreadPages.set(page, { message, answered });
     };
     try {
       for await (const row of reviewRows(pageRead, config, target.repository, current)) {
         const login = stringField(field(row, "user"), "login").toLowerCase();
         if (!login) {
-          failed(`${path} returned a discussion entry without an author`);
+          failed(`${current} returned a discussion entry without an author`, current, true);
           continue;
         }
         if (login !== author && login !== owner) continue;
         const body = field(row, "body");
         if (body === null || body === "") continue;
         if (typeof body !== "string") {
-          failed(`${path} returned a discussion entry with unreadable text`);
+          failed(`${current} returned a discussion entry with unreadable text`, current, true);
           continue;
         }
         const id = field(row, "id");
         if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
-          failed(`${path} returned a discussion entry without an ID`);
+          failed(`${current} returned a discussion entry without an ID`, current, true);
           continue;
         }
         const link = `${item}#${anchor}${anchor === "discussion_r" ? "" : "-"}${id}`;
@@ -140,9 +145,14 @@ export async function readDiscussion(
         else evidence.push({ link, text: body });
       }
     } catch (error) {
-      failed(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+      const page = error instanceof GitHubReadError ? error.path : current;
+      const message = error instanceof Error ? error.message : String(error);
+      const named =
+        message.startsWith(`GitHub ${page}: `) || message.startsWith(`GitHub ${page} returned `);
+      failed(named ? message : githubReadError(page, error).message, page);
     }
   }
-  for (const path of unreadPages) await invalidate(path);
+  for (const [path, { message, answered }] of unreadPages)
+    await invalidate(path, message, answered);
   return [...failures];
 }

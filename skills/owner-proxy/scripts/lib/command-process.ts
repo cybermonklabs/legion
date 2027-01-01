@@ -6,8 +6,6 @@ export interface CommandResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
-  writeCancelled?: true;
-  dispatchPostOmitted?: boolean;
   dispatchRefusal?: DispatchRefusal;
   envoyStubbed?: true;
 }

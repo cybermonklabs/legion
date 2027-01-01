@@ -13,6 +13,7 @@ const (
 	brokenMost    = 10
 	brokenLongest = 4 * time.Minute
 	brokenRest    = time.Minute
+	wakeGap       = time.Second
 )
 
 const tooManyFailures = "too many failures in a row"
@@ -111,7 +112,14 @@ func (r *Reader) runHeld(ctx context.Context, hold Hold) (reason string) {
 	}
 	topics.Go(func() { r.resolveWhile(held) })
 	for held.Err() == nil && !r.failures.tooMany(r.now()) {
-		pause(held, r.Pass(held).Sub(r.now()))
+		woken := r.woken()
+		next := r.Pass(held)
+		if !r.failures.since.IsZero() {
+			next = earlierDeadline(next, r.failures.since.Add(brokenLongest))
+		}
+		if r.waitFor(held, next, woken) {
+			r.listed = time.Time{}
+		}
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -120,6 +128,40 @@ func (r *Reader) runHeld(ctx context.Context, hold Hold) (reason string) {
 		return "lost"
 	}
 	return tooManyFailures
+}
+
+func (r *Reader) woken() <-chan struct{} {
+	if r.Wake == nil {
+		return nil
+	}
+	return r.Wake()
+}
+
+func (r *Reader) waitFor(ctx context.Context, next time.Time, woken <-chan struct{}) bool {
+	var deadline <-chan time.Time
+	if !next.IsZero() {
+		timer := time.NewTimer(next.Sub(r.now()))
+		defer timer.Stop()
+		deadline = timer.C
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-deadline:
+		select {
+		case <-woken:
+			return true
+		default:
+			return false
+		}
+	case <-woken:
+		gap := wakeGap
+		if !next.IsZero() {
+			gap = min(gap, next.Sub(r.now()))
+		}
+		pause(ctx, gap)
+		return true
+	}
 }
 
 func pause(ctx context.Context, d time.Duration) {

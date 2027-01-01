@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -541,8 +542,8 @@ func TestSignInRefusesSomeoneOutsideTheGroupWithPageAndLog(t *testing.T) {
 	if _, found := rig.people.get(rigEmail); found {
 		t.Error("someone outside the group was recorded as signed in")
 	}
-	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) {
-		t.Errorf("refusal was not logged with the person: %q", logged)
+	if logged := logs.String(); !strings.Contains(logged, "sign-in refused") || !strings.Contains(logged, rigEmail) || !strings.Contains(logged, "reason=not-member") {
+		t.Errorf("refusal was not logged with the person and its reason: %q", logged)
 	}
 
 	rig.issuer.SignInAs(personClaims(rigGroup))
@@ -649,24 +650,29 @@ func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
 		withheld = "(description not printed: it may hold a credential)"
 	)
-	requireWithheld := func(t *testing.T, what, text, code string) {
+	requireNoSecret := func(t *testing.T, what, text string) {
 		t.Helper()
-		if !strings.Contains(text, code) || !strings.Contains(text, withheld) {
-			t.Errorf("%s = %s, want the code %s and %q", what, text, code, withheld)
-		}
 		for _, secret := range []string{user, password, token} {
 			if strings.Contains(text, secret) {
 				t.Errorf("%s = %s, which holds %q", what, text, secret)
 			}
 		}
 	}
+	requireWithheld := func(t *testing.T, what, text, code string) {
+		t.Helper()
+		if !strings.Contains(text, code) || !strings.Contains(text, withheld) {
+			t.Errorf("%s = %s, want the code %s and %q", what, text, code, withheld)
+		}
+		requireNoSecret(t, what, text)
+	}
 	for _, c := range []struct {
 		name, code string
 		status     int
 		answer     int
+		want       string
 	}{
-		{"a refused code", "invalid_client", http.StatusBadRequest, http.StatusBadGateway},
-		{"an issuer that cannot answer", "temporarily_unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+		{"a refused code", "invalid_client", http.StatusBadRequest, http.StatusBadGateway, "sign-in failed: the sign-in issuer's answer could not be used"},
+		{"an issuer that cannot answer", "temporarily_unavailable", http.StatusServiceUnavailable, http.StatusServiceUnavailable, "the sign-in issuer cannot be reached; try again in a minute"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig := newSignInRig(t, "")
@@ -674,28 +680,77 @@ func TestSignInCallbackPrintsNoCredentialOfTheIssuersRefusal(t *testing.T) {
 			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			rig.issuer.RefuseToken(c.status, map[string]string{"error": c.code, "error_description": leaky})
 			response := rig.signIn(t, personClaims(rigGroup))
-			if response.Code != c.answer {
-				t.Fatalf("the callback answered %d %s, want %d", response.Code, response.Body.String(), c.answer)
+			if response.Code != c.answer || !strings.Contains(response.Body.String(), `"error":"`+c.want+`"`) {
+				t.Fatalf("the callback answered %d %s, want %d and the error %q", response.Code, response.Body.String(), c.answer, c.want)
 			}
 			requireWithheld(t, "the log", logged.String(), c.code)
-			if c.answer == http.StatusBadGateway {
-				requireWithheld(t, "the answer", response.Body.String(), c.code)
+			requireNoSecret(t, "the answer", response.Body.String())
+
+			const words = "the client is not registered"
+			for _, answer := range []struct {
+				uri  string
+				want bool
+			}{{"", true}, {"https://issuer.example.test/errors", false}} {
+				from := len(logged.String())
+				refusal := map[string]string{"error": c.code, "error_description": words}
+				if answer.uri != "" {
+					refusal["error_uri"] = answer.uri
+				}
+				rig.issuer.RefuseToken(c.status, refusal)
+				rig.signIn(t, personClaims(rigGroup))
+				line := logged.String()[from:]
+				if !strings.Contains(line, "oauth_error="+c.code) || strings.Contains(line, words) != answer.want || strings.Contains(line, "issuer.example.test") {
+					t.Errorf("the log of a refusal with error_uri %q = %s, want its code, its description %t and never the address", answer.uri, line, answer.want)
+				}
 			}
 		})
 	}
-	for _, c := range []struct{ name, code, description, want string }{
-		{"a refusal in the callback's address", "access_denied", leaky, "sign-in callback access_denied: " + withheld},
-		{"a code in the callback's address that is a URL", leaky, "", "sign-in callback: the sign-in server refused, and its error code is not printed"},
+	t.Run("a token endpoint that holds a credential", func(t *testing.T) {
+		const key = "DemoSecret"
+		rig := newSignInRig(t, "")
+		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+		rig.issuer.QueryTokenEndpoint("?key=" + key)
+		rig.issuer.RefuseToken(http.StatusBadRequest, map[string]string{"error": "invalid_client", "error_description": "rejected key " + key})
+		response := rig.signIn(t, personClaims(rigGroup))
+		if response.Code != http.StatusBadGateway || !strings.Contains(logged.String(), "code="+apicode.SigninFailed.ServerName()) {
+			t.Fatalf("the callback answered %d and logged %s, want 502 and its code", response.Code, logged.String())
+		}
+		for what, text := range map[string]string{"the log": logged.String(), "the answer": response.Body.String()} {
+			if strings.Contains(text, key) || strings.Contains(text, "oauth_") {
+				t.Errorf("%s = %s, want neither the endpoint's key nor a field of the refusal that repeats it", what, text)
+			}
+		}
+	})
+	const refused = "sign-in callback was refused by the sign-in issuer"
+	for _, c := range []struct{ name, code, description, uri, logged string }{
+		{"a refusal in the callback's address", "access_denied", leaky, "", `oauth_error=access_denied oauth_description="` + withheld + `"`},
+		{"a code in the callback's address that is a URL", leaky, "the person closed the page", "", "the sign-in issuer refused the sign-in"},
+		{"a harmless description in the callback's address", "access_denied", "the person closed the page", "", `oauth_error=access_denied oauth_description="the person closed the page"`},
+		{"a description in the callback's address beside an error_uri", "access_denied", "the person closed the page", "https://issuer.example.test/errors", "oauth_error=access_denied"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			rig := newSignInRig(t, "")
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?"+
-				url.Values{"error": {c.code}, "error_description": {c.description}}.Encode(), nil))
-			requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, codeAuthParamsInvalid)
-			if !strings.Contains(response.Body.String(), `"error":"`+c.want+`"`) {
-				t.Errorf("the answer = %s, want the error %q", response.Body.String(), c.want)
+				url.Values{"error": {c.code}, "error_description": {c.description}, "error_uri": {c.uri}}.Encode(), nil))
+			requireCodedRefusal(t, "a refused sign-in", response, http.StatusBadRequest, apicode.AuthParamsInvalid.ServerName())
+			if !strings.Contains(response.Body.String(), `"error":"`+refused+`"`) {
+				t.Errorf("the answer = %s, want the error %q", response.Body.String(), refused)
 			}
+			if !strings.Contains(logged.String(), c.logged) || !strings.Contains(logged.String(), `code=AUTH_PARAMS_INVALID operation="GET /auth/callback"`) {
+				t.Errorf("the log = %s, want %s with the refusal's code and operation", logged.String(), c.logged)
+			}
+			if c.code == leaky && strings.Contains(logged.String(), "oauth_") {
+				t.Errorf("the log = %s, want no field of a refusal whose code is not printed", logged.String())
+			}
+			if c.uri != "" && (strings.Contains(logged.String(), "oauth_description") || strings.Contains(logged.String(), "issuer.example.test")) {
+				t.Errorf("the log = %s, want neither the description nor the address of a refusal with an error_uri", logged.String())
+			}
+			requireNoSecret(t, "the log", logged.String())
+			requireNoSecret(t, "the answer", response.Body.String())
 		})
 	}
 }
@@ -835,13 +890,13 @@ func TestDomainSignInRefusesWithItsReasonOnThePageAndInTheLog(t *testing.T) {
 		logged []string
 	}{
 		{"an account of another domain", func(claims map[string]any) { claims["hd"] = "other.example" },
-			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", "hd=other.example"}},
+			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", "hd=other.example", "reason=not-in-domain"}},
 		{"an account outside any Workspace", func(claims map[string]any) { delete(claims, "hd") },
-			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", `hd=""`}},
+			rigGoogleEmail + " is not in the domain that may use Dispatch", []string{"email=A.Person@example.com", `hd=""`, "reason=not-in-domain"}},
 		{"an email Google has not verified", func(claims map[string]any) { claims["email_verified"] = false },
-			rigGoogleEmail + ": email not verified", []string{"email=A.Person@example.com", "hd=" + rigDomain}},
+			rigGoogleEmail + ": email not verified", []string{"email=A.Person@example.com", "hd=" + rigDomain, "reason=email-not-verified"}},
 		{"no email", func(claims map[string]any) { delete(claims, "email") },
-			"No email: this sign-in carries no email address", []string{`email=""`, "hd=" + rigDomain}},
+			"No email: this sign-in carries no email address", []string{`email=""`, "hd=" + rigDomain, "reason=no-email"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureRouterLogs(t)
@@ -2806,6 +2861,9 @@ func TestLogoutRevokesCopiedSessionCookieAndForgetsTheRefreshToken(t *testing.T)
 	handler.ServeHTTP(logoutResponse, logout)
 	if logoutResponse.Code != http.StatusOK {
 		t.Fatalf("logout status = %d body=%s, want %d", logoutResponse.Code, logoutResponse.Body.String(), http.StatusOK)
+	}
+	if got := logoutResponse.Body.String(); got != "{\"ok\":true}\n" {
+		t.Fatalf("logout answer = %q, want the recorded success object", got)
 	}
 	if membership, _ := people.get("sami@d.example"); membership.RefreshToken != "" {
 		t.Fatalf("logout kept the refresh token: %#v", membership)

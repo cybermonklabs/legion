@@ -15,8 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -43,12 +43,14 @@ type deployInput struct {
 	ImageDigest       *string    `json:"image_digest"`
 	ConfigFingerprint *string    `json:"config_fingerprint"`
 }
+
 type deployResponse struct {
-	Deploy displaymodel.Deploy `json:"deploy"`
+	Deploy model.Deploy `json:"deploy"`
 }
+
 type deploysResponse struct {
-	Repo    string                `json:"repo"`
-	Deploys []displaymodel.Deploy `json:"deploys"`
+	Repo    string         `json:"repo"`
+	Deploys []model.Deploy `json:"deploys"`
 }
 
 type deploysQuery struct {
@@ -176,51 +178,51 @@ func deployStatus(created bool) int {
 	return http.StatusOK
 }
 
-func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (displaymodel.Deploy, bool, error) {
+func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployInput) (model.Deploy, bool, error) {
 	ctx := r.Context()
 	repo, err := deployRepository(input.Repo)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if err := deployBuildRefusal(input.Program, input.Commit); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if err := s.Deps.DeployRecorderRows.Refusal(actor, repo, input.Program); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if err := deployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
-	core.WarnOfALoneCR(r, "url", input.URL)
+	apiform.WarnLoneCR(r.Context(), "url", input.URL)
 	if input.ConfigFingerprint != nil {
-		core.WarnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
+		apiform.WarnLoneCR(r.Context(), "config_fingerprint", *input.ConfigFingerprint)
 	}
 	if err := deployFingerprintRefusal(input.ConfigFingerprint); err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	deployedAt, err := deployTimeOf(input.DeployedAt, s.Clock().Now().UTC())
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
-	record := displaymodel.Deploy{
+	record := model.Deploy{
 		Repo: repo, Program: input.Program, Commit: input.Commit, DeployedAt: deployedAt,
 		Source: "route", URL: input.URL, RecordedBy: deployWriterOf(actor),
 		Generation: input.Generation, ImageDigest: input.ImageDigest, ConfigFingerprint: input.ConfigFingerprint,
 	}
 	stored, repeated, err := delivery.RepeatedDeploy(ctx, pool, record)
 	if err != nil {
-		return displaymodel.Deploy{}, false, err
+		return model.Deploy{}, false, err
 	}
 	if repeated {
 		return stored, false, nil
 	}
 	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.Deps.GitHub, repo, input.Commit)
 	if readErr == nil && !held {
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
+		return model.Deploy{}, false, core.Errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
 	}
 	// As refuseUnknownCommit does, refuse a proof of absence, not a read that failed.
 	if readErr != nil {
@@ -228,7 +230,7 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	}
 	deploy, created, err := delivery.RecordDeploy(ctx, pool, s.Deps.Events, record)
 	if late := (*delivery.DeployNotNewest)(nil); errors.As(err, &late) {
-		return displaymodel.Deploy{}, false, core.Errorf(apicode.DeployNotNewest, "%s", late.Error())
+		return model.Deploy{}, false, core.Errorf(apicode.DeployNotNewest, "%s", late.Error())
 	}
 	if created {
 		core.PartialWriteRecipients(ctx)
@@ -255,7 +257,7 @@ func (s *server) listDeploysV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, core.PageOf(deploys, query.PageQuery))
 }
 
-func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []displaymodel.Deploy, error) {
+func (s *server) currentDeploysIn(ctx context.Context, value string) (string, []model.Deploy, error) {
 	repo, err := deployRepository(value)
 	if err != nil {
 		return "", nil, err

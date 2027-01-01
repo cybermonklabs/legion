@@ -30,8 +30,12 @@ const containers: Record<string, true> = {
   artifacts: true,
 };
 
-export async function readDecisionDispatch(path: string, owner: string): Promise<unknown> {
-  const payload = await dispatchGet(path);
+export async function readDecisionDispatch(
+  path: string,
+  owner: string,
+  read = dispatchGet
+): Promise<unknown> {
+  const payload = await read(path);
   const linked: unknown = JSON.parse(process.env.OWNER_PROXY_READER_LINKED_DECISIONS ?? "[]");
   if (!Array.isArray(linked) || !linked.length) return payload;
   const identifiers = new Set(

@@ -86,7 +86,11 @@ test("the Insert button and its menu keep the caret in the text and take the men
 
       expect(key(view, "/", true)).toBe(true);
       expect(menu(view)?.getAttribute("aria-label")).toBe("Insert");
-      while (highlighted(view) !== "Bullet list") expect(key(view, "ArrowDown")).toBe(true);
+      for (const _ of items(view)) {
+        if (highlighted(view) === "Bullet list") break;
+        expect(key(view, "ArrowDown")).toBe(true);
+      }
+      expect(highlighted(view)).toBe("Bullet list");
       expect(key(view, "Enter")).toBe(true);
       expect(menu(view) === null).toBe(true);
       expect(view.state.doc.child(1).type.name).toBe("bullet_list");

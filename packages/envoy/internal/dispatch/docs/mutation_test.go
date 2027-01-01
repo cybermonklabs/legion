@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -70,11 +71,11 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 		{"ProjectMark", func() error {
 			return service.ProjectMark(unjoined, artifactID, "c1", MarkRecord{Kind: "comment", By: "user:alice", Text: "note"}, alice)
 		}},
-		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "s1", "red", alice) }},
-		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "s1", alice) }},
+		{"AcceptSuggestion", func() error { return service.AcceptSuggestion(unjoined, artifactID, "", "s1", "red", alice) }},
+		{"RejectSuggestion", func() error { return service.RejectSuggestion(unjoined, artifactID, "", "s1", alice) }},
 		{"KeepAskBlockInStep", func() error {
 			block, answer := "ask-1", model.AskAnswer{User: "alice", Selected: []string{}, At: time.Now().UTC()}
-			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
+			return service.KeepAskBlockInStep(unjoined, asks.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
 			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice, nil)
@@ -916,7 +917,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 	seedServiceText(t, service, artifactID, "Context\n\n"+regionBlock)
 	settleCurrentGeneration(t, service, artifactID)
 	closer := model.Actor{Kind: "user", ID: "carol"}
-	withdrawn := []model.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
+	withdrawn := []asks.Ask{withdrawnAsk(blockAskOn(t, service, artifactID, "region"), closer)}
 
 	settled := liveWritesOf(t, service, artifactID)
 	writeIssueAskStates(t, service, withdrawn, closer, false)
@@ -935,7 +936,7 @@ func TestAJoinedWriteWhoseTransactionChangesNothingAppendsNoUpdateAndKeepsItsSet
 		}},
 		{name: "a rewrite whose edit changes nothing", answers: ygws.ErrNoChanges, write: func(ctx context.Context) error {
 			return service.applyLive(ctx, artifactID, closer, func(doc *crdt.Doc, _ pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-				_, err := rewriteLive(doc, nil, func(*pmdoc.Node) bool { return false })
+				_, err := rewriteLive(doc, func(*pmdoc.Node) bool { return false })
 				return err
 			})
 		}},
@@ -1033,8 +1034,13 @@ func TestRefreshAnchorsClosesRowsBeforeUpdating(t *testing.T) {
 	`, "00000000-0000-4000-8000-000000000005", commentAnchor); err != nil {
 		t.Fatalf("create anchored comment: %v", err)
 	}
-	if err := service.refreshAnchors(context.Background(), tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}); err != nil {
+	joined, ledger := service.Join(context.Background(), tx)
+	defer ledger.Discard()
+	if err := service.refreshAnchors(joined, tx, artifactID, liveTree(t, service, artifactID), model.Actor{Kind: "user", ID: "alice"}, ""); err != nil {
 		t.Fatalf("refresh anchors after closing rows: %v", err)
+	}
+	if err := ledger.writes.Send(joined); err != nil {
+		t.Fatalf("send the refresh's writes: %v", err)
 	}
 
 	var encoded []byte
@@ -1124,7 +1130,10 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 		artifactID, "# First\n\nWaiting on dispatch://DOC-1/ask/"+askID+".", actor); err != nil {
 		t.Fatalf("replace text: %v", err)
 	}
-	waitForDocumentVersion(t, service.store, artifactID, 2)
+	version := waitForDocumentVersion(t, service.store, artifactID, 2)
+	_, markdown, _ := latestDocumentVersion(t, service.store, artifactID)
+	size := len(markdown)
+	version.Size = &size
 
 	var payload []byte
 	if err := service.store.Pool.QueryRow(context.Background(), `
@@ -1133,16 +1142,32 @@ func TestSettledVersionNamesChangedReferenceTargets(t *testing.T) {
 	`).Scan(&payload); err != nil {
 		t.Fatalf("read settle event payload: %v", err)
 	}
-	var named struct {
-		ReferencesChanged []model.ChangedReference `json:"references_changed"`
+	requireStoredPayload(t, payload, map[string]any{
+		"artifact_id": artifactID,
+		"name":        "document.md",
+		"version":     version,
+		"references_changed": []map[string]any{
+			{"kind": "ask", "id": askID, "issue_key": "DOC-1"},
+			{"kind": "issue", "id": "DOC-1"},
+		},
+	})
+}
+
+func requireStoredPayload(t *testing.T, stored []byte, want map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatalf("encode the wanted payload: %v", err)
 	}
-	if err := json.Unmarshal(payload, &named); err != nil {
-		t.Fatalf("decode settle event payload: %v", err)
+	var got, wanted any
+	if err := json.Unmarshal(stored, &got); err != nil {
+		t.Fatalf("decode the stored payload %s: %v", stored, err)
 	}
-	issueKey := "DOC-1"
-	want := []model.ChangedReference{{Kind: "ask", ID: askID, IssueKey: &issueKey}, {Kind: "issue", ID: issueKey}}
-	if !reflect.DeepEqual(named.ReferencesChanged, want) {
-		t.Fatalf("settle event references_changed = %#v, want %#v", named.ReferencesChanged, want)
+	if err := json.Unmarshal(encoded, &wanted); err != nil {
+		t.Fatalf("decode the wanted payload %s: %v", encoded, err)
+	}
+	if !reflect.DeepEqual(got, wanted) {
+		t.Fatalf("the stored payload = %s, want %s", stored, encoded)
 	}
 }
 
@@ -1270,7 +1295,7 @@ func TestPlanTaskMarkdownRefusalNamesConstructAndLine(t *testing.T) {
 
 	const qualified = "dispatch://EXAMPLE-1/spec#b-r-read"
 	markdown := func(reference, command string) string {
-		return "# Read the result\n\n:::plan_task{#read role=\"implementer\" serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
+		return "# Read the result\n\n:::plan_task{#read serves=\"" + reference + "\"}\nRead the result.\n\n" + command + "\n:::\n"
 	}
 	for _, test := range []struct {
 		name     string

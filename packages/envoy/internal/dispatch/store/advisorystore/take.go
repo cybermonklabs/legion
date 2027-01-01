@@ -183,8 +183,14 @@ func LockProjectIssueDependencies(project string) Take {
 	return take(&ProjectIssueDependencies, Exclusive, Transaction, project, project)
 }
 
-func LockDeploymentIssueDependencies() Take {
-	return take(&DeploymentIssueDependencies, Exclusive, Transaction, "")
+func LockDeploymentIssueDependencies(mode Mode) Take {
+	return take(&DeploymentIssueDependencies, mode, Transaction, "")
+}
+
+// LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
+// exclusive for a write that changes the tree and shared for a write that only reads it.
+func LockDependencyTree(root string, mode Mode) Take {
+	return take(&DependencyTree, mode, Transaction, root, DependencyTreeLockNamespace, root)
 }
 
 func LockIssueRank(project string) Take {
@@ -333,7 +339,16 @@ func LockProcessRegistry() Take {
 
 func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "", BuildAnnounceKey) }
 
+// TryBuildAnnounceSession tries the announcement publisher's session lock.
+func TryBuildAnnounceSession() Take {
+	return take(&BuildAnnounce, Tried, Session, "", BuildAnnounceKey)
+}
+
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
+}
 
 func LockClickHouseMigration() Take {
 	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
@@ -428,8 +443,8 @@ func LockMeaningVectorIndexBuild() Take {
 	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
 }
 
-// TryMeaningVectorPartition tries the key of a meaning vector partition's attach, for its
-// transaction.
+// TryMeaningVectorPartition tries the key of a step that moves a project's vectors into or out of
+// its meaning vector partition, for its transaction.
 func TryMeaningVectorPartition() Take {
 	return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
 }

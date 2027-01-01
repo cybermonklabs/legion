@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -55,7 +56,7 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		core.WriteError(w, r, apicode.InvalidArtifact, "artifact name is required")
 		return model.Artifact{}, false
 	}
-	core.WarnOfALoneCR(r, "name", input.Name)
+	apiform.WarnLoneCR(r.Context(), "name", input.Name)
 	if refusal := core.NewArtifactNameRefusal(name); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
 		return model.Artifact{}, false
@@ -89,8 +90,9 @@ func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return model.Artifact{}, false
 	}
-	event, err := s.AppendEvent(r.Context(), tx, core.OwnerForArtifact(artifact).Event(
-		"artifact.renamed", actor, map[string]any{"artifact": renamed, "previous_name": artifact.Name},
+	event, err := s.AppendEvent(r.Context(), tx, model.ArtifactRenamed.New(
+		core.OwnerForArtifact(artifact).Event("", actor, nil), actor,
+		model.ArtifactRenamedEventPayload{Artifact: renamed, PreviousName: artifact.Name},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

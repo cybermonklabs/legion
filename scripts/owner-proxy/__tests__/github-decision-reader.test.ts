@@ -27,7 +27,7 @@ test("the first reader sees the owner's linked decision without the asker's fram
         { id: "unrelated", issue_key: "TEST-7", question: "Unrelated question" },
       ],
     },
-    [`/api/v1/issues/${issue}`]: { issue: { key: issue, title: hidden, asks: [ask] } },
+    [`/api/v1/issues/${issue}`]: { key: issue, title: hidden, asks: [ask] },
     "/api/v1/me/answers": {
       rows: [
         {

@@ -1,7 +1,12 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { asObject } from "./json.ts";
+import { requestMicros } from "./judge-request.ts";
 import { isSendingFollowClaim } from "./lifecycle-state.ts";
-import { type JudgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
+import { judgeActivity, planQueue, recordedJudgeLimits } from "./wake-queue.ts";
 import { itemKey, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
+
+export { judgeActivity } from "./wake-queue.ts";
 
 function workReason(
   entry: WakeEntry,
@@ -16,6 +21,7 @@ function workReason(
       return "changed";
     case "retry":
     case "judging":
+    case "verdict_before":
       return "resume";
     case "sending":
     case "sent":
@@ -24,43 +30,53 @@ function workReason(
     case "next_due":
       return typeof entry.due === "string" && Date.parse(entry.due) <= now ? "overdue" : undefined;
     case "verdict":
-      return entry.mode === "decide" && entry.verdict === "act" && !entry.sample
-        ? "intent"
-        : undefined;
+      return entry.mode === "decide" && entry.verdict === "act" ? "intent" : undefined;
     default:
       return undefined;
   }
 }
 
-export function judgeActivity(records: readonly WakeEntry[]): Map<string, JudgeActivity> {
-  const judges = new Map<string, JudgeActivity>();
-  const claimedByItem = new Map<string, string>();
-  for (const entry of records) {
-    if (typeof entry.item !== "string" || entry.revision === undefined) continue;
-    const key = itemKey(entry.kind, entry.item) + stableRevision(entry.revision as JsonValue);
-    const session =
-      typeof entry.judge_session === "string" ? entry.judge_session : claimedByItem.get(key);
-    if (!session) continue;
-    if (entry.type === "judging") {
-      const started = Date.parse(typeof entry.started === "string" ? entry.started : entry.at);
-      if (!Number.isFinite(started)) continue;
-      judges.set(session, {
-        kind: entry.kind,
-        started,
-        slot: typeof entry.slot === "number" ? entry.slot : undefined,
-      });
-      claimedByItem.set(key, session);
-    } else if (entry.type === "retry" || entry.type === "verdict" || entry.type === "cancelled") {
-      const judge = judges.get(session);
-      if (judge?.ended === undefined && judge)
-        judge.ended = Date.parse(typeof entry.finished === "string" ? entry.finished : entry.at);
-    }
-  }
-  return judges;
+function keyForRevision(entry: WakeEntry): string {
+  return JSON.stringify([
+    entry.kind,
+    entry.item,
+    stableRevision(entry.revision as JsonValue),
+    requestMicros(entry.revision_arrived)?.toString(),
+    entry.request_seq,
+  ]);
 }
 
-function keyForRevision(entry: WakeEntry): string {
+function sampleKey(entry: WakeEntry): string {
   return JSON.stringify([entry.kind, entry.item, stableRevision(entry.revision as JsonValue)]);
+}
+
+async function confirmedDependency(
+  state: WakeState,
+  entry: WakeEntry,
+  sampleDraws: ReadonlyMap<string, boolean>
+): Promise<boolean> {
+  const dependency = asObject(entry.depends_on);
+  if (typeof dependency?.item !== "string" || dependency.revision === undefined) return false;
+  const record = state.latest.get(itemKey(entry.kind, dependency.item));
+  if (
+    record?.revision === undefined ||
+    stableRevision(record.revision as JsonValue) !==
+      stableRevision(dependency.revision as JsonValue)
+  )
+    return false;
+  if (record.type === "confirmed") return record.action === "approve";
+  if (record.type !== "verdict") return false;
+
+  let reason: string;
+  if (record.verdict === "hold") reason = "The dependency was held";
+  else if (record.verdict === "cannot_judge") reason = "The dependency ended as cannot_judge";
+  else if (record.sample === true || sampleDraws.get(sampleKey(record)))
+    reason = "The dependency was sampled";
+  else return false;
+
+  const { id: _id, at: _at, ...fields } = entry;
+  await state.append({ ...fields, type: "owner_wait", state: "owner_wait", reason });
+  return false;
 }
 
 export async function listWork(
@@ -68,15 +84,19 @@ export async function listWork(
   eligibleOverdue?: ReadonlySet<string>,
   remainsWithOwner?: (kind: string, item: string) => boolean
 ) {
+  checkWakeDeadline();
   const now = (state.runtime.clock?.() ?? state.runtime.now).getTime();
   const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   const judges = judgeActivity(state.records);
   if (state.runtime.judgeRunning) {
     for (const [session, judge] of judges) {
-      if (judge.ended === undefined && !state.runtime.judgeRunning(session)) judge.ended = now;
+      checkWakeDeadline();
+      if (judge.ended === undefined && !(await state.runtime.judgeRunning(session)))
+        judge.ended = now;
     }
   }
   const recordedSlots = new Map<string, string>();
+  const sampleDraws = new Map<string, boolean>();
   for (const entry of state.records) {
     if (
       entry.type === "slot_free" &&
@@ -84,6 +104,13 @@ export async function listWork(
       typeof entry.free_at === "string"
     ) {
       recordedSlots.set(keyForRevision(entry), entry.free_at);
+    }
+    if (
+      entry.type === "sample_draw" &&
+      entry.revision !== undefined &&
+      typeof entry.sampled === "boolean"
+    ) {
+      sampleDraws.set(sampleKey(entry), entry.sampled);
     }
   }
   const candidates = [...state.latest];
@@ -103,8 +130,11 @@ export async function listWork(
   const inFlight: WorkItem[] = [];
   const followThrough: WorkItem[] = [];
   const queue = [];
+  const pendingSamples: Array<{ kind: string; item: string; revision: unknown; reason: string }> =
+    [];
   const unreadableScopes = new Set<string>();
   for (const [key, entry] of candidates) {
+    checkWakeDeadline();
     if (
       typeof entry.item !== "string" ||
       typeof entry.project !== "string" ||
@@ -136,6 +166,7 @@ export async function listWork(
       try {
         if (!(await scope.allowsWork(entry.item, entry.project))) continue;
       } catch (error) {
+        if (error instanceof WakeDeadlineExceeded) throw error;
         unreadableScopes.add(entry.kind);
         await state.report({
           type: "source_unreadable",
@@ -145,9 +176,27 @@ export async function listWork(
         continue;
       }
     }
+    if (entry.type === "verdict") {
+      if (mode !== "decide") continue;
+      const sampled = sampleDraws.get(sampleKey(entry));
+      if (sampled === undefined && state.runtime.config?.sample !== undefined) {
+        pendingSamples.push({
+          kind: entry.kind,
+          item: entry.item,
+          revision: entry.revision,
+          reason: "Waiting for a durable sample draw for this revision",
+        });
+        continue;
+      }
+      if (sampled || entry.sample === true) continue;
+      if (entry.depends_on !== undefined && !(await confirmedDependency(state, entry, sampleDraws)))
+        continue;
+    }
     const freeAt =
-      recordedSlots.get(keyForRevision(entry)) ??
+      recordedSlots.get(keyForRevision(found)) ??
       (typeof found.free_at === "string" ? found.free_at : null);
+    const revisionArrived = entry.revision_arrived ?? found.revision_arrived;
+    const requestSequence = entry.request_seq ?? found.request_seq;
     const item: WorkItem = {
       kind: entry.kind,
       item: entry.item,
@@ -155,7 +204,12 @@ export async function listWork(
       revision: entry.revision as JsonValue,
       mode,
       arrived,
+      ...(typeof revisionArrived === "string" && { revision_arrived: revisionArrived }),
+      ...(typeof requestSequence === "number" && { request_seq: requestSequence }),
       ...(observedAt && { observed_at: observedAt }),
+      ...(typeof found.source_observed_at === "string" && {
+        source_observed_at: found.source_observed_at,
+      }),
       ...(typeof found.observation_source === "string" && {
         observation_source: found.observation_source,
       }),
@@ -168,7 +222,11 @@ export async function listWork(
       followThrough.push(item);
       continue;
     }
-    if (entry.type === "judging" && judgeSession && judges.get(judgeSession)?.ended === undefined) {
+    if (
+      (entry.type === "judging" || entry.type === "verdict_before") &&
+      judgeSession &&
+      judges.get(judgeSession)?.ended === undefined
+    ) {
       inFlight.push(item);
       continue;
     }
@@ -184,6 +242,7 @@ export async function listWork(
   }
   const limits = recordedJudgeLimits(state.records);
   const plan = planQueue(queue, [...judges.values()], now, limits.at(-1)?.limit, limits);
+  checkWakeDeadline();
   for (const { id, slot, freeAt } of plan.ready) {
     const item = work.get(id);
     if (!item) continue;
@@ -196,6 +255,8 @@ export async function listWork(
       item: item.item,
       project: item.project,
       revision: item.revision,
+      revision_arrived: item.revision_arrived,
+      request_seq: item.request_seq,
       mode: item.mode,
       free_at: item.free_at,
       slot,
@@ -211,6 +272,7 @@ export async function listWork(
     ],
     in_flight: inFlight,
     limit: plan.limit,
+    pendingSamples,
     running: plan.running,
   };
 }

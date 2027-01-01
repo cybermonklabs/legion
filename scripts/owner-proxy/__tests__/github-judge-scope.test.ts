@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
+import { readlinkSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,7 @@ import {
 import { fileBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-file.ts";
 import { stopLifecycle } from "../../../skills/owner-proxy/scripts/lib/lifecycle-state.ts";
 import { appendVerdict } from "../../../skills/owner-proxy/scripts/lib/record.ts";
+import { requestBinding } from "../../../skills/owner-proxy/scripts/lib/request-binding.ts";
 import { DispatchDocuments, slugOf } from "./fixtures/dispatch-documents.ts";
 
 const runner = new URL("../../../skills/owner-proxy/scripts/lib/judge-run.ts", import.meta.url);
@@ -51,8 +53,10 @@ async function finishReview(
       configPath,
       JSON.stringify({
         ledger: ledgerPath,
+        report_to: "file:./notices.jsonl",
         model: "fixture",
         owner: { email: "reviewer@example.test", github: "reviewer" },
+        credentials: { github: "FIXTURE_GITHUB_GRANT" },
         github: { orgs: ["example"] },
         kinds: { approvals: "off", questions: "off", deployments: "off", [kind]: "decide" },
         projects: {
@@ -74,6 +78,10 @@ async function finishReview(
         type: "grant_status",
         start_id: start.id,
         config_at: config.changed_at,
+        read_grants: { FIXTURE_GITHUB_GRANT: "GitHub fixture read grant" },
+        read_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
+        write_grants: { FIXTURE_GITHUB_GRANT: "GitHub fixture write grant" },
+        write_grant_expiries: { FIXTURE_GITHUB_GRANT: null },
         write_holds: {},
       })
     );
@@ -168,7 +176,7 @@ async function finishReview(
         verdict_before_at: at,
         verdict_before_hash: hash,
         instructions_revision,
-        initial_reads: "fixture",
+        initial_reads: JSON.stringify({ name: "owner_proxy_facts", value: { evidence: [] } }),
       })
     );
     if (staleInstructions) await Bun.write(principlesPath, "Use the revised principles.");
@@ -190,7 +198,11 @@ async function finishReview(
     );
     await Bun.write(
       join(packetDir, "argument.json"),
-      JSON.stringify({ argument: staleInstructions ? "A late fact." : "", entries: [] })
+      JSON.stringify({
+        binding: requestBinding(work),
+        argument: staleInstructions ? "A late fact." : "",
+        entries: [],
+      })
     );
     const model = join(dir, "model");
     await writeFile(model, "#!/bin/sh\nif IFS= read -r prompt; then exit 23; fi\n", {
@@ -284,13 +296,12 @@ test("a saved GitHub judgement resumes its own first verdict after rebinding bac
   expect(rows[1]?.verdict_before_hash).toBe(rows[0]?.verdict_before_hash);
 });
 
-test("a saved GitHub judgement with changed instructions finishes in shadow", async () => {
+test("a saved GitHub judgement with changed instructions retries without emitting a verdict", async () => {
   const rows = await finishReview("decide", { staleInstructions: true });
-  expect(rows.map((row) => row.type)).toEqual(["verdict_before", "verdict"]);
+  expect(rows.map((row) => row.type)).toEqual(["verdict_before", "retry"]);
   expect(rows[1]).toMatchObject({
-    mode: "shadow",
-    verdict: "act",
-    instructions_revision: rows[0]?.instructions_revision,
+    reason: "The instructions changed after the first judgement",
+    verdict_before_hash: rows[0]?.verdict_before_hash,
   });
 });
 
@@ -390,7 +401,9 @@ test.each(["mode_hold", "principle_line", "principle_retired"])(
     const documents = new DispatchDocuments();
     const newerName = `owner-proxy-record-${newer}.md`;
     const names = [`owner-proxy-record-${older}.md`, newerName];
-    for (const name of names) documents.put(project, name, "# Owner proxy record\n\n");
+    for (const day of [older, newer]) {
+      documents.put(project, `owner-proxy-record-${day}.md`, `# Owner proxy record ${day}\n`);
+    }
     const reached = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const deps: DispatchLedgerDeps = {
@@ -478,9 +491,10 @@ test("a stop persists after a guarded Dispatch write holds the lock past the usu
   const project = `GITHUBSTOP${randomUUID().slice(0, 8).toUpperCase()}`;
   const authorship = { session: "fixture", actor: "fixture", kind: "proxy" };
   const start = newEntry({ ...authorship, type: "start", at: "2026-01-05T00:00:00.000Z" });
-  const name = `owner-proxy-record-${start.at.slice(0, 10)}.md`;
+  const day = start.at.slice(0, 10);
+  const name = `owner-proxy-record-${day}.md`;
   const documents = new DispatchDocuments();
-  documents.put(project, name, "# Owner proxy record\n\n");
+  documents.put(project, name, `# Owner proxy record ${day}\n`);
   const deps: DispatchLedgerDeps = {
     get: async (path) =>
       path === `/api/v1/projects/${project}/artifacts?unlinked=true`
@@ -506,15 +520,19 @@ test("a stop persists after a guarded Dispatch write holds the lock past the usu
   const attempted = Promise.withResolvers<void>();
   const spawn = Bun.spawn;
   const lock = spyOn(Bun, "spawn").mockImplementation((...args) => {
-    const [command] = args;
+    const [command, options] = args;
+    const fd =
+      options && typeof options === "object" && "stdin" in options ? options.stdin : undefined;
     if (
       !Array.isArray(command) ||
       command[0] !== "flock" ||
-      !command.some((argument) => argument.endsWith(`/${project}.lock`))
+      command.at(-1) !== "0" ||
+      typeof fd !== "number" ||
+      !readlinkSync(`/proc/self/fd/${fd}`).endsWith(`/${project}.lock`)
     ) {
       return Reflect.apply(spawn, Bun, args);
     }
-    const wait = command.indexOf("--wait");
+    const wait = command.indexOf("--timeout");
     // Expire a timed acquisition while the writer still owns the real lock.
     if (wait !== -1) command[wait + 1] = "0";
     const child = Reflect.apply(spawn, Bun, args);

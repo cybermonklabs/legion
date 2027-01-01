@@ -2,37 +2,40 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type Credentials, credentialsOf } from "./config-credentials.ts";
 import {
+  instructionsOf,
+  KINDS,
+  type Kind,
+  type Principles,
+  type ProjectConfig,
+  principlesOf,
+  projectsOf,
+  specsOf,
+} from "./config-projects.ts";
+import {
   ConfigError,
   deploymentRepositories,
   durationMs,
+  MAX_REPORT_ITEMS,
+  MAX_REPORT_UNITS,
   mapping,
   modeOf,
   nonemptyString,
   optionalMapping,
+  optionalReportLimit,
   optionalString,
   readConfigFile,
   stringList,
 } from "./config-values.ts";
 import { type GraphConfig, graphConfigOf, type Mode, parseDuration } from "./graph-config.ts";
+import { REPORT_ISSUE } from "./report-destination.ts";
 
 export { type Credential, type CredentialPermission, credentialFor } from "./config-credentials.ts";
 export { effectiveMode, effectiveModeResult } from "./config-mode.ts";
+export { KINDS, type Kind, PROJECT_KEY, type Principles } from "./config-projects.ts";
 export { ConfigError } from "./config-values.ts";
 export type { Mode } from "./graph-config.ts";
 
-export const KINDS = ["approvals", "questions", "code_owner_reviews", "deployments"] as const;
-export type Kind = (typeof KINDS)[number];
-
-export type Principles =
-  | { path: string; document?: never; text?: never }
-  | { path?: never; document: string; text?: never }
-  | { path?: never; document?: never; text: string };
-
-type ProjectConfig = {
-  kinds?: Partial<Record<Kind, Mode>>;
-  instructions?: string;
-  principles?: Principles;
-};
+export class ReportDestinationConfigError extends ConfigError {}
 
 type DeploymentRepository = string | { repository: string; preview_artifact?: string };
 
@@ -41,8 +44,13 @@ export interface ProxyConfig {
   changed_at: string;
   owner: { email: string; github: string };
   ledger: string;
-  report_to?: string;
-  report_project?: string;
+  report_to: string;
+  report_ceiling?: number;
+  report_notice_items?: number;
+  report_notice_units?: number;
+  report_part_items?: number;
+  learning: "off" | "propose";
+  learning_to?: string;
   model: string;
   kinds: Record<Kind, Mode>;
   github: { orgs: string[]; teams: string[]; deploy_repositories: DeploymentRepository[] };
@@ -54,56 +62,9 @@ export interface ProxyConfig {
   due: { approval: number; answer: number; code_owner_review: number; deployment: number };
   instructions?: string;
   principles?: Principles;
+  specs: Record<string, string[]>;
   projects: Record<string, ProjectConfig>;
   graph: GraphConfig;
-}
-
-export const PROJECT_KEY = /^[A-Z][A-Z0-9]*$/;
-
-function principlesOf(value: unknown, field: string): Principles | undefined {
-  if (value === undefined) return undefined;
-  const entries = Object.entries(mapping(value, field));
-  const [key, source] = entries[0] ?? [];
-  if (entries.length !== 1 || (key !== "path" && key !== "document" && key !== "text")) {
-    throw new ConfigError(`${field} must contain exactly one of path, document or text`);
-  }
-  const text = nonemptyString(source, `${field}.${key}`);
-  if (key === "path") return { path: text };
-  if (key === "document") return { document: text };
-  return { text };
-}
-
-function instructionsOf(value: unknown, field: string): string | undefined {
-  if (value !== undefined && typeof value !== "string") {
-    throw new ConfigError(`${field} must be a string`);
-  }
-  return value;
-}
-
-function projectsOf(value: unknown): Record<string, ProjectConfig> {
-  const projects = optionalMapping(value, "projects");
-  return Object.fromEntries(
-    Object.entries(projects).map(([key, value]) => {
-      const field = `projects.${key}`;
-      if (!PROJECT_KEY.test(key)) throw new ConfigError(`${field} must use a Dispatch project key`);
-      const raw = mapping(value, field);
-      const kinds: Partial<Record<Kind, Mode>> = {};
-      for (const [name, mode] of Object.entries(optionalMapping(raw.kinds, `${field}.kinds`))) {
-        const kind = KINDS.find((kind) => kind === name);
-        if (kind === undefined)
-          throw new ConfigError(`${field}.kinds.${name} is not a project kind`);
-        kinds[kind] = modeOf(mode, `${field}.kinds.${kind}`);
-      }
-      return [
-        key,
-        {
-          kinds: raw.kinds === undefined ? undefined : kinds,
-          instructions: instructionsOf(raw.instructions, `${field}.instructions`),
-          principles: principlesOf(raw.principles, `${field}.principles`),
-        },
-      ];
-    })
-  );
 }
 export function loadConfig(path?: string): ProxyConfig {
   const filename = resolve(
@@ -112,6 +73,39 @@ export function loadConfig(path?: string): ProxyConfig {
   );
   try {
     const { raw, changed_at } = readConfigFile(filename);
+    const destination = typeof raw.report_to === "string" ? raw.report_to.trim() : "";
+    const file = destination.startsWith("file:") ? destination.slice(5).trim() : "";
+    if (!REPORT_ISSUE.test(destination) && !file) {
+      throw new ReportDestinationConfigError(
+        "report_to must name a Dispatch issue or use file:<path>"
+      );
+    }
+    const report_to = file ? `file:${resolve(dirname(filename), file)}` : destination;
+    const report_ceiling = raw.report_ceiling === undefined ? 3 : raw.report_ceiling;
+    if (
+      typeof report_ceiling !== "number" ||
+      !Number.isSafeInteger(report_ceiling) ||
+      report_ceiling < 1
+    ) {
+      throw new ConfigError("report_ceiling must be a positive integer");
+    }
+    const learning = raw.learning === undefined ? "off" : raw.learning;
+    if (learning !== "off" && learning !== "propose")
+      throw new ConfigError("learning must be off or propose");
+    const learningIssue =
+      typeof raw.learning_to === "string"
+        ? raw.learning_to.trim().replace(/^dispatch:\/\//, "")
+        : "";
+    if (
+      (learning === "propose" || raw.learning_to !== undefined) &&
+      !REPORT_ISSUE.test(`dispatch://${learningIssue}`)
+    ) {
+      throw new ConfigError(
+        learning === "propose"
+          ? "learning: propose requires learning_to to name a Dispatch issue"
+          : "learning_to must name a Dispatch issue"
+      );
+    }
     const records =
       raw.records ??
       (/^dispatch:\/\/[A-Z][A-Z0-9]*$/.test(String(raw.ledger)) ? raw.ledger : undefined);
@@ -145,10 +139,6 @@ export function loadConfig(path?: string): ProxyConfig {
     if (!/^(?:[01]\d|2[0-3]):[0-5]\dZ$/.test(review_at)) {
       throw new ConfigError("review_at must be a UTC time such as 03:00Z");
     }
-    const report_project = optionalString(raw.report_project, "report_project");
-    if (report_project !== undefined && !PROJECT_KEY.test(report_project)) {
-      throw new ConfigError("report_project must be a Dispatch project key");
-    }
     const due = optionalMapping(raw.due, "due");
     const ledger = nonemptyString(raw.ledger === undefined ? raw.records : raw.ledger, "ledger");
     return {
@@ -160,8 +150,21 @@ export function loadConfig(path?: string): ProxyConfig {
       },
       ledger: ledger.startsWith("dispatch://") ? ledger : resolve(dirname(filename), ledger),
       model: nonemptyString(raw.model, "model"),
-      report_to: optionalString(raw.report_to, "report_to"),
-      report_project,
+      report_to,
+      report_ceiling,
+      report_notice_items: optionalReportLimit(
+        raw.report_notice_items,
+        "report_notice_items",
+        MAX_REPORT_ITEMS
+      ),
+      report_notice_units: optionalReportLimit(
+        raw.report_notice_units,
+        "report_notice_units",
+        MAX_REPORT_UNITS
+      ),
+      report_part_items: optionalReportLimit(raw.report_part_items, "report_part_items"),
+      learning,
+      learning_to: learningIssue || undefined,
       kinds,
       github: {
         orgs: stringList(github.orgs, "github.orgs"),
@@ -181,10 +184,14 @@ export function loadConfig(path?: string): ProxyConfig {
       },
       instructions: instructionsOf(raw.instructions, "instructions"),
       principles: principlesOf(raw.principles, "principles"),
+      specs: specsOf(raw.specs),
       projects: projectsOf(raw.projects),
       graph,
     };
   } catch (error) {
+    if (error instanceof ReportDestinationConfigError) {
+      throw new ReportDestinationConfigError(`${filename}: ${error.message}`, { cause: error });
+    }
     throw new ConfigError(
       `${filename}: ${error instanceof Error ? error.message : String(error)}`,
       { cause: error }

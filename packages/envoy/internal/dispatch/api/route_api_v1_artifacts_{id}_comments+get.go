@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
@@ -22,6 +23,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Successor:    core.SuccessorIs(http.MethodGet, "/artifacts/{id}/comments"),
 	ID:           &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: core.AsOfCommentListAtACut},
-	Shape:        core.RouteShape{Status: http.StatusOK, Response: []core.ShapedComment{}, Params: core.AsOfQuery{}},
+	Shape:        core.RouteShape{Status: http.StatusOK, Response: []displaymodel.ShapedComment{}, Params: core.AsOfQuery{}},
 	AbsentFields: asof.CommentFields("/*"),
 })

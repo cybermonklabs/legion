@@ -1,6 +1,7 @@
 import { field, stringField } from "../../lib/json.ts";
 import type { Evidence } from "../../lib/judge-stages.ts";
-import { type DeploymentReads, instant, positiveId, type Run, runOf, sha } from "./api.ts";
+import { githubReadError } from "../github/transport.ts";
+import { type DeploymentReads, instant, positiveId, type Run, sha } from "./api.ts";
 import type { GateJob } from "./gate.ts";
 
 export interface Baseline {
@@ -32,7 +33,7 @@ async function priorSuccesses(api: DeploymentReads, environment: string, cutoff:
   const query = new URLSearchParams({ environment, per_page: "100" });
   const successes: Success[] = [];
   const deployments = new Set<number>();
-  for (const entry of await api.pages(`/deployments?${query}`)) {
+  for (const { row: entry, path } of await api.pageRows(`/deployments?${query}`)) {
     const deployment = positiveId(entry.id);
     const head = sha(entry.sha);
     const created = instant(entry.created_at);
@@ -44,22 +45,24 @@ async function priorSuccesses(api: DeploymentReads, environment: string, cutoff:
       typeof entry.environment !== "string" ||
       !entry.environment
     ) {
-      throw new Error("GitHub returned incomplete deployment history");
+      throw githubReadError(path, "returned incomplete deployment history");
     }
     deployments.add(deployment);
     if (entry.environment !== environment || Date.parse(created) > cutoff) continue;
-    for (const status of await api.pages(`/deployments/${deployment}/statuses?per_page=100`)) {
+    for (const { row: status, path } of await api.pageRows(
+      `/deployments/${deployment}/statuses?per_page=100`
+    )) {
       const state = stringField(status, "state");
-      if (!state) throw new Error("GitHub did not identify a deployment status");
+      if (!state) throw githubReadError(path, "did not identify a deployment status");
       if (state !== "success") continue;
       const creator = stringField(status.creator, "login");
       const actorType = stringField(status.creator, "type");
       if (!creator || !actorType)
-        throw new Error("GitHub did not identify the author of a successful deployment");
+        throw githubReadError(path, "did not identify the author of a successful deployment");
       if (creator !== "github-actions[bot]" || actorType !== "Bot") continue;
       const completed = instant(status.created_at);
       if (!completed || Date.parse(completed) < Date.parse(created)) {
-        throw new Error("GitHub did not date a successful Actions deployment");
+        throw githubReadError(path, "did not date a successful Actions deployment");
       }
       const at = Date.parse(completed);
       if (at > cutoff) continue;
@@ -93,12 +96,13 @@ export async function readBaseline(
     if (latest && success.at < latest.at) break;
     const link = success.job;
     if (!link) throw new Error(`${missing}: an Actions success lacks a unique job link`);
-    const previous = link.run === run.id ? run : runOf(await api.json(`/actions/runs/${link.run}`));
+    const previous = link.run === run.id ? run : await api.run(link.run);
     if (previous.id !== link.run || previous.head !== success.head) {
       throw new Error(`${missing}: deployment and workflow run disagree`);
     }
     if (previous.workflowFile !== run.workflowFile) continue;
-    const job = await api.json(`/actions/jobs/${link.id}`);
+    const endpoint = `/actions/jobs/${link.id}`;
+    const job = await api.json(endpoint);
     const name = stringField(job, "name");
     const jobAttempt = field(job, "run_attempt");
     const attempt =
@@ -112,7 +116,7 @@ export async function readBaseline(
       !attempt ||
       attempt > previous.attempt
     ) {
-      throw new Error(`${missing}: deployment and workflow job disagree`);
+      throw githubReadError(api.path(endpoint), `${missing}: deployment and workflow job disagree`);
     }
     if (name !== gate.job.name || (previous.id === run.id && attempt === run.attempt)) continue;
     const completed = instant(field(job, "completed_at"));
@@ -123,7 +127,10 @@ export async function readBaseline(
       Date.parse(completed) > cutoff ||
       success.at === cutoff
     ) {
-      throw new Error(`${missing}: could not order the successful job before the preview`);
+      throw githubReadError(
+        api.path(endpoint),
+        `${missing}: could not order the successful job before the preview`
+      );
     }
     if (latest && (latest.deployment !== success.deployment || latest.job?.link !== link.link)) {
       throw new Error(`${missing}: multiple successful deployments have the same time`);
