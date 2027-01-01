@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -87,15 +85,7 @@ func TestOnThreeServersASecondBlockHoldsUpNoRoleWithNothingInIt(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	h.listenTwice(t)
-	// A stream has four blocks for its size, and this test needs five of them.
-	info, err := h.direct.JS().StreamInfo(bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info.Config.MaxBytes = 2 * hubStreamBytes
-	if _, err := h.direct.JS().UpdateStream(&info.Config); err != nil {
-		t.Fatalf("make room for five blocks: %v", err)
-	}
+	h.makeRoomForFiveBlocks(t)
 	h.rollTo(t, "2.blk")
 	h.keep(t, hubFirst, "inside")
 	h.rollTo(t, "3.blk")
@@ -105,22 +95,7 @@ func TestOnThreeServersASecondBlockHoldsUpNoRoleWithNothingInIt(t *testing.T) {
 	h.rollTo(t, "5.blk")
 	h.keep(t, hubNone, "behind")
 	h.hold(t, hubNone)
-	h.cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, streamLastSeq(t, h.direct))
-	h.cluster.Servers[hubSpoiled].Stop(t)
-	for _, block := range []string{"2.blk", "4.blk"} {
-		path := filepath.Join(h.msgs, block)
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(path, 0o750); err != nil {
-			t.Fatal(err)
-		}
-	}
-	h.cluster.Servers[hubSpoiled].Start(t)
-	h.cluster.AwaitReady(t)
-	for _, stream := range []string{bus.Stream, "KV_" + bus.InterestBucket, "KV_" + bus.RoleClaimBucket, "KV_" + bus.SessionBucket} {
-		h.cluster.AwaitAgreedStreamLeader(t, stream)
-	}
+	h.spoil(t, "2.blk", "4.blk")
 	h.lead(t, hubSpoiled)
 	h.requireLeaderReads(t, hubFirst, "inside", false)
 	h.requireLeaderReads(t, hubSecond, "inside", false)

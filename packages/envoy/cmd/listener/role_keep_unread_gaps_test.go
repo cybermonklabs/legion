@@ -826,8 +826,8 @@ func TestAGapOfARoleWithNothingElseIsToldByTheNextSweepThatCanReadTheRecord(t *t
 	sweep := newKeptRoleSweep()
 
 	b.reads.Fail(bustest.LastRead, lane.cursorSubject(), -1)
-	if err := b.cfg.roleKeepDrains.settleNote(bus.WithUnreadableUnreported(testwait.Context(t)), b.cfg, lane); err != nil || told != 0 {
-		t.Fatalf("with the record unread the gap was told of %d times (%v), want none and no error", told, err)
+	if b.cfg.roleKeepDrains.settleNote(bus.WithUnreadableUnreported(testwait.Context(t)), b.cfg, lane); told != 0 {
+		t.Fatalf("with the record unread the gap was told of %d times, want none", told)
 	}
 	b.reads.Fail(bustest.LastRead, lane.cursorSubject(), 0)
 	for range 3 {
@@ -836,6 +836,62 @@ func TestAGapOfARoleWithNothingElseIsToldByTheNextSweepThatCanReadTheRecord(t *t
 
 	if told != 1 {
 		t.Errorf("three sweeps that can read the record told of the gap %d times, want once", told)
+	}
+}
+
+func TestAWriteOfAGapThatGotNoAnswerHoldsNoLaneBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		blocked bool
+		want    int
+	}{
+		{name: "the record lies behind more messages than one pass reads", want: 1},
+		{name: "a block lies before the record", blocked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const role = "blocked-note-far"
+			b := newBlockedLanes(t, takesAll)
+			inside := b.keep(t, role, "inside")
+			gap := bus.KeptGap{From: streamLastSeq(t, b.direct), Through: streamLastSeq(t, b.direct)}
+			block := keepUnended(t, b.direct, role+"-front")
+			keepEndedOnOtherRoles(t, b.direct, role+"-other", keptSearchMessages/2+1)
+			own := writeCursor(t, b.direct, role, bus.KeptRoleCursor{Kept: gap.Through, EndID: "this-listener", Gaps: []bus.KeptGap{gap}}, 0)
+			writeCursor(t, b.direct, role, bus.KeptRoleCursor{Kept: gap.Through, EndID: "another-listener", Gaps: []bus.KeptGap{gap}}, own)
+			behind := b.keep(t, role, "behind")
+			if row.blocked {
+				b.reads.Block(bus.KeptGap{From: block, Through: block})
+			}
+			finishKeptWalk(t, b.cfg)
+			countUnreadKept(testwait.Context(t), b.cfg)
+			lane, told := keptLane{role: role}, 0
+			b.cfg.roleKeepDrains.notes.Store(lane.cursorSubject(), &keptGapNote{role: role, subject: lane.cursorSubject(), endID: "this-listener", after: gap.Through, report: func() { told++ }})
+			settle := func() (searches int) {
+				before := keptSearchesSent(b.reads)
+				b.cfg.roleKeepDrains.settleNote(bus.WithUnreadableUnreported(testwait.Context(t)), b.cfg, lane)
+				return keptSearchesSent(b.reads) - before
+			}
+
+			if searches := settle(); searches > keptSearchMessages || told != 0 {
+				t.Errorf("the first look for the record took %d searches and told of the gap %d times, want at most %d and none yet", searches, told, keptSearchMessages)
+			}
+			b.hold(t, role)
+			b.drain(t, role)
+			b.requireHanded(t, "while nobody knows whose write landed", role, inside, behind)
+			settle()
+			settle()
+
+			if told != row.want || b.counted(t) != 0 {
+				t.Errorf("after three more looks the gap was told of %d times and the search counted %d unreadable subjects, want %d and none", told, b.counted(t), row.want)
+			}
+			b.reads.Heal()
+			settle()
+			settle()
+			if told != 1 {
+				t.Errorf("once every message can be read the gap was told of %d times, want once", told)
+			}
+		})
 	}
 }
 

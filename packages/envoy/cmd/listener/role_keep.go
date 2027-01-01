@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -256,6 +257,7 @@ func (c *roleKeepLaneCursor) resolve(ctx context.Context, unknown bus.KeptGap, g
 type keptGapNote struct {
 	role, subject, endID string
 	after                uint64
+	searched             bus.KeptSearch
 	report               func()
 }
 
@@ -277,7 +279,7 @@ func (n *keptGapNote) landed(ctx context.Context, client *bus.Client) (bool, err
 	first := stored.Cursor
 	if err == nil && first.EndID != n.endID && stored.Sequence > n.after {
 		var next bus.StoredMessage
-		next, _, err = client.NextKeptMessage(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, n.role), n.subject, n.after, bus.KeptSearch{})
+		next, n.searched, err = client.NextKeptMessageWithin(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, n.role), n.subject, n.after, n.searched, math.MaxUint64, keptSearchMessages)
 		if err == nil {
 			first = bus.KeptRoleCursor{}
 			err = json.Unmarshal(next.Data, &first)
@@ -286,24 +288,20 @@ func (n *keptGapNote) landed(ctx context.Context, client *bus.Client) (bool, err
 	return err == nil && first.EndID == n.endID, err
 }
 
-func (g *roleKeepGuards) settleNote(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane) error {
+func (g *roleKeepGuards) settleNote(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane) {
 	held, unsettled := g.notes.Load(lane.cursorSubject())
 	if !unsettled {
-		return nil
+		return
 	}
 	note := held.(*keptGapNote)
 	landed, err := note.landed(ctx, cfg.client)
-	switch {
-	case errors.Is(err, bus.ErrUnreadableSubject):
-		return nil
-	case err != nil:
-		return fmt.Errorf("read whether the gap in role %s's kept-lane cursor is this listener's: %w", lane.role, err)
+	if err != nil {
+		return
 	}
 	g.notes.Delete(lane.cursorSubject())
 	if landed {
 		note.report()
 	}
-	return nil
 }
 
 func (c *roleKeepLaneCursor) write(ctx context.Context, cursor bus.KeptRoleCursor) error {

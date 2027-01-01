@@ -3913,7 +3913,9 @@ and the pass begins at the stream's start.
 
 The write of a gap carries an identity (`end_id`). A listener whose write got no answer looks for it before its
 next pass over the lane, in the first record after the one that the write expected (`keptGapNote`), and writes
-the ERROR line and the count only where the gap is its own. Until it can read that record, the sweep takes the
+the ERROR line and the count only where the gap is its own. It reads the lane first and then looks for that record,
+`keptSearchMessages` messages at most in one pass, and goes on from there in the next. Nothing that this search
+meets holds the lane back. Until it can read the record, the sweep takes the
 lane as one with work left.
 
 Where the cursor record of a lane lies in the stretch, a server that has let go of the block's list of subjects

@@ -380,10 +380,8 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 		defer cancelHead()
 		headCtx = bus.WithUnreadableUnreported(headCtx)
-		if err := cfg.roleKeepDrains.settleNote(headCtx, *cfg, s.lane); err != nil {
-			return keptLaneHead{}, err
-		}
 		head, err := readKeptLaneHead(headCtx, cfg.client, s.lane)
+		cfg.roleKeepDrains.settleNote(headCtx, *cfg, s.lane)
 		if head.cursorUnread {
 			return goPastUnreadCursor(headCtx, *cfg, s.lane, head, err)
 		}
