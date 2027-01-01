@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch search finds a document whose file name has a space before its ending, such as
+  `Quokka .md`, by that name. The document's stored name leaves the ending out, and a search now
+  leaves it out of its words too, as it already did for `Quokka.md`. A correction to an earlier
+  note, which said that a document's name meets a "phrase" or a -word as written: that holds in the
+  title list alone, where the name is tested with the document's text. The keyword list tests a
+  -word against the document's text alone, so `quokka.md -draft` still lists a document named
+  `draft quokka.md` whose text writes `quokka.md`, as before.
+time: 2026-12-31T19:20:58Z
+custom:
+  Issue: INFRA-8556

@@ -1,0 +1,112 @@
+//go:build testhooks
+
+package conversations_test
+
+import (
+	"fmt"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestZZUseTheStepsPage(t *testing.T) {
+	const live = apitest.InterruptTestSession
+	for _, state := range []string{"both up", "silent", "refuses"} {
+		t.Run(state, func(t *testing.T) {
+			sets := agentstreamtest.StartSets(t, live)
+			hold := testnats.StartHandshakeHold(t, sets[1].URL())
+			if state == "refuses" {
+				sets[1].RefuseDispatch(t)
+			}
+			conns := [2]*natsgo.Conn{sets[0].Dispatch(t, sets[0].URL()), sets[1].Dispatch(t, hold.URL())}
+			for _, conn := range conns {
+				agentstreamtest.AwaitConnected(t, conn)
+			}
+			pair := agentstream.NewPair(clock.Real(), agentstream.NewNATS(conns[0]), agentstream.NewNATS(conns[1]))
+			sets[0].StandIn(t, live, "turn")
+
+			ids := []string{live}
+			for range 24 {
+				ids = append(ids, uuid.NewString())
+			}
+			var roster []map[string]any
+			for _, id := range ids {
+				roster = append(roster, map[string]any{"session_id": id, "title": id, "roles": []string{}, "state": "live"})
+			}
+			listener, _ := testserver.NewFakeListener(t, nil, roster)
+			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: pair, EnvoyURL: listener})
+			issue := testserver.CreateTestIssue(t, handler, "LEG", "Many runs")
+			for i, id := range ids {
+				apitest.PutStepOK(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")),
+					map[string]any{"session": id, "started_at": apitest.StepStart.Add(time.Duration(i) * time.Minute)}))
+			}
+			if state == "silent" {
+				t.Cleanup(hold.Release)
+				stop, _ := pair.Subscribe("unheard", func(agentstream.Frame) {})
+				defer stop()
+				_, _ = pair.Replay(testwait.Context(t), "unheard")
+				ends := pair.Disconnected("unheard")
+				hold.HoldReconnectUntilEnded(t, conns[1])
+				testwait.Receive(t, "the loss", ends)
+			}
+			for range 5 {
+				began := time.Now()
+				steps := apitest.ReadSteps(t, handler, issue)
+				fmt.Printf("USE %s: %d runs, conversation_sessions %q after %d ms\n", state, len(steps.Tasks[0].Steps), steps.ConversationSessions, time.Since(began).Milliseconds())
+			}
+			wrong := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/LEG-999/steps", nil, "alice")
+			fmt.Printf("USE %s: an unknown issue answers %d %s\n", state, wrong.Code, wrong.Body.String())
+		})
+	}
+}
+
+func TestZZEnded(t *testing.T) {
+	for _, before := range []bool{false, true} {
+		rig := &twoSetsRig{sets: agentstreamtest.StartSets(t, apitest.InterruptTestSession), fake: clocktest.New(time.Now())}
+		hold := testnats.StartHandshakeHold(t, rig.sets[1].URL())
+		if before {
+			rig.sets[1].RefuseDispatch(t)
+		}
+		conns := rig.serve(t, [2]string{rig.sets[0].URL(), hold.URL()})
+		rig.sets[0].StandIn(t, apitest.InterruptTestSession, "turn")
+		if !before {
+			rig.sets[1].RefuseDispatch(t)
+		}
+		sessions := []string{apitest.InterruptTestSession}
+		for range 9 {
+			sessions = append(sessions, uuid.NewString())
+		}
+		done := make(chan []string, 1)
+		began := time.Now()
+		go func() {
+			done <- issues.SessionsWithLiveReplayForTest(&issues.Server{Server: rig.served.Server}, t.Context(), sessions)
+		}()
+		end := time.After(3 * time.Second)
+		for open := true; open; {
+			select {
+			case err := <-rig.source.ended:
+				fmt.Printf("USE refused before %t: a question ended after %d ms with %v; armed %v, status %v, reconnects %d, last error %v\n", before, time.Since(began).Milliseconds(), err, rig.fake.Armed(), conns[1].Status(), conns[1].Stats().Reconnects, conns[1].LastError())
+			case live := <-done:
+				fmt.Printf("USE refused before %t: Steps answered %q after %d ms\n", before, live, time.Since(began).Milliseconds())
+				open = false
+			case <-end:
+				fmt.Printf("USE refused before %t: Steps still waits, armed %v, now %v\n", before, rig.fake.Armed(), rig.fake.Now())
+				open = false
+			}
+		}
+		rig.fake.Advance(time.Minute)
+	}
+}

@@ -6,9 +6,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -20,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,21 +54,26 @@ func newTwoSetsRig(t *testing.T, down ...int) *twoSetsRig {
 	for _, set := range down {
 		rig.sets[set].Stop(t)
 	}
-	var conns [2]*natsgo.Conn
-	for i, set := range rig.sets {
-		conns[i] = set.Dispatch(t, set.URL())
+	rig.serve(t, [2]string{rig.sets[0].URL(), rig.sets[1].URL()}, down...)
+	return rig
+}
+
+func (r *twoSetsRig) serve(t *testing.T, urls [2]string, down ...int) (conns [2]*natsgo.Conn) {
+	t.Helper()
+	for i, set := range r.sets {
+		conns[i] = set.Dispatch(t, urls[i])
 	}
 	for i, conn := range conns {
 		if len(down) == 0 || down[0] != i {
 			agentstreamtest.AwaitConnected(t, conn)
 		}
 	}
-	rig.source = askedSource{
-		Source: agentstream.NewPair(rig.fake, agentstream.NewNATS(conns[0]), agentstream.NewNATS(conns[1])),
+	r.source = askedSource{
+		Source: agentstream.NewPair(r.fake, agentstream.NewNATS(conns[0]), agentstream.NewNATS(conns[1])),
 		ended:  make(chan error, 64),
 	}
-	rig.handler, _, _, rig.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: rig.source, Clock: rig.fake})
-	return rig
+	r.handler, _, _, r.served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{AgentStream: r.source, Clock: r.fake})
+	return conns
 }
 
 func (r *twoSetsRig) openPage(t *testing.T) *testserver.GatedStream {
@@ -245,6 +254,55 @@ func TestAPageLearnsThatNobodyServesItsSessionOnlyFromBothSets(t *testing.T) {
 			expectStopRefusal(t, stop, row.refuse, "")
 			if row.down == nil {
 				expectStopCause(t, stop, "no responder")
+			}
+		})
+	}
+}
+
+// The clock stands still while the second set is silent, so Steps would not answer if it waited for that set.
+func TestStepsLinksALiveAgentBehindManySessionsThatNobodyServes(t *testing.T) {
+	t.Parallel()
+	const first, second = 0, 1
+	var sessions []string
+	for range 9 {
+		sessions = append(sessions, uuid.NewString())
+	}
+	sessions = append(sessions, apitest.InterruptTestSession)
+	for _, silent := range []bool{true, false} {
+		name := "the second set refuses Dispatch's orders"
+		if silent {
+			name = "the second set is silent"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := &twoSetsRig{sets: agentstreamtest.StartSets(t, apitest.InterruptTestSession), fake: clocktest.New(time.Now())}
+			hold := testnats.StartHandshakeHold(t, rig.sets[second].URL())
+			if !silent {
+				rig.sets[second].RefuseDispatch(t)
+			}
+			conns := rig.serve(t, [2]string{rig.sets[first].URL(), hold.URL()})
+			rig.sets[first].StandIn(t, apitest.InterruptTestSession, twoSetsTurn)
+			if silent {
+				t.Cleanup(hold.Release)
+				rig.change(t, func(t testing.TB) { hold.HoldReconnectUntilEnded(t, conns[second]) })
+			}
+
+			linked := make(chan []string, 1)
+			go func() {
+				linked <- issues.SessionsWithLiveReplayForTest(&issues.Server{Server: rig.served.Server}, t.Context(), sessions)
+			}()
+			asked := 1
+			for testwait.Receive(t, "the live agent to answer Steps", rig.source.ended) != nil {
+				asked++
+			}
+			if !silent {
+				rig.pass(t, 2*time.Second)
+			}
+			if got := testwait.Receive(t, "the sessions that Steps links", linked); !slices.Equal(got, []string{apitest.InterruptTestSession}) {
+				t.Errorf("Steps links %q, want the live agent's session alone", got)
+			}
+			if asked += len(rig.source.ended); asked != len(sessions) {
+				t.Errorf("Steps asked %d sessions, want %d", asked, len(sessions))
 			}
 		})
 	}
