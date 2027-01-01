@@ -63,6 +63,16 @@ Each concern goes through one module (paths under `web/src/`):
   Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's open issues.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
+- An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
+  A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.
+  The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.
+  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so Details keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
+  A press that reads again and finds no more rows ends Show more until a later answer differs or a refresh fails, since the count can name a row that no page gives.
+  That end says only that no more rows can be read: a list that draws fewer rows than the pages hold still names how many are left.
+  A read keeps how many rows it was sent to reach, since the rows held or drawn when it fails do not say what somebody asked for: Retry goes on to that number, or to more where a later press or open asks for more.
+  `features/refs/referenced-by-model-fixture.ts` states these rules apart from the list's code and checks them after each event of a sequence.
+  Two checks beside it, in `features/refs/referenced-by-model-asked-fixture.ts`, take nothing from the list's code or from that model, so a mistake that both make still shows: no list draws more rows than were asked for, and no list that waits for rows is left without a read, those rows or Retry.
+
 - A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
   An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
 
@@ -331,7 +341,7 @@ Each concern goes through one module (paths under `web/src/`):
 5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
    Put each other property in Details as a label and value.
    Show a property once if it is already visible on the page at every width outside a closed disclosure.
-   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   Remove a property only after a check finds that nobody uses it, and record that check in Dispatch first.
    At narrow widths all properties remain reachable as their groups wrap to the next line.
 
 6. A change in what is shown or where it appears follows a state the reader can see or set.

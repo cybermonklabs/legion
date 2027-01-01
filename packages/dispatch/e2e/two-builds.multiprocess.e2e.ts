@@ -959,7 +959,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/credentials/machine",
-      shows: (page) => [heading(page, "Enter machine login code")],
+      shows: (page) => [
+        heading(page, "Machine logins").or(heading(page, "Enter machine login code")),
+      ],
       url: "/credentials/machine",
     },
     {

@@ -157,7 +157,7 @@ func listingQueryAtCut(filters, projectFilter, order string, parameters int, pag
 	)`, order, param(), param())
 	}
 	reads := listingReadsAtCut
-	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
+	return `with recursive ` + reads.filterTerms + `, ` + listingChangedTermAtCut(cut, projectFilter, `$4::timestamptz is not null`, listingClosedAskedAtCut) + `, ` + issuePriorityFilterTermsAtCut(rows, cut, projectFilter) + `, matched as (
 		select i.key, i.status, i.rank, i.created_at
 		from ` + rows + ` i
 		` + filters + `
@@ -267,16 +267,18 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 
 const listingChangedAtCut = "changed_issues"
 
-func listingChangedTermAtCut(cut, projectFilter string) string {
+const listingClosedAskedAtCut = `($9::timestamptz is not null or $10::timestamptz is not null)`
+
+func listingChangedTermAtCut(cut, projectFilter, updatedAsked, closedAsked string) string {
 	const byPriority = `(cardinality($7::smallint[]) > 0 or $8::boolean)`
 	return listingChangedAtCut + ` as materialized (
 		select i.key, i.project_key, i.status, i.rank, i.created_at,
 		       case when $5::text[] <> '{}' then i.labels else '{}' end as labels,
 		       case when ` + byPriority + ` then i.priority end as priority,
 		       case when ` + byPriority + ` or $3 <> '' then i.parent_key end as parent_key,
-		       case when $4::timestamptz is not null then i.updated_at end as updated_at,
+		       case when ` + updatedAsked + ` then i.updated_at end as updated_at,
 		       case when $6::boolean then i.closed_at is null end as open,
-		       case when $9::timestamptz is not null or $10::timestamptz is not null then i.closed_at end as closed_at
+		       case when ` + closedAsked + ` then i.closed_at end as closed_at
 		from issues i
 		where ` + asof.IssuesChangedAfter("i", cut) + ` and ` + projectFilter + `
 	)`
@@ -514,7 +516,11 @@ func (s *Server) FinishIssueListing(w http.ResponseWriter, r *http.Request, issu
 		if paged {
 			prefix = "/issues"
 		}
-		if err := s.issueSummariesAtTheCut(r.Context(), issues, prefix); err != nil {
+		listed := make([]*displaymodel.IssueSummary, len(issues))
+		for index := range issues {
+			listed[index] = &issues[index]
+		}
+		if err := s.issueSummariesAtTheCut(r.Context(), listed, asof.ElementsOf(prefix)); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return false
 		}
@@ -1092,7 +1098,8 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		}
 	}
 	if parts.Children {
-		first.Queue(issueChildrenStatementAt(ctx), key).Query(func(rows pgx.Rows) error {
+		statement, arguments := issueChildrenRead(ctx, key)
+		first.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
 			scanned, err := scanIssueChildren(rows)
 			read.Children = scanned
 			return err
@@ -1282,27 +1289,38 @@ func scanIssuePullRequest(row pgx.Row) (*IssuePullRequest, error) {
 	return &pullRequest, nil
 }
 
-var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
+var (
+	issueChildrenStatement          = issueChildrenNow(``)
+	issueChildrenStatementAtCut     = issueChildrenAtCut(``)
+	seenIssueChildrenStatement      = issueChildrenNow(` and ` + access.ProjectClause("project_key", "$2"))
+	seenIssueChildrenStatementAtCut = issueChildrenAtCut(` and ` + access.ProjectClause("c.project_key", "$2"))
+)
+
+func issueChildrenNow(seen string) string {
+	return issueChildrenSelect(`issues where parent_key = $1`+seen, `subtree s
 			join lateral (
 				select key, status, updated_at
-				from issues where parent_key = s.key
+				from issues where parent_key = s.key`+seen+`
 				offset 0
 			) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
+		`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
+}
 
-var issueChildrenStatementAtCut = issueChildrenSelect(
-	issuekit.IssueCandidateChildren(`$1`, `c.key, c.status, c.updated_at`, `c`),
-	`subtree s
-			cross join lateral `+issuekit.IssueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`),
-	`rollup r
+func issueChildrenAtCut(seen string) string {
+	return issueChildrenSelect(
+		issuekit.IssueCandidateChildren(`$1`, `c.key, c.status, c.updated_at`, `c`, seen),
+		`subtree s
+			cross join lateral `+issuekit.IssueCandidateChildren(`s.key`, `c.key, c.status, c.updated_at`, `i`, seen),
+		`rollup r
 		cross join lateral (select c.key, c.title, c.status, c.claimed_by, c.claimed_at from issues c where c.key = r.root and c.parent_key = $1 offset 0) i`,
-	``)
+		``)
+}
 
-func issueChildrenStatementAt(ctx context.Context) string {
+func issueChildrenRead(ctx context.Context, key string) (string, []any) {
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return issueChildrenStatementAtCut
+		return core.HeldStatement(ctx, issueChildrenStatementAtCut, seenIssueChildrenStatementAtCut, key)
 	}
-	return issueChildrenStatement
+	return core.HeldStatement(ctx, issueChildrenStatement, seenIssueChildrenStatement, key)
 }
 
 func issueChildrenSelect(children, step, answers, answered string) string {

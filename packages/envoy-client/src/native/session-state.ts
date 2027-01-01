@@ -17,6 +17,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
+import type { GivenAgain } from "./given-again";
 import type { HostWord, SessionNotice } from "./host";
 import type { ListRow } from "./list-row";
 import { type ReadCall, type ReadReason, TRY_MS } from "./mailbox";
@@ -38,6 +39,10 @@ export type SessionItem =
       readonly from?: string;
       /** Another session has handled the message, or may have. */
       readonly handledElsewhere?: "yes" | "maybe";
+      /** An operator gives the message again, or a server brought it late, and when, in milliseconds since 1970. Both stand
+       * together. The host shows it once for each pair of `message_id` and `givenAt`, although it can know the id. */
+      readonly givenAgain?: true;
+      readonly givenAt?: number;
     }
   | {
       readonly kind: "unreadable";
@@ -48,12 +53,17 @@ export type SessionItem =
     }
   | { readonly kind: "gap"; readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
+interface SignInRefused {
+  readonly kind: "sign-in-refused";
+  readonly differs?: "projects" | "access" | "identity";
+}
+
 export type SessionMailNotice =
   | SessionNotice
   | WatchNotice
   | { readonly kind: "last-handled"; readonly messageId: string }
   | { readonly kind: "call-unfit"; readonly call: "list" | "mail" | "receipt" | "refuse" }
-  | { readonly kind: "sign-in-refused"; readonly differs?: "projects" | "access" | "identity" }
+  | SignInRefused
   | { readonly kind: "project-gone"; readonly project: string }
   /** No connection opens while the sign-in gives this reason for naming no path. It is asked again. */
   | { readonly kind: "path-unknown"; readonly reason: string }
@@ -98,6 +108,7 @@ export type SessionEvent =
         | "roles-ended"
         | "signed-in-again";
     }
+  | SignInRefused
   | {
       readonly kind: "live";
       readonly own: boolean;
@@ -189,6 +200,7 @@ export interface Session extends Mailboxes {
   readonly follows: Follows;
   readonly awaitsHandled?: true | undefined;
   readonly row: Row<Queued>;
+  readonly again: GivenAgain;
   readonly refusals: Refusals;
   readonly calls: number;
   readonly bound: CallBound;
