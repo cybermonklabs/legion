@@ -230,7 +230,6 @@ _PARTS = {
         "one_list_scan_counts",
         "one_list_scores",
         "one_list_settings",
-        "one_list_tied_rows",
         "one_list_ties",
         "one_list_totals",
         "one_list_twins",
