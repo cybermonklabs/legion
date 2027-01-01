@@ -132,10 +132,6 @@ The case can be in another shard at the other commit: "A case can be in another 
 A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone, apart from `ci`'s `//docs/site:build` on a pull request when the step has the `BUILD_SERVICE` secret and an OIDC token.
 `main-cache` has an exception too: the daemon test's shards (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`), which it runs, caps included, in its `runner-bound-K` jobs.
 A missing or incomplete runner report fails instead of appearing as a fast test.
-
-Judge a test that asserts a time of its own by repeated runs of its target alone: eight at the head and eight at `main`, on the same Job class and CPU count, with every value reported.
-If both are fast, run the set of targets beside which it was red once on `main` too, since a run alone hides a slowdown that needs load.
-
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
 For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
@@ -143,7 +139,7 @@ For a rename or move, remove the old row and use `from` to name `[old_public_tar
 A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
 Work done by a Go subtest counts toward its parent.
 After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
-For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
+For a Dispatch test process slot, and for a template that `storetest` makes beside the tests (`storetest.RunBesideFrom`), the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests, `storetest` and the case-cap fixture), and names that wait with the seconds left.
 A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.

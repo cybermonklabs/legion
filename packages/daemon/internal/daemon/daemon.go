@@ -373,7 +373,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
 		if workflow.taskIssues != nil {
-			plan.checkProcessStart = workflow.checkArchitectProcessStart
+			plan.checkProcessStart = workflow.checkProcessStart
 			plan.orderProcessStart = workflow.orderArchitectStart
 			plan.taskStartDue = workflow.taskStartDue
 		}
@@ -455,10 +455,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if workflow != nil {
 		apps, pauses = workflow.apps, workflow.pauses
 		claimApps.OutsideTask = workflow.outsideTaskLease
-		if err := wireAgentReports(plan.agentRuns, workflow.dispatch, st, log); err != nil {
-			abandonStart()
-			return err
-		}
 	}
 	s, err = openSupervision(boot, cfg, log, *plan, st, claims, apps, claimApps, planRole, wakePacer, wakeInterval, refreshGate, pauses)
 	if err != nil {

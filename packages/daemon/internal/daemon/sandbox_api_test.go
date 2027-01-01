@@ -45,6 +45,7 @@ type issueSandboxAPI struct {
 	projected             map[string]string
 	projectSecretsOnWrite bool
 	starting              map[string]startingPod
+	unread                map[string]bool
 	// going holds the names of pods an eviction deleted whose processes onPodGone has not yet ended:
 	// reconcile makes no next pod of such a name until then, as it calls onPodGone before onPodReady.
 	going map[string]bool
@@ -862,7 +863,12 @@ func (a *issueSandboxAPI) list(w http.ResponseWriter, r *http.Request, kind kube
 func (a *issueSandboxAPI) get(w http.ResponseWriter, kind kubeResource, name string) {
 	a.mu.Lock()
 	object, ok := a.objects[kind.resource][name]
+	unread := a.unread[name]
 	a.mu.Unlock()
+	if unread {
+		kubeStatus(w, http.StatusForbidden, metav1.StatusReasonForbidden)
+		return
+	}
 	if !ok {
 		kubeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound)
 		return
