@@ -39,7 +39,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			t.Fatalf("LEGION_NEWS_MODEL_SEED=%q is no seed: %v", named, err)
 		}
 		seeds = []int64{seed}
-	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); count > 0 {
+	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 40); count > 0 {
 		seeds = seeds[:0]
 		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
