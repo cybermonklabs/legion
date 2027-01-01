@@ -1,12 +1,15 @@
 package pmdoc
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime/pprof"
+	"runtime/trace"
 	"slices"
 	"strings"
 	"sync"
@@ -568,6 +571,11 @@ func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally
 
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	t.Parallel()
+	ctx, task := trace.NewTask(context.Background(), "pmdoc Fixtures")
+	defer task.End()
+	pprof.SetGoroutineLabels(pprof.WithLabels(ctx, pprof.Labels("pmdoc-case", "Fixtures")))
+	defer pprof.SetGoroutineLabels(context.Background())
+	defer trace.StartRegion(ctx, "case active").End()
 	tally := newSpliceTally()
 	var parentProbe spliceProbe
 	t.Run("documents", func(t *testing.T) {
@@ -577,7 +585,10 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 		for index, fx := range fixtures {
 			name := "fixture " + fx.Name
 			t.Run(name, func(t *testing.T) {
+				slot := trace.StartRegion(ctx, "trial slot")
 				t.Parallel()
+				slot.End()
+				defer trace.StartRegion(ctx, "trial active").End()
 				var probe spliceProbe
 				defer tally.addProbe(&probe)
 				phase := probe.started()
@@ -607,7 +618,10 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 			}
 			name := "corpus " + filepath.Base(path)
 			t.Run(name, func(t *testing.T) {
+				slot := trace.StartRegion(ctx, "trial slot")
 				t.Parallel()
+				slot.End()
+				defer trace.StartRegion(ctx, "trial active").End()
 				var probe spliceProbe
 				defer tally.addProbe(&probe)
 				spliceDifferential(t, name, doc, uint64(1000+index), tally, &probe)
@@ -693,6 +707,11 @@ func generatedDocument(t *testing.T, minBytes int) *Node {
 
 func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	t.Parallel()
+	ctx, task := trace.NewTask(context.Background(), "pmdoc LargeDocument")
+	defer task.End()
+	pprof.SetGoroutineLabels(pprof.WithLabels(ctx, pprof.Labels("pmdoc-case", "LargeDocument")))
+	defer pprof.SetGoroutineLabels(context.Background())
+	defer trace.StartRegion(ctx, "case active").End()
 	var parentProbe spliceProbe
 	phase := parentProbe.started()
 	doc := generatedDocument(t, 400<<10)
@@ -736,7 +755,10 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			name := fmt.Sprintf("large block %d %s", index, kind)
 			parentProbe.mark(phasePrepareTrial, phase)
 			t.Run(name, func(t *testing.T) {
+				slot := trace.StartRegion(ctx, "trial slot")
 				t.Parallel()
+				slot.End()
+				defer trace.StartRegion(ctx, "trial active").End()
 				var probe spliceProbe
 				defer tally.addProbe(&probe)
 				phase := probe.started()
@@ -759,7 +781,10 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 			name := fmt.Sprintf("large round %d", round)
 			parentProbe.mark(phasePrepareTrial, phase)
 			t.Run(name, func(t *testing.T) {
+				slot := trace.StartRegion(ctx, "trial slot")
 				t.Parallel()
+				slot.End()
+				defer trace.StartRegion(ctx, "trial active").End()
 				var probe spliceProbe
 				defer tally.addProbe(&probe)
 				phase := probe.started()

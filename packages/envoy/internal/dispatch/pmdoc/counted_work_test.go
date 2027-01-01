@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -16,6 +17,8 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"runtime/pprof"
+	"runtime/trace"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,6 +163,41 @@ var countedBuild struct {
 	noneErr             error
 }
 
+var pmdocProfile = flag.String("pmdoc-profile", "", "record cpu or scheduler measurements")
+
+func startPmdocProfile(mode string) (func() error, error) {
+	dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if dir == "" {
+		return nil, fmt.Errorf("missing Bazel profile output directory")
+	}
+	var begin func(io.Writer) error
+	var stop func()
+	var name string
+	switch mode {
+	case "cpu":
+		begin, stop, name = pprof.StartCPUProfile, pprof.StopCPUProfile, "pmdoc-reopened-cpu.pprof"
+	case "scheduler":
+		begin, stop, name = trace.Start, trace.Stop, "pmdoc-reopened-scheduler.trace"
+	default:
+		return nil, fmt.Errorf("unknown pmdoc profile %q", mode)
+	}
+	out, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if os.IsExist(err) {
+		return func() error { return nil }, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := begin(out); err != nil {
+		_ = out.Close()
+		return nil, err
+	}
+	return func() error {
+		stop()
+		return out.Close()
+	}, nil
+}
+
 func TestMain(m *testing.M) {
 	_, noDiffBase := os.LookupEnv("PMDOC_DIFF_NO_BASE")
 	var children []string
@@ -175,7 +213,25 @@ func TestMain(m *testing.M) {
 	if len(children) > 0 {
 		testwait.SkipChildTests(children...)
 	}
+	if !flag.Parsed() {
+		flag.Parse()
+	}
+	var finish func() error
+	if mode := *pmdocProfile; mode != "" {
+		var err error
+		finish, err = startPmdocProfile(mode)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	code := testwait.Run(m)
+	if finish != nil {
+		if err := finish(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			code = 1
+		}
+	}
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {
 			fmt.Fprintf(os.Stderr, "remove the counted build: %v\n", err)
