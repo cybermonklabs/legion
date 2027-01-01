@@ -5,6 +5,8 @@ package docs
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,5 +105,52 @@ func TestTheBlockIndexTakesADocumentWithNoChangeOfContentSinceItsVersion(t *test
 				t.Errorf("the newest version is %d with %q, want version %d with the stored text", versions, stored, version)
 			}
 		})
+	}
+}
+
+func TestAPassEndsBeforeTheBatchAfterAnEditOfADocumentThatAnOlderBuildWrote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, service := batchService(t)
+	d := newBatchedDocument(t, database, service, "older-text", ":::callout{#way kind=\"note\" title=\"The way&#xA;C:\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n")
+	service.blockBatchSize = 1
+	if err := service.Evict(ctx, d.id); err != nil {
+		t.Fatalf("close the document's room: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update artifact_versions set markdown = $2, renderer_version = 10,
+			doc_update_version = (select max(version) from doc_updates where artifact_id = $1)
+		where artifact_id = $1`,
+		d.id, ":::callout{#way kind=\"note\" title=\"The way\\nC:\\\\temp\"}\nTake it.\n:::\n\nAnother paragraph.\n"); err != nil {
+		t.Fatalf("store the version's text as an older build wrote it: %v", err)
+	}
+	indexed := func() []indexedBlock {
+		blocks, err := indexedBlocks(ctx, database.Pool, d.id)
+		if err != nil {
+			t.Fatalf("read the indexed blocks: %v", err)
+		}
+		slices.SortFunc(blocks, func(a, b indexedBlock) int { return strings.Compare(a.id, b.id) })
+		return blocks
+	}
+	var before []indexedBlock
+	d.between = func() error {
+		before = indexed()
+		_, err := database.Pool.Exec(ctx, `
+			insert into doc_updates (artifact_id, version, update, content_changed)
+			select artifact_id, version + 1, update, true from doc_updates where artifact_id = $1 order by version desc limit 1
+		`, d.id)
+		return err
+	}
+	if ended, err := d.run(ctx, time.Minute); err != nil || ended || d.batches != 1 {
+		t.Fatalf("the pass answered indexed=%t (%v) after %d batches, want it to end after the first, since an edit changed the document", ended, err, d.batches)
+	}
+	if len(before) == 0 {
+		t.Fatal("the first batch wrote no block: this test proves nothing")
+	}
+	if after := indexed(); !slices.Equal(after, before) {
+		t.Errorf("the pass left the blocks %v, want those of its first batch, %v", after, before)
+	}
+	if at := blockIndexAt(t, database, d.id); at != nil && *at == d.newest().number {
+		t.Errorf("the index stands at version %d, want the document still owed", *at)
 	}
 }

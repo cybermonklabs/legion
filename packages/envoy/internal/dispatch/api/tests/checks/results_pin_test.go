@@ -741,8 +741,6 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 	}
 }
 
-// A check that an edit reworded or added takes no result until the block index holds it, and a check whose ID an owed
-// document adds is not taken for the check of another issue. Each other check answers at once.
 // postResult moves the clock on where the request waits for an owed index, which it does once at most.
 func postResult(t *testing.T, handler http.Handler, clock *resultRetryClock, issue, login, named string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -764,6 +762,8 @@ func postResult(t *testing.T, handler http.Handler, clock *resultRetryClock, iss
 	return nil
 }
 
+// A check that an edit reworded or added takes no result until the block index holds it, and a check whose ID an owed
+// document adds is not taken for the check of another issue. Each other check answers at once.
 func TestAResultWithoutAVersionWhileAnIndexIsOwed(t *testing.T) {
 	t.Parallel()
 	const blockBound = 20

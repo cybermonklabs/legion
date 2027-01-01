@@ -156,6 +156,8 @@ func TestAResultWhileADocumentInScopeCannotBeRead(t *testing.T) {
 				rig.requireTaken(t, child, "alice", checkReference(readable, "both"), readable)
 				if !row.approved {
 					rig.requireRefused(t, child, "alice", checkReference(unreadable, "own"), "BLOCK_INDEX_OWED", checkReference(unreadable, "own"), "new request")
+				} else {
+					rig.requireRefused(t, child, "alice", checkReference(unreadable, "own"), "DOC_NEWER_CONTENT")
 				}
 				restore()
 				testserver.ReconcileBlockIndexPass(t, deps)
