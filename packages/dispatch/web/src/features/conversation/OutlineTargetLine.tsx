@@ -21,6 +21,7 @@ export function OutlineTargetLine({
       <button
         aria-label={clearLabel}
         className={`${pageComposer.targetClear} ${pageComposerControl}`}
+        data-acts-at-once=""
         onClick={onClear}
         onMouseDown={keepFocusOnPress}
         type="button"

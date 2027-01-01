@@ -1,6 +1,6 @@
 import { type InfiniteData, useQuery } from "@tanstack/react-query";
 
-import { ApiError } from "../../api/client";
+import { isInvalidQuery } from "../../api/client";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { queryRetry } from "../../api/query-client";
 import { sameRead } from "../../api/read-purpose";
@@ -29,14 +29,10 @@ export class CursorsRefusedError extends Error {
   }
 }
 
-function invalidQuery(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 400 && error.code === "INVALID_QUERY";
-}
-
 export function treeRetry(failureCount: number, error: Error): boolean {
   return (
     !(error instanceof CursorsRefusedError) &&
-    !invalidQuery(error) &&
+    !isInvalidQuery(error) &&
     queryRetry(failureCount, error)
   );
 }
@@ -60,7 +56,7 @@ export async function readWholeTree(
       } while (cursor !== null);
       return { pageParams, pages };
     } catch (error) {
-      if (cursor === null || !invalidQuery(error)) throw error;
+      if (cursor === null || !isInvalidQuery(error)) throw error;
       if (restarts >= CURSOR_RESTARTS) throw new CursorsRefusedError(error);
     }
   }

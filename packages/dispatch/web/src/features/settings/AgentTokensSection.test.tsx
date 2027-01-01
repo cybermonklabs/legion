@@ -3506,7 +3506,8 @@ test.each([
   "the offer to replace a lost mint, $made.length made, says once why it is held while what the caller may do cannot be read, and Retry reads it again",
   async ({ made, name }) => {
     const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
-    const page = await mintLostWith(userEvent.setup(), [...listed, token], [true]);
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const page = await mintLostWith(userEvent.setup(), [...listed, token], [true], [], client);
     const message = "Could not check which projects the new token needs.";
     const answerMe = (answer: () => Response) =>
       answerRequests(http.get("/api/v2/me", () => answer()));

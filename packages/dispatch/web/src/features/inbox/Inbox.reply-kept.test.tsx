@@ -1704,12 +1704,12 @@ test("reply access: a refused loaded row cannot survive the pointer press that h
 });
 
 test.each([
-  ["Blocked on you", "button", /^Blocked on you/, ["a later read", "All"]],
-  ["one agent's questions", "link", "One agent", ["Every agent"]],
-  ["Done", "button", "Done", ["Done"]],
+  ["Blocked on you", "button", /^Blocked on you/, "link", "Every agent"],
+  ["one agent's questions", "link", "One agent", "link", "Every agent"],
+  ["Done", "button", "Done", "button", "Done"],
 ] as const)(
   "reply access: a thread kept beside the list while the reader chooses %s leaves the column once its refresh is refused, and the typed reply is there when access returns",
-  async (_filter, role, narrowed, back) => {
+  async (_filter, role, narrowed, wayBack, back) => {
     const user = userEvent.setup();
     const width = widenToReadingPane();
     const reads = threadAboveAsk();
@@ -1748,10 +1748,7 @@ test.each([
       await afterFrameAndTasks();
       expect(drawn()).toEqual({ box: 0, send: 0, text: 0 });
 
-      for (const name of back) {
-        if (name !== "a later read") await user.click(await screen.findByRole(role, { name }));
-        else await act(() => client.refetchQueries({ queryKey: inboxThreadsQuery().queryKey }));
-      }
+      await user.click(await screen.findByRole(wayBack, { name: back }));
       const again = await reads.open(user);
       expect(drawn()).toEqual({ box: 1, send: 1, text: 1 });
       expect(again).toHaveValue("Raise it");

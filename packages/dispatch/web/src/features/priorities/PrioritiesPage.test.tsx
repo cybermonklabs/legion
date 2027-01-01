@@ -907,13 +907,13 @@ test("a row's chevron says whether the row is open, and keeps the focus as it op
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
   const chevron = screen.getByRole("button", { name: "Open #1 Legion works reliably first" });
   expect(chevron).toHaveAttribute("aria-expanded", "false");
-  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-right");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "triangle-right");
 
   await user.click(chevron);
   await editors.named("Description of #1");
   expect(chevron).toHaveAccessibleName("Close #1 Legion works reliably first");
   expect(chevron).toHaveAttribute("aria-expanded", "true");
-  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "chevron-down");
+  expect(chevron.querySelector("[data-icon]")).toHaveAttribute("data-icon", "triangle-down");
   expect(chevron).toHaveFocus();
 
   await user.keyboard("{Enter}");
@@ -1104,7 +1104,7 @@ test.each([
 test("Enter in the New priority form hands the focus to the error's place when Dispatch refuses the read after it", async () => {
   const user = userEvent.setup();
   restores.push(emulateChromiumFocusFixup());
-  const { create, priorities } = page(FIFTEEN);
+  const { create, priorities } = page(FIFTEEN, [], true, { inMain: true });
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
   create.mockImplementation(async () => {
     await frameAndTasks();

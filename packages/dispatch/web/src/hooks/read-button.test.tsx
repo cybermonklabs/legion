@@ -6,7 +6,7 @@ import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../__tests__/fake-clock";
 import { userOnFakeClock } from "../__tests__/user";
-import { ApiError } from "../api/client";
+import { ApiError, notOfferedYetError } from "../api/client";
 import { oneTaskNotifications } from "../api/notify-scheduler";
 import { type PageRead, usePageRead } from "../api/page-error";
 import { DispatchQueryClient } from "../api/query-client";
@@ -446,10 +446,10 @@ async function focusOfRetry(
   }
 }
 
-const PLACES = [
+const PLACES: readonly (readonly [string, boolean, string, number[]])[] = [
   ["the button's own place", true, "Named", [403, 404, 503]],
   ["a control nearby", false, "Row", [500, 503]],
-] as const;
+];
 
 for (const [where, landing, name, endings] of PLACES) {
   test.each(endings)(
@@ -471,7 +471,7 @@ for (const [where, landing, name, endings] of PLACES) {
       expect(await focusOfRetry(status, landing, [...steps, ...next])).toBe(name);
       const refusedBetween = ["another read of the page", "refused", { after: 10_000 }] as const;
       expect(await focusOfRetry(status, landing, [...steps, ...refusedBetween, ...next])).toBe(
-        name
+        landing ? name : "Tab"
       );
     }
   );
@@ -754,71 +754,78 @@ test("Enter on the busy Retry between two hops does not stop the chain", async (
   expect(await focusAmongErrors(3, 2, presses)).toBe("Row");
 });
 
-test("a chain that begins with a save, whose reads two sections are refused, ends on a control that stays", async () => {
-  jest.useFakeTimers();
-  const stop = emulateChromiumFocusFixup();
-  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
-  const sections = ["one", "two"] as const;
-  const answers = sections.map(() => Promise.withResolvers<string>());
-  let mode: "answers" | "refuses" | "waits" = "answers";
-  let saveAnswered: () => void = () => undefined;
-  const read = (at: number) => {
-    if (mode === "answers") return Promise.resolve("Loaded");
-    if (mode === "refuses") return Promise.reject(new ApiError(403, { error: "no" }));
-    return (answers[at] as ReturnType<typeof Promise.withResolvers<string>>).promise;
-  };
-  function Section({ at }: { readonly at: number }): ReactNode {
-    const query = useQuery({ queryFn: () => read(at), queryKey: ["section", at] });
-    const page = usePageRead(["section", at], query);
-    if (page.replaced) return <PageError message={`Could not load ${at}.`} reads={[page]} />;
-    if (at > 0) return <p>{query.data}</p>;
-    const save = () => {
-      const press = pressOfWrite();
-      const end = pressSaveOut(press);
-      saveAnswered = () => end(true);
+test.each([
+  ["refused", () => new ApiError(403, { error: "no" }), false],
+  ["refused for now", notOfferedYetError, true],
+] as const)(
+  "a chain that begins with a save, whose reads two sections are %s, ends on a control that stays",
+  async (_, refusal, offersRetry) => {
+    jest.useFakeTimers();
+    const stop = emulateChromiumFocusFixup();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sections = ["one", "two"] as const;
+    const answers = sections.map(() => Promise.withResolvers<string>());
+    let mode: "answers" | "refuses" | "waits" = "answers";
+    let saveAnswered: () => void = () => undefined;
+    const read = (at: number) => {
+      if (mode === "answers") return Promise.resolve("Loaded");
+      if (mode === "refuses") return Promise.reject(refusal());
+      return (answers[at] as ReturnType<typeof Promise.withResolvers<string>>).promise;
     };
-    return (
-      <button type="button" {...heldPress(false, save)}>
-        Save
-      </button>
+    function Section({ at }: { readonly at: number }): ReactNode {
+      const query = useQuery({ queryFn: () => read(at), queryKey: ["section", at] });
+      const page = usePageRead(["section", at], query);
+      if (page.replaced) return <PageError message={`Could not load ${at}.`} reads={[page]} />;
+      if (at > 0) return <p>{query.data}</p>;
+      const save = () => {
+        const press = pressOfWrite();
+        const end = pressSaveOut(press);
+        saveAnswered = () => end(true);
+      };
+      return (
+        <button type="button" {...heldPress(false, save)}>
+          Save
+        </button>
+      );
+    }
+    const view = render(
+      <QueryClientProvider client={client}>
+        <main tabIndex={-1}>
+          <button type="button">Row</button>
+          <Section at={0} />
+          <Section at={1} />
+        </main>
+      </QueryClientProvider>
     );
+    try {
+      await tick(200, 50);
+      act(() => screen.getByRole("button", { name: "Save" }).focus());
+      await userOnFakeClock().keyboard("{Enter}");
+      mode = "refuses";
+      act(() => saveAnswered());
+      await act(async () => void client.invalidateQueries());
+      await tick(200, 50);
+      const [first, second] = screen.queryAllByRole("button", { name: "Retry" });
+      const atError = offersRetry ? first : screen.getByRole("button", { name: "Row" });
+      expect(document.activeElement).toBe(atError as HTMLElement);
+      mode = "waits";
+      await act(async () => void client.invalidateQueries());
+      await tick(50, 10);
+      await act(async () => answers[0]?.resolve("Loaded"));
+      await tick(300, 50);
+      expect(first?.isConnected ?? false).toBe(false);
+      await act(async () => answers[1]?.resolve("Loaded"));
+      await tick(500, 50);
+      expect(second?.isConnected ?? false).toBe(false);
+      expect(document.activeElement?.tagName).toBe("BUTTON");
+    } finally {
+      view.unmount();
+      client.clear();
+      stop();
+      realClock();
+    }
   }
-  const view = render(
-    <QueryClientProvider client={client}>
-      <main tabIndex={-1}>
-        <button type="button">Row</button>
-        <Section at={0} />
-        <Section at={1} />
-      </main>
-    </QueryClientProvider>
-  );
-  try {
-    await tick(200, 50);
-    act(() => screen.getByRole("button", { name: "Save" }).focus());
-    await userOnFakeClock().keyboard("{Enter}");
-    mode = "refuses";
-    act(() => saveAnswered());
-    await act(async () => void client.invalidateQueries());
-    await tick(200, 50);
-    const [first, second] = screen.getAllByRole("button", { name: "Retry" });
-    expect(document.activeElement).toBe(first as HTMLElement);
-    mode = "waits";
-    await act(async () => void client.invalidateQueries());
-    await tick(50, 10);
-    await act(async () => answers[0]?.resolve("Loaded"));
-    await tick(300, 50);
-    expect(first?.isConnected).toBe(false);
-    await act(async () => answers[1]?.resolve("Loaded"));
-    await tick(500, 50);
-    expect(second?.isConnected).toBe(false);
-    expect(document.activeElement?.tagName).toBe("BUTTON");
-  } finally {
-    view.unmount();
-    client.clear();
-    stop();
-    realClock();
-  }
-});
+);
 
 test("a Retry that has the focus from the Retry beside it hands nothing on when its place is removed, when the reader has moved, also where they came back, or once the time after the press is over", async () => {
   const removed = async ({ answer, remove }: Errors) => {

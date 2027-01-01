@@ -220,8 +220,10 @@ function landAtError(line: HTMLElement, region: HTMLElement): HTMLElement | null
       (control) =>
         part.contains(control) && isIdle(control) && inSightNow(control, clips) && handTo(control)
     ) ?? stopOn(part, region);
-  if (landing !== null) standsForError.add(landing);
-  if (landing === part && part !== region) errorGoes(part);
+  if (landing !== null) {
+    standsForError.set(landing, line);
+    if (landing !== region) errorGoes(landing);
+  }
   return landing;
 }
 
@@ -1100,6 +1102,7 @@ let walking = false;
 interface FocusGiven {
   readonly back: () => boolean;
   readonly control: HTMLElement;
+  readonly error: { readonly line: HTMLElement; stands: boolean } | null;
   readonly path: string;
   readonly sight: Sight;
   readonly until: () => number;
@@ -1109,7 +1112,7 @@ interface FocusGiven {
 let focusGiven: FocusGiven | null = null;
 const wayBackOfError = new WeakMap<Element, "part" | "search" | HTMLElement>();
 
-const standsForError = new WeakSet<Element>();
+const standsForError = new WeakMap<Element, HTMLElement>();
 
 export function errorGoes(control: Element, line: HTMLElement | null = null): void {
   if (line !== null) wayBackOfError.set(control, line);
@@ -1140,15 +1143,17 @@ function noteFocusGiven(control: HTMLElement, until: () => number): void {
     passive: true,
     signal: watching.signal,
   });
+  const line = standsForError.get(control);
   focusGiven = {
     back: returnFromPlaceOf(control),
     control,
+    error: line?.isConnected ? { line, stands: false } : null,
     path: window.location.pathname,
     sight,
     until,
     watching,
   };
-  if (standsForError.has(control)) passOnWhenGone(focusGiven);
+  if (focusGiven.error !== null) passOnWhenGone(focusGiven);
 }
 
 function boundAfter(press: ArmedPress): () => number {
@@ -2241,6 +2246,7 @@ function passOnWhenGone(from: FocusGiven, otherwise?: () => void): void {
   const watcher = new MutationObserver(() => {
     if (from.control.isConnected) return;
     dropFocusGiven();
+    if (from.error?.stands || from.error?.line.isConnected) return;
     if (Date.now() <= from.until()) giveFocusOn(from, otherwise);
   });
   from.watching.signal.addEventListener("abort", () => watcher.disconnect(), { once: true });
@@ -2249,6 +2255,10 @@ function passOnWhenGone(from: FocusGiven, otherwise?: () => void): void {
 
 export function giveFocusBack(control: HTMLElement, answered: () => boolean): void {
   const from = focusGiven;
+  if (from?.error?.line.contains(control)) {
+    from.error.stands = !answered();
+    return;
+  }
   if (from?.control !== control) return;
   dropFocusGiven();
   if (document.activeElement !== control) return;

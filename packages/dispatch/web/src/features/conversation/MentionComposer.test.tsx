@@ -5263,7 +5263,7 @@ test.each([
   ["a read that Dispatch refuses", () => Promise.reject(refusal())],
   ["a read that answers", () => Promise.resolve(bodyRead("Original"))],
 ] as const)(
-  "Retry of an edit's failed read in the issue page's box hands the focus to nothing that sends after %s",
+  "Retry of an edit's failed read in the issue page's box hands the focus to nothing that sends or ends the edit after %s",
   async (_what, next) => {
     const user = userEvent.setup();
     const stopFixup = emulateChromiumFocusFixup();
@@ -5272,7 +5272,7 @@ test.each([
       box: "issue-page-composer",
       edit: { body: "Original", id: "comment-1" },
       inMain: true,
-      outline: hostLook,
+      outline: { ...hostLook, target: "Edit your comment" },
     });
     try {
       const retry = await screen.findByRole("button", { name: "Try again" });
@@ -5282,6 +5282,7 @@ test.each([
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
       expectNothingActsAtOnce();
+      expect(screen.getByRole("button", { name: hostLook.cancelReply })).not.toHaveFocus();
       expect(screen.getByRole("main").contains(document.activeElement)).toBe(true);
     } finally {
       view.unmount();

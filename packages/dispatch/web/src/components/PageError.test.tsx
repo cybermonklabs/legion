@@ -461,9 +461,42 @@ test.each(
   }
 );
 
-test.each(["Save", "Retry"] as const)(
-  "the focus that a refused read after %s gave to the error's own part goes on when the page comes back with that part drawn anew",
-  async (press) => {
+const COMES_BACK: readonly (readonly [string, string, string, (replaced: boolean) => ReactNode])[] =
+  [
+    [
+      "its own part",
+      "Tokens",
+      "goes on when the page comes back with that part drawn anew",
+      () => null,
+    ],
+    [
+      "a control before it",
+      "Item",
+      "goes to nothing that acts at once when the page comes back with such a control in its place",
+      (replaced) =>
+        replaced ? (
+          <button type="button">Item</button>
+        ) : (
+          <button data-acts-at-once="" type="button">
+            Agree
+          </button>
+        ),
+    ],
+    [
+      "a control before it",
+      "Item",
+      "moves to nothing when another person's act takes that control away",
+      () => <button type="button">Item</button>,
+    ],
+  ];
+
+test.each(
+  COMES_BACK.flatMap(([where, landing, then, before]) =>
+    (["Save", "Retry"] as const).map((press) => [press, where, then, landing, before] as const)
+  )
+)(
+  "the focus that the error of a refused read after %s gave to %s %s",
+  async (press, _where, then, landing, before) => {
     jest.useFakeTimers();
     const stopFixup = emulateChromiumFocusFixup();
     const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -473,13 +506,14 @@ test.each(["Save", "Retry"] as const)(
       await act(async () => how(reads.at(-1)));
       await tick(300, 100);
     };
-    const view = render(
+    const page = (taken: boolean) => (
       <QueryClientProvider client={client}>
         <PlacedPage
           place={(drawn, replaced) => (
             <main aria-label="Main content">
               <button type="button">Pin</button>
               <section aria-label="Tokens" key={String(replaced)}>
+                {taken ? null : before(replaced)}
                 {drawn}
               </section>
             </main>
@@ -492,6 +526,7 @@ test.each(["Save", "Retry"] as const)(
         />
       </QueryClientProvider>
     );
+    const view = render(page(false));
     try {
       await tick(0);
       await end((out) => (press === "Retry" ? out?.reject(noAnswer()) : out?.resolve("Loaded")));
@@ -499,13 +534,20 @@ test.each(["Save", "Retry"] as const)(
       await userOnFakeClock().keyboard("{Enter}");
       await tick(300, 100);
       await end((out) => out?.reject(refusal()));
-      const part = screen.getByRole("region", { name: "Tokens" });
-      expect(part).toHaveFocus();
+      const { activeElement: landed } = document;
+      expect(landed?.getAttribute("aria-label") ?? landed?.textContent).toBe(landing);
+      if (then.startsWith("moves to nothing")) {
+        view.rerender(page(true));
+        await tick(300, 100);
+        expect(screen.getByRole("alert")).toBeVisible();
+        expect(focused()).toBe("the body");
+        return;
+      }
       await act(async () => void client.invalidateQueries({ queryKey: KEY }));
       await tick(300, 100);
       await end((out) => out?.resolve("Loaded again"));
       expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
-      expect(part).not.toBeInTheDocument();
+      expect(landed).not.toBeInTheDocument();
       expect(focused()).toBe("Pin");
     } finally {
       disarm();

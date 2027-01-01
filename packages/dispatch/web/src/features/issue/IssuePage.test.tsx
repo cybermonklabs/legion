@@ -31,7 +31,7 @@ import { expectSaidUnderClosedDetails } from "../../__tests__/in-details";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { pickIn, pickRepo } from "../../__tests__/issue-picks";
-import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
+import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
@@ -4190,11 +4190,11 @@ test("a document that its issue does not list goes when Dispatch refuses the rea
 });
 
 test.each([
-  ["View artifacts, once the list of deleted documents answers", "link", "View artifacts"],
-  ["Retry, once Dispatch refuses the list of deleted documents", "button", "Retry"],
+  ["View artifacts, once the list of deleted documents answers", "answered"],
+  ["the error's place, once Dispatch refuses the list of deleted documents", "refused"],
 ] as const)(
   "a document that is gone after a save hands the focus of a control in it to %s",
-  async (_what, role, name) => {
+  async (_what, listRead) => {
     const page = openDesignDocument();
     const list = Promise.withResolvers<Artifact[]>();
     const listArtifacts = spyOn(api, "listArtifacts").mockImplementation(() => list.promise);
@@ -4205,10 +4205,16 @@ test.each([
       await savePriority(page.queryClient);
       await page.readAgain(new ApiError(404, { error: "no such artifact" }));
       expect(version).not.toBeInTheDocument();
-      if (role === "link") await act(async () => list.resolve([]));
-      else await act(async () => list.reject(refusal()));
-      const control = await screen.findByRole(role, { name });
-      await waitFor(() => expect(control).toHaveFocus());
+      if (listRead === "answered") {
+        await act(async () => list.resolve([]));
+        const control = await screen.findByRole("link", { name: "View artifacts" });
+        await waitFor(() => expect(control).toHaveFocus());
+      } else {
+        await act(async () => list.reject(refusal()));
+        await screen.findByText("Could not load this document.");
+        await afterFrameAndTasks();
+        expectReplaced("Could not load this document.");
+      }
     } finally {
       page.end();
       listArtifacts.mockRestore();
