@@ -580,5 +580,45 @@
         }
       ]
     }
+  ],
+  "rulesets": [
+    {
+      "id": 1,
+      "source_type": "Repository",
+      "source": "acme/widgets",
+      "created_at": "2026-12-01T00:00:00Z",
+      "updated_at": "2026-12-01T00:00:00Z",
+      "versions": [
+        {
+          "version_id": 1,
+          "updated_at": "2026-12-01T00:00:00Z",
+          "state": {
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {
+              "ref_name": {
+                "include": [
+                  "~DEFAULT_BRANCH"
+                ],
+                "exclude": []
+              }
+            },
+            "rules": [
+              {
+                "type": "required_status_checks",
+                "parameters": {
+                  "required_status_checks": [
+                    {
+                      "context": "ci",
+                      "integration_id": 15368
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
   ]
 }

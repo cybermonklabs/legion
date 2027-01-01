@@ -776,6 +776,89 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 	}
 }
 
+// windowRulesetVersion is a version of a ruleset on the default branch as GitHub's ruleset history
+// gives it: made at at, and requiring checks as stagingRules takes them.
+func windowRulesetVersion(id int, at string, checks ...any) map[string]any {
+	return map[string]any{"version_id": id, "updated_at": at, "state": map[string]any{"target": "branch", "enforcement": "active",
+		"conditions": map[string]any{"ref_name": map[string]any{"include": []any{"~DEFAULT_BRANCH"}, "exclude": []any{}}},
+		"rules":      stagingRules(checks...)}}
+}
+
+// windowRulesetOf is ruleset id of the repository as the window reads it: made at created, last
+// changed at updated, with the versions of its history the window needs.
+func windowRulesetOf(id int, created, updated string, versions ...map[string]any) map[string]any {
+	list := make([]any, len(versions))
+	for i, v := range versions {
+		list[i] = v
+	}
+	return map[string]any{"id": id, "source_type": "Repository", "source": "acme/widgets", "created_at": created, "updated_at": updated, "versions": list}
+}
+
+// TestStagingWindowJudgesByTheRulesInForceAtTheVerdict: in a window, the checks of the list are the
+// checks the default branch's rules required at the journal's time of the verdict, not at the
+// read. The window records each ruleset of the repository as GitHub lists it, with the versions of
+// its history from the one in force at the window's start on. Where no ruleset changed after the
+// verdict, the rules as read are those rules; else each ruleset's version in force then counts. S1
+// passed at 01:40 on run 9001, whose ci passed; S2 split at 02:50 on run 9003, whose ci failed.
+func TestStagingWindowJudgesByTheRulesInForceAtTheVerdict(t *testing.T) {
+	t.Parallel()
+	const made = "2026-12-01T00:00:00Z"
+	const later = "2026-12-20T03:00:00Z"
+	rulesets := func(sets ...map[string]any) func(record map[string]any) {
+		return func(record map[string]any) {
+			list := make([]any, len(sets))
+			for i, s := range sets {
+				list[i] = s
+			}
+			record["rulesets"] = list
+		}
+	}
+	// readRules sets the rules as read at each run's commit.
+	readRules := func(checks ...any) func(c map[int64]map[string]any) {
+		return func(c map[int64]map[string]any) {
+			for _, checksAt := range c {
+				checksAt["rules"] = stagingRules(checks...)
+			}
+		}
+	}
+	unread := "the verdict of staging " + windowS1 + " is unread at run 9001's commit: the rules in force at 2026-12-20T01:40:00Z are unread: "
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(c map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"no ruleset changed after the verdict", nil, nil, 0, "verdicts: passed 1, splits 1"},
+		{"a check required only after the verdict", rulesets(windowRulesetOf(1, made, later,
+			windowRulesetVersion(1, made, "ci", 15368), windowRulesetVersion(2, later, "ci", 15368, "lint", 15368))),
+			readRules("ci", 15368, "lint", 15368), 0, "verdicts: passed 1, splits 1"},
+		{"a check required at the verdict and no longer", rulesets(windowRulesetOf(1, made, later,
+			windowRulesetVersion(1, made, "ci", 15368, "lint", 15368), windowRulesetVersion(2, later, "ci", 15368))),
+			readRules("ci", 15368), 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+				"listed check lint is absent at staging commit " + windowSHA + " by 2026-12-20T01:40:00Z"},
+		{"a ruleset made after the verdict", rulesets(windowRulesetOf(1, made, made, windowRulesetVersion(1, made, "ci", 15368)),
+			windowRulesetOf(2, later, later, windowRulesetVersion(1, later, "lint", 15368))),
+			readRules("ci", 15368, "lint", 15368), 0, "verdicts: passed 1, splits 1"},
+		{"the rulesets were not read", func(record map[string]any) { delete(record, "rulesets") }, nil, 3,
+			unread + "the record holds no rulesets of the repository"},
+		{"the read of the rulesets failed", func(record map[string]any) {
+			delete(record, "rulesets")
+			record["rulesets_error"] = "GitHub GET /repos/acme/widgets/rulesets: HTTP 403"
+		}, nil, 3, unread + "GitHub GET /repos/acme/widgets/rulesets: HTTP 403"},
+		{"no version in force at the verdict", rulesets(windowRulesetOf(1, made, later, windowRulesetVersion(2, later, "ci", 15368))), nil, 3,
+			unread + "ruleset 1 was made at 2026-12-01T00:00:00Z, and the record holds no version of it in force then"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 // newStagingServer serves a staging live read: handler's run, with the spec R21 reads that
 // stagingChecksStandIn answers from the jobs handler serves.
 func newStagingServer(t *testing.T, handler http.Handler) *httptest.Server {
