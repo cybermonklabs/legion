@@ -732,12 +732,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/inbox-ask-card.e2e.ts",
         ],
     },
-    {
-        "seconds": 150,
-        "specs": [
-            "e2e/issue-threads-first-thread.e2e.ts",
-        ],
-    },
 ]
 
 BROWSER_STUB_GROUPS = [

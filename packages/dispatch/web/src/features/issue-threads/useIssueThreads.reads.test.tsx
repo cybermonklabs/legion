@@ -3413,7 +3413,7 @@ test("a reply box drawn before its thread's read takes the letters typed at once
     const { user } = page;
     const row = await rowDrawn("reply:c-4");
     act(() => row.focus());
-    await user.keyboard("or");
+    await user.keyboard("{Enter}r");
     expect(page.opened()).toEqual(openThread("c-4"));
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(box);
@@ -3796,7 +3796,9 @@ for (const width of [1_440, 700]) {
         try {
           const thread = await rowDrawn("reply:c-4");
           act(() => thread.focus());
-          await page.user.keyboard(`${width < 1_000 ? "" : "o"}r{Control>}a{/Control}{Backspace}`);
+          await page.user.keyboard(
+            `${width < 1_000 ? "" : "{Enter}"}r{Control>}a{/Control}{Backspace}`
+          );
           await page.user.keyboard(`${row.text}${row.keys}`);
           const focused = document.activeElement;
           return {
