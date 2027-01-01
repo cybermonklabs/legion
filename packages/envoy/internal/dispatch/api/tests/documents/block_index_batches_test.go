@@ -302,7 +302,7 @@ func (r *batchedIssues) read(issue *pairedIssue) []*httptest.ResponseRecorder {
 
 // lines is the answer as one line for each element of its lists and for each of its other members.
 // Where shared is set, it leaves out or renames what the history does not decide: the issue's own
-// names, its times and cursors, and the places that its plain list takes before a block.
+// names, its times and cursors, and the numbers of its blocks, of which it keeps the order.
 func (i *pairedIssue) lines(t *testing.T, answer *httptest.ResponseRecorder, shared bool) []string {
 	t.Helper()
 	if answer.Code != http.StatusOK {
@@ -327,6 +327,9 @@ func (i *pairedIssue) lines(t *testing.T, answer *httptest.ResponseRecorder, sha
 		if !list {
 			elements = []any{value}
 		}
+		if shared {
+			rankBlocks(t, elements)
+		}
 		for _, element := range elements {
 			if node, object := element.(map[string]any); object && shared {
 				i.keepShared(node)
@@ -346,8 +349,30 @@ func (i *pairedIssue) keepShared(node map[string]any) {
 	for _, own := range []string{"made_at", "children_cursor", "placement_seq"} {
 		delete(node, own)
 	}
-	if document, held := node["document"].(map[string]any); held {
-		delete(document, "position")
+}
+
+// rankBlocks gives each block its place among the listed blocks of its document instead of its number.
+func rankBlocks(t *testing.T, elements []any) {
+	t.Helper()
+	var blocks []map[string]any
+	numbers := map[any][]float64{}
+	for _, element := range elements {
+		node, _ := element.(map[string]any)
+		if block, held := node["document"].(map[string]any); held {
+			number, numbered := block["position"].(float64)
+			if !numbered {
+				t.Fatalf("a listed block has no number: %v", block)
+			}
+			numbers[block["artifact_id"]] = append(numbers[block["artifact_id"]], number)
+			blocks = append(blocks, block)
+		}
+	}
+	for _, listed := range numbers {
+		slices.Sort(listed)
+	}
+	for _, block := range blocks {
+		number, _ := block["position"].(float64)
+		block["position"], _ = slices.BinarySearch(numbers[block["artifact_id"]], number)
 	}
 }
 

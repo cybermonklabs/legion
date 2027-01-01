@@ -821,8 +821,11 @@ func Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 	if alternative := requestkit.CallerRuleAlternative(p.Caller); alternative != routing.NoScopeRule {
 		extensions["x-oauth-alternative"] = alternative.String()
 	}
-	if facts.Problem {
+	switch {
+	case facts.Problem:
 		maps.Copy(extensions, v2Extensions(p, facts))
+	case facts.V2 && facts.Method != http.MethodGet:
+		extensions["x-refusal-codes"] = map[string]any{apicode.WriteConflict.Name(): CodeStatus(apicode.WriteConflict)}
 	}
 	if facts.V2 {
 		switch {
@@ -965,7 +968,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	}
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
-		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
+		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound, apicode.WriteConflict)
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)
 		}
@@ -978,7 +981,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		if !tooLarge.IsZero() {
 			codes = append(codes, tooLarge)
 		}
-		if !requestkit.CallerRuleRaisesFence(p.Caller) {
+		if fenceRefuses(p, facts) {
 			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
 		}
 	}
@@ -1008,7 +1011,7 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		codes = append(codes, apicode.KeyReused, apicode.KeyInFlight, apicode.KeyInvalid, apicode.KeyCommitted, apicode.AnswerNotKept,
 			apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
 	}
-	if facts.Problem {
+	if facts.V2 {
 		codes = slices.Concat(codes, handlerOnlyRefusalCodes(p, facts), []apicode.Code{apicode.ReadOnlyToken})
 		if core.CallerKindFactsOf(p.Caller.Kind).NoCredential {
 			codes = append(codes, apicode.Unauthorized)

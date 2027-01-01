@@ -353,7 +353,6 @@ export async function seedResultAfterAct(): Promise<ResultAfterActSeed> {
       commit: "a".repeat(40),
       negative_control: "Took the box off the foot and the run failed.",
       observed: "The box is at the foot.",
-      role: "tester",
       verdict: "pass",
     },
     { actor: recorderActor, as: "agent" }

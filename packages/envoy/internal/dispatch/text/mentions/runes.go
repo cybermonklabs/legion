@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
@@ -42,7 +41,7 @@ const WindowRunes = longestWholeReferenceRunes + 1
 // text.Extract reads them, a bare issue key and a `#id` as Mentions reads its candidates, each taken
 // with the inline link around it whole, as goldmark reads links - a title, an address in angle
 // brackets, brackets in the words and words over a line break included. A URL of anywhere else
-// names nothing Dispatch holds, so it is cut as text is. What a cut reads is counted (headBytes).
+// names nothing Dispatch holds, so it is cut as text is. What a cut reads goes to afterHeadRead.
 //
 // Where a reference starts before the cut and ends after it, the cut moves back to its start - the
 // link's `[` where a link wraps it. A code span the cut opens and does not close counts as
@@ -105,7 +104,7 @@ func HeadRefs(value string, limit int, ellipsis string, origins text.Origins) st
 		}
 		count++
 	}
-	headBytes.Add(uint64(walked))
+	afterHeadRead(walked)
 	if !over {
 		return value
 	}
@@ -138,16 +137,14 @@ func HeadRefsOfPiece(piece string, limit int, ellipsis string, origins text.Orig
 	return HeadRefs(text.ByteOrderMark+piece, limit+1, ellipsis, origins)[len(text.ByteOrderMark):]
 }
 
-var headBytes atomic.Uint64
-
 // headOf is the head of window, value's first runes, cut at cut (HeadRefs), without its ellipsis:
 // window up to where the walk back ends (headEnd), or, where that leaves nothing past floor, the
 // cut by length with what it leaves open closed (closeCut). Floor is where a whole head's text
 // starts, past the byte order mark value may start with (text.WithoutLeadingMark), and the first
 // byte of a link's words where those words are cut to leave room for the rest of the link.
 func headOf(window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) string {
-	headBytes.Add(uint64(len(window)))
 	written := cutReferences(window, origins)
+	afterHeadRead(len(window))
 	if truncated {
 		written = slices.DeleteFunc(written, func(reference cutReference) bool {
 			return reference.end >= len(window)

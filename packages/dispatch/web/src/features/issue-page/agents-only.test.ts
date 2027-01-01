@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-
+import type { Actor, Ask, Comment, MessageRead } from "@legion/contracts";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import type { Actor, Ask, Comment, MessageRead } from "../../api/types";
 import { historyHoldsReply, historyIds, isThreadsOnly } from "./agents-only";
 
 const PERSON: Actor = { id: "alice", kind: "user" };

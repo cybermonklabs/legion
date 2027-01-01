@@ -81,7 +81,7 @@ func TestTheV2InboxReadsTheThreadsOfItsPageAlone(t *testing.T) {
 	}
 
 	response, _ := rig.Request(t, target+"&limit=21", false)
-	if code := apitest.DecodeBody[apitest.ApiErrorBody](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_LIMIT" {
+	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_LIMIT" {
 		t.Errorf("limit=21 answered %d %s, want 400 INVALID_LIMIT", response.Code, response.Body.String())
 	}
 }
