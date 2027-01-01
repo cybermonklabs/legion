@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -262,7 +263,7 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
 			answered := apitest.DecodeBody[map[string]any](t, response)
-			fixed := core.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
+			fixed := access.BrokerFixedMessagesForTest[apicode.IssuerUnavailable]
 			want := map[string]any{
 				"type": dispatchwire.ProblemType(apicode.IssuerUnavailable.Name()), "title": apicode.IssuerUnavailable.Title(), "status": float64(http.StatusServiceUnavailable),
 				"detail": fixed, "code": apicode.IssuerUnavailable.Name(), "error": fixed,

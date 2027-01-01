@@ -48,14 +48,14 @@ func (s *Server) GetMeV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := MeOf(r, actor, human)
-	me.MemberKind = core.MemberKindOf(viewer, resolved)
+	me.MemberKind = MemberKindOf(viewer, resolved)
 	me.Admin = s.AdminReaches(r, viewer, "")
 	me.Origins = s.Deps.WhoamiOrigins
 	core.WriteJSON(w, http.StatusOK, me)
 }
 
 func MeOf(r *http.Request, actor model.Actor, human bool) MeV2 {
-	me := MeV2{Kind: "agent", Project: actor.Project, ProjectLost: core.TieOf(actor).Lost(), Service: actor.Service, Scopes: core.WhoamiScopes(actor.Credential)}
+	me := MeV2{Kind: "agent", Project: actor.Project, ProjectLost: core.TieOf(actor).Lost(), Service: actor.Service, Scopes: WhoamiScopes(actor.Credential)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
