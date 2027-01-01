@@ -210,6 +210,7 @@ function FilterButton({
           className: `${FILTER_LOOK} ${count > 0 ? `${borderTransparent} ${tableFilterActive}` : `${borderDefault} ${textMutedOnSurface} ${surfaceMutedHoverBg}`}`,
         }}
         label={count > 0 ? `${FILTER_WORD} · ${count}` : FILTER_WORD}
+        panelLabel={FILTER_WORD}
         size="compact"
       >
         {(close) => (
