@@ -415,7 +415,7 @@ func TestMergeBotStagingRouteReadsTheLandedMainRunFromItsJournal(t *testing.T) {
 
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildJobCreated, Job: "main-part", Name: "main-part-created", UID: "main-manager-uid"})
 	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildEvidence, Job: "main-part", Objects: []mergebot.BuildObjectRef{{Name: "bep.json", Generation: 23}}})
-	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed", Bound: true,
+	appendEvent(repo, 5, mergebot.BuildEvent{Kind: mergebot.BuildResult, Result: "failed",
 		MainCommit: landedCommit, MainBase: landedBase, MainTree: landedTree, Cause: &mergebot.Cause{Complete: true}})
 	accepted, err := records.MainBuildRunsAt(t.Context(), repo, landedCommit)
 	if err != nil || !slices.Equal(accepted, []mergebot.BuildRunRef{{Staging: staging, Push: 5}}) {

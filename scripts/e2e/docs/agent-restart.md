@@ -57,7 +57,9 @@ It starts and ends the fault for one issue, and it reads what happened and who w
 
 The script exits 0 when the case holds and 1 when it does not.
 It exits 2 when the run did not show the case, for example because the agent wrote nothing while the store refused writes.
-It exits 3 when the project cannot show the run, or any run of the case.
+It exits 3 when the project cannot show the run, or any run of the case, and says why.
+At the end of a run of `hung-call` or `daemon-restart` on staging, it prints the readings that the judge had, or the last ones of a run that ended before the judge.
+For `hung-call` it also prints the last messages that the daemon sent, each with the answer of Envoy: a notice that Envoy refused is not in the judge's readings.
 `scripts/e2e/agent-restart.sh --self-test` gives the judge a good run and one run for each fault that it must name.
 Each run starts with the same check.
 
