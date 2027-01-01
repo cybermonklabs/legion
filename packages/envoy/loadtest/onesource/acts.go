@@ -127,7 +127,7 @@ func (a *Acts) places(ctx context.Context, db *pgx.Conn) error {
 		return err
 	}
 	document := inside(answer.Body, "artifact", "id")
-	if a.Quotes, err = a.made(ctx, doAsk, post("", onDocument(a.Long, "asks"), by("asks", map[string]any{
+	if a.Quotes, err = a.made(ctx, doAsk, post("", onDocument(document, "asks"), by("asks", map[string]any{
 		"question": a.words(), "options": []map[string]string{{"label": "First"}, {"label": "Second"}},
 		"anchor": map[string]string{"artifact": document, "quote": plainWords},
 	}))); err != nil {
