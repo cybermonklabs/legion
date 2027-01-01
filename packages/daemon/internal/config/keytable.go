@@ -412,7 +412,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "launch_failure_limit", RequiredBy: "no",
-			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it.",
+			Description: "How many failed launches, and deaths of a ready agent while it had work outstanding, a claim takes before the daemon fails it. A death after ready counts as a failed launch unless the run stayed up for an hour. Under `controller: daemon` the daemon does not fail the project's controller at this limit: it holds the controller's next launch for up to an hour and then launches it again.",
 			Positive:    &positiveKey{Value: 3, Count: func(c *Config) *int { return &c.LaunchFailureLimit }},
 		},
 		{
@@ -422,7 +422,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "prompt_retire_limit", RequiredBy: "no",
-			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn or answering before the daemon fails its claim; an answer leaves the count as it is, and it goes back to zero only when a turn starts, when the pending task is delivered (a turn took it), or when a production check look's report is recorded.",
+			Description: "How many times a worker is retired and relaunched over prompts it acknowledged without taking a turn or answering before the daemon fails its claim; an answer leaves the count as it is, and it goes back to zero only when a turn starts, when the pending task is delivered (a turn took it), or when a production check look's report is recorded. Under `controller: daemon` the daemon does not fail the project's controller at this limit: it holds the controller's next launch for an hour and then launches it again.",
 			Positive:    &positiveKey{Value: 2, Count: func(c *Config) *int { return &c.PromptRetireLimit }},
 		},
 		{
