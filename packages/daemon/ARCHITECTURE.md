@@ -727,11 +727,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The count and the create are one step: the daemon holds one turn per project from the count until the API server answers the create, or until the daemon reads the Sandbox back after an answer that did not come.
   So two launches at one below the limit cannot both pass, and a create whose answer is lost is retried under the same decision.
   A replacement holds the same turn from the delete to the create, so no other launch counts the gap.
-  When a launch gives up while its create can still land, the daemon counts that Sandbox's name as a kept claim for one minute, the API server's default request timeout, or until a list shows the name.
+  When a launch gives up while its create can still land, the daemon counts that Sandbox's name as a kept claim for one minute, the API server's default request timeout, or until a list shows the name on a Sandbox that is not being deleted.
   A create can still land when no answer came, or when the answer was a timeout or another 5xx: the API server can answer 504 while it still writes the object.
   The minute ends for a count only if the count's list started after the minute, so a list read before the create landed and answered after the minute still counts it.
-  A name counts once, also while its Sandbox is being deleted.
-  In the daemon's first minute, a launch at the limit is refused at once, and a launch that finds its Sandbox does not count, so neither waits.
+  A name counts once, also while its Sandbox is being deleted, and a list that shows it being deleted does not end its minute (`countKeptVolumes`).
+  In the daemon's first minute, a launch at the limit is refused without the minute's wait, and a launch that finds its Sandbox does not count, so neither waits for the minute.
+  The launch at the limit still takes the project's turn before it counts, and a launch below the limit holds that turn while it waits out the minute (`decideKept`), so the launch at the limit can wait for the turn that long.
   The create itself records the refusal on the Sandbox, as the annotation `legion.dev/kept-volume-refused` with the count and the limit (`1/1`).
   The Event's name is the Sandbox's name and UID, so a later daemon that tells the same refusal again finds that Event and writes no second one.
   Once the Event is written, or refused for good with a 4xx answer other than 408 or 429, the daemon writes the annotation `legion.dev/kept-volume-refusal-told` in the background, so no later launch tells the refusal again.
