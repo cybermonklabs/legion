@@ -415,7 +415,7 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 		_, _ = w.Write(refusal)
 	}))
 	testcleanup.Add(t, listener.Close)
-	_, err = envoy.New(listener.URL).Sessions(t.Context())
+	_, _, err = envoy.New(listener.URL).Sessions(t.Context())
 	apitest.RequireCarries(t, "the listener client's session list", err, canary)
 	var logs logtest.Buffer
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(),

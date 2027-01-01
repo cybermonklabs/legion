@@ -34,6 +34,7 @@ type SessionsClient interface {
 	Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error)
 	Present(ctx context.Context, ids []string) (map[string]presence.SessionPresence, error)
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
+	ReadServiceRecord(ctx context.Context) (presence.ServiceRecord, error)
 }
 
 type roleRoutes interface {
@@ -53,14 +54,28 @@ type roleRoutes interface {
 // request is ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
 	roleRoutes
-	sessions  SessionsClient
-	publisher PublisherClient
-	clock     clock.Clock
-	logger    *slog.Logger
+	sessions        SessionsClient
+	publisher       PublisherClient
+	clock           clock.Clock
+	logger          *slog.Logger
+	nativeFollowers bool
 }
 
-func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient) *Direct {
-	return &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, clock: client.clock, logger: client.logger}
+type DirectOption func(*Direct)
+
+// WithNativeFollowers says whether a session can be on Envoy's native path (DISPATCH_NATIVE_FOLLOWERS).
+// The read service alone writes the presence of such a session, so while that service is away an old
+// presence, or none, says nothing of the session.
+func WithNativeFollowers(on bool) DirectOption {
+	return func(d *Direct) { d.nativeFollowers = on }
+}
+
+func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, options ...DirectOption) *Direct {
+	d := &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, clock: client.clock, logger: client.logger}
+	for _, option := range options {
+		option(d)
+	}
+	return d
 }
 
 var _ Directory = (*Direct)(nil)
@@ -93,7 +108,7 @@ func (d *Direct) listFailure(asked string, err error) error {
 	return d.failure(asked, err)
 }
 
-func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
+func (d *Direct) Sessions(ctx context.Context) (found []Session, absenceUnknown bool, err error) {
 	var listed []presence.SessionPresence
 	var held listenerwire.SessionsRolesAnswer
 	var reads errgroup.Group
@@ -110,7 +125,7 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		return nil
 	})
 	if err := reads.Wait(); err != nil {
-		return nil, d.listFailure("the list of sessions", err)
+		return nil, false, d.listFailure("the list of sessions", err)
 	}
 	now, sessions := d.clock.Now(), make(map[string]Session, len(listed))
 	for _, row := range listed {
@@ -130,7 +145,7 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		sessions[row.SessionID] = found
 	}
 	if err := d.addUnrecorded(ctx, sessions, held.Registered); err != nil {
-		return nil, d.listFailure("the list of sessions", err)
+		return nil, false, d.listFailure("the list of sessions", err)
 	}
 	for _, row := range held.Registered {
 		if found, present := sessions[row.SessionID]; present {
@@ -138,7 +153,7 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 			sessions[row.SessionID] = found
 		}
 	}
-	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), nil
+	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), false, nil
 }
 
 func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles) error {

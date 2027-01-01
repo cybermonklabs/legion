@@ -609,7 +609,7 @@ func (s *Server) storeRouteRoster(ctx context.Context, sent time.Time, own Route
 func (s *Server) ListRouteRoster(ctx context.Context) RouteRoster {
 	ctx, cancel := s.Clock().WithTimeout(ctx, cmp.Or(s.Rosters.timeout, RouteRosterTimeout))
 	defer cancel()
-	sessions, err := s.Deps.Envoy.Sessions(ctx)
+	sessions, _, err := s.Deps.Envoy.Sessions(ctx)
 	var refilling *envoy.RefillingError
 	switch {
 	case errors.As(err, &refilling):
