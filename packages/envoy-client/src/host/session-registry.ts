@@ -16,4 +16,5 @@ export interface SessionRegistry
   readonly setRole: (input: SetRoleInput) => Promise<RoleClaimAnswer>;
   readonly claimUnderWay?: (role: string) => string | undefined;
   readonly tellGrant?: (role: string, text: string) => void;
+  readonly giveUpClaim?: (role: string) => void;
 }

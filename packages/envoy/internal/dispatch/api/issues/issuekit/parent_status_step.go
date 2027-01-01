@@ -15,9 +15,8 @@ import (
 // opening each lock that the write below asks for, so the write waits for none of them while it holds
 // an issue. project is the issue's own.
 func (s *Server) WriteParentStatusRepair(ctx context.Context, project string, call core.IssueWriteCall) (_ IssueWriteResult, err error) {
-	ctx, ended := core.MarkDependencyWrites(ctx)
+	ctx, ended := core.CountTreesOfIssue(ctx, call.Key)
 	defer ended()
-	MarkDependencyWrite(ctx)
 	defer func() { err = s.RefuseWriteConflict(ctx, err) }()
 	pool, err := s.ReadyPool()
 	if err != nil {
