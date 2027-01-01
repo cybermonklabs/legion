@@ -402,6 +402,42 @@ describe("a claim of this process that is younger than 5 seconds and has no answ
     expect(losses(bench.hears())).toEqual([]);
   });
 
+  async function refusedWhileItsLookIsOut(bench: Bench) {
+    bench.service.plan("claim", { request: "lost" }, { answer: { lateBy: 5_500 } });
+    bench.service.plan("read", { request: { lateBy: 1_000 } });
+    want(bench);
+    await bench.run(0.1);
+    await comesBack(bench);
+    void bench.program.mail.holder(REVIEWER);
+    while (bench.asked("read").length === 0) await bench.run(0.05);
+    expect(bench.asked("claim", "read")).toEqual([SOFT, SOFT, LOOK]);
+  }
+
+  test("K23, 12: the next claim is refused without a name while the look 5 seconds later is out, that look finds no lease, and the host hears of the loss only with the answer to one more claim", async () => {
+    const bench = await idle();
+    hiddenHolder(bench);
+    await refusedWhileItsLookIsOut(bench);
+    while (bench.asked("claim").length < 3) {
+      expect([bench.now < 30, bench.hears()]).toEqual([true, []]);
+      await bench.run(0.05);
+    }
+    await bench.run(0.1);
+    expect(bench.hears()).toEqual(["reviewer lost to nobody known"]);
+    await bench.run(10 * MINUTE);
+    expect(bench.asked("claim")).toHaveLength(3);
+  });
+
+  test("K23, 12: the next claim is refused in B's name while the look 5 seconds later is out, B's lease is gone by then, and one more claim wins the role", async () => {
+    const bench = await idle();
+    bench.service.give("reviewer", OTHER_SESSION);
+    await refusedWhileItsLookIsOut(bench);
+    bench.service.loseLeases();
+    await bench.run(10);
+    expect(bench.hears()).toEqual([HELD]);
+    expect(holdOf(bench)?.session).toBe(SESSION);
+    expect(bench.asked("claim")).toHaveLength(3);
+  });
+
   test("K23, 6: its repeat 5 seconds later is refused in B's name, and the host hears it at once", async () => {
     const bench = await idle();
     bench.service.give("reviewer", OTHER_SESSION);
