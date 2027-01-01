@@ -3,8 +3,11 @@
 package main
 
 import (
+	"maps"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // refusedAs is the text that check prints for a statement it refuses with a finding that a record can
@@ -22,6 +25,12 @@ func shadows(object string) string {
 // search or create in one.
 func comesFirst(change string) string {
 	return change + ", after which it can come before public on the search path \"$user\", public, where each later statement that names no schema, also in a later migration, creates its relation or type, which no audit of this migration can check"
+}
+
+// takesName is why check refuses a CREATE TABLE, VIEW or TYPE that names no schema and creates name,
+// which the previous release has in public.
+func takesName(name string) string {
+	return "creates " + name + " with no schema, a name that the previous release has in public, where the statement fails or does nothing, so it takes effect only in a schema before public on the search path \"$user\", public, where it hides the previous release's " + name
 }
 
 // refusal is what check prints for one refused statement: its reason, then with a kind its text and
@@ -326,4 +335,104 @@ func TestAnIndexInASchemaOtherThanPublicRefusesBeforeTheReplay(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses runs check on a migration that creates,
+// with no schema, a table, view or type whose name the previous release's migrations leave in public.
+// PostgreSQL creates a relation or type whose statement names no schema in the first schema of the
+// search path that exists and that the role may use. In public such a statement fails, or with IF NOT
+// EXISTS does nothing, so it takes effect only where a schema comes before public, such as a schema
+// named for the daemon's role that someone made outside the migrations, and there it hides the
+// previous release's. So it refuses with its finding, which a record can accept after an audit. The
+// controls pass: a table and a view of a new name, a table that names public, a temporary table, a
+// table of a name that the previous release dropped, and one of a name it renamed a table from.
+func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
+	const previous = "create table claims (token text primary key);\n" +
+		"create type claim_state as enum ('open');\n" +
+		"create table retired (id integer);\n" +
+		"drop table retired;\n" +
+		"create table first_name (id integer);\n" +
+		"alter table first_name rename to second_name;\n"
+	const view = "create view claims as select token from public.claims where false;"
+	const table = "create table if not exists claims (token text);"
+	const plain = "create table claims (token text);"
+	const enum = "create type claim_state as enum ('open');"
+	const composite = "create type claims as (token text);"
+	const renamed = "create table if not exists second_name (id integer);"
+	for _, tc := range []struct {
+		name, sql string
+		// listed holds the kind and the text of the statement whose finding a record lists.
+		listed  [][2]string
+		refused []refusal
+	}{
+		{"a view that takes the name claims", view, nil, []refusal{{"VIEW", view, takesName("claims")}}},
+		{"a table created only if it does not exist that takes the name claims", table, nil, []refusal{{"CREATE", table, takesName("claims")}}},
+		{"a table that takes the name claims", plain, nil, []refusal{{"CREATE", plain, takesName("claims")}}},
+		{"an enum that takes the name of an enum", enum, nil, []refusal{{"CREATE ENUM", enum, takesName("claim_state")}}},
+		{"a composite type that takes the name of a table", composite, nil, []refusal{{"COMPOSITE TYPE", composite, takesName("claims")}}},
+		{"a table that takes the name a table was renamed to", renamed, nil, []refusal{{"CREATE", renamed, takesName("second_name")}}},
+		{"a record that lists the finding accepts the table", table, [][2]string{{"CREATE", table}}, nil},
+		{"control: a table of a new name", "create table if not exists probe_rows (token text);", nil, nil},
+		{"control: a view of a new name", "create view probe_view as select 1 as id;", nil, nil},
+		{"control: a table that names public", "create table if not exists public.claims (token text);", nil, nil},
+		{"control: a temporary table", "create temp table claims (token text);", nil, nil},
+		{"control: a table of a name the previous release dropped", "create table retired (id integer);", nil, nil},
+		{"control: a table of the name a table was renamed from", "create table first_name (id integer);", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(claimsReader)
+			before[daemon+"/internal/store/migrations/20260101000000_previous.up.sql"] = previous
+			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
+			var records []acceptedMigration
+			if tc.listed != nil {
+				var findings []string
+				for _, listed := range tc.listed {
+					findings = append(findings, listed[0]+" sha256:"+fileSum(listed[1]))
+				}
+				records = append(records, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+					findings: findings, reason: "the probe's audit"})
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			for _, listed := range tc.listed {
+				if want := refusedAs(listed[0], listed[1]) + "\naccepted by record: the probe's audit\n"; !strings.Contains(out.String(), want) {
+					t.Errorf("output = %q, want the record to accept %q", out.String(), want)
+				}
+			}
+			if len(tc.refused) == 0 {
+				if err != nil {
+					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+				}
+				return
+			}
+			assertRefusals(t, out.String(), err, tc.refused)
+		})
+	}
+}
+
+// TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas runs check where the previous
+// release holds every store migration this commit embeds. The store's CREATE TABLE IF NOT EXISTS
+// claims, which names no schema, refuses, since the shipped migrations leave claims in public. A table
+// of a new name passes, so the check reads each shipped migration.
+func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := maps.Clone(claimsReader)
+	for _, m := range all {
+		before[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
+	}
+	const table = "create table if not exists claims (token text);"
+	const fresh = "create table if not exists probe_rows (token text);"
+	gitRepository(t, before, map[string]string{recordedProbe: fresh + "\n"}, map[string]string{recordedProbe: table + "\n"})
+	useRecords(t)
+	var out strings.Builder
+	if err := check(&out, "HEAD~2", "HEAD~1", false); err != nil {
+		t.Errorf("check of a table of a new name = %v with output %q, want no refusal", err, out.String())
+	}
+	out.Reset()
+	err = check(&out, "HEAD~2", "HEAD", false)
+	assertRefusals(t, out.String(), err, []refusal{{"CREATE", table, takesName("claims")}})
 }
