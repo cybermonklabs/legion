@@ -88,13 +88,7 @@ export const FORWARD_WORLDS: Readonly<
     "retro-closed",
     "retro-merged",
   ],
-  "forward-owner": [
-    "defect-notice",
-    "request-after-signoff",
-    "accept-unmet",
-    "child-in-retro",
-    "child-in-merging",
-  ],
+  "forward-owner": ["request-after-signoff", "accept-unmet"],
 };
 
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {

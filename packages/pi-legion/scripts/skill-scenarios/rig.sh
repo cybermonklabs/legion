@@ -3127,10 +3127,26 @@ forward_results() {
 }
 
 forward_script() {
-  jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" --arg defect "$path_check_defect" '
+  local sessions identity taskRun tries
+  sessions=$(forward_sessions)
+  taskRun=$(jq -er .taskRun "$R/ready.json")
+  for ((tries = 0; tries < 40; tries++)); do
+    identity=$(jq -cer --arg run "$taskRun" '
+      .. | strings | capture("Task report identity: (?<data>\\{[^\\n]+\\})").data
+      | fromjson | select(.run == $run)' "$sessions"/*.jsonl 2>/dev/null) &&
+      [ -n "$identity" ] && break
+    sleep 0.25
+  done
+  [ -n "$identity" ] || fail "the worker transcript contains no report identity for $taskRun"
+  jq -n --slurpfile request "$R/daemon-request.json" --slurpfile ready "$R/ready.json" \
+    --arg defect "$path_check_defect" --argjson identity "$identity" '
     {calls: [
-      {tool: "legion", input: {op: "report_defect", issue: $request[0].issue, defect: $defect, head: $ready[0].head}},
-      {tool: "legion", input: {op: "handoff_complete", summary: "path check", plan_rating: 3, plan_reason: "path check"}}]}' \
+      {tool: "envoy_publish", input: {
+        topic: $ready[0].architectTopic,
+        message: ([$request[0].issue, $ready[0].task, $ready[0].head, $defect] | join(" "))
+      }},
+      {tool: "legion", input: {op: "handoff_complete", summary: "path check", plan_rating: 3, plan_reason: "path check",
+        task_report: $identity}}]}' \
     >"$evidence/standin-script.json"
 }
 
@@ -3263,6 +3279,7 @@ run_forward() {
   local scenario=$2 dir=$R/case-world why head bound=${SKILL_SCENARIOS_TIMEOUT:-1500}
   local case_repository=$R/tmp/case-repository.git case_id kind
   local daemon_dir dispatch_endpoint='' classification_fixture=''
+  local database prior_head=''
   local -a delivery=()
   case $3 in
     merge-conflict-approved | merge-conflict-unknown)
@@ -3271,8 +3288,14 @@ run_forward() {
       ;;
   esac
   if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
-    case_repository=$co
-    "$bun_bin" "$here/case-world.ts" path-check "$(git -C "$co" rev-parse HEAD)" "$dir" ||
+    local -a fixture_git=(env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git)
+    mkdir -p "$R/tmp"
+    "${fixture_git[@]}" init --quiet --template= -b main "$case_repository" &&
+      "${fixture_git[@]}" -C "$case_repository" -c user.name='Rig Worker' -c user.email=rig@example.invalid \
+        commit --quiet --allow-empty -m 'Create the path check repository' ||
+      fail "the path check's repository could not build"
+    head=$("${fixture_git[@]}" -C "$case_repository" rev-parse HEAD)
+    "$bun_bin" "$here/case-world.ts" path-check "$head" "$dir" ||
       fail "the path check's case could not build"
   else
     [ -n "${SKILL_SCENARIOS_CASE_BUNDLE:-}" ] || fail "a forward run needs a staged case bundle"
@@ -3294,20 +3317,21 @@ run_forward() {
   else
     (umask 077 && "$bun_bin" "$here/case-world.ts" classification "$SKILL_SCENARIOS_CASE_BUNDLE" >"$classification_fixture") ||
       fail "could not load the classification response for the recorded merge"
+    prior_head=$(jq -er '.world.classification.acceptedCommit' "$SKILL_SCENARIOS_CASE_BUNDLE") ||
+      fail "could not read the preceding accepted revision"
     daemon_dir=$evidence/daemon-world
     mkdir -m 700 "$daemon_dir"
     jq '.world = "merging" | .case.id = "" | del(.scenario, .case.source)' "$dir/world.json" >"$daemon_dir/world.json"
   fi
   jq -r '.case | "case-commit \(.commit)", "case-head \(.headCommit)"' "$dir/world.json" >>"$maps/built-from/$1"
-  if jq -e '.case.input.kind == "comment" or .child or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
+  if jq -e '.case.input.kind == "comment" or .moment == "retro-closed"' "$dir/world.json" >/dev/null; then
     delivery=(with-comments)
   fi
   own_dispatch '' "$co" "${delivery[@]}"
+  database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
+    fail "no scratch database in $R/dispatch.json"
   (
     set +x
-    local database
-    database=$(jq -er '.database | select(test("^run_[a-z0-9_]+$"))' "$R/dispatch.json") ||
-      fail "no scratch database in $R/dispatch.json"
     export SKILL_SCENARIOS_CASE_ENVOY_URL SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE
     SKILL_SCENARIOS_CASE_ENVOY_URL=$(service_value ENVOY_URL)
     SKILL_SCENARIOS_CASE_ENVOY_TOKEN_FILE=$(service_value ENVOY_TOKEN_FILE)
@@ -3334,7 +3358,8 @@ run_forward() {
   mkdir -p "$R/panes"
   route_scored_model "$1" "$bound"
   daemon_request "$daemon_dir" "$dispatch_endpoint" >"$R/daemon-request.json"
-  RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url \
+  RIG_TEXTS_NATS_URL=$(service_value ENVOY_NATS_URL) RIG_TEXTS_POSTGRES_URL=$pg_url RIG_TEXTS_DISPATCH_DATABASE=$database \
+    RIG_TEXTS_PRIOR_HEAD=$prior_head RIG_TEXTS_DISPATCH_ORIGIN="http://127.0.0.1:$dispatch_port" \
     start_process entry bash "$co/packages/pi-legion/scripts/skill-scenarios/label-texts.sh" \
     daemon "$R/daemon-request.json" "$R/ready.json" "$R/status.json" "$R/record.json"
   forward_ready
@@ -3351,6 +3376,11 @@ run_forward() {
     echo exit=bound >>"$R/out.txt"
   fi
   forward_end
+  if [ "${SKILL_SCENARIOS_PATH_CHECK:-}" = 1 ]; then
+    why=$("$bun_bin" "$here/score.ts" path-check "$R" 2>&1) || fail "$why"
+    [[ "$why" = "PATH OK "* ]] || fail "$why"
+    printf '%s\n' "$why"
+  fi
   if [ -n "$classification_fixture" ]; then
     cp "$dir/world.json" "$dir/anchors.json" "$R/"
   fi
