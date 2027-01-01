@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 func deadlineError(q conflicts.Question) conflicts.Answer {
@@ -413,17 +414,123 @@ func TestAReplayedVerdictStillNamesAHigherQueuedEntryWithNoHead(t *testing.T) {
 		p.Head, p.FactsHead, p.ChecksHead = "", "", ""
 	}
 	alone := window(pull(1, issueAt("ACME", 3)), pull(2, issueAt("ACME", 1), noHead))
-	asked := func(v mergewindow.PullRequestVerdict) []int {
-		numbers := slices.Sorted(maps.Values(v.Asked))
-		return slices.Compact(numbers)
-	}
-	if _, v := verdictOf(t, mergewindow.Evaluate(alone, answer(alone)).Heads, 1); v.Kind != mergewindow.NotJudged || !slices.Equal(asked(v), []int{2}) {
+	if _, v := verdictOf(t, mergewindow.Evaluate(alone, answer(alone)).Heads, 1); v.Kind != mergewindow.NotJudged || !slices.Equal(askedNumbers(v), []int{2}) {
 		t.Fatalf("#1 below #2 alone: %+v, want not judged naming #2", v)
 	}
 	s := window(pull(1, issueAt("ACME", 3)), pull(2, issueAt("ACME", 1), noHead), pull(3, issueAt("ACME", 2), unreadChecks))
 	_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(3)})).Heads, 1)
-	if v.Kind != mergewindow.NotJudged || !slices.Equal(asked(v), []int{2, 3}) {
+	if v.Kind != mergewindow.NotJudged || !slices.Equal(askedNumbers(v), []int{2, 3}) {
 		t.Fatalf("#1 below #2 and #3: %+v, want not judged naming #2 and #3", v)
+	}
+}
+
+func askedNumbers(v mergewindow.PullRequestVerdict) []int {
+	return slices.Compact(slices.Sorted(maps.Values(v.Asked)))
+}
+
+// A verdict that the replay of unread facts decides names no pull request that a read fact rules
+// out: #2 ranks above #1 but stands on #4 in another stack, and #3's checks are unread. #1
+// conflicts with both, and its line names #3 only.
+func TestAReplayedVerdictNamesNoPullRequestThatAReadStackRulesOut(t *testing.T) {
+	t.Parallel()
+	s := capped(8, inQueue(),
+		pull(1, issueAt("ACME", 3)),
+		pull(2, issueAt("ACME", 1), layerOf(1, "b4")),
+		pull(3, issueAt("ACME", 2), unreadChecks),
+		pull(4, issueAt("ACME", 4), layerOf(2, "main")))
+	_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)}, edge{headOf(1), headOf(3)})).Heads, 1)
+	if v.Kind != mergewindow.NotJudged || !slices.Equal(askedNumbers(v), []int{3}) {
+		t.Fatalf("#1 below #2 and #3: %+v, want not judged naming #3 only", v)
+	}
+}
+
+// A base conflict that a question of an upper layer finds is a fact of the landing it names, so a
+// missing answer to it leaves that landing's pull requests not judged: with room in the cap, #1 and
+// #2 share a head, #3 stands on #1 and #4 on #2. Only #3 asks about #1's head against #4, and in a
+// whole pass the worker finds that landing conflicting with the default branch, so #1 and #2
+// conflict with it. Where only that answer is missing, #1 and #2 are not judged rather than freed.
+func TestAMissingAnswerAboutASharedLandingLeavesItsPullRequestsNotJudged(t *testing.T) {
+	t.Parallel()
+	s := capped(4, inQueue(),
+		pull(1, issueAt("ACME", 3)),
+		pull(2, issueAt("ACME", 4), atHead(headOf(1))),
+		pull(3, issueAt("ACME", 2), layerOf(1, "b1")),
+		pull(4, issueAt("ACME", 1), layerOf(2, "b2")))
+	missing := conflicts.Question{Head: headOf(1), Protected: headOf(4)}
+	needed := mergewindow.Needed(s)
+	if !slices.Contains(needed, missing) {
+		t.Fatalf("Needed = %+v; want %+v", needed, missing)
+	}
+	whole := answer(s)
+	key := mergewindow.ConflictKey{Base: s.BaseSHA, Head: missing.Head, Protected: missing.Protected}
+	baseConflict := whole[key]
+	baseConflict.Verdict = conflicts.VerdictChangeConflictsBase
+	whole[key] = baseConflict
+	wholeEval := mergewindow.Evaluate(s, whole)
+	for _, n := range []int{1, 2} {
+		if _, v := verdictOf(t, wholeEval.Heads, n); v.Kind != mergewindow.ConflictsWithBase {
+			t.Fatalf("#%d in the whole pass: %+v, want a conflict with the default branch", n, v)
+		}
+	}
+	cutEval := requireCutAgrees(t, "#3's answer about #1's head against #4 missing", s, whole, func(k int) bool { return needed[k] != missing })
+	for _, n := range []int{1, 2} {
+		if _, v := verdictOf(t, cutEval.Heads, n); v.Kind != mergewindow.NotJudged {
+			t.Fatalf("#%d while the answer about its landing is missing: %+v, want not judged", n, v)
+		}
+	}
+}
+
+// A pull request whose trunk is another branch takes no place in the default branch's queue cap:
+// with the merge bot on, one place free and #1 queued from branch release, #2 targets release and
+// #3 the default branch. #3 gets the place in a whole pass, and also where #2's answer about #1 is
+// missing.
+func TestAPullRequestOnAnotherTrunkTakesNoPlaceUnderTheQueueCap(t *testing.T) {
+	t.Parallel()
+	s := capped(2, inQueue(1),
+		pull(1, issueAt("ACME", 1), queued, func(p *mergewindow.PullRequest) { p.HeadRef = "release" }),
+		pull(2, issueAt("ACME", 2), func(p *mergewindow.PullRequest) {
+			p.BaseRef = "release"
+			mergewindowtest.SetGitHubInputs(p, "")
+		}),
+		pull(3, issueAt("ACME", 3)))
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{2: {Take: true}, 3: {Take: true}}}
+	missing := conflicts.Question{Head: headOf(2), Protected: headOf(1)}
+	needed := mergewindow.Needed(s)
+	if !slices.Contains(needed, missing) {
+		t.Fatalf("Needed = %+v; want %+v", needed, missing)
+	}
+	whole := answer(s)
+	requireCutAgrees(t, "#2's answer about #1 missing", s, whole, func(k int) bool { return needed[k] != missing })
+	if _, v := verdictOf(t, mergewindow.Evaluate(s, whole).Heads, 3); v.Kind != mergewindow.Free {
+		t.Fatalf("#3 in the whole pass: %+v, want free", v)
+	}
+}
+
+// The replay judges again each head whose rank a varied fact changes, also through a queued layer
+// that lends the head its rank: #2 and #3 share a head, #3 stands on #1, and #4 is queued on #2.
+// #2 conflicts with #1. Where #4 ranks between #1 and #3, #2 leads the head and #1 holds it; where
+// #4 ranks below #2, #3 leads it and it is free. Where #4's rank is unread, the head is not judged.
+func TestTheReplayJudgesAgainAHeadWhoseQueuedLenderItVaries(t *testing.T) {
+	t.Parallel()
+	withLender := func(lender mergewindow.DeliveryRank) mergewindow.Snapshot {
+		return capped(4, inQueue(4),
+			pull(1, issueAt("ACME", 10), layerOf(1, "main")),
+			pull(2, issueAt("ACME", 50)),
+			pull(3, issueAt("ACME", 30), atHead(headOf(2)), layerOf(2, "b1")),
+			pull(4, lender, queued, layerOf(3, "b2")))
+	}
+	conclusion := func(s mergewindow.Snapshot) string {
+		h, _ := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(2), headOf(1)})).Heads, 3)
+		return h.Conclusion
+	}
+	if got := conclusion(withLender(issueAt("ACME", 20))); got != "failure" {
+		t.Fatalf("the head of #2 and #3 with #4 ranked between #1 and #3: %s, want failure", got)
+	}
+	if got := conclusion(withLender(issueAt("ACME", 60))); got != "success" {
+		t.Fatalf("the head of #2 and #3 with #4 ranked below #2: %s, want success", got)
+	}
+	if got := conclusion(withLender(rankOwed(4))); got != "action_required" {
+		t.Fatalf("the head of #2 and #3 while #4's rank is unread: %s, want action_required", got)
 	}
 }
 
