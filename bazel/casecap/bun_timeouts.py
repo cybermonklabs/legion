@@ -26,13 +26,13 @@ CHECKER = Path(__file__).resolve().parent
 # The flags a capped Bun run refuses (bazel/bun/case-timeout.sh refuses the same ones).
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
 # The flags of pinned Bun 1.4.4's `bun test`: those its `bun test --help` lists and those of `bun run --help` that
-# it also reads, each probed with `bun test FLAG VALUE a.test`, `bun test FLAG=VALUE a.test` and
-# `bun test FLAG a.test`. bun_timeouts_test holds these tables to the pinned Bun's help, and the lists of
+# it also reads. bun_timeouts_test holds these tables to the pinned Bun's help, and the lists of
 # bazel/bun/case-timeout.sh to these tables. VALUE_FLAGS take the next word, whatever it is, as their value
 # where no `=` gives one, so `-t --timeout=60000` gives -t that value. The help shows `=<val>` after the flags of
-# VALUE_FLAGS and EQUALS_FLAGS alike, so that test cannot tell the two apart: with each new pinned Bun, probe
-# each of those flags again (`bun test FLAG --timeout=9000 a.test` on a test that outlasts Bun's default 5 s
-# passes where FLAG takes no next word) and move each one that changed, in both readers.
+# VALUE_FLAGS and EQUALS_FLAGS alike, so bun_flag_probe_test runs the pinned Bun on each flag: each flag of
+# VALUE_FLAGS with a next word that starts with `-`, and the flags whose value Bun checks also with a value of their
+# kind. It fails where a flag takes the next word or leaves it as its table does not say: move each such flag, or
+# change how both readers take that word.
 PRELOAD_FLAGS = frozenset(("--preload", "-r", "--require", "--import"))
 VALUE_FLAGS = PRELOAD_FLAGS | frozenset((
     "--conditions", "--console-depth", "--coverage-dir", "--coverage-reporter", "--cpu-prof-dir",
