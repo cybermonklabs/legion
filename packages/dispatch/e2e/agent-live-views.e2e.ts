@@ -240,7 +240,7 @@ test("a pin keeps its name, running mark and unread count while other views are 
 
     await openRail(page);
     const row = railAgentRow(page, RIG_IDS[0]);
-    await expect(row.getByRole("link", { exact: true, name: "Rig 1" })).toBeVisible();
+    await expect(row.getByRole("link", { exact: true, name: "Running Rig 1" })).toBeVisible();
     await expect(row.getByRole("img", { exact: true, name: "Running" })).toBeVisible();
     await expect(row.getByTitle("New reply 1")).toHaveText("1");
   } finally {

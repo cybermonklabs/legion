@@ -29,7 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listCIReconcilePassesV2,
 		Resource: "ci-reconcile-passes", Kind: core.KindCollectionForAPI, TimeFields: []string{"started_at"},
 		Query:    ciReconcilePassesV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.PassRecord]{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[PassRecord]{}},
 		Refusals: core.ListRefusals(apicode.Refusal{Condition: apicode.CIReconcilePassWindowReversed, Code: apicode.InvalidQuery}),
 	}
 })

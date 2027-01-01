@@ -8,21 +8,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
-
-const conversationView = "conversation"
 
 func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) {
 	answer, err := s.issueConversationPage(r, tx, key, source, query)
@@ -42,7 +41,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		}
 		after = c.Node
 	}
-	page, err := source.Conversation(ctx, after, issuetree.ConversationLimit, conversationProjection(ctx))
+	page, err := source.Conversation(ctx, after, issuetree.ConversationLimit, requestkit.ConversationProjection(ctx))
 	if err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
@@ -83,12 +82,12 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	}
 	reader.Resolve()
 	answer := displaymodel.IssueTreeRead{
-		Issue: key, View: conversationView, Nodes: []displaymodel.IssueTreeNode{},
+		Issue: key, View: requestkit.ConversationView, Nodes: []displaymodel.IssueTreeNode{},
 		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
 		MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
-		return (apiissues.TreeCursor{Issue: key, View: conversationView, Reader: query.Reader, Placement: page.Placement,
+		return (apiissues.TreeCursor{Issue: key, View: requestkit.ConversationView, Reader: query.Reader, Placement: page.Placement,
 			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode(nil)
 	}
 	frame, err := json.Marshal(answer)
@@ -112,19 +111,6 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		answer.Cursor = continuation(answer.Nodes[len(answer.Nodes)-1])
 	}
 	return answer, nil
-}
-
-func conversationProjection(ctx context.Context) issuetree.ConversationProjection {
-	if !core.ViewerHidesRows(ctx) {
-		return func(_ model.Actor, text string) string { return text }
-	}
-	sees := core.ProjectSeen(ctx)
-	return func(author model.Actor, text string) string {
-		if contracts.IsDispatchStatusCommentActor(author.Kind, author.ID) {
-			text, _ = contracts.RedactDispatchStatusComment(text, sees)
-		}
-		return text
-	}
 }
 
 const newestFailedMentionsSQL = `
@@ -153,7 +139,7 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 	}
 	failed := map[string][]model.CommentDelivery{}
 	for rows.Next() {
-		attempt, err := core.ScanCommentDelivery(rows)
+		attempt, err := conversationkit.ScanCommentDelivery(rows)
 		if err != nil {
 			rows.Close()
 			return err
@@ -164,18 +150,16 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	var timed []core.FailedAttempt
+	var timed []conversationkit.FailedAttempt
 	for index := range nodes {
 		node := &nodes[index]
 		if attempts, held := failed[node.ID]; held && node.Kind == graphstore.KindComment {
 			node.FailedDeliveries = attempts
-			timed = core.AppendFailedCommentAttempts(timed, node.FailedDeliveries)
+			timed = conversationkit.AppendFailedCommentAttempts(timed, node.FailedDeliveries)
 		}
 	}
-	return core.LoadCommentAttemptTimes(ctx, tx, timed)
+	return conversationkit.LoadCommentAttemptTimes(ctx, tx, timed)
 }
-
-var conversationSettle = []byte(`{"ops":[{"op":"` + conversationnodes.OpSettle + `"}]}`)
 
 func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (bool, bool, error) {
 	ctx := r.Context()
@@ -183,21 +167,21 @@ func (s *server) mayWriteConversation(r *http.Request, tx pgx.Tx, key string) (b
 	if err != nil || !open {
 		return false, false, err
 	}
-	caller, err := s.callerOf(r)
+	caller, err := requestkit.Of(s.Server).CallerOf(r)
 	if err != nil {
 		return false, false, err
 	}
 	if caller, err = caller.WithViewer(ctx, tx); err != nil {
 		return false, false, err
 	}
-	step := plannedStep{
-		route:  routeMountedAt(s.CapabilityRoutes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
-		path:   "/api/v2/issues/" + url.PathEscape(key) + "/node-operations",
-		values: core.StepPath{"key": key},
-		body:   conversationSettle,
+	step := requestkit.PlannedStep{
+		Route:  requestkit.RouteMountedAt(s.CapabilityRoutes, http.MethodPost, "/api/v2/issues/{key}/node-operations"),
+		Path:   "/api/v2/issues/" + url.PathEscape(key) + "/node-operations",
+		Values: core.StepPath{"key": key},
+		Body:   requestkit.ConversationSettle,
 	}
-	verdict, err := s.judgeStep(ctx, tx, r, caller, step, judgesNoRuleOfItsOwn)
-	if err != nil || verdict.Verdict != verdictAllowed {
+	verdict, err := s.judgeStep(ctx, tx, r, caller, step, requestkit.JudgesNoRuleOfItsOwn)
+	if err != nil || verdict.Verdict != requestkit.VerdictAllowed {
 		return false, false, err
 	}
 	return true, graphstore.MaySettleConversationNode(caller.Actor), nil
