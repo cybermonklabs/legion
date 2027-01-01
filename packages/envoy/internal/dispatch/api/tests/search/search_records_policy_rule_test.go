@@ -18,19 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlone: alice, dave, rita (a restricted member of
-// SEEN), their agents and an agent without a project make searches, and each reader reads them once by the server's rule
+// TestTheSearchRecordsPolicyDiffersFromTheServersRuleInFourNamedCasesAlone: alice, dave, rita (a restricted member of
+// SEEN), their agents and agents without a project make searches, and each reader reads them once by the server's rule
 // (searchRecordSeenWhereSQL) and once by the row policy on the request role, first while nothing is private and then with
-// HIDDEN private to alice. The policy gives each record that the rule lists. It gives more only to a personal token that
-// names no session, the person's own searches without a project filter, and to a full member the search of an agent that
-// has worked in a project the reader does not see, though not when it searched; each of the two happens here, for an agent
-// with a project of its own and for one without.
-func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlone(t *testing.T) {
+// HIDDEN private to alice. The policy gives more only to a personal token that names no session, the person's own searches
+// without a project filter, and to a full member the search of an agent that has worked in a project the reader does not
+// see, though not when it searched. It gives less only while a project is private: to a full member a search whose filter
+// names a project that does not exist, and the search of an agent recorded only after it, which keeps the mark of every
+// project. Each of the four happens here, the third for an agent with a project of its own and for one without.
+func TestTheSearchRecordsPolicyDiffersFromTheServersRuleInFourNamedCasesAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	const dave, rita = "dave@example.com", "rita@example.com"
-	const alicesAgent, davesAgent, ritasAgent, roaming = "alices-agent", "daves-agent", "ritas-agent", "roaming-agent"
+	const alicesAgent, davesAgent, ritasAgent, roaming, recordedLate = "alices-agent", "daves-agent", "ritas-agent", "roaming-agent", "recorded-late-agent"
 	for _, project := range []string{"SEEN", "HIDDEN"} {
 		apitest.CreateInteractionIssue(t, handler, project, "Lanternwick roster", "Notes on the roster.")
 	}
@@ -52,13 +53,14 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 		on conflict (table_name) do update set started_at = excluded.started_at`)
 	apitest.SeedExec(t, database, "the sessions' projects are filled", `insert into session_projects_filled default values on conflict do nothing`)
 
-	const inSeen, inHidden = `{"projects":["SEEN"],"project_count":1}`, `{"projects":["HIDDEN"],"project_count":1}`
+	const inSeen, inHidden, inNope = `{"projects":["SEEN"],"project_count":1}`, `{"projects":["HIDDEN"],"project_count":1}`, `{"projects":["NOPE"],"project_count":1}`
 	type search struct{ name, kind, caller, filters, acting string }
 	searches := []search{
 		{"alice's search", "user", "alice", `{}`, ""},
 		{"alice's search in SEEN", "user", "alice", inSeen, ""},
 		{"alice's search in HIDDEN", "user", "alice", inHidden, ""},
 		{"alice's number in SEEN", "user", "alice", `{"number_project":"SEEN"}`, ""},
+		{"alice's search in NOPE, which no project has", "user", "alice", inNope, ""},
 		{"the search that alice's agent made for her", "user", "alice", `{}`, alicesAgent},
 		{"alice's token's search", "token", "alice", `{}`, ""},
 		{"alice's agent's search", "session", alicesAgent, `{}`, ""},
@@ -70,6 +72,7 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 		{"rita's number in SEEN", "user", rita, `{"number_project":"SEEN"}`, ""},
 		{"rita's agent's search in SEEN", "session", ritasAgent, inSeen, ""},
 		{"the roaming agent's search in SEEN", "session", roaming, inSeen, ""},
+		{"the search in SEEN of an agent recorded after it", "session", recordedLate, inSeen, ""},
 	}
 	seeded := make([]apitest.SeededSearchRecord, len(searches))
 	for index, search := range searches {
@@ -85,6 +88,9 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 		for _, project := range projects {
 			apitest.SeedExec(t, database, session+" works in "+project, `insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
 		}
+	}
+	if _, err := store.RecordSessionUse(ctx, database.Pool, store.SessionUse{Session: recordedLate, Person: dave, Project: "SEEN", Projects: []string{"SEEN"}, Broker: true}); err != nil {
+		t.Fatalf("record the use of %s after its search: %v", recordedLate, err)
 	}
 
 	resolve := func(login string) model.Viewer {
@@ -150,7 +156,7 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 	agentElsewhere := func(viewer model.Viewer, made search) bool {
 		return viewer.Open && made.kind == "session" && slices.ContainsFunc(workedIn[made.caller], func(key string) bool { return !slices.Contains(viewer.Sees, key) })
 	}
-	var tokenCases int
+	var tokenCases, missingCases, lateCases int
 	elsewhereCases := map[string]int{}
 	compare := func(state string, hiddenPrivate bool) {
 		t.Helper()
@@ -173,8 +179,16 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 		} {
 			server, policy := byServer(reader.viewer), byPolicy(reader.name, reader.viewer)
 			for _, id := range server {
-				if !slices.Contains(policy, id) {
-					t.Errorf("%s, the row policy does not give %s %q, which the server's rule lists", state, reader.name, named[id].name)
+				if slices.Contains(policy, id) {
+					continue
+				}
+				switch made := named[id]; {
+				case hiddenPrivate && reader.viewer.Open && made.filters == inNope:
+					missingCases++
+				case hiddenPrivate && reader.viewer.Open && made.caller == recordedLate:
+					lateCases++
+				default:
+					t.Errorf("%s, the row policy does not give %s %q, which the server's rule lists", state, reader.name, made.name)
 				}
 			}
 			for _, id := range policy {
@@ -197,5 +211,8 @@ func TestTheSearchRecordsPolicyGivesWhatTheServersRuleListsAndMoreInTwoCasesAlon
 	compare("with HIDDEN private", true)
 	if tokenCases == 0 || elsewhereCases[davesAgent] == 0 || elsewhereCases[roaming] == 0 {
 		t.Errorf("the policy gave more than the rule %d times to a personal token and %v times of an agent that worked in HIDDEN, want each case to happen for dave's agent and for the roaming agent, or the test shows nothing of them", tokenCases, elsewhereCases)
+	}
+	if missingCases == 0 || lateCases == 0 {
+		t.Errorf("the policy gave less than the rule %d times of a filter that names no project and %d times of an agent recorded after its search, want both cases to happen, or the test shows nothing of them", missingCases, lateCases)
 	}
 }
