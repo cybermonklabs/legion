@@ -95,7 +95,7 @@ var writtenAgain = map[string]string{
 	"function dispatch_session_reader_person":                          "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
 	"function search_coverage_artifact_versions_refresh":               "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
-	"function search_document_text":                                    "the first one leaves part of an ask in the text that search indexes, and the file after the later one queues each item whose text the later one changes",
+	"function search_document_text":                                    "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
 	"function session_clause_visible":                                  "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
 	"function session_content_visible":                                 "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
 	"function workflow_sync_step":                                      "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",

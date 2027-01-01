@@ -24,6 +24,9 @@ declare
   opener constant text := $re$^[A-Za-z0-9_-]+(?:\{[ \t\v\f]*(?:ITEM(?:[ \t\v\f]+ITEM)*[ \t\v\f]*)?\})?$$re$;
   attribute constant text := $re$(?:#[^\t "#&'.<=>`}]+|\.[A-Za-z0-9_-]+|id="[^"]+"|(?!(?:id|blockId)(?![A-Za-z0-9_-]))[A-Za-z0-9_-]+(?:="[^"]*"|(?= |\}$)))$re$;
   opens constant text := replace(opener, 'ITEM', attribute);
+  -- What can stand on a line before an opening: markers, blanks and footnote labels.
+  markers constant text := $re$(?:^|[\r\n])\uFEFF?(?:[ \t>*+.)0-9-]|\[\^[^\r\n]*\]:)*$re$;
+  ask_line constant text := markers || $re$:{3,}ask(?:\{[^\r\n]*\})?[ \t]*(?:[\r\n]|$)$re$;
   html_element constant text := '(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)';
   html_attributes constant text := $re$(?:[ \t]+[a-z_:][a-z0-9:._-]*(?:[ \t]*=[ \t]*(?:[^"'=<>`\u0001-\u0020]+|'[^']*'|"[^"]*"))?)*$re$;
   html_ends constant text[] := array['</(?:script|pre|style|textarea)>', '-->', '\?>', '>', '\]\]>'];
@@ -54,12 +57,16 @@ declare
   colons int[] := kind;
   ask_from int[] := kind;
   typed_to int[] := kind;
+  -- Typed blocks that follow each other in the levels are one run, which a line passes in one step.
+  run_first int[] := kind;
+  run_last int[] := kind;
+  run_indent int[] := kind;
+  run_colons int[] := kind;
   last_child int[] := kind;
   last_child_line int[] := kind;
   previous int[] := kind;
   previous_line int[] := kind;
-  typed_top int := 1;
-  first_quote int := 0;
+  deepest_quote int[] := kind;
   typed_count int := 0;
   leaf int := 0;
   fence_char text;
@@ -71,21 +78,39 @@ declare
   table_below_text boolean;
   empty_item_passed boolean := false;
 
+  -- The text split before each line that starts with ::: or ```. A turn of the loop reads the lines of one part after
+  -- its first, and then the first line of the next part, or null at the end of the text.
+  parts text[];
+  part_text text;
+  next_text text;
+  next_opening text;
+  part_raw bytea;
+  passes boolean;
   lines text[];
-  total int;
-  first int := 1;
+  n int := 0;
   size int := octet_length(markdown);
-  has_cr boolean := strpos(markdown, E'\r') > 0;
+  raw bytea := convert_to(markdown, 'UTF8');
+  has_cr boolean := position(E'\r'::bytea in raw) > 0;
+  has_tab boolean;
+  has_fence boolean := position('```'::bytea in raw) > 0;
+  -- Lines that change no block: an empty line after the same empty line, and a line of code behind the same start.
+  -- code_to and quoted_to keep how far they came, for the typed blocks around them, until a block opens or closes.
+  blank_line text;
+  code_start text;
+  code_to int := 0;
+  quoted_to int := 0;
+  full_line text;
   line text;
   line_from int := 0;
   line_to int := 0;
-  tab_column int;
+  next_from int;
+  tab_column int := -1;
   body text := '';
   width int := 0;
   lead text := '';
   rest text;
   head text;
-  parts text[];
+  columns text[];
 
   level int;
   keep int;
@@ -104,364 +129,461 @@ declare
   cut_from int[] := '{}';
   cut_to int[] := '{}';
   cuts int := 0;
-  raw bytea;
   kept text[] := '{}';
 begin
-  if strpos(markdown, case when at_cut then ':::' else ':::ask' end) = 0 then
+  if position(':::'::bytea in raw) = 0 then
     return public.search_text(markdown);
   end if;
 
+  -- The usual text: no fence, HTML or front matter can hold an ask, and each ::: starts a line, by turns one that opens an
+  -- ask and one of three colons, which closes it. Every second part stays.
+  if not (has_cr or has_fence) and position('~~~'::bytea in raw) + position('<'::bytea in raw) = 0
+      and ltrim(left(markdown, 4), E'\uFEFF') not like '---%' then
+    parts := string_to_array(E'\n' || markdown, E'\n:::');
+    passes := cardinality(parts) % 2 = 1;
+    for part in 1 .. cardinality(parts) loop
+      exit when not passes;
+      if part % 2 = 1 then
+        passes := left(parts[part], 1) in ('', E'\n');
+        kept[part / 2 + 1] := parts[part];
+      else
+        rest := rtrim(split_part(parts[part], E'\n', 1), blanks);
+        passes := rest ~ '^ask(?:\{|$)' and rest ~ opens and strpos(parts[part], ':::') = 0;
+      end if;
+    end loop;
+    if passes then
+      rest := array_to_string(kept, E'\n');
+      if position(':::'::bytea in convert_to(rest, 'UTF8')) = 0 then
+        return public.search_text(right(rest, -1));
+      end if;
+    end if;
+    kept := '{}';
+  end if;
+
+  if not at_cut and (strpos(markdown, ':::ask') = 0 or markdown !~ ask_line)
+      or at_cut and markdown !~ (ask_line || '|' || markers || ':::[^\r\n]*$') then
+    return public.search_text(markdown);
+  end if;
+
+  has_tab := position(E'\t'::bytea in raw) > 0;
   -- A line that CRLF ends keeps two carriage returns, one that CR ends keeps one.
-  lines := string_to_array(case when has_cr
-    then replace(replace(markdown, E'\r', E'\r\n'), E'\r\n\n', E'\r\r\n') else markdown end, E'\n');
-  total := cardinality(lines);
-  if left(lines[1], 1) = E'\uFEFF' then
-    lines[1] := substr(lines[1], 2);
+  body := case when has_cr then replace(replace(markdown, E'\r', E'\r\n'), E'\r\n\n', E'\r\r\n') else markdown end;
+  if left(body, 1) = E'\uFEFF' then
+    body := right(body, -1);
     line_from := 3;
   end if;
-  if rtrim(lines[1], E' \t\r') = '---' then
-    first := 2;
-    while first <= total and rtrim(lines[first], E' \t\r') <> '---' loop
-      first := first + 1;
-    end loop;
-    if first > total then
-      if not at_cut then
-        return public.search_text(markdown);
-      end if;
-      first := total;
+  if body ~ '^---[ \t\r]*(?:\n|$)' then
+    head := substring(body from '^[^\n]*\n(?:(?!---[ \t\r]*(?:\n|$))[^\n]*\n)*---[ \t\r]*(?:\n|$)');
+    if head is not null then
+      body := right(body, -length(head));
+      line_from := line_from + octet_length(case when has_cr then replace(head, E'\r\n', E'\n') else head end);
+    elsif at_cut then
+      body := substring(body from '[^\n]*$');
+      line_from := size - octet_length(body);
     else
-      first := first + 1;
+      return public.search_text(markdown);
     end if;
-    for n in 1 .. first - 1 loop
-      line := rtrim(lines[n], E'\r');
-      line_from := line_from + octet_length(line) + greatest(1, octet_length(lines[n]) - octet_length(line));
-    end loop;
   end if;
+  body := E'\n' || body;
+  parts := string_to_array(case when has_fence then replace(body, E'\n```', E'\n:::\n```') else body end, E'\n:::');
+  body := '';
+  next_text := parts[1];
 
-  for n in first .. total + 1 loop
-    taken := n > total;
-    if taken then
-      keep := case when at_cut then 1 else typed_top end;
+  for part in 1 .. cardinality(parts) loop
+    part_text := next_text;
+    next_text := case when starts_with(parts[part + 1], E'\n```') then right(parts[part + 1], -1) else ':::' || parts[part + 1] end;
+    next_opening := split_part(next_text, E'\n', 1);
+    rest := right(part_text, -strpos(part_text, E'\n'));
+    part_raw := convert_to(rest, 'UTF8');
+    -- The next opening ends every quote, item and footnote before it, unless it can be text of a paragraph. So where no
+    -- other colons, fence or HTML stand before it, the lines before it change nothing.
+    passes := leaf <> html_leaf
+      and (depth = 1 or kind[depth] = typed_block and run_first[depth] = 2)
+      and position(':::'::bytea in part_raw) = 0
+      and case when leaf = fence_leaf then strpos(rest, repeat(fence_char, 3)) = 0
+        else (position('<'::bytea in part_raw) + position('```'::bytea in part_raw) + position('~~~'::bytea in part_raw) = 0
+            or rest !~ '(?:^|\n)[ \t]*(?:<|```|~~~)')
+          and (coalesce(next_opening, '') !~ '^(?::::\r*$|`+[^`]+`)'
+            or next_opening like ':%' and depth > 1 and run_colons[depth] = 3)
+        end;
+    lines := array[next_opening];
+    if strpos(part_text, E'\n') = 0 then
+      rest := '';
+    elsif passes then
+      rest := rest || E'\n';
     else
-      line := lines[n];
-      if has_cr then
-        line := rtrim(line, E'\r');
+      lines := case when rest = '' then array[''] else string_to_array(rest, E'\n') end || next_opening;
+      rest := '';
+    end if;
+    -- In a fence the next opening is code as well, unless it closes the fence or a typed block. The last is read below,
+    -- since a cut can have left it unfinished.
+    if passes and leaf = fence_leaf and part + 1 < cardinality(parts) then
+      head := rtrim(next_opening, E' \t\r');
+      lead := left(head, 1);
+      if (ltrim(head, lead) <> '' or octet_length(head) < case when lead = fence_char then fence_width
+          when lead = ':' and depth > 1 then run_colons[depth] else size + 1 end) then
+        rest := rest || next_opening || E'\n';
+        lines := '{}';
       end if;
-      line_to := line_from + octet_length(line);
-      line_from := line_to + case when has_cr then greatest(1, octet_length(lines[n]) - octet_length(line)) else 1 end;
-      tab_column := -1;
-      if strpos(line, E'\t') > 0 then
-        head := substring(left(line, 1000) from $re$^(?:[ \t>*+.)0-9-]|\[\^(?:[^][\\]|\\.)*\]:)*$re$);
-        if strpos(head, E'\t') > 0 then
-          parts := string_to_array(head, E'\t');
-          rest := parts[1];
-          for part in 2 .. cardinality(parts) loop
-            tab_column := octet_length(rest);
-            rest := rest || repeat(' ', 4 - tab_column % 4) || parts[part];
-          end loop;
-          line := rest || substr(line, length(head) + 1);
-        end if;
-      end if;
-      body := ltrim(line, blanks);
-      width := octet_length(line) - octet_length(body);
-      lead := left(body, 1);
+    end if;
+    if rest <> '' then
+      n := n + 1;
+      line_from := line_from + octet_length(case when has_cr then replace(rest, E'\r\n', E'\n') else rest end);
+      leaf := case when leaf = fence_leaf then leaf else 0 end;
+      blank_line := null;
+      code_start := null;
+    end if;
 
-      keep := depth;
-      level := case
-        when body = '' then case when first_quote > 0 then first_quote else depth + 1 end
-        when width = 0 and lead <> ':' then typed_top + 1
-        else 2 end;
-      while level <= depth loop
-        if kind[level] = quote_block then
-          if lead <> '>' or width > 3 then
-            keep := level - 1;
-            exit;
+    for at in 1 .. cardinality(lines) loop
+      n := n + 1;
+      full_line := lines[at];
+      next_from := line_from + octet_length(full_line) + case when has_cr and full_line like E'%\r' then 0 else 1 end;
+      if rtrim(full_line, E' \t\r') = blank_line then
+        quoted_to := line_from + octet_length(rtrim(full_line, E'\r'));
+        line_from := next_from;
+        continue;
+      elsif starts_with(full_line, code_start) and strpos(full_line, ':::') + strpos(full_line, '```') + strpos(full_line, '~~~') = 0
+          and octet_length(rtrim(full_line, E' \t\r')) > octet_length(code_start) then
+        code_to := line_from + octet_length(rtrim(full_line, E'\r'));
+        last_child_line[depth] := n;
+        line_from := next_from;
+        continue;
+      end if;
+
+      taken := full_line is null;
+      if taken then
+        keep := case when at_cut or depth = 1 or kind[2] <> typed_block then 1 else run_last[2] end;
+      else
+        line := rtrim(full_line, E'\r');
+        line_to := line_from + octet_length(line);
+        line_from := next_from;
+        if has_tab then
+          tab_column := -1;
+          head := substring(left(line, 1000) from $re$^(?:[ \t>*+.)0-9-]|\[\^(?:[^][\\]|\\.)*\]:)*$re$);
+          if strpos(head, E'\t') > 0 then
+            columns := string_to_array(head, E'\t');
+            rest := columns[1];
+            for column_number in 2 .. cardinality(columns) loop
+              tab_column := octet_length(rest);
+              rest := rest || repeat(' ', 4 - tab_column % 4) || columns[column_number];
+            end loop;
+            line := rest || right(line, -length(head));
           end if;
-          rest := substr(body, 2);
-          body := ltrim(rest, blanks);
-          width := greatest(0, octet_length(rest) - octet_length(body) - 1);
-          lead := left(body, 1);
-        elsif body = '' then
-          null;
-        elsif kind[level] = typed_block then
-          if lead = ':' and width < 4 then
-            rest := rtrim(body, blanks);
-            if ltrim(rest, ':') = '' and octet_length(rest) >= colons[level] then
-              typed_to[level] := line_to;
+        end if;
+        body := ltrim(line, blanks);
+        width := octet_length(line) - octet_length(body);
+        lead := left(body, 1);
+
+        keep := depth;
+        level := 2;
+        while level <= depth and (body <> '' or level <= deepest_quote[depth]) loop
+          if kind[level] = quote_block then
+            if lead <> '>' or width > 3 then
               keep := level - 1;
-              taken := true;
               exit;
             end if;
+            rest := right(body, -1);
+            body := ltrim(rest, blanks);
+            width := greatest(0, octet_length(rest) - octet_length(body) - 1);
+            lead := left(body, 1);
+          elsif body = '' then
+            null;
+          elsif kind[level] = typed_block then
+            typed_to[level] := line_to;
+            if lead = ':' and ltrim(rtrim(body, blanks), ':') = ''
+                and octet_length(rtrim(body, blanks)) >= run_colons[run_last[level]] then
+              rest := rtrim(body, blanks);
+              for inner_level in level .. run_last[level] loop
+                if octet_length(rest) >= colons[inner_level] and width - run_indent[inner_level] + indent[inner_level] < 4 then
+                  typed_to[inner_level] := line_to;
+                  keep := inner_level - 1;
+                  taken := true;
+                  exit;
+                end if;
+              end loop;
+              exit when taken;
+            end if;
+            level := run_last[level];
+            width := greatest(0, width - run_indent[level]);
+          elsif kind[level] = footnote_block then
+            if width < 4 then
+              keep := level - 1;
+              exit;
+            end if;
+            width := width - 4;
+          else
+            if width < indent[level] or empty_item_passed then
+              keep := level - 1;
+              exit;
+            end if;
+            width := width - indent[level];
           end if;
-          typed_to[level] := line_to;
-          width := width - least(width, indent[level]);
-        elsif kind[level] = footnote_block then
-          if width < 4 then
-            keep := level - 1;
-            exit;
-          end if;
-          width := width - 4;
-        else
-          if width < indent[level] or empty_item_passed then
-            keep := level - 1;
-            exit;
-          end if;
-          width := width - indent[level];
-        end if;
-        level := level + 1;
-      end loop;
+          level := level + 1;
+        end loop;
 
-      if keep = depth and not taken then
-        if body = '' and kind[depth] = item_block and last_child[depth] = after_none then
-          empty_item_passed := true;
-        end if;
-        if leaf = fence_leaf then
-          if width < 4 and lead = fence_char then
-            rest := rtrim(body, blanks);
-            if ltrim(rest, fence_char) = '' and octet_length(rest) >= fence_width then
+        if keep = depth and not taken then
+          if body = '' and kind[depth] = item_block and last_child[depth] = after_none then
+            empty_item_passed := true;
+          end if;
+          if leaf = fence_leaf or leaf = code_leaf and (body = '' or width > 3) then
+            if body = '' then
+              blank_line := rtrim(full_line, E' \t\r');
+            elsif leaf = fence_leaf and width < 4 and lead = fence_char
+                and ltrim(rtrim(body, blanks), fence_char) = '' and octet_length(rtrim(body, blanks)) >= fence_width then
+              leaf := 0;
+              code_start := null;
+            else
+              code_start := left(full_line, octet_length(full_line) - octet_length(ltrim(full_line, E' \t>')));
+              last_child_line[depth] := n;
+            end if;
+            continue;
+          elsif leaf = html_leaf then
+            if coalesce(body ~* html_ends[html_kind], body = '') then
               leaf := 0;
             end if;
+            continue;
           end if;
-          continue;
-        elsif leaf = code_leaf and (body = '' or width > 3) then
-          if body <> '' then
-            last_child_line[depth] := n;
-          end if;
-          continue;
-        elsif leaf = html_leaf then
-          if coalesce(body ~* html_ends[html_kind], body = '') then
-            leaf := 0;
-          end if;
-          continue;
         end if;
       end if;
-    end if;
 
-    into_level := keep;
-    settled := false;
-    interrupting := leaf = paragraph_leaf;
-    own_paragraph := interrupting and keep = depth;
-    loop
-      found := 0;
-      if taken or body = '' then
-        null;
-      elsif width > 3 then
-        found := case when interrupting then -1 else code_leaf end;
-      else
-        if strpos('-*+_=0123456789', lead) > 0 then
-          if own_paragraph and lead in ('-', '=') and ltrim(rtrim(body, blanks), lead) = '' then
-            if not table_found then
-              found := closed_leaf;
-            elsif rtrim(body, blanks) = '-' then
-              if table_below_text then
+      into_level := keep;
+      settled := false;
+      interrupting := leaf = paragraph_leaf;
+      own_paragraph := interrupting and keep = depth;
+      loop
+        found := 0;
+        if taken or body = '' then
+          null;
+        elsif width > 3 then
+          found := case when interrupting then -1 else code_leaf end;
+        else
+          if strpos('-*+_=0123456789', lead) > 0 then
+            if own_paragraph and lead in ('-', '=') and ltrim(rtrim(body, blanks), lead) = '' then
+              if not table_found then
                 found := closed_leaf;
-              else
-                own_paragraph := false;
-                interrupting := false;
+              elsif rtrim(body, blanks) = '-' then
+                if table_below_text then
+                  found := closed_leaf;
+                else
+                  own_paragraph := false;
+                  interrupting := false;
+                end if;
               end if;
             end if;
-          end if;
-          if found = 0 and lead in ('-', '*', '_') and ltrim(translate(body, blanks, ''), lead) = ''
-              and octet_length(translate(body, blanks, '')) > 2 then
-            found := closed_leaf;
-          end if;
-          if found = 0 and lead not in ('_', '=') and into_level < 100 then
-            number := case when lead not in ('-', '*', '+') then substring(body from '^([0-9]{1,9})[.)](?:[ \t]|$)') end;
-            used := coalesce(octet_length(number), 0) + 1;
-            rest := substr(body, used + 1);
-            head := ltrim(rest, blanks);
-            if number is not null or lead in ('-', '*', '+') and (rest = '' or octet_length(head) < octet_length(rest)) then
-              found := item_block;
-              if head = '' or number <> '1' then
-                if own_paragraph then
-                  found := 0;
-                else
-                  level := into_level;
-                  before := last_child[level];
-                  before_line := last_child_line[level];
-                  direct := before <> after_none;
-                  while before = after_none and level > 1 loop
-                    before := previous[level];
-                    before_line := previous_line[level];
-                    level := level - 1;
-                  end loop;
-                  if before = after_paragraph and not direct and n - before_line <= 1 then
+            if found = 0 and lead in ('-', '*', '_') and ltrim(translate(body, blanks, ''), lead) = ''
+                and octet_length(translate(body, blanks, '')) > 2 then
+              found := closed_leaf;
+            end if;
+            if found = 0 and lead not in ('_', '=') and into_level < 100 then
+              number := case when lead not in ('-', '*', '+') then substring(body from '^([0-9]{1,9})[.)](?:[ \t]|$)') end;
+              used := coalesce(octet_length(number), 0) + 1;
+              rest := right(body, -used);
+              head := ltrim(rest, blanks);
+              if number is not null or lead in ('-', '*', '+') and (rest = '' or octet_length(head) < octet_length(rest)) then
+                found := item_block;
+                if head = '' or number <> '1' then
+                  if own_paragraph then
                     found := 0;
-                  elsif before = after_code then
-                    found := 0;
-                    for row_number in before_line + 1 .. n - 1 loop
-                      if btrim(lines[row_number], case when direct then E' \t\r>' else E' \t\r' end) <> '' then
-                        found := item_block;
-                        exit;
-                      end if;
+                  else
+                    level := into_level;
+                    before := last_child[level];
+                    before_line := last_child_line[level];
+                    direct := before <> after_none;
+                    while before = after_none and level > 1 loop
+                      before := previous[level];
+                      before_line := previous_line[level];
+                      level := level - 1;
                     end loop;
+                    if before = after_paragraph and not direct and n - before_line <= 1 then
+                      found := 0;
+                    elsif before = after_code then
+                      found := 0;
+                      for row_number in before_line + 1 .. n - 1 loop
+                        if btrim(coalesce(lines[at - n + row_number], ':::'), case when direct then E' \t\r>' else E' \t\r' end) <> '' then
+                          found := item_block;
+                          exit;
+                        end if;
+                      end loop;
+                    end if;
                   end if;
                 end if;
               end if;
             end if;
-          end if;
-        elsif lead = '>' then
-          if into_level < 100 then
-            found := quote_block;
-          end if;
-        elsif lead = ':' then
-          if body like ':::_%' then
-            rest := rtrim(ltrim(body, ':'), blanks);
-            if rest !~ opens then
+          elsif lead = '>' then
+            if into_level < 100 then
+              found := quote_block;
+            end if;
+          elsif lead = ':' then
+            if body like ':::_%' then
+              rest := rtrim(ltrim(body, ':'), blanks);
+              if rest !~ opens then
+                found := closed_leaf;
+              elsif typed_count < 32 and into_level < 100 then
+                found := typed_block;
+              end if;
+            elsif body ~ '^::?[A-Za-z0-9_-]' and (body like '::%' or strpos(body, '{') > 0) then
               found := closed_leaf;
-            elsif typed_count < 32 and into_level < 100 then
-              found := typed_block;
             end if;
-          elsif body ~ '^::?[A-Za-z0-9_-]' and (body like '::%' or strpos(body, '{') > 0) then
-            found := closed_leaf;
+          elsif lead = '#' then
+            if body ~ '^#{1,6}(?:[ \t]|$)' then
+              found := closed_leaf;
+            end if;
+          elsif lead in ('`', '~') then
+            used := octet_length(body) - octet_length(ltrim(body, lead));
+            if used > 2 and (lead = '~' or strpos(right(body, -used), '`') = 0) then
+              found := fence_leaf;
+            end if;
+          elsif lead = '[' then
+            head := substring(body from $re$^\[\^(?:[^][\\]|\\.)*\]:$re$);
+            if head !~ '^\[\^[ \t]*\]:$' and into_level < 100 then
+              found := footnote_block;
+            end if;
+          elsif lead = '<' and (width = 0 or tab_column < octet_length(line) - octet_length(body) - width) then
+            html_kind := case
+              when body ~* '^<(?:script|pre|style|textarea)(?:\s|/?>|$)' then 1
+              when body like '<!--%' then 2
+              when body like '<?%' then 3
+              when body ~ '^<![A-Za-z]' then 4
+              when body like '<![CDATA[%' then 5
+              when body ~* ('^<(?:/ *)?' || html_element || '(?: |/?>|$)') then 6
+              when body ~* ('^<(?:/ *)?' || html_element || html_attributes || ' */?> *$') then 6
+              when not interrupting and body ~* ('^<(?:(?:/ +)?[a-z][a-z0-9-]*' || html_attributes || '|/[a-z][a-z0-9-]*) */?> *$')
+                and body !~* '^</? *(?:script|style|pre)(?![a-z0-9-])' then 7
+              else 0 end;
+            if html_kind > 0 then
+              found := case when coalesce(body ~* html_ends[html_kind], false) then closed_leaf else html_leaf end;
+            end if;
           end if;
-        elsif lead = '#' then
-          if body ~ '^#{1,6}(?:[ \t]|$)' then
-            found := closed_leaf;
-          end if;
-        elsif lead in ('`', '~') then
-          used := octet_length(body) - octet_length(ltrim(body, lead));
-          if used > 2 and (lead = '~' or strpos(substr(body, used + 1), '`') = 0) then
-            found := fence_leaf;
-          end if;
-        elsif lead = '[' then
-          head := substring(body from $re$^\[\^(?:[^][\\]|\\.)*\]:$re$);
-          if head !~ '^\[\^[ \t]*\]:$' and into_level < 100 then
-            found := footnote_block;
-          end if;
-        elsif lead = '<' and (width = 0 or tab_column < octet_length(line) - octet_length(body) - width) then
-          html_kind := case
-            when body ~* '^<(?:script|pre|style|textarea)(?:\s|/?>|$)' then 1
-            when body like '<!--%' then 2
-            when body like '<?%' then 3
-            when body ~ '^<![A-Za-z]' then 4
-            when body like '<![CDATA[%' then 5
-            when body ~* ('^<(?:/ *)?' || html_element || '(?: |/?>|$)') then 6
-            when body ~* ('^<(?:/ *)?' || html_element || html_attributes || ' */?> *$') then 6
-            when not interrupting and body ~* ('^<(?:(?:/ +)?[a-z][a-z0-9-]*' || html_attributes || '|/[a-z][a-z0-9-]*) */?> *$')
-              and body !~* '^</? *(?:script|style|pre)(?![a-z0-9-])' then 7
-            else 0 end;
-          if html_kind > 0 then
-            found := case when coalesce(body ~* html_ends[html_kind], false) then closed_leaf else html_leaf end;
+          if found = 0 then
+            found := case when interrupting then -1 else paragraph_leaf end;
           end if;
         end if;
-        if found = 0 then
-          found := case when interrupting then -1 else paragraph_leaf end;
-        end if;
-      end if;
 
-      if found = -1 then
-        if own_paragraph and not table_found then
-          table_below_text := row_before_below_text;
-          if width < 4 and body !~ '[^-|: \t]'
-              and body ~ '^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$' and body ~ '[^-]' then
-            head := regexp_replace(regexp_replace(btrim(row_before, blanks), '\\.', 'x', 'g'), '^\|', '');
-            table_found := regexp_count(body, '-+')
-              = octet_length(head) - octet_length(replace(head, '|', '')) + case when head ~ '(?:^|\|)[ \t]*$' then 0 else 1 end;
-            if table_found then
-              last_child[depth] := after_other;
-            end if;
-          end if;
-        end if;
-        row_before := case when width < 4 then body else '' end;
-        row_before_below_text := true;
-        last_child_line[depth] := n;
-        exit;
-      end if;
-
-      if not settled then
-        settled := true;
-        leaf := 0;
-        for closing in keep + 1 .. depth loop
-          if kind[closing] = typed_block then
-            typed_count := typed_count - 1;
-            if closing > keep + 1 and kind[closing - 1] = typed_block then
-              typed_to[closing] := typed_to[closing - 1];
-            end if;
-            if ask_from[closing] >= 0 then
-              while cuts > 0 and cut_from[cuts] > ask_from[closing] loop
-                cuts := cuts - 1;
-              end loop;
-              if cuts = 0 or cut_to[cuts] <= ask_from[closing] then
-                cuts := cuts + 1;
-                cut_from[cuts] := ask_from[closing];
-                cut_to[cuts] := case when n > total and at_cut then size else typed_to[closing] end;
+        if found = -1 then
+          if own_paragraph and not table_found then
+            table_below_text := row_before_below_text;
+            if width < 4 and body !~ '[^-|: \t]'
+                and body ~ '^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$' and body ~ '[^-]' then
+              head := regexp_replace(regexp_replace(btrim(row_before, blanks), '\\.', 'x', 'g'), '^\|', '');
+              table_found := regexp_count(body, '-+')
+                = octet_length(head) - octet_length(replace(head, '|', '')) + case when head ~ '(?:^|\|)[ \t]*$' then 0 else 1 end;
+              if table_found then
+                last_child[depth] := after_other;
               end if;
             end if;
           end if;
-        end loop;
-        depth := keep;
-        typed_top := least(typed_top, depth);
-        if first_quote > depth then
-          first_quote := 0;
+          row_before := case when width < 4 then body else '' end;
+          row_before_below_text := true;
+          last_child_line[depth] := n;
+          exit;
         end if;
-      end if;
-      exit when found = 0;
-      interrupting := false;
-      own_paragraph := false;
 
-      if found >= paragraph_leaf then
-        last_child_line[depth] := n;
-        if found = paragraph_leaf then
-          last_child[depth] := after_paragraph;
-          table_found := false;
-          row_before := body;
-          row_before_below_text := false;
-        elsif found = code_leaf and not (last_child[depth] = after_list
-            or last_child[depth] = after_quote and btrim(lines[n - 1], E' \t\r') <> '') then
-          last_child[depth] := after_code;
-        else
-          last_child[depth] := after_other;
-          if found = fence_leaf then
-            fence_char := lead;
-            fence_width := used;
+        if not settled then
+          settled := true;
+          leaf := 0;
+          code_start := null;
+          blank_line := case when body = '' then rtrim(full_line, E' \t\r') end;
+          if code_to + quoted_to > 0 then
+            for outer_level in 2 .. depth loop
+              typed_to[outer_level] := greatest(typed_to[outer_level], code_to, case when outer_level < deepest_quote[depth] then quoted_to end);
+            end loop;
+            code_to := 0;
+            quoted_to := 0;
+          end if;
+          for closing in keep + 1 .. depth loop
+            if kind[closing] = typed_block then
+              typed_count := typed_count - 1;
+              if closing > keep + 1 and kind[closing - 1] = typed_block then
+                typed_to[closing] := typed_to[closing - 1];
+              end if;
+              if ask_from[closing] >= 0 then
+                while cuts > 0 and cut_from[cuts] > ask_from[closing] loop
+                  cuts := cuts - 1;
+                end loop;
+                if cuts = 0 or cut_to[cuts] <= ask_from[closing] then
+                  cuts := cuts + 1;
+                  cut_from[cuts] := ask_from[closing];
+                  cut_to[cuts] := case when full_line is null and at_cut then size else typed_to[closing] end;
+                end if;
+              end if;
+            end if;
+          end loop;
+          depth := keep;
+          if kind[depth] = typed_block then
+            run_last[run_first[depth]] := depth;
           end if;
         end if;
-        leaf := case when found = closed_leaf then 0 else found end;
-        exit;
-      end if;
+        exit when found = 0;
+        interrupting := false;
+        own_paragraph := false;
 
-      depth := depth + 1;
-      into_level := depth;
-      kind[depth] := found;
-      previous[depth] := last_child[depth - 1];
-      previous_line[depth] := last_child_line[depth - 1];
-      last_child[depth] := after_none;
-      last_child[depth - 1] := case found when item_block then after_list when quote_block then after_quote else after_other end;
-      if found = item_block then
-        empty_item_passed := false;
-        used := width + used;
-        width := octet_length(rest) - octet_length(head);
-        body := head;
-        level := case when body = '' or width > 4 then 1 else width end;
-        indent[depth] := used + level;
-        width := width - level;
-      elsif found = quote_block then
-        if first_quote = 0 then
-          first_quote := depth;
+        if found >= paragraph_leaf then
+          last_child_line[depth] := n;
+          if found = paragraph_leaf then
+            last_child[depth] := after_paragraph;
+            table_found := false;
+            row_before := body;
+            row_before_below_text := false;
+          elsif found = code_leaf and not (last_child[depth] = after_list
+              or last_child[depth] = after_quote and (at = 1 or btrim(lines[at - 1], E' \t\r') <> '')) then
+            last_child[depth] := after_code;
+          else
+            last_child[depth] := after_other;
+            if found = fence_leaf then
+              fence_char := lead;
+              fence_width := used;
+            end if;
+          end if;
+          leaf := case when found = closed_leaf then 0 else found end;
+          exit;
         end if;
-        rest := substr(body, 2);
-        body := ltrim(rest, blanks);
-        width := greatest(0, octet_length(rest) - octet_length(body) - 1);
-      elsif found = footnote_block then
-        body := ltrim(substr(body, length(head) + 1), blanks);
-        width := 0;
-      else
-        typed_count := typed_count + 1;
-        if typed_top = depth - 1 then
-          typed_top := depth;
+
+        depth := depth + 1;
+        into_level := depth;
+        kind[depth] := found;
+        deepest_quote[depth] := case when found = quote_block then depth else deepest_quote[depth - 1] end;
+        previous[depth] := last_child[depth - 1];
+        previous_line[depth] := last_child_line[depth - 1];
+        last_child[depth] := after_none;
+        last_child[depth - 1] := case found when item_block then after_list when quote_block then after_quote else after_other end;
+        if found = item_block then
+          empty_item_passed := false;
+          used := width + used;
+          width := octet_length(rest) - octet_length(head);
+          body := head;
+          level := case when body = '' or width > 4 then 1 else width end;
+          indent[depth] := used + level;
+          width := width - level;
+        elsif found = quote_block then
+          rest := right(body, -1);
+          body := ltrim(rest, blanks);
+          width := greatest(0, octet_length(rest) - octet_length(body) - 1);
+        elsif found = footnote_block then
+          body := ltrim(right(body, -length(head)), blanks);
+          width := 0;
+        else
+          typed_count := typed_count + 1;
+          indent[depth] := width;
+          colons[depth] := octet_length(body) - octet_length(ltrim(body, ':'));
+          run_first[depth] := depth;
+          run_indent[depth] := width;
+          run_colons[depth] := colons[depth];
+          if kind[depth - 1] = typed_block then
+            run_first[depth] := run_first[depth - 1];
+            run_indent[depth] := run_indent[depth - 1] + width;
+            run_colons[depth] := least(run_colons[depth - 1], colons[depth]);
+          end if;
+          run_last[run_first[depth]] := depth;
+          ask_from[depth] := case when rest ~ '^ask(?:\{|$)' then line_to - octet_length(body) else -1 end;
+          typed_to[depth] := line_to;
+          taken := true;
         end if;
-        indent[depth] := width;
-        colons[depth] := octet_length(body) - octet_length(ltrim(body, ':'));
-        ask_from[depth] := case when rest ~ '^ask(?:\{|$)' then line_to - octet_length(body) else -1 end;
-        typed_to[depth] := line_to;
-        taken := true;
-      end if;
-      lead := left(body, 1);
+        lead := left(body, 1);
+      end loop;
     end loop;
   end loop;
 
-  if at_cut and body like ':::%' and (cuts = 0 or cut_to[cuts] <= size - octet_length(body)) then
+  if at_cut and line_to = size and body like ':::%' and (cuts = 0 or cut_to[cuts] <= size - octet_length(body)) then
     cuts := cuts + 1;
     cut_from[cuts] := size - octet_length(body);
     cut_to[cuts] := size;
@@ -469,7 +591,6 @@ begin
   if cuts = 0 then
     return public.search_text(markdown);
   end if;
-  raw := convert_to(markdown, 'UTF8');
   used := 0;
   for cut in 1 .. cuts loop
     kept[cut] := convert_from(substring(raw from used + 1 for cut_from[cut] - used), 'UTF8');
