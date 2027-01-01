@@ -137,3 +137,72 @@ test("with the questions' read answering after the tree's, the tree's first pain
     });
   }
 });
+
+/** The letters typed into the title's editor across the tree's first paint, one at a time. */
+const TYPED = "ZZZZZZZZZZZZZZZZ";
+
+/** The letter after which the questions' read is let go, so the tree draws while the reader types. */
+const LET_GO_AFTER = 3;
+
+// SLOW(>=2s): four page loads, each with the questions' read held back.
+test("a reader who opens Edit title with the keyboard while the tree waits for its questions keeps the focus and every letter typed across the tree's first paint, at 390 and 1440 px; with nobody busy, the first focus goes to the waiting question's row", async ({
+  page,
+}) => {
+  await createProject({ key: "FIRSTFOCUS", name: "A reader's focus" });
+  const key = (await createIssue({ project: "FIRSTFOCUS", title: "Review the spec" })).key;
+  const open = await ask(key, "Which order does the reader see after a restart?", OPEN);
+  await post(key, POSTS[0]);
+
+  let letGo = Promise.withResolvers<void>();
+  let held = 0;
+  await page.route(
+    (url) => url.pathname === `/api/v1/issues/${key}/asks`,
+    async (route) => {
+      held += 1;
+      await letGo.promise;
+      await route.continue();
+    }
+  );
+  const row = page.locator(`[data-tree-row="ask/${open}"]`);
+  const edit = page.getByRole("button", { name: "Edit title", exact: true });
+  const editor = page.getByRole("textbox", { name: "Issue title" });
+
+  for (const size of [
+    { height: 844, width: 390 },
+    { height: 900, width: 1440 },
+  ]) {
+    await test.step(`${size.width} px, the reader in the title's editor`, async () => {
+      letGo = Promise.withResolvers<void>();
+      held = 0;
+      await page.setViewportSize(size);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      await expect
+        .poll(() => held, { message: "the questions' read was not held back" })
+        .toBeGreaterThan(0);
+      await edit.focus();
+      await page.keyboard.press("Enter");
+      await expect(editor, "Enter on Edit title opened no editor").toBeFocused();
+      const before = await editor.inputValue();
+      await expect(row, "the tree was drawn before the reader opened the editor").toHaveCount(0);
+      for (const [index, letter] of [...TYPED].entries()) {
+        if (index === LET_GO_AFTER) letGo.resolve();
+        await page.keyboard.type(letter);
+        await page.waitForTimeout(40);
+      }
+      await expect(row, "the tree was not drawn while the reader typed").toBeAttached();
+      await expect(editor, "the tree's first paint took the focus from the editor").toBeFocused();
+      await expect(editor, "a letter typed across the first paint was lost").toHaveValue(
+        `${before}${TYPED}`
+      );
+      await page.keyboard.press("Escape");
+    });
+    await test.step(`${size.width} px, nobody busy`, async () => {
+      letGo = Promise.withResolvers<void>();
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      await expect(edit).toBeVisible();
+      await expect(row, "the tree was drawn before its questions' read was let go").toHaveCount(0);
+      letGo.resolve();
+      await expect(row, "the first focus did not go to the waiting question's row").toBeFocused();
+    });
+  }
+});

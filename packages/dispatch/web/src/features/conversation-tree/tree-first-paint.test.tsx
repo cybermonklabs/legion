@@ -88,6 +88,8 @@ interface Tab {
   readonly row: (id: string) => HTMLElement;
   /** The words of the row Q2 in the first commit that drew the tree, or undefined before it. */
   readonly firstQ2: () => string | undefined;
+  /** Draws the tab again with another address, as a link in the page does. */
+  readonly retarget: (id: string) => void;
 }
 
 const unmounts: (() => void)[] = [];
@@ -134,14 +136,14 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
     first = container.querySelector(`[data-tree-row="${Q2}"]`)?.textContent ?? "";
   });
   watch.observe(container, { childList: true, subtree: true });
-  const view = render(
+  const tab = (at: string | null) => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={false} issueKey={KEY} target={target} />
+        <ConversationTreeTab isClosed={false} issueKey={KEY} target={at} />
       </KeymapProvider>
-    </QueryClientProvider>,
-    { container }
+    </QueryClientProvider>
   );
+  const view = render(tab(target), { container });
   unmounts.push(() => {
     watch.disconnect();
     view.unmount();
@@ -155,6 +157,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
   return {
     drawn: () => container.querySelector("[role=tree]") !== null,
     firstQ2: () => first,
+    retarget: (at) => view.rerender(tab(at)),
     row,
   };
 }
@@ -303,8 +306,9 @@ test("the focus lands on the current row once the tree is drawn after its questi
   });
 });
 
-test("an address lands on its row once the tree is drawn after its questions' read", async () => {
+test("an address lands on its row once the tree is drawn after its questions' read, and scrolls it into view", async () => {
   await withoutTheWait(async () => {
+    const intoTree = watchScrollsIntoView();
     const given = reads();
     const asks = Promise.withResolvers<void>();
     given.asksHeld = asks.promise;
@@ -314,6 +318,102 @@ test("an address lands on its row once the tree is drawn after its questions' re
     await act(async () => asks.resolve());
     await waitFor(() => expect(document.activeElement).toBe(tab.row(R3)), SEEN);
     expect(tab.row(R3).getAttribute("aria-selected")).toBe("true");
+    expect(intoTree(), "the landing scrolled no row into view").toBe(true);
+  });
+});
+
+/** A control of the page beside the tab, where the reader can be busy while the tree waits. */
+function pageControl(html: string, focused: string): HTMLElement {
+  const box = document.body.appendChild(document.createElement("div"));
+  box.innerHTML = html;
+  unmounts.push(() => box.remove());
+  const element = box.querySelector<HTMLElement>(focused);
+  if (element === null) throw new Error(`no ${focused} in ${html}`);
+  return element;
+}
+
+const QUESTION_AND_POST = () =>
+  sampleNodes().filter((node) => node.id === IDS.q2 || node.id === IDS.post);
+
+/** Opens the tab with its questions' read held, lets `meanwhile` act while the tree waits, then
+ *  answers the read and rests past the frame of the first focus. */
+async function drawAfter(target: string | null, meanwhile: () => void): Promise<Tab> {
+  const given = reads(target === null ? QUESTION_AND_POST() : sampleNodes());
+  const asks = Promise.withResolvers<void>();
+  given.asksHeld = asks.promise;
+  const tab = openTab(given, treeClient(), target);
+  await waitFor(() => expect(given.tree).toBe(1), SEEN);
+  await rest(100);
+  expect(tab.drawn(), "the tree was drawn before its questions' read answered").toBe(false);
+  act(meanwhile);
+  await act(async () => asks.resolve());
+  await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+  await rest(100);
+  return tab;
+}
+
+const READER_BUSY = [
+  ["a text field", '<textarea aria-label="Issue title"></textarea>', "textarea"],
+  ["a button reached with Tab", '<button type="button">Edit title</button>', "button"],
+  ["a link reached with Tab", '<a href="#elsewhere">Elsewhere</a>', "a"],
+  [
+    "an open menu",
+    '<div role="menu"><div role="menuitem" tabindex="-1">Close</div></div>',
+    "[role=menuitem]",
+  ],
+  [
+    "an open dialog",
+    '<div role="dialog" aria-label="Details" tabindex="-1"></div>',
+    "[role=dialog]",
+  ],
+] as const;
+
+for (const [busy, html, focused] of READER_BUSY) {
+  test(`the tree's first focus leaves the reader in ${busy} that took the focus while the tree waited`, async () => {
+    await withoutTheWait(async () => {
+      const control = pageControl(html, focused);
+      await drawAfter(null, () => control.focus());
+      expect(document.activeElement, `the first focus took the reader out of ${busy}`).toBe(
+        control
+      );
+    });
+  });
+}
+
+test("the tree's first focus goes to the current row when the page itself put the focus on a place out of the tab order while the tree waited", async () => {
+  await withoutTheWait(async () => {
+    const place = pageControl('<main tabindex="-1"></main>', "main");
+    const tab = await drawAfter(null, () => place.focus());
+    expect(document.activeElement).toBe(tab.row(Q2));
+  });
+});
+
+test("an address leaves the reader in the text field that took the focus while the tree waited", async () => {
+  await withoutTheWait(async () => {
+    const field = pageControl("<input aria-label='Issue title'>", "input");
+    await drawAfter(R3, () => field.focus());
+    expect(document.activeElement, "the landing took the reader out of the field").toBe(field);
+  });
+});
+
+/** Records each element scrolled into view, and tells whether one is in the tree. */
+function watchScrollsIntoView(): () => boolean {
+  const scrolled: Element[] = [];
+  const spy = spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (
+    this: HTMLElement
+  ) {
+    scrolled.push(this);
+  });
+  restores.push(() => spy.mockRestore());
+  return () => scrolled.some((element) => element.closest("[role=tree]") !== null);
+}
+
+test("an address lands on its row without scrolling it into view when the reader scrolled while the tree waited", async () => {
+  await withoutTheWait(async () => {
+    const intoTree = watchScrollsIntoView();
+    const tab = await drawAfter(R3, () => document.dispatchEvent(new Event("scroll")));
+    expect(document.activeElement).toBe(tab.row(R3));
+    expect(intoTree(), "the landing pulled back a reader who scrolled").toBe(false);
   });
 });
 
@@ -343,5 +443,17 @@ test("the questions' answer that says a question waits for the agent, after the 
     expect(tab.row(Q2).getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(tab.row(Q2));
     expect(tab.row(Q2).textContent).toContain(Q2_OPTION);
+  });
+});
+
+test("after the first paint, an address the reader follows from a link of the page lands on its row as before", async () => {
+  await withoutTheWait(async () => {
+    const tab = await drawAfter(null, () => undefined);
+    expect(document.activeElement).toBe(tab.row(Q2));
+    await rest(100);
+    const link = pageControl('<a href="#elsewhere">The post</a>', "a");
+    act(() => link.focus());
+    act(() => tab.retarget(POST));
+    await waitFor(() => expect(document.activeElement).toBe(tab.row(POST)), SEEN);
   });
 });

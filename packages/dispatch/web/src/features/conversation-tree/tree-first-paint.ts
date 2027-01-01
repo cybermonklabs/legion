@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
 import type { ConversationNode } from "./conversation-wire";
@@ -43,4 +43,69 @@ export function useTreeAfterAsks(issueKey: string, visible: boolean): Conversati
   }, [held]);
   if (!held) return read;
   return { ...read, error: null, first: undefined, loading: true, nodes: NO_NODES, readAt: 0 };
+}
+
+const READERS_CONTROL =
+  'a[href], button, input, select, textarea, summary, [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
+
+const OPEN_LAYER = '[role="menu"], [role="dialog"], [role="alertdialog"], dialog';
+
+export interface ReaderFirst {
+  /** The reader holds the focus in a control of the page or in an open menu or dialog. */
+  readonly chose: () => boolean;
+  /** The reader scrolled while the tree waited. */
+  readonly scrolled: () => boolean;
+  /** Gives the first focus in the next frame, unless the reader chose a control by then; it scrolls
+   *  only when the reader did not. */
+  readonly focusSoon: (focus: (scroll: boolean) => void) => void;
+}
+
+/**
+ * What the reader did while the tree waited for its first paint. The first focus and the landing on
+ * an address take no focus from a control the reader chose after the tab opened, and pull back no
+ * reader who scrolled. The focus stands nowhere on the body, where it stood when the tab opened, or
+ * on a place the page focused out of the tab order. From the second frame after the first paint on,
+ * both read nothing, so each later move of the focus acts as before.
+ */
+export function useReaderFirst(drawn: boolean): ReaderFirst {
+  const [first] = useState(() => {
+    const open = document.activeElement;
+    const seen = { over: false, scrolled: false };
+    const chose = (): boolean => {
+      const now = document.activeElement;
+      return (
+        !seen.over &&
+        now !== null &&
+        now !== open &&
+        (now.matches(READERS_CONTROL) || now.closest(OPEN_LAYER) !== null)
+      );
+    };
+    const scrolled = (): boolean => !seen.over && seen.scrolled;
+    const focusSoon = (focus: (scroll: boolean) => void): void => {
+      requestAnimationFrame(() => {
+        if (!chose()) focus(!scrolled());
+      });
+    };
+    return { chose, focusSoon, scrolled, seen };
+  });
+  useLayoutEffect(() => {
+    if (drawn) return;
+    const saw = () => {
+      first.seen.scrolled = true;
+    };
+    document.addEventListener("scroll", saw, { capture: true, passive: true });
+    return () => document.removeEventListener("scroll", saw, { capture: true });
+  }, [drawn, first]);
+  // The tab's first focus asks for its frame in an effect after this one, so it comes before the
+  // second frame that ends the reading.
+  useEffect(() => {
+    if (!drawn) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        first.seen.over = true;
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [drawn, first]);
+  return first;
 }
