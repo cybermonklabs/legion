@@ -152,8 +152,9 @@ test("a page stuck on its loading line fails at each size and still saves its PN
 
   for (const size of taken.sizes) {
     const reasons = size.checks.filter((check) => !check.ok).map((check) => check.text);
-    expect(reasons.join("\n")).toMatch(
-      /^still shows "Loading issue…" \d+\.\d s after the page's last request$/mu
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatch(
+      /^still shows "Loading issue…" \d+\.\d s after the page's last request$/u
     );
     expect(statSync(size.png ?? "").size).toBeGreaterThan(1000);
   }
@@ -176,16 +177,20 @@ test("a run in which the fake checked no answer fails", async () => {
 test("a page without the live socket fails at each size", async () => {
   const failing = failures(await shot("/no-socket.html"));
 
-  expect(failing).toContain("desktop: the live socket /ws/live did not open");
-  expect(failing).toContain("phone: the live socket /ws/live did not open");
+  expect(failing).toEqual([
+    "desktop: the live socket /ws/live did not open",
+    "phone: the live socket /ws/live did not open",
+  ]);
 }, 60_000);
 
 test("a page that leaves for another origin fails at each size", async () => {
   const failing = failures(await shot("/elsewhere.html", []));
 
-  for (const size of ["desktop", "phone"]) {
-    expect(failing).toContain(`${size}: the page left for ${fake.url}/__fake/report`);
-  }
+  expect(failing).toEqual(
+    ["desktop", "phone"].map(
+      (size) => `${size}: the page left ${target.pageUrl} for ${fake.url}/__fake/report`
+    )
+  );
 }, 60_000);
 
 test("an answer off the contract fails, and again on the next run", async () => {

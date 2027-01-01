@@ -59,19 +59,26 @@ async function serve(): Promise<void> {
       dir: { type: "string" },
       "launcher-pid": { type: "string" },
       port: { type: "string" },
+      version: { type: "string" },
     },
     strict: true,
   });
   const port = Number(values.port);
   const launcherPid = Number(values["launcher-pid"]);
-  if (values.dir === undefined || !Number.isInteger(port) || !Number.isInteger(launcherPid)) {
-    throw new Error("usage: shot-server.ts --dir <dir> --launcher-pid <pid> --port <page port>");
+  const { dir, version } = values;
+  if (dir === undefined || version === undefined) {
+    throw new Error(
+      "usage: shot-server.ts --dir <dir> --launcher-pid <pid> --port <page port> --version <code>"
+    );
   }
-  const file = serverFile(port, values.dir);
+  if (!Number.isInteger(port) || !Number.isInteger(launcherPid)) {
+    throw new Error(`--port and --launcher-pid take whole numbers, not ${port} and ${launcherPid}`);
+  }
+  const file = serverFile(port, dir);
   const browser = await chromium.launch({ executablePath: chromiumExecutable(), headless: true });
   const pages = warmPages(browser);
   let queue: Promise<unknown> = Promise.resolve();
-  const socket = serverSocket(port, values.dir, process.pid);
+  const socket = serverSocket(port, dir, process.pid);
   rmSync(socket, { force: true });
   const server = Bun.serve({
     async fetch(request, listener) {
@@ -107,7 +114,7 @@ async function serve(): Promise<void> {
     unix: socket,
   });
   chmodSync(socket, 0o600);
-  writeState(file, { pid: process.pid, socket });
+  writeState(file, { pid: process.pid, socket, version });
   process.stdout.write(`shot-server: ${socket} for page port ${port}\n`);
   let ending = false;
   const end = async (why: string) => {

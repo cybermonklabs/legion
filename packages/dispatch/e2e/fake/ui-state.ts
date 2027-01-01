@@ -20,6 +20,7 @@ export interface Launcher {
 export interface ServerState {
   readonly pid: number;
   readonly socket: string;
+  readonly version: string;
 }
 
 export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
@@ -90,9 +91,10 @@ export function readLauncher(file: string): Launcher | undefined {
 export function readServer(file: string): ServerState | undefined {
   const record = ownRecord(file);
   if (record === undefined) return undefined;
-  const { pid, socket } = record;
-  if (typeof socket !== "string" || typeof pid !== "number" || !alive(pid)) return undefined;
-  return { pid, socket };
+  const { pid, socket, version } = record;
+  if (typeof socket !== "string" || typeof version !== "string") return undefined;
+  if (typeof pid !== "number" || !alive(pid)) return undefined;
+  return { pid, socket, version };
 }
 
 export function removeState(file: string, pid: number): void {

@@ -302,33 +302,20 @@ function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
-function unsettled(loading: readonly string[], socketOpen: boolean): string {
-  const parts: string[] = [];
-  if (loading.length > 0) parts.push(`still shows ${loading.join(", ")}`);
-  if (!socketOpen) parts.push("the live socket /ws/live did not open");
-  return parts.join(", and ");
+interface Settled {
+  readonly check: Check | undefined;
+  readonly settledMs: number | undefined;
 }
 
-async function settle(
-  page: Page,
-  state: Watch,
-  started: number
-): Promise<{ check: Check; settledMs: number | undefined }> {
+async function settle(page: Page, state: Watch, started: number): Promise<Settled> {
   const deadline = performance.now() + LIMITS.settleMs;
   for (;;) {
-    if (state.left !== undefined) {
-      return {
-        check: { ok: false, text: `the page left for ${state.left}` },
-        settledMs: undefined,
-      };
-    }
+    if (state.left !== undefined) return { check: undefined, settledMs: undefined };
     const loading = await page
       .evaluate(loadingScreens, LOADING_TEXTS)
       .catch((error: unknown) => [`a page that could not be read (${reasonOf(error)})`]);
     const socket = socketState(state.sockets);
-    if (socket.failure !== undefined) {
-      return { check: { ok: false, text: socket.failure }, settledMs: undefined };
-    }
+    if (socket.failure !== undefined) return { check: undefined, settledMs: undefined };
     const now = performance.now();
     const idle = state.open.size === 0 ? now - state.lastActivity : 0;
     if (loading.length === 0 && socket.open && idle >= LIMITS.quietMs) {
@@ -338,16 +325,26 @@ async function settle(
         settledMs,
       };
     }
-    if (idle >= LIMITS.stuckMs) {
-      const text = `${unsettled(loading, socket.open)} ${seconds(idle)} after the page's last request`;
-      return { check: { ok: false, text }, settledMs: undefined };
-    }
-    if (now >= deadline) {
+    const over = now >= deadline;
+    if (idle >= LIMITS.stuckMs || over) {
       const waiting = [...state.open].map((request) => request.url()).slice(0, 5);
+      const open =
+        state.open.size === 0
+          ? ""
+          : `, with ${plural(state.open.size, "request")} still open: ${waiting.join(", ")}`;
       const text =
-        `${unsettled(loading, socket.open) || "the page did not go quiet"} ` +
-        `${seconds(LIMITS.settleMs)} after it loaded, with ${plural(state.open.size, "request")} open: ${waiting.join(", ")}`;
-      return { check: { ok: false, text }, settledMs: undefined };
+        loading.length > 0
+          ? `still shows ${loading.join(", ")} ${over ? `${seconds(LIMITS.settleMs)} after it loaded${open}` : `${seconds(idle)} after the page's last request`}`
+          : state.open.size > 0
+            ? `did not go quiet ${seconds(LIMITS.settleMs)} after it loaded${open}`
+            : undefined;
+      return {
+        check:
+          text === undefined
+            ? { ok: true, text: "no loading or reconnecting screen" }
+            : { ok: false, text },
+        settledMs: undefined,
+      };
     }
     await Bun.sleep(LIMITS.pollMs);
   }
@@ -395,7 +392,13 @@ export function answerChecks(answers: readonly Answer[], known: Report): readonl
   }
   const checks: Check[] = [
     unanswered.length === 0
-      ? { ok: true, text: `the fake answered all ${plural(answers.length, "API request")}` }
+      ? {
+          ok: true,
+          text:
+            answers.length === 0
+              ? "the page sent no API request"
+              : `the fake answered the page's ${plural(answers.length, "API request")}`,
+        }
       : { ok: false, text: `the fake could not answer ${listed(unanswered)}` },
   ];
   if (repeated.size > 0) {
@@ -414,13 +417,16 @@ async function expectChecks(
 ): Promise<Check[]> {
   return await Promise.all(
     expects.map(async (text) => {
-      const shown = await page
-        .getByText(text)
-        .filter({ visible: true })
-        .first()
-        .waitFor({ state: "visible", timeout: grace ? LIMITS.expectMs : 1 })
-        .then(() => true)
-        .catch(() => false);
+      const found = page.getByText(text).filter({ visible: true }).first();
+      const shown = grace
+        ? await found
+            .waitFor({ state: "visible", timeout: LIMITS.expectMs })
+            .then(() => true)
+            .catch(() => false)
+        : await found
+            .count()
+            .then((count) => count > 0)
+            .catch(() => false);
       return shown
         ? { ok: true, text: `shows "${text}"` }
         : { ok: false, text: `does not show "${text}"` };
@@ -502,11 +508,11 @@ async function shootSize(
       .goto(`${origin}${options.route}`, { timeout: LIMITS.navigateMs, waitUntil: "load" })
       .then(() => undefined)
       .catch((error: unknown) => reasonOf(error));
-    const settled =
+    const settled: Settled =
       loaded === undefined
         ? await settle(page, state, started)
         : { check: { ok: false, text: `the page did not load: ${loaded}` }, settledMs: undefined };
-    const expects = await expectChecks(page, options.expects, settled.check.ok);
+    const expects = await expectChecks(page, options.expects, settled.settledMs !== undefined);
     const png = join(options.out, pngName(options.route, size.name, options.dark));
     const shot = await page
       .screenshot({ path: png })
@@ -516,16 +522,17 @@ async function shootSize(
     const at = page.url();
     const left = state.left ?? (new URL(at).origin === origin ? undefined : at);
     const answers = await Promise.all(state.answers);
-    const checks: Check[] = [
-      settled.check,
+    const socketCheck: Check =
       socket.failure !== undefined
         ? { ok: false, text: socket.failure }
         : socket.open
           ? { ok: true, text: "the live socket /ws/live opened and stayed open" }
-          : { ok: false, text: "the live socket /ws/live did not open" },
-      left === undefined
-        ? { ok: true, text: `the page stayed on ${origin}` }
-        : { ok: false, text: `the page left ${origin} for ${left}` },
+          : { ok: false, text: "the live socket /ws/live did not open" };
+    const checks: Check[] = [
+      ...(settled.check === undefined ? [] : [settled.check]),
+      ...(left === undefined
+        ? [socketCheck, { ok: true, text: `the page stayed on ${origin}` }]
+        : [{ ok: false, text: `the page left ${origin} for ${left}` }]),
       ...expects,
       ...answerChecks(answers, known),
     ];

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,6 +21,13 @@ import {
 } from "./ui-state";
 
 const SERVER = fileURLToPath(new URL("./shot-server.ts", import.meta.url));
+const SERVER_SOURCES = [
+  "contract.ts",
+  "launch.ts",
+  "shot-page.ts",
+  "shot-server.ts",
+  "ui-state.ts",
+];
 const START_WITHIN_MS = 120_000;
 const SHOT_WITHIN_MS = 600_000;
 
@@ -155,14 +163,29 @@ async function shotServer(port: number, launcherPid: number, dir: string): Promi
   const began = performance.now();
   const file = serverFile(port, dir);
   const held = readServer(file);
-  if (held !== undefined && (await ready(held.socket))) {
+  const version = createHash("sha256");
+  for (const name of SERVER_SOURCES) {
+    version.update(readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url))));
+  }
+  const code = version.digest("hex").slice(0, 16);
+  if (held !== undefined && held.version === code && (await ready(held.socket))) {
     return { ms: performance.now() - began, socket: held.socket, started: false };
   }
   const log = serverLog(port, dir);
   const output = openSync(log, "w", 0o600);
   const server = spawn(
     process.execPath,
-    [SERVER, "--dir", dir, "--launcher-pid", String(launcherPid), "--port", String(port)],
+    [
+      SERVER,
+      "--dir",
+      dir,
+      "--launcher-pid",
+      String(launcherPid),
+      "--port",
+      String(port),
+      "--version",
+      code,
+    ],
     { detached: true, stdio: ["ignore", output, output] }
   );
   closeSync(output);
