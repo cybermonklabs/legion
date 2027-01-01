@@ -781,7 +781,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
-  `asks.SettleAtOnce`, through which a seed of a test database writes, takes no such proof.
+  Only the seed of a test database and tests write one beside it, through `askstest.SettleAtOnce`, which takes no such proof.
   The row security triggers and the key fill write that column, as they write the access columns of a search item (the item on the search word counts, below).
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.

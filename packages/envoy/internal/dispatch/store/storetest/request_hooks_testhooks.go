@@ -20,3 +20,5 @@ func watchRequestViewers(ctx context.Context, see func(sql, role string, viewer 
 }
 
 func eventKeyFunctions() []string { return store.EventKeyFunctionsForTest() }
+
+func routeOf(ctx context.Context) string { return store.RouteOf(ctx) }

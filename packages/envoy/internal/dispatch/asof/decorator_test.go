@@ -113,8 +113,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if n := countOf(t, what+"'s transaction", tx.QueryRow(ctx, countEvents)); n != 2 {
 				t.Errorf("a transaction %s opened with no cut counts %d events, want 2", what, n)
 			}
-			if status := store.TxStatus(tx); status != 'T' || store.BackendPID(tx) == 0 {
-				t.Errorf("a transaction %s opened with no cut has the status %q on backend %d, want an open one", what, status, store.BackendPID(tx))
+			if status := store.TxStatus(tx); status != 'T' || store.ConnForTest(tx).PgConn().PID() == 0 {
+				t.Errorf("a transaction %s opened with no cut has the status %q on backend %d, want an open one", what, status, store.ConnForTest(tx).PgConn().PID())
 			}
 			_ = tx.Rollback(ctx)
 		}

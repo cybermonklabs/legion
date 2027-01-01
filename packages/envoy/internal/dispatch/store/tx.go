@@ -689,14 +689,6 @@ func pgxConnOf(tx pgx.Tx) *pgx.Conn {
 	return tx.Conn()
 }
 
-// BackendPID is the backend process id, or zero when tx has no connection.
-func BackendPID(tx pgx.Tx) uint32 {
-	if conn := pgxConnOf(tx); conn != nil {
-		return conn.PgConn().PID()
-	}
-	return 0
-}
-
 // TxStatus is what tx's connection says of its transaction: 'T' while it stands, 'E' once a
 // statement of it failed, 'I' when there is none.
 func TxStatus(tx pgx.Tx) byte {

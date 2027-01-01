@@ -63,6 +63,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"strings"
@@ -271,8 +272,23 @@ func (o laterObject) held(ctx context.Context, database *store.Store) (bool, err
 	return held, nil
 }
 
+func migrationText(version int) (string, error) {
+	names, err := fs.Glob(store.Migrations(), fmt.Sprintf("migrations/%d_*.up.sql", version))
+	if err != nil {
+		return "", fmt.Errorf("find migration %d: %w", version, err)
+	}
+	if len(names) != 1 {
+		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
+	}
+	text, err := fs.ReadFile(store.Migrations(), names[0])
+	if err != nil {
+		return "", fmt.Errorf("read migration %d: %w", version, err)
+	}
+	return string(text), nil
+}
+
 func (o laterObject) statements() (string, error) {
-	text, err := store.MigrationText(o.migration)
+	text, err := migrationText(o.migration)
 	if err != nil || o.kind == "view" {
 		return text, err
 	}

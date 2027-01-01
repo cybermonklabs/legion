@@ -251,7 +251,7 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	retraction := model.AskResolution{
 		Kind: "resolved", Reason: "the document moved on", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC(),
 	}
-	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
+	retracted := asks.Change{State: asks.StateResolved, Resolution: &retraction}
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, resolved, retracted)
 	if tag, err := database.Pool.Exec(context.Background(),

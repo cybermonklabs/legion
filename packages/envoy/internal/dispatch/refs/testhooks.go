@@ -80,7 +80,8 @@ func runBeforeCountStatement(ctx context.Context, statement *string, toKind stri
 	}
 }
 
-// BacklinkCounts is QueueBacklinkCounts's count, sent on q as a pipeline of its own.
+// BacklinkCounts is QueueBacklinkCounts's count without the edges of excludeKinds, sent on q as a
+// pipeline of its own.
 func BacklinkCounts(
 	ctx context.Context,
 	q BatchQueryer,
@@ -90,13 +91,15 @@ func BacklinkCounts(
 	excludeKinds []string,
 ) (map[string]int, error) {
 	counts := make(map[string]int, len(ids))
-	batch := &pgx.Batch{}
-	if err := QueueBacklinkCounts(ctx, batch, who, toKind, ids, excludeKinds, counts); err != nil {
-		return nil, err
-	}
-	if batch.Len() == 0 {
+	if len(ids) == 0 {
 		return counts, nil
 	}
+	statement, args, err := backlinkCountStatement(ctx, who, toKind, ids, excludeKinds)
+	if err != nil {
+		return nil, err
+	}
+	batch := &pgx.Batch{}
+	queueCountStatement(batch, toKind, statement, args, counts)
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}

@@ -210,10 +210,10 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 		for project, isPrivate := range private {
 			got, sql := credential.Sees(project, isPrivate), slices.Contains(viewer.Sees, project)
 			if got != sql {
-				t.Errorf("%s: callerCredential.Sees(%s) = %t, the SQL rule answers %t", caller.name, project, got, sql)
+				t.Errorf("%s: Credential.Sees(%s) = %t, the SQL rule answers %t", caller.name, project, got, sql)
 			}
 			if want := slices.Contains(caller.want.Sees, project); got != want {
-				t.Errorf("%s: callerCredential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
+				t.Errorf("%s: Credential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
 			}
 		}
 	}

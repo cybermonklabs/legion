@@ -72,7 +72,7 @@ func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
 		answer := model.AskAnswer{User: "alice", Text: new("Ship it."), Selected: []string{}, At: at}
 		change := Answered(answer)
 		change.Who, change.At = actor, at
-		settled, err := planSettle("queued-ask", change, heldAnswer{marked: marked, state: StateOpen})
+		settled, err := planSettle("queued-ask", change, heldAnswer{marked: marked})
 		if err != nil {
 			t.Fatalf("plan a new ask's answer (marked %t): %v", marked, err)
 		}
