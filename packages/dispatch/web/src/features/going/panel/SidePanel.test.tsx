@@ -163,6 +163,47 @@ test("an answer that ends in the panel while the focus is in the panel puts it i
   }
 });
 
+async function backAtTheSide(shell: Shell, focusBefore: () => void): Promise<void> {
+  await flush();
+  shell.runs.set("run-1", changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }));
+  act(() => {
+    keepAtSide({
+      draft: "",
+      earlier: [],
+      id: "run-1",
+      login: ASKER,
+      place: { context: CONTEXT, scope: undefined },
+      typed: "",
+    });
+    focusBefore();
+  });
+  await flush();
+}
+
+test("a conversation that comes back at the side while the person types in the bar's box leaves the focus in the bar", async () => {
+  const shell = openShell();
+  try {
+    await backAtTheSide(shell, () => searchBox().focus());
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain(ASKED);
+    expect(document.activeElement).toBe(searchBox());
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a conversation opened at the side from a button puts the focus in the panel's box", async () => {
+  const shell = openShell();
+  const opener = document.createElement("button");
+  document.body.append(opener);
+  try {
+    await backAtTheSide(shell, () => opener.focus());
+    expect(document.activeElement).toBe(panelBox());
+  } finally {
+    opener.remove();
+    shell.restore();
+  }
+});
+
 test("the panel shows the answer with a link to the item it used", async () => {
   const shell = openShell();
   try {
@@ -385,29 +426,7 @@ test("Shift+Enter in a new conversation's box makes a new line and sends nothing
 test("a conversation opened from History lands on its end, where its newest state and its next step are", async () => {
   const shell = openShell();
   const resizes = holdResizes();
-  const reach = 1800;
-  const scrolled = new WeakMap<Element, number>();
-  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
-    configurable: true,
-    get(this: HTMLDivElement) {
-      return scrolled.get(this) ?? 0;
-    },
-    set(this: HTMLDivElement, value: number) {
-      scrolled.set(this, Math.max(0, Math.min(value, reach)));
-    },
-  });
-  Object.defineProperty(HTMLDivElement.prototype, "scrollHeight", {
-    configurable: true,
-    get: () => reach + 600,
-  });
-  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
-    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
-    if (this.hasAttribute("data-plan-turn")) return rect(120 - (view?.scrollTop ?? 0), 40);
-    return rect(0, 0);
-  });
+  const restore = resizableView({ above: 120, high: 600, reach: 1800, wide: 400 });
   try {
     await flush();
     const rows = [0, 1, 2, 3, 4, 5, 6, 7].map((at) => planRow(at));
@@ -438,12 +457,30 @@ test("a conversation opened from History lands on its end, where its newest stat
     });
     const view = within(panel()).getByTestId("plan-run");
     expect(view.querySelector("[data-plan-end]")).not.toBeNull();
-    expect(view.scrollTop).toBe(reach);
+    expect(view.scrollTop).toBe(1800);
   } finally {
-    place.mockRestore();
+    restore();
     resizes.restore();
-    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
-    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollHeight");
+    shell.restore();
+  }
+});
+
+test("a question the bar gives the panel stands at the top of the view while its long answer comes in", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const restore = resizableView({ above: 0, high: 600, reach: 1800, wide: 400 });
+  try {
+    await askAtTheSide();
+    await give(shell, "run-1", "text", {
+      text: "DEMO-7 is in progress with ben@example.com, and DEMO-10 waits in triage.",
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(within(panel()).getByTestId("plan-run").scrollTop).toBe(0);
+  } finally {
+    restore();
+    resizes.restore();
     shell.restore();
   }
 });
@@ -656,44 +693,25 @@ test("a follow-up's answer that grows past the view's end keeps the new question
   // its question, the view cannot bring it to the top. When the turn above then grows (its table
   // is drawn), the browser moves the view by as much to keep what is shown in place, and says so
   // with a scroll event, though the person scrolled nothing.
-  let reach = 300;
-  let above = 800;
-  const scrolled = new WeakMap<Element, number>();
-  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
-    configurable: true,
-    get(this: HTMLDivElement) {
-      return scrolled.get(this) ?? 0;
-    },
-    set(this: HTMLDivElement, value: number) {
-      scrolled.set(this, Math.max(0, Math.min(value, reach)));
-    },
-  });
-  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
-    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
-    if (this.hasAttribute("data-plan-turn")) return rect(above - (view?.scrollTop ?? 0), 40);
-    return rect(0, 0);
-  });
+  const shape: Resizable = { above: 800, high: 600, reach: 300, wide: 400 };
+  const restore = resizableView(shape);
   try {
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open.");
     await followUp(shell, "which waits longest");
     const view = within(panel()).getByTestId("plan-run");
     expect(view.scrollTop).toBe(300);
-    above = 900;
-    reach = 400;
+    shape.above = 900;
+    shape.reach = 400;
     view.scrollTop = 400;
     await act(async () => {
       view.dispatchEvent(new Event("scroll"));
     });
-    reach = 2000;
+    shape.reach = 2000;
     await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
     expect(view.scrollTop).toBe(900);
   } finally {
-    place.mockRestore();
-    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    restore();
     shell.restore();
   }
 });
@@ -732,25 +750,8 @@ function holdResizes(): { readonly grow: () => void; readonly restore: () => voi
 test("an answer that grows with no new words, as its chips fill in, is still followed to its end", async () => {
   const shell = openShell();
   const resizes = holdResizes();
-  let reach = 300;
-  const scrolled = new WeakMap<Element, number>();
-  Object.defineProperty(HTMLDivElement.prototype, "scrollTop", {
-    configurable: true,
-    get(this: HTMLDivElement) {
-      return scrolled.get(this) ?? 0;
-    },
-    set(this: HTMLDivElement, value: number) {
-      scrolled.set(this, Math.max(0, Math.min(value, reach)));
-    },
-  });
-  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
-    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
-    if (this.hasAttribute("data-plan-turn")) return rect(800 - (view?.scrollTop ?? 0), 40);
-    return rect(0, 0);
-  });
+  const shape: Resizable = { above: 800, high: 600, reach: 300, wide: 400 };
+  const restore = resizableView(shape);
   try {
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open.");
@@ -758,15 +759,14 @@ test("an answer that grows with no new words, as its chips fill in, is still fol
     await give(shell, "run-2", "text", { text: "DEMO-10 waits longest: it has waited since May." });
     const view = within(panel()).getByTestId("plan-run");
     expect(view.scrollTop).toBe(300);
-    reach = 2000;
+    shape.reach = 2000;
     await act(async () => {
       resizes.grow();
     });
     expect(view.scrollTop).toBe(800);
   } finally {
-    place.mockRestore();
+    restore();
     resizes.restore();
-    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
     shell.restore();
   }
 });
@@ -789,6 +789,10 @@ function resizableView(shape: Resizable): () => void {
       scrolled.set(this, Math.max(0, Math.min(value, shape.reach)));
     },
   });
+  Object.defineProperty(HTMLDivElement.prototype, "scrollHeight", {
+    configurable: true,
+    get: () => shape.reach + shape.high,
+  });
   const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -802,6 +806,7 @@ function resizableView(shape: Resizable): () => void {
   return () => {
     place.mockRestore();
     Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
+    Reflect.deleteProperty(HTMLDivElement.prototype, "scrollHeight");
   };
 }
 
