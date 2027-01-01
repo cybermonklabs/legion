@@ -1376,11 +1376,12 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOnlyMentionsTheProject(t *testin
 // parents, one of LEGION and one of OTHER, a table of their children, all of OTHER, and ways back
 // whose text holds each statement to the rows of the project it runs for. PostgreSQL shows first
 // what each, run for LEGION, changes: a foreign key that cascades or sets to null, a trigger or a
-// rule of the parents, or a trigger of a table that inherits from the parents, whose rows the
-// change takes too, carries the change to a child of OTHER, so the way back, run by hand for
-// LEGION alone, changes OTHER's rows. So every project rolls back, the import of OTHER stops the
-// rollback, and the refusal says why, in the plan and in the run. A foreign key with no action
-// changes no row of OTHER, and that way back stays with LEGION.
+// rule of the parents, a trigger of a table that inherits from the parents, whose rows the change
+// takes too, or the condition of a view of the parents that the way back changes, carries the
+// change to a child of OTHER, so the way back, run by hand for LEGION alone, changes OTHER's rows.
+// So every project rolls back, the import of OTHER stops the rollback, and the refusal says why, in
+// the plan and in the run. A foreign key with no action changes no row of OTHER, and that way back
+// stays with LEGION.
 func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsReachesAnother(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1435,6 +1436,12 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsReachesAnother(
 				"create trigger review_scope_moves after delete on review_scope_heir for each row execute function review_scope_moves();\n",
 			changed: moved,
 			why:     "tables inherit from review_scope_parent"},
+		{name: "a delete through a view whose condition carries it to another project", wayBack: `delete from review_scope_view where project = '<PROJECT>';`,
+			schema: child + ");\n" + othersChild +
+				"create function review_scope_moves() returns boolean language plpgsql as $f$ begin update review_scope_child set project = 'MOVED' where id = 4; return true; end $f$;\n" +
+				"create view review_scope_view as select * from review_scope_parent where review_scope_moves();\n",
+			changed: moved,
+			why:     "review_scope_view is no plain table"},
 		{name: "a delete whose foreign key has no action", wayBack: deleteLegion,
 			schema:  child + ");\n" + othersChild,
 			changed: `select count(*) from review_scope_parent where project = 'LEGION'`},
