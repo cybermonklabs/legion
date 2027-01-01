@@ -118,6 +118,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		}
 		var moved bool
 		if !ok {
+			b.buildPassFailed.Delete(repo)
 			moved, err = b.startStaging(ctx, repo, &budget)
 		} else {
 			moved, err = b.advanceStaging(ctx, s, dbNow, &cache)
@@ -358,9 +359,8 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if errors.Is(err, errPeerReadPending) {
 		return false, nil
 	}
-	if s.Tester == TesterBuild && s.SHA != "" && len(s.Pushes) > 0 && !s.Pushes[len(s.Pushes)-1].SentAt.IsZero() {
-		b.buildPassFailed.Store(s.Repo, err != nil)
-	}
+	sentBuild := s.Tester == TesterBuild && s.SHA != "" && len(s.Pushes) > 0 && !s.Pushes[len(s.Pushes)-1].SentAt.IsZero()
+	b.buildPassFailed.Store(s.Repo, sentBuild && err != nil)
 	if moved {
 		return moved, err
 	}
@@ -375,6 +375,9 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 	if err != nil {
 		if reason := buildStallReason(s, dbNow); reason != "" {
 			if ended, endErr := b.endStalledBuild(ctx, s, reason, err); ended || endErr != nil {
+				if ended {
+					b.buildPassFailed.Delete(s.Repo)
+				}
 				return ended, endErr
 			}
 		}

@@ -153,8 +153,8 @@ type Bot struct {
 	staleBaseNoticed map[string]string
 
 	stagingLogs stagingLogState
-	// buildPassFailed holds, for each repository, whether this bot's last pass on a build staging's
-	// sent push failed (claimStagingStep).
+	// buildPassFailed holds, for each repository, whether this bot's last staging pass was on a
+	// build staging's sent push and failed, while that staging is in flight (claimStagingStep).
 	buildPassFailed sync.Map
 
 	once           sync.Once
@@ -403,10 +403,12 @@ func (b *Bot) Step(ctx context.Context) {
 }
 
 // claimStagingStep claims the staging step of repo for this bot, where no bot claimed it within the
-// staging interval. Where this bot's last pass on a build staging failed, it waits one step interval
-// more than a peer that ticks last can wait: a peer that can read the build then claims the step
-// first, so a bot that cannot read it does not keep the peer from recording its good reads
-// (buildStallReason). Where every bot fails, the step runs at that longer interval.
+// staging interval. Where this bot's last pass on a build staging in flight failed, it waits two
+// step intervals more: a peer that can read the build and reaches the repository in each of its
+// steps claims the step first, so a bot that cannot read the build does not keep that peer from
+// recording its good reads (buildStallReason). This is a priority, not a promise: a peer whose
+// steps run long can still come after it. Where every bot fails, the step runs at the longer
+// interval.
 func (b *Bot) claimStagingStep(ctx context.Context, repo string) (bool, error) {
 	intervals := b.intervals()
 	interval := intervals.Staging

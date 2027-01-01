@@ -45,13 +45,15 @@ func sameTime(stored *time.Time, at time.Time) bool {
 // row, as a start of a Job does (AppendBuildEvent), so the stamp and a stalled end, which holds the
 // row while it compares the stamp (stagingProgressMatches), have one order: the end refuses a stamp
 // that committed first, and a stamp that waited for an end that ended the staging stamps nothing.
+// A stamp within mergebot.BuildReadStampEvery of the push's last one keeps it.
 func (s *Store) RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for key share`, repo, id)
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update merge_bot_staging_pushes set build_read_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null`, repo, id, n)
+		_, err = tx.Exec(ctx, `update merge_bot_staging_pushes set build_read_at=now() where repo=$1 and staging=$2 and n=$3 and sent_at is not null
+			and (build_read_at is null or build_read_at <= now() - $4::bigint * interval '1 microsecond')`, repo, id, n, mergebot.BuildReadStampEvery.Microseconds())
 		return err
 	})
 }
