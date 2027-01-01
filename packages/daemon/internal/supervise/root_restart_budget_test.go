@@ -3,6 +3,7 @@ package supervise
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -139,9 +140,15 @@ func TestARootArchitectHeldAtItsLimitIsLaunchedAgainOnceTheHourPasses(t *testing
 		t.Fatalf("the start after the second failure left %d launches in all and wake %+v, want 2 and a %s wake: the hour holds the "+
 			"limit of one failed launch", got, wake, WakeLaunchHeld)
 	}
-	h.advance(launchFailureWindow)
+	// The rig moves its clock by literal durations, not by launchFailureWindow, so a window other than the hour fails here.
+	h.advance(59 * time.Minute)
+	if got := launches(); got != 2 {
+		t.Fatalf("59m after the held start the architect was launched %d times in all, want 2: the hour's failed launch is not an "+
+			"hour old yet", got)
+	}
+	h.advance(time.Minute)
 	if got := launches(); got != 3 {
-		t.Fatalf("%v after the held start the architect was launched %d times in all, want 3: the hold ends when the hour's failed "+
-			"launch is an hour old", launchFailureWindow, got)
+		t.Fatalf("an hour after the held start the architect was launched %d times in all, want 3: the hold ends when the hour's "+
+			"failed launch is an hour old", got)
 	}
 }
