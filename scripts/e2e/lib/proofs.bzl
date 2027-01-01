@@ -134,7 +134,12 @@ _DEADLINES = {"large": 840, "medium": 280, "small": 60}
 
 PARENT_WAITS_PARTS = [
     "released-and-closed",
+    "no-child-input",
+    "older-wire",
     "held-boot",
+    "stream-orders",
+    "restart-orders",
+    "listing-orders",
 ]
 
 OWNER_STEPS_CLIENT_PARTS = [
