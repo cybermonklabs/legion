@@ -11242,7 +11242,10 @@ function installEnvoyToolExecute(
             const { relay } = vars;
             const saving = (
               isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
-            ).then(() => saveRepeatedFollows(saves, relay, [...followedBefore], named));
+            ).then(() => {
+              const repeated = [...followedBefore].filter((topic) => !waiting.isOvertaken(topic));
+              return saveRepeatedFollows(saves, relay, repeated, named);
+            });
             saving.catch(() => undefined);
             try {
               const answer = await registrations.register({

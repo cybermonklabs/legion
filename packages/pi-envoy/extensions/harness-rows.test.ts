@@ -1121,6 +1121,49 @@ describe("a follow of a topic that the process follows already", () => {
     }
   });
 
+  test("an unfollow that comes between the two saves of a subscribe with a new topic stays saved, also where the listener refuses it", async () => {
+    const sessionID = "ses_rows_between_saves";
+    const added = "notifications.team.rows-between-saves";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 97 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const saved = { sessionID, entries };
+    const first = await opened(processes, processes.start("p1", { offset: 1_000 }), saved);
+    await acted(scheduler, first, "follow", () => follow(first));
+    const refusing = listener.holdNext(removes(TOPIC), "before-apply");
+    const { pending } = await act(scheduler, first, "calls", () =>
+      Promise.all([
+        first.tool("envoy_subscribe", { topics: [TOPIC, added] }),
+        first.tool("envoy_unsubscribe", { topics: [TOPIC] }),
+      ])
+    );
+    await refusing.reached;
+    refusing.fail(400);
+    const [, removal] = await scheduler.settled("p1's calls", pending);
+    await scheduler.settled("p1's shutdown", first.shutdown());
+    const { state } = savedIn(entries);
+    const second = await opened(processes, processes.start("p2", { offset: 2_000 }), saved);
+    try {
+      const followed = await scheduler.settled("the followed topics", second.followed());
+      expect({
+        refused: String(removal.details.registration_error).includes("400"),
+        saved: [TOPIC, added].map((topic) => state?.topics.includes(topic)),
+        owed: state?.unfollowed?.includes(TOPIC),
+        followed: [TOPIC, added].map((topic) => followed.includes(topic)),
+        row: [TOPIC, added].map((topic) => registered(listener, sessionID, topic)),
+      }).toEqual({
+        refused: true,
+        saved: [false, true],
+        owed: true,
+        followed: [false, true],
+        row: [false, true],
+      });
+    } finally {
+      await scheduler.settled("p2's shutdown", second.shutdown());
+    }
+  });
+
   test("it leaves the saved follows and their times as they were, also after a restart", async () => {
     const listener = createListenerModel();
     const processes = useSimProcesses(listener, entry, { seed: 162 });

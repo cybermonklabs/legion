@@ -193,6 +193,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
   Claude Code saves it with the time of that ask, and only where the records no longer hold its topic (`followAgain`).
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
+  It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
   A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
   A running host takes such a topic out too, at a heartbeat.
