@@ -1820,6 +1820,11 @@ describe("executeDispatchTool", () => {
       attempt: 2,
     },
     { answers: "attempt 1 where none reached a session", sessions: [null, null], attempt: 1 },
+    {
+      answers: "the attempt that reached a replaced session, though a later one waits for a role",
+      sessions: ["ses_before", ""],
+      attempt: 1,
+    },
   ];
   const attemptsTo = (sessions: readonly (string | null)[]) =>
     sessions.map((session, index) => ({ attempt: index + 1, session_id: session }));
@@ -1864,10 +1869,17 @@ describe("executeDispatchTool", () => {
     });
   }
 
-  test("a bare --in-reply-to in a conversation this session may not read still asks Dispatch to take the reply", async () => {
+  test.each([
+    ["the attempt before one that a stop withdrew", {}, { withdrawn_at: "2027-01-01T00:00:00Z" }],
+    ["the accepted attempt before a later one", { accepted_as: "user_turn" }, {}],
+  ])("a bare --in-reply-to answers %s", async (_, first, second) => {
+    const deliveries = [
+      { attempt: 1, session_id: "ses_reader", ...first },
+      { attempt: 2, session_id: "ses_reader", ...second },
+    ];
     const dispatch = recordingDispatch((method) =>
       method === "GET"
-        ? response({ code: "THREAD_FORBIDDEN", error: "not in this direct conversation" }, 403)
+        ? response({ message: { id: NAMED_COMMENT, deliveries }, replies: [] })
         : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
     );
 
@@ -1879,6 +1891,28 @@ describe("executeDispatchTool", () => {
 
     expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
   });
+
+  test.each([
+    ["a conversation this session may not read", 403, "THREAD_FORBIDDEN"],
+    ["a side question about a definition, which is no message", 404, "MESSAGE_NOT_FOUND"],
+  ])(
+    "a bare --in-reply-to to %s still asks Dispatch to take the reply",
+    async (_, status, code) => {
+      const dispatch = recordingDispatch((method) =>
+        method === "GET"
+          ? response({ code, error: "not read" }, status)
+          : response({ id: "reply-1", issue_key: null, body: "On it." }, 201)
+      );
+
+      await sessionCall(
+        "dispatch_message",
+        { in_reply_to: NAMED_COMMENT, body: "On it." },
+        dispatch.fetchImpl
+      );
+
+      expect(dispatch.calls.at(-1)).toMatchObject({ method: "POST", body: { attempt: 1 } });
+    }
+  );
 
   test("a bare --in-reply-to reports the answer posted though Dispatch stores its line ends as \\n", async () => {
     const dispatch = recordingDispatch((method) =>

@@ -37,6 +37,7 @@ import {
 import { anchor, readRefOwner, resolveArtifact } from "./document-targets";
 import {
   dispatchAnswered,
+  dispatchNotFound,
   refusalWithCode,
   refuseMissingOfRef,
   refuseMissingPost,
@@ -455,15 +456,21 @@ type ReplyParent =
   | { readonly kind: "owned"; readonly owner: Owner; readonly document?: ResolvedArtifact }
   | { readonly kind: "direct"; readonly attempt: number };
 
-type Delivered = MessageDelivery | NonNullable<Comment["deliveries"]>[number];
+type Delivered = Pick<MessageDelivery, "attempt"> &
+  Partial<Pick<MessageDelivery, "accepted_as" | "withdrawn_at">> & {
+    readonly session_id?: string | null;
+  };
 
 function newestAttemptThatReached(
-  deliveries: readonly Pick<Delivered, "attempt" | "session_id">[] | null | undefined,
+  deliveries: readonly Delivered[] | null | undefined,
   session: string | undefined
 ): number {
-  const reached = (deliveries ?? []).filter((delivery) => delivery.session_id != null);
+  const reached = (deliveries ?? []).filter(
+    (delivery) => Boolean(delivery.session_id) && delivery.withdrawn_at == null
+  );
   const own = reached.filter((delivery) => delivery.session_id === session);
-  const answerable = own.length > 0 ? own : reached;
+  const accepted = own.filter((delivery) => delivery.accepted_as === "user_turn");
+  const answerable = [accepted, own].find((attempts) => attempts.length > 0) ?? reached;
   return Math.max(1, ...answerable.map((delivery) => delivery.attempt));
 }
 
@@ -480,8 +487,8 @@ async function messageAttempt(
     const named = [message, ...(replies ?? [])].find((post) => post.id === id);
     return newestAttemptThatReached(named?.deliveries, hostSession);
   } catch (error) {
-    if (isHiddenThread(error)) return 1;
-    throw refuseMissingPost(error, { kind: "message", id });
+    if (isHiddenThread(error) || dispatchNotFound(error, "message")) return 1;
+    throw error;
   }
 }
 
