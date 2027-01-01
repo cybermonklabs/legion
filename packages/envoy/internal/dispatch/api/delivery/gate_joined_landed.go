@@ -263,9 +263,11 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 // landed at each head and base where a row of a receipt it affects, not withdrawn, holds joined
 // scopes or, while the pull request is open, holds the kept carry of a join, whether or not an
 // approval stood behind that carry (endChangedPlanApprovals). It affects a receipt whose task's merge
-// work or checks it changes, or the definition or attesting checks of another of the receipt's merge
-// contributors (workflowstore.TaskWorkflow.MergeContributors); a join's receipt has more than one
-// contributor. The kept carry of a delivery of one task stands. A merge in that state delivers the
+// work or checks it changes, or the definition, the separate merge or the attesting checks of another
+// of the receipt's merge contributors under the plan before the change or the new plan
+// (workflowstore.TaskWorkflow.MergeContributors, over the stored inputs and their delivery as read
+// before the change); a join's receipt has more than one contributor. The kept carry of a delivery of
+// one task stands. A merge in that state delivers the
 // source's work through the carry kept at base, as for a delivery of one task, and the joined inputs'
 // work only once a read of the merge commit finds it there
 // (workflowstore.TaskWorkflow.UnheldJoinedInputs): the kept carry proves no joined input. A merge
