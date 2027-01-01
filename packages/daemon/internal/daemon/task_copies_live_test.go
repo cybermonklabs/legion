@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -331,7 +331,7 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 			l.nothingRead("task %s was told no revision to start from for %s", id, baseID)
 		}
 	}
-	issueDir, err := sandbox.WorkspaceDir(ghrepo.MustParse(composedSourceRepo), l.key)
+	issueDir, err := rolestart.WorkspaceDir(ghrepo.MustParse(composedSourceRepo), l.key)
 	if err != nil {
 		l.t.Fatal(err)
 	}

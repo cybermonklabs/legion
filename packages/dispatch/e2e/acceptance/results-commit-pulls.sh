@@ -41,7 +41,6 @@ readonly -A sha
 readonly key_commits=(X1 X2 X3 X4 X5 N1 G1 P1) fork_commits=(F1 F2)
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 [[ -z "$evidence" ]] || mkdir -p "$evidence"
 baseline_signin_key="$(openssl rand -hex 32)"
 
