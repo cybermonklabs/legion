@@ -12,6 +12,7 @@ import {
   runOf,
   runView,
   showPlan,
+  statusNow,
   threeRows,
   ticks,
   typeWords,
@@ -142,7 +143,7 @@ test("the newest words win over an old untick and an old title, and the bar says
     const said =
       "Not kept: you had unticked “Set the priority of ‘Export the board as CSV’ DEMO-15”; you had changed the title of the new issue “Parser” to “Parser v2”.";
     expect(runView().querySelector("[data-plan-carried]")?.textContent).toBe(said);
-    expect(within(runView()).getByRole("status").textContent).toContain(said);
+    expect(statusNow().textContent).toContain(said);
   } finally {
     bar.restore();
   }

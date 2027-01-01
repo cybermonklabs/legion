@@ -143,13 +143,18 @@ export function readChangeRun(id: string, signal?: AbortSignal): Promise<ChangeR
   );
 }
 
+export type StopReason = "superseded";
+
 export async function stopChangeRun(
   id: string,
-  login: string | undefined
+  login: string | undefined,
+  reason?: StopReason
 ): Promise<ChangeRun | undefined> {
+  const body =
+    reason === undefined ? { state: "stopped" as const } : { reason, state: "stopped" as const };
   const stop = (): Promise<ChangeRun> =>
     api.send(
-      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, { state: "stopped" }),
+      writeRequest("put", "/api/v2/going-runs/{id}/state", { id }, body),
       goingBounds(login)
     );
   let ended: ChangeRun;

@@ -140,10 +140,14 @@ export function openBar({
     const stopped = /^\/api\/v2\/going-runs\/([^/]+)\/state$/u.exec(path)?.[1];
     const run = stopped === undefined ? undefined : runs.get(stopped);
     if (method === "PUT" && run !== undefined) {
+      const replaced =
+        body !== null && typeof body === "object" && Reflect.get(body, "reason") === "superseded";
       const ended = {
         ...run,
         state: "stopped" as const,
-        stop_reason: "STOPPED: its person stopped it",
+        stop_reason: replaced
+          ? "SUPERSEDED: its person's next message replaced it"
+          : "STOPPED: its person stopped it",
       };
       runs.set(run.id, ended);
       return ended;
@@ -280,6 +284,14 @@ export function runView(): HTMLElement {
   return screen.getByTestId("plan-run");
 }
 
+export function statusNow(): HTMLElement {
+  const found = within(runView())
+    .getAllByRole("status")
+    .find((one) => one.closest("[data-plan-earlier]") === null);
+  if (found === undefined) throw new Error("the turn now has no status");
+  return found;
+}
+
 export function writes(bar: Bar, method: string, path: string): readonly unknown[] {
   return bar.sent
     .filter((one) => one.method === method && one.path === path)
@@ -330,7 +342,9 @@ export async function planSeen(bar: Bar, plan = changePlan(threeRows)): Promise<
 }
 
 export function ticks(): HTMLElement[] {
-  return within(screen.getByRole("region", { name: "Plan" })).getAllByRole("checkbox");
+  const plan = runView().querySelector<HTMLElement>("[data-plan-now]");
+  if (plan === null) throw new Error("no plan is shown now");
+  return within(plan).getAllByRole("checkbox");
 }
 
 export function planRowElement(row: number): HTMLElement {
