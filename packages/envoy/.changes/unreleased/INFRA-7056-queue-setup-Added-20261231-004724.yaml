@@ -28,6 +28,9 @@ body: |-
   definite refusal when there is time for another attempt and reply.
   The public receiver keeps idle HTTP connections open for 90 seconds,
   beyond the Amazon Application Load Balancer's default of 60 seconds.
+  To use these receiver changes, update `image` on Amazon, `receiverImage`
+  on Cloud Run, or the container image in your own Kubernetes Deployment
+  to the receiver digest published with this release.
   The receiver queues response and Pub/Sub diagnostics so writes to standard
   error cannot delay the HTTP reply. The listener queues its Pub/Sub
   diagnostics through the same event log. The receiver counts each refusal.
