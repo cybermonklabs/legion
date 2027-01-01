@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
@@ -557,8 +556,14 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 		{"an unquoted greater-than is not a container", "Send:\n\n```json\n> {\"kind\":\"chart\",\"title\":\"By status\"}\n```\n\nAsk Ana first.", "Send:\n\n```json\n> {\"kind\":\"chart\",\"title\":\"By status\"}\n```\n\nAsk Ana first."},
 		{"a greater-than inside a quoted body is not a second container", "Send:\n\n> ```json\n> > {\"kind\":\"chart\",\"title\":\"By status\"}\n> ```\n\nAsk Ana first.", "Send:\n\n> ```json\n> > {\"kind\":\"chart\",\"title\":\"By status\"}\n> ```\n\nAsk Ana first."},
 		{"invalid JSON", "Send:\n\n```json\n{\"kind\":\"chart\",\n```\n\nAsk Ana first.", "Send:\n\n```json\n{\"kind\":\"chart\",\n```\n\nAsk Ana first."},
+		{"an open draw block that also holds words", "Open work:\n\n```draw\n{\"kind\":\"chart\"}\nAsk Ana first.", "Open work:\n\n```draw\n{\"kind\":\"chart\"}\nAsk Ana first."},
+		{"an open draw block in a quote that also holds words", "Open work:\n\n> ```draw\n> {\"kind\":\"chart\"}\n> Ask Ana first.", "Open work:\n\n> ```draw\n> {\"kind\":\"chart\"}\n> Ask Ana first."},
+		{"a no-break space behind the closing marks of a draw block", "Open work:\n\n```draw\n{\"kind\":\"chart\"}\n```\u00a0\nAsk Ana first.", "Open work:\n\n```draw\n{\"kind\":\"chart\"}\n```\u00a0\nAsk Ana first."},
+		{"an open draw block that holds JSON alone", "Open work:\n\n> ```draw\n> {\"kind\":\"chart\"}\n\nAsk Ana first.", ""},
+		{"an open draw block that holds two JSON values", "Open work:\n\n> ```draw\n> {\"kind\":\"chart\"}\n> {\"kind\":\"metric\"}\n\nAsk Ana first.", ""},
+		{"an open draw block whose JSON is cut off", "Open work:\n\n> ```draw\n> {\"kind\":\"chart\",\n\nAsk Ana first.", ""},
 	} {
-		got, err := core.GoingStoredAnswerForTest(c.answer, core.GoingRunResultsFieldsForTest{Drawn: true, Blocks: []any{block}})
+		got, err := apiMoveGoing.GoingStoredAnswerForTest(c.answer, apiMoveGoing.GoingRunResultsFieldsForTest{Drawn: true, Blocks: []any{block}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -598,7 +603,7 @@ func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
 			if c.notDrawn {
 				blocks = nil
 			}
-			got, err := core.GoingStoredAnswerForTest(c.answer, core.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: blocks})
+			got, err := apiMoveGoing.GoingStoredAnswerForTest(c.answer, apiMoveGoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: blocks})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -632,7 +637,7 @@ func TestAStoredAnswerReadsEachLineEndingAsALineFeedBeforeItLeavesOutABlock(t *t
 	block := map[string]any{"kind": "chart", "title": "By status"}
 	stored := func(t *testing.T, answer string) string {
 		t.Helper()
-		got, err := core.GoingStoredAnswerForTest(answer, core.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: []any{block}})
+		got, err := apiMoveGoing.GoingStoredAnswerForTest(answer, apiMoveGoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true, Blocks: []any{block}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -691,7 +696,7 @@ func TestAStoredAnswerWithNoDrawnBlockKeepsItsTextWithLineFeeds(t *testing.T) {
 		{"a command", "Run it:\r\r```sh\r\nmake test\r```\n", "Run it:\n\n```sh\nmake test\n```\n"},
 		{"line feeds alone", "Open work:\n\n- Ask Ana first.\nThen wait.\n", "Open work:\n\n- Ask Ana first.\nThen wait.\n"},
 	} {
-		got, err := core.GoingStoredAnswerForTest(c.answer, core.GoingRunResultsFieldsForTest{Read: true, Drawn: true})
+		got, err := apiMoveGoing.GoingStoredAnswerForTest(c.answer, apiMoveGoing.GoingRunResultsFieldsForTest{Read: true, Drawn: true})
 		if err != nil || got != c.want {
 			t.Errorf("%s: goingStoredAnswer(%q) = %q, %v, want %q", c.name, c.answer, got, err, c.want)
 		}

@@ -2,6 +2,8 @@ package text
 
 import "strings"
 
+const removedBlock = "<!-- -->"
+
 type fenceCut struct {
 	drop                     func(info, body string) bool
 	text                     string
@@ -42,7 +44,7 @@ func (c *fenceCut) close(past int) {
 	c.out.WriteString(c.text[c.kept:c.start])
 	if !c.discard {
 		c.out.WriteString(c.text[c.start:c.prefix])
-		c.out.WriteString("<!-- -->")
+		c.out.WriteString(removedBlock)
 		c.out.WriteString(c.text[c.end:c.next])
 	}
 	c.kept = past
@@ -61,8 +63,7 @@ func DropFences(markdown string, drop func(info, body string) bool) string {
 	}
 	cut.out.WriteString(unmarked[cut.kept:])
 	rest := cut.out.String()
-	end, _ := lineBounds(rest, 0)
-	if strings.TrimRight(rest[:end], " \t") == "---" {
+	if past, unclosed := frontMatterEnd(rest); past > 0 || unclosed {
 		return markdown[:mark] + "\n" + rest
 	}
 	if mark == 0 {

@@ -27,9 +27,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var agentPrograms = []string{shimwire.AgentProgramClaudeCode, shimwire.AgentProgramCodex}
@@ -92,8 +94,7 @@ func (p *agentProcess) Wait() error {
 // nil only when nothing of the role is left. In a microVM the launcher holds the role's user
 // namespace and sweeps it; outside one role-init is the init of a PID namespace of its own, so its
 // end ends the role with it. With no namespaces at all the launcher ends every process below itself
-// (endScope); as the first process of its container it ends the program's group here, and
-// the rest once the program has ended (cleanExitedGeneration).
+// (endScope), or without Config.ReapOrphans the program's group alone.
 func (p *agentProcess) End(ctx context.Context) error {
 	active := p.active
 	if active.process == nil {
@@ -269,6 +270,39 @@ func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, 
 	return route, env, err
 }
 
+var launcherLife = randomID()
+
+func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	hold, err := h.m.holdRoleCommand(h.generation, cancel)
+	if err != nil {
+		return
+	}
+	defer h.m.clearCommandHomes()
+	defer h.m.releaseRoleCommand(hold)
+	self, err := h.m.cfg.ownExecutable()
+	if err == nil {
+		err = h.m.Beside(ctx, roleCommand{
+			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, dir},
+			Env:  env, Generation: h.generation, Directory: dir,
+		})
+	}
+	switch {
+	case ctx.Err() != nil && !errors.Is(err, errCommandLeft):
+		// The end of the build can be seen before the stop that caused it, and err then says only how the build ended.
+		forget := h.m.cfg.forgetCodegraphBuild
+		if forget == nil {
+			forget = workspace.ForgetStoppedCodegraphBuild
+		}
+		if err := forget(dir, shimwire.EnvValue(env, shimwire.AgentRunEnv)); err != nil {
+			h.m.logf("launcher: generation %d of role %s: the stop ended a build of the CodeGraph index of %s, and what it left stays: %v", h.generation, h.m.role, dir, err)
+		}
+	case err != nil:
+		h.m.logf("launcher: generation %d of role %s: the CodeGraph index of %s is not built: %v", h.generation, h.m.role, dir, err)
+	}
+}
+
 type lastLines struct {
 	mu   sync.Mutex
 	said []byte
@@ -296,6 +330,7 @@ type agentDaemon struct {
 	m          *manager
 	generation uint64
 	active     *child
+	beside     func()
 }
 
 func (d *agentDaemon) session() string {
@@ -437,8 +472,11 @@ func (d *agentDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int,
 // Opened takes the orders that the agent follows from now on.
 func (d *agentDaemon) Opened(orders agentrun.Orders) {
 	d.m.mu.Lock()
-	defer d.m.mu.Unlock()
 	d.active.orders = orders
+	d.m.mu.Unlock()
+	if d.beside != nil {
+		go d.beside()
+	}
 }
 
 // Changed takes the conversation and the turn of the run. It waits for nothing: the state goes to
@@ -448,12 +486,41 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 	if state.Conversation == "" {
 		d.active.agentRun = nil
 	} else {
-		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn, WantsTask: state.WantsTask}
+		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
+			WantsTask: state.WantsTask, EndsUnsent: state.EndsUnsent, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
 	d.m.mu.Unlock()
 	go func() { _ = d.m.state() }()
+}
+
+const (
+	unsavedAfter      = time.Minute
+	unsavedErrorRunes = 500
+)
+
+func (m *manager) conversationMissed(active *child, missed error, now time.Time) {
+	m.mu.Lock()
+	told := active.unsaved
+	switch {
+	case missed == nil:
+		active.missedSince, active.unsaved = time.Time{}, nil
+	case active.missedSince.IsZero():
+		active.missedSince = now
+	case told == nil && now.Sub(active.missedSince) >= unsavedAfter:
+		active.unsaved = &shimwire.LauncherUnsaved{Since: active.missedSince.UTC(), Error: redact.Runes(missed.Error(), unsavedErrorRunes)}
+	}
+	tells := active.agentRun != nil && active.unsaved != told
+	if tells {
+		run := *active.agentRun
+		run.Unsaved = active.unsaved
+		active.agentRun = &run
+	}
+	m.mu.Unlock()
+	if tells {
+		go func() { _ = m.state() }()
+	}
 }
 
 func (m *manager) agentCall(ctx context.Context, id string, frame shimwire.Frame) (shimwire.Frame, error) {
@@ -616,7 +683,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, filepath.Dir(clients))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
@@ -741,6 +808,10 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err := host.prepareVolume(life, env); err != nil {
 		return err
 	}
+	warm := shimwire.EnvValue(env, shimwire.WarmCodegraphEnv) == "1"
+	if warm {
+		env = append(slices.Clip(env), fmt.Sprintf("%s=%s/%s/%d", shimwire.AgentRunEnv, launcherLife, m.role, command.Generation))
+	}
 	var err error
 	own := env
 	if env, err = active.login.Open(life, env); err != nil {
@@ -759,9 +830,12 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		claude.UseModelRoute(route, env)
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
+	if warm {
+		daemon.beside = func() { host.warmCodegraph(life, env, command.Agent.Directory) }
+	}
 	started := make(chan error, 1)
 	running = true
-	m.startBeside(life, command, own, settings)
+	leave := m.startBeside(life, command, own, settings)
 	go func() {
 		m.takeReports(active)
 		err := m.agentRunner()(life, settings, program, host, daemon)
@@ -774,6 +848,12 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		}
 		m.mu.Unlock()
 		m.leaveReports(ctx, active)
+		select {
+		case <-active.agentSpawned:
+			leave(besideLeaves)
+		default:
+			leave(0)
+		}
 		close(active.runEnded)
 		started <- err
 	}()

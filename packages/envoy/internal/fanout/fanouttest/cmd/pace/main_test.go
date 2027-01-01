@@ -36,6 +36,7 @@ func TestRunRefusesArgumentsThatNameNoWholeRun(t *testing.T) {
 		{"a short play of the smoke", with("-short-play=5s"), "short play"},
 		{"a wait for steady disks shorter than one window", with("-steady-p99=5ms", "-steady-within=10s"), "-steady-window"},
 		{"a rate that no number of writers makes", with("-steady-p99=5ms", "-steady-rate=301"), "-steady-rate"},
+		{"no time by which the clocks can differ", with("-steady-clocks=0s"), "-steady-clocks is 0s"},
 		{"a figure without its name", with("-disk-writes=15800"), "disk-writes"},
 		{"half of what a server may use", with("-server-cores=5"), "-server-cores-high"},
 		{"a lead for a server that is none", with("-lead=n4"), "-lead"},

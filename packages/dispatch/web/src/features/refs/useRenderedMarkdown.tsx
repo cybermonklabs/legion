@@ -1,6 +1,7 @@
 import { drawCellLineWidths, type ProseMirrorNode } from "@legion/proof-editor/display";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import {
+  type ComponentType,
   type ReactNode,
   type RefObject,
   useContext,
@@ -127,12 +128,21 @@ export type PaintMarkdown = (
   beforeAttach?: BeforeMarkdownAttach
 ) => void;
 
+interface PortalledParts {
+  readonly asks: readonly AskBlockHost[];
+  readonly Card: ComponentType<{ host: AskBlockHost }> | undefined;
+  readonly pictures: readonly PictureAnchor[];
+  readonly pictureVariant: "block" | "framed" | "inline";
+  readonly preserving: boolean;
+  readonly references: readonly ReferenceAnchor[];
+}
+
 export interface RenderedMarkdown {
   drawnReferences: ReferenceLinking | undefined;
   isFallback: boolean;
   isPending: boolean;
   isSource: boolean;
-  portals: ReactNode;
+  portals: PortalledParts;
 }
 
 export type DecorateMarkdown = (element: HTMLElement) => void;
@@ -1176,15 +1186,32 @@ export function useRenderedMarkdown(
     owed.hold.release();
   }, [askHosts, pictureAnchors, referenceAnchors]);
 
-  const portals = useHeldMarkdown(referenceAnchors, pictureAnchors);
-
   return {
     drawnReferences,
     isFallback,
     isPending,
     isSource,
-    portals: [
-      ...portals.references.map(
+    portals: {
+      ...useHeldMarkdown(referenceAnchors, pictureAnchors),
+      asks: askHosts,
+      Card,
+      pictureVariant: pictures,
+      preserving,
+    },
+  };
+}
+
+export function MarkdownPortals({
+  asks,
+  Card,
+  pictures,
+  pictureVariant,
+  preserving,
+  references,
+}: PortalledParts): ReactNode {
+  return (
+    <>
+      {references.map(
         ({ address, anchor, host, holdsPicture, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
@@ -1200,8 +1227,8 @@ export function useRenderedMarkdown(
             host,
             preserving ? `ref-${portalKey(host)}` : key
           )
-      ),
-      ...portals.pictures.map((picture) =>
+      )}
+      {pictures.map((picture) =>
         createPortal(
           picture.route === undefined ? (
             <FramedPicture
@@ -1216,18 +1243,18 @@ export function useRenderedMarkdown(
               linked={picture.linked}
               linkRoute={picture.linkRoute}
               route={picture.route}
-              variant={pictures}
+              variant={pictureVariant}
             />
           ),
           picture.anchor,
           preserving ? `picture-${portalKey(picture.anchor)}` : picture.key
         )
-      ),
-      ...(Card === undefined
-        ? []
-        : askHosts.map((host) => (
-            <Card host={host} key={`ask-${preserving ? portalKey(host.header) : host.key}`} />
-          ))),
-    ],
-  };
+      )}
+      {Card === undefined
+        ? null
+        : asks.map((host) => (
+            <Card host={host} key={preserving ? portalKey(host.header) : host.key} />
+          ))}
+    </>
+  );
 }

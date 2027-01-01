@@ -1,0 +1,14 @@
+# nats-catchup-a-line-for-each-round: a duty tells in each round that the store of the session records is missing, and not only when that begins.
+# package: ./internal/catchup/
+# must fail: TestAHubWithoutTheSessionRecordsServesThePresencesAlone
+--- a/packages/envoy/internal/catchup/duties/keep.go
++++ b/packages/envoy/internal/catchup/duties/keep.go
+@@ -118,7 +118,7 @@
+ 		if held != nil {
+ 			return held, sent
+ 		}
+-		if err != nil && !failing && ctx.Err() == nil {
++		if failing = err != nil; failing && ctx.Err() == nil {
+ 			s.Unread(name, err)
+ 		}
+ 		failing = err != nil

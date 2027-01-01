@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -128,4 +129,16 @@ func TestReadServiceRecordUnderTheKVReadGrant(t *testing.T) {
 		require.Equal(t, presence.ServiceRecord{Revision: revision + 1}, record)
 		require.False(t, record.AbsenceKnown(time.Now()), "an absence is known with no record")
 	})
+}
+
+func TestAnAnswerWithoutAMessageIsAnOutageOfTheServiceRecord(t *testing.T) {
+	t.Parallel()
+	conn := testnats.Connect(t, testnats.URL(t))
+	const prefix = "no-message"
+	testnats.RespondOn(t, conn, prefix+".STREAM.MSG.GET.KV_"+native.PresenceBucket, `{"stream":"KV_OTHER","seq":77}`)
+	js, err := jetstream.NewWithAPIPrefix(conn, prefix)
+	require.NoError(t, err)
+	record, err := presence.ReadServiceRecord(testnats.Context(t), js, native.ReadServiceKey)
+	require.ErrorIs(t, err, jetstream.ErrInvalidJetStreamResponse)
+	require.Zero(t, record)
 }

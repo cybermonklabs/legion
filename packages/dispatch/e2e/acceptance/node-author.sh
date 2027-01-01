@@ -37,7 +37,6 @@ readonly session="node-author-$stamp"
 readonly missing="00000000-0000-4000-8000-000000000000"
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 key=""
 cleanup() {

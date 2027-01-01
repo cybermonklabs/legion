@@ -22,7 +22,7 @@ func TestThePreviousBuildReadsTheTaskIdentityAfterAVersionWithoutTasksThatDoesNo
 	project := uniqueProjectKey(t, "RUNS")
 	previous.createProject(t, project, "Task run starts")
 	_, plan := previous.createIssueIn(t, project, "A plan after a version without tasks that does not parse", task)
-	migrateSQL(t, builds.database, `
+	execPastDeadlocks(t, builds.database, `
 		with added as (
 			insert into artifact_versions (artifact_id, number, markdown) values ($1, 2, $2), ($1, 3, $3) returning id, number
 		)

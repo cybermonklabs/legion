@@ -29,6 +29,20 @@ def dump_batch_payload(reply) -> dict:
     raise GatewayStop('invalid_response')
 
 
+def _spend_tags_alone(headers: str) -> bool:
+    """Whether ANTHROPIC_CUSTOM_HEADERS holds the line x-litellm-tags alone.
+
+    That line names the spend tags of the call, which the gateway writes into its spend row, and it
+    holds no credential. The tool shells of a Claude Code launch on Legion's model_key_command route
+    inherit it, so a batch may run there. The SDK sends each line that has a colon as a header named
+    by the text before the colon, so any other line would add a header that the batch request does
+    not choose.
+    """
+    lines = [line for line in headers.split('\n') if line.strip()]
+    return (len(lines) == 1 and ':' in lines[0]
+            and lines[0].split(':', 1)[0].strip().lower() == 'x-litellm-tags')
+
+
 @contextmanager
 def open_batches(base_url, token, routes, scope):
     """Yield the SDK's batch methods. Each allowed (method, API path) may send once.
@@ -40,7 +54,8 @@ def open_batches(base_url, token, routes, scope):
     _url(base_url)
 
 
-    if (os.environ.get('ANTHROPIC_CUSTOM_HEADERS') or os.environ.get('ANTHROPIC_LOG') == 'debug'
+    headers = os.environ.get('ANTHROPIC_CUSTOM_HEADERS')
+    if (headers and not _spend_tags_alone(headers) or os.environ.get('ANTHROPIC_LOG') == 'debug'
             or logging.getLogger('anthropic._base_client').isEnabledFor(logging.DEBUG)):
         raise GatewayStop('invalid_batch_sdk_environment')
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,7 +39,7 @@ func priorityPageRequest(query url.Values, ids []string, none, some bool) (strin
 
 func (s *Server) servesPriorityPage(ctx context.Context) bool {
 	_, atCut := asof.CutFrom(ctx)
-	return !atCut && !s.PriorityPageOff
+	return !atCut && !s.Hooks.PriorityPageIsOff()
 }
 
 const (
@@ -57,7 +58,7 @@ type priorityPageCursor struct {
 }
 
 func priorityPageCursorOf(issue displaymodel.IssueSummary) string {
-	cursor := priorityPageCursor{Status: core.IssueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
+	cursor := priorityPageCursor{Status: issuekit.IssueStatusOutsidePlace, Rank: issue.Rank, CreatedAt: issue.CreatedAt.UTC(), Key: issue.Key}
 	if place := slices.Index(model.IssueStatuses, issue.Status); place >= 0 {
 		cursor.Status = place + 1
 	}
@@ -86,7 +87,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 	if err := json.Unmarshal(raw, &read); err != nil || read.Status == nil || read.Rank == nil || read.CreatedAt == nil || read.Key == nil || *read.Key == "" {
 		return nil, refusal
 	}
-	if *read.Status < 1 || *read.Status > core.IssueStatusOutsidePlace {
+	if *read.Status < 1 || *read.Status > issuekit.IssueStatusOutsidePlace {
 		return nil, refusal
 	}
 	if !text.Storable(*read.Rank) || !text.Storable(*read.Key) {
@@ -96,7 +97,7 @@ func parsePriorityPageCursor(values []string) (*priorityPageCursor, error) {
 }
 
 var (
-	priorityPageStatusOrder = core.IssueStatusOrderSQL("m.status", true)
+	priorityPageStatusOrder = issuekit.IssueStatusOrderSQL("m.status", true)
 	priorityPageOrder       = priorityPageStatusOrder + `, m.rank, m.created_at, m.issue_key`
 )
 

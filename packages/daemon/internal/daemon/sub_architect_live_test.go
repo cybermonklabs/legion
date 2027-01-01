@@ -38,12 +38,9 @@ import (
 )
 
 const (
-	subArchitectCap       = 6
-	subArchitectClockLag  = time.Hour
-	subArchitectGate      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
-	subArchitectOwnership = "Its own architect is queued and owns its decomposition, children and acceptance while holding the role. " +
-		"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
-		"and its other notices while its architect does not hold the role"
+	subArchitectCap      = 6
+	subArchitectClockLag = time.Hour
+	subArchitectGate     = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
 	subArchitectPlanTask = "plan"
 	subArchitectPlanKey  = "b239b31c-0026-4fd6-8816-c58b7eda3574"
 	subArchitectPlanRun  = "93f067a9-c001-43cd-ac0d-7afc390e661f"
@@ -164,13 +161,7 @@ func (r *subArchitectLive) releaseStep() {
 	if got := fmt.Sprintf("generation=%v launch=%v issues=%v", line.Attrs["generation"], line.Attrs["launch"], line.Attrs["issues"]); got != want {
 		t.Fatalf("the daemon's line for %s's catch-up names %s, want %s", c, got, want)
 	}
-	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, c+" was admitted under "+r.tree)
-	})
-	if !strings.HasSuffix(started.Reason, ". "+subArchitectOwnership) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to end %q", r.tree, c, started.Reason, subArchitectOwnership)
-	}
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
+	r.wantStartUntold(c, r.tree)
 }
 
 func (r *subArchitectLive) grandchildStep() {
@@ -185,16 +176,7 @@ func (r *subArchitectLive) grandchildStep() {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
 	}
 	r.note("read back: the daemon records %s under %s in the tree of %s", g, c, r.tree)
-	startsG := func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, g+" was admitted under "+r.tree)
-	}
-	told := r.waitTold(c, "the child-status notice that "+g+" started", startsG)
-	r.note("read back: a child-status notice on %s's architect topic — %s", c, told.Reason)
-	if root := slices.IndexFunc(r.told(r.tree), startsG); root >= 0 {
-		t.Fatalf("%s's architect topic was also told that %s started; want it told to %s's architect alone", r.tree, g, c)
-	}
-	r.loggedPublish("child-status", g, r.token(c, claim.RoleArchitect))
-	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
+	r.wantStartUntold(g, c, r.tree)
 }
 
 func (r *subArchitectLive) ownershipStep() {
@@ -278,10 +260,7 @@ func (r *subArchitectLive) blockerStep() {
 	if slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool { return row.Issue == e }) {
 		t.Fatalf("after %s closed, the daemon lists %s as holding a slot and still shows it blocked: %+v", b, e, admission.Blocked)
 	}
-	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" was admitted under "+r.tree)
-	})
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
+	r.wantStartUntold(e, r.tree)
 }
 
 func (r *subArchitectLive) failureStep() {
@@ -620,6 +599,19 @@ func (r *subArchitectLive) told(key string) []record.Notice {
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+// wantStartUntold wants no child-status about the start of child on the topic of any architect above it.
+func (r *subArchitectLive) wantStartUntold(child string, above ...string) {
+	r.t.Helper()
+	for _, key := range above {
+		for _, n := range r.told(key) {
+			if n.Kind == "child-status" && strings.HasPrefix(n.Reason, child+" ") {
+				r.t.Fatalf("%s's architect topic was told %q; want nothing of the start of %s, which asks nothing of it", key, n.Reason, child)
+			}
+		}
+		r.note("read back: %s's architect topic holds no child-status about the start of %s", key, child)
+	}
 }
 
 func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) bool) record.Notice {

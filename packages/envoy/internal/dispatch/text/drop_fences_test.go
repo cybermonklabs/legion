@@ -30,6 +30,9 @@ func TestDropFencesTakesOutTheBlocksItIsToldTo(t *testing.T) {
 	for _, row := range []struct{ answer, want string }{
 		{"```draw\n{}\n```\nAfter.", "After."},
 		{"~~~draw\n{}", ""},
+		{"Here it is:\n```draw\n{}", "Here it is:\n<!-- -->\n"},
+		{"> ```draw\n> {}\n> ```\nAfter.", "> <!-- -->\nAfter."},
+		{"```draw\n{}\n```\n---\n> ~~~sql\n> select DEMO-3\n> ~~~", "\n---\n> ~~~sql\n> select DEMO-3\n> ~~~"},
 		{"\ufeff```draw\n{}\n```\nAfter.", "\ufeffAfter."},
 	} {
 		if got := DropFences(row.answer, drawOnly); got != row.want {

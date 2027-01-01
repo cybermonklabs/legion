@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -294,13 +293,33 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	return numbers
 }
 
+func (b *twoBuilds) liveWindow(ctx context.Context) (time.Duration, error) {
+	server := b.current()
+	select {
+	case <-server.Exited:
+		server = b.previous()
+	default:
+	}
+	var rechecks struct {
+		LiveWindowMs int64 `json:"live_window_ms"`
+	}
+	if _, err := tryGetJSON(ctx, server, "/api/v1/artifacts/_test/schema-rechecks", &rechecks); err != nil {
+		return 0, err
+	}
+	return time.Duration(rechecks.LiveWindowMs) * time.Millisecond, nil
+}
+
 func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
+	window, err := b.liveWindow(ctx)
+	if err != nil {
+		return fleetNumbers{}, fmt.Errorf("read the server's live window: %w", err)
+	}
 	var numbers fleetNumbers
 	if err := b.database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
 		from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)`,
-		processes.LiveWindow.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
+		window.Seconds()).Scan(&numbers.live, &numbers.minVersion, &numbers.maxCreatable); err != nil {
 		return fleetNumbers{}, fmt.Errorf("read the live fleet's schema numbers: %w", err)
 	}
 	if numbers.live == 0 {
@@ -1351,7 +1370,7 @@ func tryQueryRows(ctx context.Context, builds *twoBuilds, what, query string, ar
 func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
+	wakeTwoBuildBlockIndexUntil(t, builds.database, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
 		var queued, indexed bool
 		var owed string
 		if err := builds.database.Pool.QueryRow(reading, `
@@ -1387,7 +1406,6 @@ func requireReferencesKeptAcrossBuilds(t *testing.T, builds *twoBuilds, writer, 
 		}
 	}
 	waitForSettlementOwed(t, builds.database, artifactID, false)
-	wakeTwoBuildBlockIndex(t, builds.database)
 	awaitReferencesSettled(t, builds, artifactID)
 	dropped := requireRefsKept(t, documentRefs(t, builds, artifactID), written, apart, "after the "+reader.name+"'s rewrite settled", writer.name, reader)
 	t.Logf("%d of the %d refs rows the %s wrote survived the %s's rewrite", len(written)-len(dropped), len(written), writer.name, reader.name)
@@ -1418,9 +1436,8 @@ func rewriteWriterOnlyReferences(t *testing.T, builds *twoBuilds, writer, reader
 func requireWriterOnlyReferencesBack(t *testing.T, builds *twoBuilds, writer, reader documentSide, rewrite documentEdgesWritten) {
 	artifactID, written, writtenBlocks := rewrite.id, rewrite.refs, rewrite.blocks
 	waitForSettlementOwed(t, builds.database, artifactID, false)
-	wakeTwoBuildBlockIndex(t, builds.database)
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
+	wakeTwoBuildBlockIndexUntil(t, builds.database, fmt.Sprintf("all %d refs rows and %d block edges the %s wrote of the forms only it reads to be back after the %s's rewrite",
 		len(written), len(writtenBlocks), writer.name, reader.name), func() (string, bool) {
 		got, err := tryDocumentRefs(reading, builds, artifactID)
 		if err != nil {
