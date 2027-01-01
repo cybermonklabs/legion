@@ -1,0 +1,14 @@
+# nats-lists-asks-for-the-last-entry-at-once: a call asks for the last entry before all lists were compared
+# package: ./internal/catchup/lists/
+# must fail: TestTheLastEntryIsAskedForByTheRule
+--- a/packages/envoy/internal/catchup/lists/last.go
++++ b/packages/envoy/internal/catchup/lists/last.go
+@@ -107,7 +107,7 @@
+ 		number = r.rowNumber()
+ 	}
+ 	if !c.holder {
+-		if !duty.done {
++		if !duty.done && number == 0 {
+ 			if row := r.byRow(); row != nil && r.fanout.LogID == r.Log.Name && r.fanout.LogSeq >= above {
+ 				return row, nil
+ 			}

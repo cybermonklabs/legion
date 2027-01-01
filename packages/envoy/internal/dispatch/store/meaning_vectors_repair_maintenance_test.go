@@ -75,7 +75,9 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			run:  `vacuum (freeze, index_cleanup off) public.repair_gate_vacuum`,
 			waits: `exists (select from pg_stat_progress_vacuum where pid = $1)
 				and exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'BufferPin')`,
-			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)`,
+			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)
+				and not exists (select from pg_stat_activity where pid <> pg_backend_pid() and datname = current_database()
+					and age(backend_xmin) >= (select age(xid::xid) from public.repair_gate_vacuum_xid))`,
 		},
 		{
 			name: "a CREATE INDEX CONCURRENTLY waiting on another login's writer",
@@ -100,14 +102,14 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 		},
 		{
 			name:        "a named concurrent index drop waiting for a reader",
-			application: MaintenanceIndexBuildApplication,
+			application: IndexBuildApplication,
 			hold:        `select * from public.repair_gate_build`,
 			run:         `drop index concurrently public.repair_gate_drop`,
 			waits:       `exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
 		},
 		{
 			name:        "a named ANALYZE sampling an expression index",
-			application: MaintenanceIndexBuildApplication,
+			application: IndexBuildApplication,
 			hold:        `lock table public.repair_gate_lock in access exclusive mode`,
 			run:         `begin; analyze public.repair_gate_plain`,
 			waits:       `exists (select from pg_stat_activity where pid = $1 and ` + lockwaittest.Waiting + `)`,
@@ -137,10 +139,12 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			if c.settled != "" {
-				testwait.Until(t, "no transaction older than the command's rows to run", func() (string, bool) {
+				testwait.Until(t, "no transaction older than the command's rows to run, and no older snapshot in the database", func() (string, bool) {
 					var settled bool
 					var oldest string
-					if err := db.Pool.QueryRow(ctx, `select `+c.settled+`, pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&settled, &oldest); err != nil {
+					if err := db.Pool.QueryRow(ctx, `select `+c.settled+`, pg_snapshot_xmin(pg_current_snapshot())::text || ', the snapshots: ' ||
+						coalesce((select string_agg(format('%s %s', backend_type, backend_xmin), '; ') from pg_stat_activity
+							where pid <> pg_backend_pid() and datname = current_database() and backend_xmin is not null), 'none')`).Scan(&settled, &oldest); err != nil {
 						t.Fatal(err)
 					}
 					return "the oldest running transaction is " + oldest, settled
@@ -173,31 +177,33 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				}
 				return w
 			}
-			testwait.Until(t, "the command to wait on the other login", func() (string, bool) {
-				select {
-				case <-finished:
-					t.Fatalf("the command ended before it waited on the other login: %v", ran)
-				default:
-				}
-				if waiting() {
-					return "waiting", true
-				}
-				var seen string
-				if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(format('%s %s %s/%s', pid, backend_type, wait_event_type, wait_event), '; '), 'none')
-					from pg_stat_activity where pid = $1 or leader_pid = $1`, pid).Scan(&seen); err != nil {
-					t.Fatal(err)
-				}
-				return "its backend and workers: " + seen, false
-			})
+			untilWaiting := func(when string) {
+				t.Helper()
+				testwait.Until(t, "the command to wait on the other login "+when, func() (string, bool) {
+					select {
+					case <-finished:
+						t.Fatalf("the command ended, and did not wait on the other login %s: %v", when, ran)
+					default:
+					}
+					if waiting() {
+						return "waiting", true
+					}
+					var seen string
+					if err := db.Pool.QueryRow(ctx, `select coalesce(string_agg(format('%s %s %s/%s', pid, backend_type, wait_event_type, wait_event), '; '), 'none')
+						from pg_stat_activity where pid = $1 or leader_pid = $1`, pid).Scan(&seen); err != nil {
+						t.Fatal(err)
+					}
+					return "its backend and workers: " + seen, false
+				})
+			}
+			untilWaiting("before the pass")
 			pass(t, "queue a repair while the command waits")
 			var hasXID bool
 			if err := db.Pool.QueryRow(ctx, `select backend_xid is not null from pg_stat_activity where pid = $1`, pid).Scan(&hasXID); err != nil {
 				t.Fatal(err)
 			}
 			t.Logf("maintenance command has assigned xid: %t", hasXID)
-			if !waiting() {
-				t.Fatal("the command no longer waits after the pass, so the pass did not run beside it")
-			}
+			untilWaiting("after the pass")
 			if c.holds {
 				if !queued(t) {
 					t.Error("a repair observed after the command's transaction began was claimed while it stayed open")
@@ -215,9 +221,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				if !queued(t) {
 					t.Error("control: a repair observed after an ordinary transaction of the dispatch login began was claimed while that transaction stayed open")
 				}
-				if !waiting() {
-					t.Fatal("the command no longer waits after the control's pass")
-				}
+				untilWaiting("after the control's pass")
 				if err := older.Rollback(ctx); err != nil {
 					t.Fatal(err)
 				}
@@ -271,7 +275,7 @@ func TestMeaningVectorRepairWaitsForWritersButNotMaintenanceIdentities(t *testin
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
 	execFixture(t, ctx, db, "make the named writer's table", `create table repair_named_writes (id integer)`)
-	for _, application := range []string{MaintenanceIndexBuildApplication, IndexBuildApplication, MeaningVectorPassApplicationName, MaintenanceApplicationPrefix + "other", "dispatch-writer"} {
+	for _, application := range []string{IndexBuildApplication, SearchBM25BuildApplication, MeaningVectorPassApplicationName, MaintenanceApplicationPrefix + "other", "dispatch-writer"} {
 		t.Run(application, func(t *testing.T) {
 			t.Run("writing", func(t *testing.T) {
 				open, err := db.Pool.Begin(ctx)
@@ -369,8 +373,8 @@ func TestMaintenanceCountsNowhereInTheReadOfOpenWriters(t *testing.T) {
 		name, application, command string
 		counts                     bool
 	}{
-		{name: "an index build's session", application: MaintenanceIndexBuildApplication},
-		{name: "an owed index build's session", application: IndexBuildApplication},
+		{name: "an index build's session", application: IndexBuildApplication},
+		{name: "a bm25 index build's session", application: SearchBM25BuildApplication},
 		{name: "a VACUUM", command: "VACUUM"},
 		{name: "a CREATE INDEX CONCURRENTLY", command: "CREATE INDEX CONCURRENTLY"},
 		{name: "a REINDEX CONCURRENTLY", command: "REINDEX CONCURRENTLY"},

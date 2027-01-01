@@ -1,0 +1,14 @@
+# nats-native-verifier-info-from-anywhere: the server's own answer may come from each account with stores.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/the-servers-info-from-another-account
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -393,7 +393,7 @@
+ 				continue
+ 			}
+ 			covering++
+-			if i.From != want {
++			if i.From != want && !j.onNewServers() {
+ 				j.refuse(RuleJSAPIInfo, a.Name, info, "it takes %s from %s, not %s", info, i.From, want)
+ 			}
+ 		}

@@ -26,6 +26,10 @@ const (
 	issuesToken = "issues"
 )
 
+// KeysInfo names, to the signing key's derivation, the keys that seal the room bus. Processes that
+// derive them under another name cannot read each other's messages.
+const KeysInfo = "dispatch document rooms v1"
+
 var sendBound = envoybus.QueueBound{Messages: 1024, Bytes: 16 << 20}
 
 // Options is what a Bus takes beside its transport. Each may be left zero.
@@ -171,14 +175,11 @@ func (b *Bus) send() {
 		b.queue = b.queue[1:]
 		b.bytes -= message.size()
 		b.mu.Unlock()
-		b.sendOne(message)
+		b.faults.aroundSend(b.sendOne)(message)
 	}
 }
 
 func (b *Bus) sendOne(message outgoing) {
-	if b.faults.dropsSent(message.kind) {
-		return
-	}
 	body := message.body
 	if message.alone != nil && int64(len(body)) > b.transport.MaxPayload() {
 		body = message.alone

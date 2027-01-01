@@ -134,15 +134,16 @@ func maxCheckRunID(runs []CheckRunRef) uint64 {
 func recordSuite(s *Store, owner, repo, number, sha, suiteID, status, conclusion, appID, observedAt string) error {
 	return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", suiteID, status, Key(owner, repo, number, sha)), func() error {
 		return errorOf(s.RecordSuite(context.Background(), contracts.CIObservation{
-			Owner:      owner,
-			Repo:       repo,
-			Number:     number,
-			SHA:        sha,
-			SuiteID:    suiteID,
-			AppID:      appID,
-			Status:     status,
-			Conclusion: conclusion,
-			ObservedAt: observedAt,
+			Owner:       owner,
+			Repo:        repo,
+			Number:      number,
+			SHA:         sha,
+			SuiteID:     suiteID,
+			AppID:       appID,
+			Status:      status,
+			Conclusion:  conclusion,
+			ObservedAt:  observedAt,
+			SuiteNoRuns: status == "completed",
 		}))
 	})
 }
@@ -710,6 +711,37 @@ func TestClaimSettlementRefusesWhenHashMoved(t *testing.T) {
 	}
 	if getState(t, s, owner, repo, pr, sha).Claim != nil {
 		t.Fatal("hash-moved state gained a settlement claim")
+	}
+}
+
+func TestClaimSettlementRefusesAClaimThatAnotherListenerHolds(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	fake := standingFake()
+	first, second := openStore(t, conn, WithClock(fake)), openStore(t, conn, WithClock(fake))
+	const (
+		owner = "example-org"
+		repo  = "example-repo"
+		pr    = "42"
+		sha   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	)
+	if err := recordCheck(first, owner, repo, pr, sha, "build", "801", "https://example.test/801", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
+		t.Fatalf("record check: %v", err)
+	}
+	ready := getState(t, first, owner, repo, pr, sha)
+	key, hash := Key(owner, repo, pr, sha), ready.Hash()
+	held, claimed, err := first.ClaimSettlement(key, hash, ready.Generation, fake.Now().UnixMilli(), 0)
+	if err != nil || !claimed {
+		t.Fatalf("the first listener's claim = %v, %v; want it taken", claimed, err)
+	}
+
+	fake.Advance(time.Second)
+	if _, claimed, err = second.ClaimSettlement(key, hash, ready.Generation, fake.Now().UnixMilli(), 0); err != nil || claimed {
+		t.Fatalf("the second listener's claim of the same snapshot and generation = %v, %v; want it refused", claimed, err)
+	}
+	if now := getState(t, second, owner, repo, pr, sha); now.Claim == nil || *now.Claim != *held.Claim {
+		t.Fatalf("the claim on record = %+v, want the first listener's, %+v", now.Claim, held.Claim)
 	}
 }
 

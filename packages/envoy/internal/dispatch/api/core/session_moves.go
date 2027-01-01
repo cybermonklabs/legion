@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type sessionMoveCurrent struct {
@@ -18,7 +19,11 @@ type sessionMoveCurrent struct {
 	Generation time.Time `json:"-" dispatch:"private"`
 }
 
-func CurrentSessionMove(ctx context.Context, q Queryer, session string) (sessionMoveCurrent, error) {
+func (current sessionMoveCurrent) MatchesAssignment(sandbox string, generation time.Time) bool {
+	return current.Sandbox == sandbox && current.Generation.Equal(generation)
+}
+
+func CurrentSessionMove(ctx context.Context, q store.Queryer, session string) (sessionMoveCurrent, error) {
 	var current sessionMoveCurrent
 	var submicro int16
 	err := q.QueryRow(ctx, `
@@ -38,4 +43,15 @@ func provesBoxSession(actor model.Actor) bool {
 		actor.Credential != nil && actor.ID != "" && actor.Credential.Session == actor.ID && !actor.Credential.Delegated &&
 		!actor.Credential.PersonPod && actor.Credential.BoxMachine != "" &&
 		actor.Credential.Holds(model.ScopePerson)
+}
+
+// SessionMoveLegacy limits legacy moves to one named issuer and subject.
+type SessionMoveLegacy struct {
+	Watch   ServiceSubject
+	Account string
+}
+
+func (c SessionMoveLegacy) Admits(caller model.Actor) bool {
+	return c.Watch.Issuer != "" && c.Account != "" && caller.Service != nil && caller.Credential != nil &&
+		c.Watch == (ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }

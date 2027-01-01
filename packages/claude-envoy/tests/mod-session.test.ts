@@ -8,7 +8,8 @@ import {
   type ModCallResults,
   type ModEvent,
 } from "../hooks/mod-protocol"
-import { startModLink } from "../src/mod-link"
+import { createModSeat } from "../src/mod-holder"
+import { ModRequestGoneError, startModLink } from "../src/mod-link"
 import {
   ComposerSendRefused,
   ComposerSendUnsure,
@@ -17,7 +18,7 @@ import {
 } from "../src/mod-session"
 import { writeSessionHandoff } from "../src/session-identity"
 import { settled } from "./channel-session-harness"
-import { comesWithinAMinute, heldClock, STARTED_SESSION, startMod } from "./started-mod"
+import { heldClock, STARTED_SESSION, startMod, untilItComes } from "./started-mod"
 
 const CARD = "Dispatch message from alice: the migration is approved."
 const BLOCKS = [{ text: CARD, type: "text" }]
@@ -164,6 +165,58 @@ test("the rows the mod stamped are claimed by their uuids", () => {
   expect(mod.session.appendedRow("row-pointer")).toBe(false)
   expect(mod.session.runsUnreadPrompt("row-pointer")).toBe(true)
   expect(mod.session.runsUnreadPrompt("row-card")).toBe(false)
+})
+
+const GIVEN_UP = [
+  { when: "while its line waits for a request", isUnanswered: false, isLeft: false },
+  { when: "before that mod has answered", isUnanswered: true, isLeft: false },
+  {
+    when: "after its terminal has left the session in which its line waits",
+    isUnanswered: false,
+    isLeft: true,
+  },
+] as const
+
+test.each([
+  ...GIVEN_UP.map((at) => ({ ...at, what: "card" })),
+  ...GIVEN_UP.map((at) => ({ ...at, what: "status line" })),
+])("a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on", async ({
+  what,
+  isUnanswered,
+  isLeft,
+}) => {
+  const seat = createModSeat(() => session.modGivenUp())
+  let asked = 0
+  const session: ModSession = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, options) {
+        asked += 1
+        options?.taken?.(0)
+        options?.takenBy?.(seat.holder)
+        if (isUnanswered && asked === 1) seat.givesUp()
+        return { as: "row", uuid: `row-${asked}`, waits: true } as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const ends: unknown[] = []
+  const shows = async (eventId: string): Promise<void> => {
+    const { end } =
+      what === "card"
+        ? await session.show({ content: BLOCKS, eventId, text: CARD })
+        : await session.showLine(eventId)
+    end?.then(
+      (taken) => ends.push(taken),
+      (error: unknown) => ends.push(error),
+    )
+  }
+  await shows(EVENT)
+  if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
+  if (!isUnanswered) seat.givesUp()
+  await shows("evt-43")
+  await settled()
+  expect(ends).toEqual([expect.any(ModRequestGoneError)])
 })
 
 test("a person's message answers with the row an append wrote, and with none for a prompt", async () => {
@@ -443,7 +496,7 @@ test.each([
       saveAttempt: async () => undefined,
       attribute: async () => undefined,
     })
-    expect(await comesWithinAMinute(passes, next.connected)).toBe(true)
+    await untilItComes(passes, next.connected)
     const { end } = await delivered
     if (when === "after") void reads()
     await request("turn")
@@ -493,3 +546,44 @@ test.each(["card", "person's message"] as const)(
     }).toEqual({ after: ["taken", "never"], before: ["taken", "never"] })
   },
 )
+
+test("a card ends as withdrawn once the mod says that it took the card back, and waits on after any other answer", async () => {
+  const ends: ModCallResults["session.take-back"]["end"][] = ["not-known", "seen", "withdrawn"]
+  const asked: ModCallArguments["session.take-back"][] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request<N extends ModCallName>(call: N, args: ModCallArguments[N]) {
+        const answers: { readonly [Name in ModCallName]?: () => unknown } = {
+          "session.message": () => ({ as: "row", uuid: "held-row", waits: true }),
+          "session.take-back": () => {
+            asked.push(args as ModCallArguments["session.take-back"])
+            return { end: ends.shift() }
+          },
+        }
+        return Promise.resolve(answers[call]?.()) as Promise<ModCallResults[N]>
+      },
+    },
+    warn: () => undefined,
+  })
+  const shown = await session.show({ content: BLOCKS, eventId: EVENT, text: CARD })
+  let end: string | undefined
+  void shown.end?.then((as) => {
+    end = as
+  })
+
+  expect(await session.takeBack({ eventId: EVENT, text: CARD })).toBe("not-known")
+  expect(await session.takeBack({ eventId: EVENT, text: CARD })).toBe("seen")
+  await settled()
+  expect(end).toBeUndefined()
+  expect(await session.takeBack({ eventId: EVENT, sessionId: "earlier", text: CARD })).toBe(
+    "withdrawn",
+  )
+  await settled()
+  expect(end).toBe("withdrawn")
+  expect(asked).toEqual([
+    { eventId: EVENT },
+    { eventId: EVENT },
+    { eventId: EVENT, sessionId: "earlier" },
+  ])
+})

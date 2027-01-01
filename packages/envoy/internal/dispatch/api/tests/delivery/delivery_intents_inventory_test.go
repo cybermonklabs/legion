@@ -56,12 +56,7 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	rig := newInventoryRig(t)
 	rows := rig.Rows()
 	visits := apptest.VisitsOf(t, false, makesADelivery)
-	for _, exempt := range []string{
-		// A session's reply to a mention: its target names the attempt it answers, so it opens none.
-		"POST /api/v1/comments/{id}/reply", "POST /api/v2/comments/{id}/replies",
-		// Its mentions member is declared only to be refused, and it escapes each party in its body.
-		"POST /api/v2/issues/{key}/notice-comments",
-	} {
+	for exempt := range deliveryExemptions {
 		visits.AddNamed(exempt)
 	}
 	for _, row := range rows {
@@ -77,9 +72,14 @@ func TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction(t *testing.T
 	}
 }
 
+var deliveryExemptions = map[string]string{
+	"POST /api/v1/comments/{id}/reply": "a session's reply to a mention: its target names the attempt it answers, " +
+		"and it opens no attempt and makes no delivery",
+}
+
 var deliveryRetryRoutes = []string{
-	"POST /api/v1/comments/{id}/deliveries", "POST /api/v2/comments/{id}/deliveries",
-	"POST /api/v1/messages/{id}/deliveries", "POST /api/v2/messages/{id}/deliveries",
+	"POST /api/v1/comments/{id}/deliveries",
+	"POST /api/v1/messages/{id}/deliveries",
 }
 
 func makesADelivery(route core.ApiRouteForTest) bool {
@@ -312,6 +312,10 @@ func addresseeOf(target string) string {
 }
 
 func (rig *inventoryRig) Rows() []inventoryRow {
+	return apitest.JoinRows("deliveryIntentRows", func(row inventoryRow) string { return row.name }, rig.versionRows("v1"), apitest.RowsFor(&deliveryIntentRowsByModule, rig)...)
+}
+
+func (rig *inventoryRig) versionRows(version string) []inventoryRow {
 	issueOwner, documentOwner := "issue:"+rig.issue, "artifact:"+rig.document
 	var rows []inventoryRow
 	for _, owner := range []struct {
@@ -320,47 +324,45 @@ func (rig *inventoryRig) Rows() []inventoryRow {
 		{"an issue", "/issues/{key}/comments", "/issues/" + rig.issue + "/comments", issueOwner},
 		{"a document", "/artifacts/{id}/comments", "/artifacts/" + rig.document + "/comments", documentOwner},
 	} {
-		for _, version := range []string{"v1", "v2"} {
-			for _, target := range []string{"session:s-alpha", "role:r-alpha"} {
-				rows = append(rows, inventoryRow{
-					name:    fmt.Sprintf("a comment on %s mentioning %s (%s)", owner.name, target, version),
-					routes:  []string{"POST /api/" + version + owner.pattern},
-					prepare: rig.CommentCreate("/api/"+version+owner.path, target, owner.owner),
-					status:  http.StatusCreated,
-				})
-			}
+		for _, target := range []string{"session:s-alpha", "role:r-alpha"} {
+			rows = append(rows, inventoryRow{
+				name:    fmt.Sprintf("a comment on %s mentioning %s (%s)", owner.name, target, version),
+				routes:  []string{"POST /api/" + version + owner.pattern},
+				prepare: rig.CommentCreate("/api/"+version+owner.path, target, owner.owner),
+				status:  http.StatusCreated,
+			})
 		}
 	}
-	for _, version := range []string{"v1", "v2"} {
-		rows = append(rows,
-			inventoryRow{
-				name: "the edit of a comment that adds a mention (" + version + ")", routes: []string{"PATCH /api/" + version + "/comments/{id}"},
-				prepare: rig.commentEdit(version), status: http.StatusOK,
-			},
-			inventoryRow{
-				name: "a message to a session on the agents route (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
-				prepare: rig.agentMessage(version), status: http.StatusCreated,
-			},
-			inventoryRow{
-				name: "a message to a role on the issue route (" + version + ")", routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
-				prepare: rig.roleMessage(version), status: http.StatusCreated,
-			},
-			inventoryRow{
-				name: "a broadcast to two sessions (" + version + ")", routes: []string{"POST /api/" + version + "/broadcasts"},
-				prepare: rig.broadcast(version), status: http.StatusCreated, broadcast: true,
-			},
-			inventoryRow{
-				name: "a Retry of a mention (" + version + ")", routes: []string{"POST /api/" + version + "/comments/{id}/deliveries"},
-				prepare: rig.mentionRetry(version), status: http.StatusCreated,
-			},
-			inventoryRow{
-				name: "a Retry of a message (" + version + ")", routes: []string{"POST /api/" + version + "/messages/{id}/deliveries"},
-				prepare: rig.messageRetry(version), status: http.StatusCreated,
-			},
-		)
-	}
+	rows = append(rows,
+		inventoryRow{
+			name: "the edit of a comment that adds a mention (" + version + ")", routes: []string{"PATCH /api/" + version + "/comments/{id}"},
+			prepare: rig.commentEdit(version), status: http.StatusOK,
+		},
+		inventoryRow{
+			name: "a message to a session on the agents route (" + version + ")", routes: []string{"POST /api/" + version + "/agents/{session_id}/messages"},
+			prepare: rig.agentMessage(version), status: http.StatusCreated,
+		},
+		inventoryRow{
+			name: "a message to a role on the issue route (" + version + ")", routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
+			prepare: rig.roleMessage(version), status: http.StatusCreated,
+		},
+		inventoryRow{
+			name: "a broadcast to two sessions (" + version + ")", routes: []string{"POST /api/" + version + "/broadcasts"},
+			prepare: rig.broadcast(version), status: http.StatusCreated, broadcast: true,
+		},
+		inventoryRow{
+			name: "a Retry of a mention (" + version + ")", routes: []string{"POST /api/" + version + "/comments/{id}/deliveries"},
+			prepare: rig.mentionRetry(version), status: http.StatusCreated,
+		},
+		inventoryRow{
+			name: "a Retry of a message (" + version + ")", routes: []string{"POST /api/" + version + "/messages/{id}/deliveries"},
+			prepare: rig.messageRetry(version), status: http.StatusCreated,
+		},
+	)
 	return rows
 }
+
+var deliveryIntentRowsByModule apitest.ModuleRows[func(rig *inventoryRig) []inventoryRow]
 
 func inventoryBody(what string) string {
 	return what + " (" + uuid.NewString() + ")"

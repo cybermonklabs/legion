@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -51,6 +51,9 @@
+ 		if err != nil && answer != Withheld {
+ 			return Verdict{}, fmt.Errorf("route: visible judged no copy of %s at %d for %s: %w", m.Subject, m.Seq, id, err)
+ 		}
++		if form, ok := contracts.PerSessionFormOf(m.Subject); ok && form.Kind == contracts.PerSessionFormDispatch {
++			answer, text = Whole, nil
++		}
+ 		switch answer {
+ 		case NotNow:
+ 			verdict.Behind = append(verdict.Behind, id)

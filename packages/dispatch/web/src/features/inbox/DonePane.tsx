@@ -92,7 +92,18 @@ function DoneAskCard({
             reference={answeredReferenceRoute(answered)}
           />
           <div className="px-4 pt-3 pb-4 max-md:px-3">
+            <div className="mb-3">
+              <MarkdownBody
+                markdown={newest.question}
+                source={textSourceOf("ask", answered.id, issueKey, newest.question_document)}
+                surface="answers-subject"
+                taskComments={WHOLE_TEXT}
+                tree={newest.question_tree}
+                wholeText
+              />
+            </div>
             <QueryError
+              error={thread.error}
               message={`${WORDS.askFailed} ${thread.error.message}`}
               onRetry={() => void thread.refetch()}
               retrying={thread.isFetching}
@@ -230,7 +241,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
       {answer === undefined ? null : (
         <div className={`text-sm ${textPrimaryOnCanvas}`}>
           {(answer.selected ?? []).length === 0 ? null : (
-            <CappedGroup className="flex flex-wrap gap-1.5" label="options" name="options">
+            <CappedGroup className="flex flex-wrap gap-2" label="options" name="options">
               {(answer.selected ?? []).map((label, index) => (
                 <Pill className="max-w-full" key={label} tone="selected-label">
                   <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
@@ -345,7 +356,7 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   }
   return (
     <div className="contents" onClickCapture={keepPlace}>
-      <PaneFrame after={after} head={null} label={PANE_LABEL}>
+      <PaneFrame after={after} label={PANE_LABEL}>
         <div className={PANE_FILL} data-inbox-pane-body="answered">
           <DoneAskCard answered={answered} />
         </div>

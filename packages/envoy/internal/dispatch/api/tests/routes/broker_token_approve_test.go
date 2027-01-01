@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -128,7 +129,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
-		if api.CallerRuleAuthForTest(route.Caller) == "sign-in" {
+		if requestkit.CallerRuleAuthForTest(route.Caller) == "sign-in" {
 			t.Run("sign-in only "+name, func(t *testing.T) {
 				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
 				if refused, code := testserver.AuthRefusal(response, route.Caller); !refused || code != "403 "+apicode.OAuthScopeRequired.V1Name() {

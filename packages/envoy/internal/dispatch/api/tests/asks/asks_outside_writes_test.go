@@ -284,7 +284,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			answered := row.write(t, issue, odd)
 
 			if row.code != "" {
-				requireAgreementRefusal(t, row.name, answered, row.status, row.code)
+				apitest.RequireRefused(t, answered, row.status, row.code)
 			} else if answered != nil && answered.Code != row.status {
 				t.Fatalf("status=%d body=%s, want %d", answered.Code, answered.Body.String(), row.status)
 			}
@@ -367,7 +367,7 @@ func TestARewriteTestsOpenByTheRowAndItsRefineByTheNodeAndThenTheRow(t *testing.
 			if len(records) != 1 || records[0]["outcome"] != "rewritten" || records[0]["refined_ms"] != "0" {
 				t.Errorf("the runs' records are %v, want one with its rewrite and no refine", records)
 			}
-			if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+odd, "alice", odd); rewrite == nil || rewrite.State != model.RewriteRewritten {
+			if rewrite := apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+odd, "alice", odd); rewrite == nil || rewrite.State != model.RewriteRewritten {
 				t.Errorf("the ask's rewrite reads %+v, want it rewritten", rewrite)
 			}
 			if calls := len(rig.RewriteRequests()); calls != row.calls {
@@ -400,7 +400,7 @@ func TestTheAnswerToTheEndOfAnAskTellsOfNoRewording(t *testing.T) {
 		if strings.Contains(answered.Body.String(), `"rewrite"`) {
 			t.Errorf("%s %s answers with the rewording: %s", write.method, write.target, answered.Body.String())
 		}
-		if apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id) == nil {
+		if apitest.RewriteOf(t, rig.Handler, "/api/v2/asks/"+id, "alice", id) == nil {
 			t.Errorf("the read of the ask after %s %s tells of no rewording", write.method, write.target)
 		}
 	}

@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 
@@ -60,10 +68,15 @@ export function takeCall(calls: string, id: string): void {
   writeFileSync(join(calls, id, "taken"), "")
 }
 
-export const holdFiles = (calls: string) => ({ hold: `${calls}.hold`, held: `${calls}.held` })
+export const holdFiles = (calls: string) => ({
+  hold: `${calls}.hold`,
+  held: `${calls}.held`,
+  forks: `${calls}.forks`,
+  forkHold: `${calls}.fork-hold`,
+})
 
 async function serve(calls: string): Promise<void> {
-  const { hold, held } = holdFiles(calls)
+  const { hold, held, forks, forkHold } = holdFiles(calls)
   let isExperimental = false
   for await (const line of createInterface({ input: process.stdin })) {
     const { id, method, params } = JSON.parse(line) as {
@@ -76,6 +89,10 @@ async function serve(calls: string): Promise<void> {
       }
     }
     if (id === undefined) continue
+    if (method === "thread/fork") {
+      appendFileSync(forks, `${params?.threadId}\n`)
+      while (existsSync(forkHold)) await Bun.sleep(10)
+    }
     if (method === "initialize") isExperimental = params?.capabilities?.experimentalApi === true
     else if (!isExperimental) {
       const error = { code: -32600, message: `${method} requires experimentalApi capability` }

@@ -30,7 +30,7 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 	case core.CallerProjectRepositoryReaderForTest:
 		request.Header.Set("Authorization", "Bearer "+reader)
 	case core.CallerServiceAloneForTest:
-		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, CoveredRepositoriesReader))
+		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, coveredRepositoriesReader))
 	case core.CallerExclusionRosterReaderForTest:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, exclusionRosterReader))
 	default:
@@ -40,7 +40,7 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 	return request
 }
 
-var CoveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: core.ServiceAccountCredentialForTest}})
+var coveredRepositoriesReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: core.ServiceAccountCredentialForTest}})
 
 var exclusionRosterReader = *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Service: new(apitest.ExclusionRosterService), Credential: &model.Credential{
 	ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: apitest.ExclusionRosterService,

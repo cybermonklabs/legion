@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A topic that Envoy builds from a GitHub or Slack value holds only characters that each later service
+  takes. A no-break space, another white space beyond a blank, a tab and a line break, a control
+  character and a byte that is not UTF-8 in an owner, a repository, a branch, a tag, a workflow's file
+  name or a thread's time is written `_`, as a dot and a blank already were. A subscription that names
+  such a topic with the character itself matches nothing any more: name `_` in its place.
+  The publish route answers `400` naming `topic` to a topic with a part between two dots that is empty
+  or holds a `*`, a `>`, white space or a control character, and stores nothing. Before, it stored a
+  message on a topic with such a character that is no blank, tab or line break, and no copy of it could
+  name the topic.
+time: 2026-12-31T17:15:00Z
+custom:
+  Issue: INFRA-8632

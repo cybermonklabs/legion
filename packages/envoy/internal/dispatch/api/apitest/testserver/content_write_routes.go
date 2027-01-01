@@ -59,8 +59,6 @@ func (recorder ContentWriteRecorder) SetAskBlockText(ctx context.Context, artifa
 	return recorder.Service.SetAskBlockText(ctx, artifactID, blockID, edit, actor, precondition)
 }
 
-// mountedTable tells one table a server mounts from another, so each is read once a run: package
-// api's by its registries and its test hooks, and a composition also by the names of its routes.
 type mountedTable struct {
 	testHooks  bool
 	registries core.RouteRegistries
@@ -78,8 +76,6 @@ func mountedTableOf(served *api.ServerForTest) mountedTable {
 
 type mountedWrite struct{ writesContent, testHook bool }
 
-// mountedWrites is each mutating route the run's servers mounted, by name. It keeps no route: a
-// route's handler holds the server it is bound to, and that server its database.
 var mountedWrites = struct {
 	sync.Mutex
 	tables map[mountedTable]bool

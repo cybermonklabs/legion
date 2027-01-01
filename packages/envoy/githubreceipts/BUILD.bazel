@@ -23,6 +23,7 @@ go_test(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/roundtrip",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
     ],
 )

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Bench, list } from "../../test/native/session-judge/cases";
+import { Bench, list, start } from "../../test/native/session-judge/cases";
 import { deferredAfter } from "../../test/native/session-judge/deferral";
 import { LATE } from "../../test/native/session-judge/overtaken";
 import type { SessionRequest } from "../../test/native/session-judge/types";
@@ -103,6 +103,41 @@ for (const [times, pause] of [
     expect(rests(late)).toEqual([LATE]);
   });
 
+test("a question that hears changed counts in no row, and the list after it goes again at once the first time", () => {
+  const b = overtaken(0);
+  const { changes } = b.host;
+  b.host = { ...b.host, changes: [] };
+  const question = b.send({
+    verb: "list",
+    request: { ...follow(b.host.at?.listSeq ?? 0n), add: [] },
+  });
+  b.host = { ...b.host, changes };
+  hearsChanged(b, question);
+  hearsChanged(b);
+  hearsChanged(b);
+  expect(b.judge.faults).toEqual([]);
+  send(b);
+  expect(b.judge.faults).toEqual([early]);
+});
+
+test("a list for rights that no list has stored counts in the row like a change, though it names no topic", () => {
+  for (const isStored of [false, true]) {
+    const b = overtaken(0);
+    b.host = { ...b.host, changes: [] };
+    if (!isStored) {
+      b.judge.newRights();
+      b.judge.connects(b.now);
+    }
+    const states = () =>
+      b.send({ verb: "list", request: { ...follow(b.host.at?.listSeq ?? 0n), add: [] } });
+    hearsChanged(b, states());
+    hearsChanged(b, states());
+    expect(b.judge.faults).not.toContain(early);
+    states();
+    expect(b.judge.faults.includes(early)).toBe(!isStored);
+  }
+});
+
 test("a new connection lets one list go before the pause of an overtaken one, and the count goes on", () => {
   const b = overtaken(3);
   b.judge.connects(b.now);
@@ -133,6 +168,40 @@ test("a stored list ends the row", () => {
   expect(b.judge.faults).toEqual([]);
 });
 
+test("a sign-in that is owed after a stored list and its save waits for the pause of its row, and is a fault when it never goes", () => {
+  const OWED = "follows: a sign-in that is owed does not go at once";
+  const b = overtaken(1);
+  const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
+  const later = { topics: ["T"], retry_after_ms: 60_000 };
+  const stored = { ...list, list_seq };
+  b.answer(send(b), { status: "stored", list: stored, added: [], refused: [], later });
+  const at = { logId: "log-1", listSeq: list_seq, write: list.write };
+  const after = { ...b.host, at };
+  const news = { answered: [], refused: [], takenOff: [], takenOn: [] };
+  b.judge.saved({ ...news, list: { topics: [], leavesOut: [], at } }, b.host, after);
+  b.host = after;
+  b.judge.beaten({
+    state: "known",
+    mailbox_id: "mailbox-1",
+    log_id: "log-2",
+    list_seq,
+    list_write: list.write,
+    list_read: true,
+    newest: new Map(),
+    taken_off: new Map(),
+    gaps: false,
+    given_again: false,
+    replaces_wanted: false,
+  });
+  if (start.verb !== "list") throw new Error("no list");
+  const base = { log_id: "log-1", list_seq, write: list.write };
+  hearsChanged(b, b.send({ verb: "list", request: { ...start.request, base } }));
+  b.now += 6_249;
+  expect(rests(b)).toEqual([]);
+  b.now += 1;
+  expect(rests(b)).toContain(OWED);
+});
+
 test("a moment in which no list is wanted ends the row", () => {
   const b = overtaken(3);
   const { changes } = b.host;
@@ -156,4 +225,14 @@ test("a moment in which no list is wanted and the last answer is not saved may e
   expect(rests(b)).toEqual([]);
   send(b);
   expect(b.judge.faults).toEqual([]);
+});
+
+test("a whole list that is stored ends no wait of its topics, and what the host asks for then may go at once or wait it out", () => {
+  const later = { topics: ["T"], retry_after_ms: 4_000 };
+  const waiting = deferredAfter(new Map(), follow(1n), later, 1_000);
+  const wait = { from: 5_000, until: 6_000, isOver: true };
+  expect(deferredAfter(waiting, { ...follow(1n), whole: true }, undefined, 2_000).get("T")).toEqual(
+    wait
+  );
+  expect(deferredAfter(waiting, follow(1n), undefined, 5_000).has("T")).toBe(false);
 });

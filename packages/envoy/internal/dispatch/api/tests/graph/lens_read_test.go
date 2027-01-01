@@ -16,7 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -333,10 +334,10 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 			response  *httptest.ResponseRecorder
 			near, far string
 		}{
-			{"a trigger of B by A", pointer(a, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}), a.Address, b.Address},
-			{"a retarget of B's trigger from A to C", pointer(b, map[string]any{"action": core.PointerRetargetForTest, "from": a.Address, "to": c.Address}),
+			{"a trigger of B by A", pointer(a, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}), a.Address, b.Address},
+			{"a retarget of B's trigger from A to C", pointer(b, map[string]any{"action": issuekit.PointerRetargetForTest, "from": a.Address, "to": c.Address}),
 				b.Address, c.Address},
-			{"a trigger of B by itself", pointer(b, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}), b.Address, b.Address},
+			{"a trigger of B by itself", pointer(b, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}), b.Address, b.Address},
 		} {
 			answer := apitest.RequireRefusedNaming(t, refused.name+" "+when, refused.response, http.StatusBadRequest, "INVALID_POINTER",
 				graphstore.TupleTriggeredBy)
@@ -380,7 +381,7 @@ func TestATriggerPointsOnlyAtALensInvokedBefore(t *testing.T) {
 	}
 	refusals("after A moved to the requirement and back")
 
-	if taken := pointer(c, map[string]any{"action": core.PointerAppendForTest, "to": b.Address}); taken.Code != http.StatusOK {
+	if taken := pointer(c, map[string]any{"action": issuekit.PointerAppendForTest, "to": b.Address}); taken.Code != http.StatusOK {
 		t.Fatalf("a trigger of C by B: status=%d body=%s", taken.Code, taken.Body.String())
 	}
 	read = rig.Lenses(rig.Spec, "alice")

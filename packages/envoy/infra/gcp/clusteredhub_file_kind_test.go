@@ -276,7 +276,7 @@ func (h *kindHub) compared(t *testing.T, name string) {
 
 func kindCertificate(t *testing.T) (map[string][]byte, *tls.Config) {
 	t.Helper()
-	dir, only := gcp.WebsocketTLS(t)
+	dir, only := websocketTLS(t)
 	files := map[string][]byte{}
 	for _, name := range []string{"tls.crt", "tls.key"} {
 		text, err := os.ReadFile(filepath.Join(dir, name))

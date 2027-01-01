@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  An edit of how a document's work runs no longer needs a new approval. When a version changes only
+  the `run` of check blocks that the approved version holds, or only moves prose outside the blocks
+  with its words unchanged, Dispatch carries the standing approval to that version, a person's or a
+  parent architect's. Before, such a version read `changed since`, and a parent architect's approval
+  of it was refused with `PARENT_APPROVAL_NEEDS_PERSON`. A parent's approval still carries over no
+  other change: not over an answer, a gained mark or restored text. A check's words or any other
+  attribute changed beside its `run`, a check added or removed, and prose added, removed or reworded
+  still leave the document `changed since`. The standing approval read counts a carried parent
+  approval while the issue keeps that parent, and a carried parent approval answers no person's
+  open approval request.
+time: 2026-12-31T08:52:32Z
+custom:
+    Issue: execution-edit-approval

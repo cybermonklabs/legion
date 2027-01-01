@@ -166,7 +166,14 @@ func TestFitReservesAnomalyAllowanceAtHardLimit(t *testing.T) {
 }
 
 func TestFitAllowanceCoversZeroGitOrderingAndReplay(t *testing.T) {
-	m := fitCatalogModel(t, "delivery-promise")
+	data, err := os.ReadFile("testdata/order-replay-fixture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ModelOf(data)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stages, props, err := selected(m, "deep", "ordering-and-replay")
 	if err != nil {
 		t.Fatal(err)
@@ -287,6 +294,53 @@ func TestFitTakesAPerRunTimeoutInPlaceOfItsKindBound(t *testing.T) {
 	f.valid(1)
 	f.fault()["timeout"] = "300m"
 	f.refused("depths.deep", "at --jobs 4, the time term")
+}
+
+func TestWorstCaseCountsOnlyDeclaringScriptedFaultFiles(t *testing.T) {
+	for _, tc := range []struct {
+		name, second, missing string
+		tests                 []any
+		withoutRoot           bool
+		want                  time.Duration
+	}{
+		{name: "one declaring file", second: "otherTest", tests: []any{"refusedTest"}, want: 50*time.Minute + 5*time.Second},
+		{name: "two runs in one file", second: "otherTest", tests: []any{"refusedTest", "sameFileTest"}, want: 50*time.Minute + 5*time.Second},
+		{name: "runs span two files", second: "otherTest", tests: []any{"refusedTest", "otherTest"}, want: 60*time.Minute + 5*time.Second},
+		{name: "one run declared in two files", second: "refusedTest", tests: []any{"refusedTest"}, want: 60*time.Minute + 5*time.Second},
+		{name: "source root unavailable", second: "otherTest", tests: []any{"refusedTest"}, withoutRoot: true, want: 70*time.Minute + 5*time.Second},
+		{name: "second source unavailable", second: "otherTest", tests: []any{"refusedTest"}, missing: "another.qnt", want: 60*time.Minute + 5*time.Second},
+		{name: "unrelated source unavailable", second: "otherTest", tests: []any{"refusedTest"}, missing: "unrelated.qnt", want: 60*time.Minute + 5*time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			testFault(f, tc.tests...)
+			f.model["quint"].(fields)["tests"] = []any{"fixture.qnt", "another.qnt", "unrelated.qnt"}
+			f.write(fixtureMain, "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n  run refusedTest = true\n  run sameFileTest = true\n}\n")
+			f.write(fixtureDir+"/another.qnt", "module another {\n  run "+tc.second+" = true\n}\n")
+			f.write(fixtureDir+"/unrelated.qnt", "module unrelated {\n  run unrelatedTest = true\n}\n")
+			f.write(fixtureDir+"/input.qnt", "module input {\n  run refusedTest = true\n  run otherTest = true\n}\n")
+			f.model["inputs"] = []fields{{"path": fixtureDir + "/input.qnt", "depth": "ci", "use": "quint-test"}}
+			m := f.load().Models()[0]
+			if tc.withoutRoot {
+				m.root = ""
+			}
+			if tc.missing != "" {
+				if err := os.Remove(filepath.Join(f.root, fixtureDir, tc.missing)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := WorstCase(m, "deep", []string{"test"}, 1); got != tc.want {
+				t.Fatalf("scripted tests and fault reruns = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFitPublishOrder(t *testing.T) {
+	want := FitResult{Jobs: 4, WorstMinutes: (217*time.Minute + 5*time.Second).Minutes(), HeapGiB: 6.25, Fits: true}
+	if got := Fit(fitCatalogModel(t, "publish-order"), "deep", "", HostedRunner); got != want {
+		t.Fatalf("publish-order Fit = %+v, want %+v", got, want)
+	}
 }
 
 // A fault gets its own transpile and runs a bounded git apply before searching that copy.

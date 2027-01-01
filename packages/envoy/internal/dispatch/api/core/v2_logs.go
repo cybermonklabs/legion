@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -32,7 +34,7 @@ func ListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
-	SeqPosition = PositionFieldForAPI{Field: "seq", Type: PositionInteger}
+	SeqPosition = routing.PositionField{Field: "seq", Type: routing.PositionInteger}
 )
 
 const OwnerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
@@ -47,11 +49,11 @@ const OwnerLogText = "Position: seq, each event's place in its owner's log. afte
 
 type OwnerEventsV2Query struct {
 	PageQuery    `dispatch:"private"`
-	After        *string   `query:"after"`
-	Before       *string   `query:"before"`
-	IDs          []int64   `query:"ids,comma" min:"1"`
-	ExcludeTypes []string  `query:"exclude_types,comma"`
-	Sort         QuerySort `query:"sort" enum:"seq" default:"seq"`
+	After        *string           `query:"after"`
+	Before       *string           `query:"before"`
+	IDs          []int64           `query:"ids,comma" min:"1"`
+	ExcludeTypes []string          `query:"exclude_types,comma"`
+	Sort         routing.QuerySort `query:"sort" enum:"seq" default:"seq"`
 }
 
 const MaxEventIDs = 50
@@ -96,16 +98,10 @@ func knownPosition(last int64) func() (int64, error) {
 }
 
 func (s *Server) HighestEventID(ctx context.Context) func() (int64, error) {
-	return func() (int64, error) {
-		var highest int64
-		if err := s.Deps.Store.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&highest); err != nil {
-			return 0, fmt.Errorf("read the highest event id: %w", err)
-		}
-		return highest, nil
-	}
+	return func() (int64, error) { return events.HighestID(ctx, s.Deps.Store.Pool) }
 }
 
-func LogOrder(r *http.Request, sort QuerySort, field string, positions logPositions) QuerySort {
+func LogOrder(r *http.Request, sort routing.QuerySort, field string, positions logPositions) routing.QuerySort {
 	if decoded, ok := DecodedV2(r); ok {
 		if _, named := decoded.Values["sort"]; named {
 			return sort
@@ -113,14 +109,14 @@ func LogOrder(r *http.Request, sort QuerySort, field string, positions logPositi
 	}
 	switch {
 	case positions.After != nil:
-		return QuerySort{Field: field}
+		return routing.QuerySort{Field: field}
 	case positions.Before != nil:
-		return QuerySort{Field: field, Descending: true}
+		return routing.QuerySort{Field: field, Descending: true}
 	}
 	return sort
 }
 
-func SqlDirection(sort QuerySort) string {
+func SqlDirection(sort routing.QuerySort) string {
 	if sort.Descending {
 		return "desc"
 	}
@@ -129,10 +125,10 @@ func SqlDirection(sort QuerySort) string {
 
 type OwnerEventsRead struct {
 	logPositions
-	Ids          []int64   `json:"-" dispatch:"private"`
-	ExcludeTypes []string  `json:"-" dispatch:"private"`
-	Sort         QuerySort `json:"-" dispatch:"private"`
-	Page         PageQuery `json:"-" dispatch:"private"`
+	Ids          []int64           `json:"-" dispatch:"private"`
+	ExcludeTypes []string          `json:"-" dispatch:"private"`
+	Sort         routing.QuerySort `json:"-" dispatch:"private"`
+	Page         PageQuery         `json:"-" dispatch:"private"`
 }
 
 func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (OwnerEventsRead, error) {
@@ -187,13 +183,11 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.Ids)+")")
 	}
 	if len(read.ExcludeTypes) > 0 {
-		conditions = append(conditions, "not (e.type = any("+argument(read.ExcludeTypes)+"))")
+		var kept string
+		kept, arguments = keptTypesSQL(ctx, read.ExcludeTypes, arguments)
+		conditions = append(conditions, kept)
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := ChildEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + SqlDirection(read.Sort) +
 		` limit ` + argument(read.Page.Limit) + ` offset ` + argument(read.Page.Offset)
@@ -210,7 +204,7 @@ func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner O
 		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
+	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

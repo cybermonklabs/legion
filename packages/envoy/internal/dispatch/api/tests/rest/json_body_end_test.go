@@ -10,10 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
@@ -44,7 +45,7 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 	t.Parallel()
 	takesAJSONBody := func(route core.ApiRouteForTest) bool {
 		return route.Version == core.ApiV2ForTest && core.ApiRouteDecodedForTest(route) && !route.Body.Sensitive &&
-			slices.Contains([]api.BodyKindForTest{core.BodyJSONForTest, core.BodyStateUnionForTest, core.BodyKindUnionForTest}, route.Body.Kind)
+			slices.Contains([]requestkit.BodyKindForTest{core.BodyJSONForTest, core.BodyStateUnionForTest, core.BodyKindUnionForTest}, route.Body.Kind)
 	}
 	visits := apptest.VisitsOf(t, true, takesAJSONBody)
 	walked := 0
@@ -60,7 +61,7 @@ func TestEachV2RouteWithAJSONBodyTakesOneJSONValue(t *testing.T) {
 			if selector == "kind" {
 				request.SetPathValue("kind", arm)
 			}
-			_, err := api.V2DecoderReadBodyForTest(api.MustV2DecoderForTest(route), request)
+			_, err := usecases.V2DecoderReadBodyForTest(usecases.MustV2DecoderForTest(route), request)
 			return err
 		}
 		name := route.Method + " " + route.Pattern

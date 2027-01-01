@@ -8,15 +8,22 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -35,9 +42,9 @@ type broadcastAccessRig struct {
 	deps     core.Deps
 }
 
-func newBroadcastAccessRig(t *testing.T) broadcastAccessRig {
+func newBroadcastAccessRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) broadcastAccessRig {
 	t.Helper()
-	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions)
+	listener, _ := apitest.NewBroadcastListener(t, broadcastAccessSessions, intercepts...)
 	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 	rig := broadcastAccessRig{handler: handler, database: database, deps: deps}
 	apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
@@ -185,6 +192,36 @@ func TestABroadcastShowsOnlyTheCopiesItsReaderSees(t *testing.T) {
 	}
 }
 
+// TestTheBroadcastListAsksWhoMayReadACopyOnce: a page asks it of the first copy of each broadcast that it lists, and then once for
+// each set of parties, here one for each agent. The total asks it of the first copy of each broadcast.
+func TestTheBroadcastListAsksWhoMayReadACopyOnce(t *testing.T) {
+	t.Parallel()
+	rig := newBroadcastAccessRig(t)
+	const broadcasts, agents, limit = 4, 2, 1
+	for range broadcasts {
+		if sent := rig.send(t, "/api/v2", apitest.BrokerTestPerson, uuid.NewString(), "Report your state.", "planner", "vaulted"); sent.Code != http.StatusCreated {
+			t.Fatalf("send: status=%d body=%s", sent.Code, sent.Body.String())
+		}
+	}
+	testserver.MakeMessageProjectPrivate(t, rig.deps)
+	reader := access.VisibilityArgument(model.Viewer{Person: apitest.ListedPerson, Open: true, AnyPrivate: true, Sees: []string{"VAULT", "YARD"}})
+	plans := explaintest.ExplainEach(t, t.Context(), rig.database.Pool, []explaintest.Statement{
+		{SQL: conversations.SeenBroadcastSummariesQueryForTest, Args: []any{limit, 0, reader}},
+		{SQL: conversations.SeenBroadcastCountQueryForTest, Args: []any{reader}},
+	}, "force_custom_plan")
+	for at, want := range []float64{limit + agents, broadcasts} {
+		asked := 0.0
+		for _, node := range explaintest.Nodes(t, plans[at]) {
+			if node.Type == "Function Scan" && strings.HasPrefix(node.Alias, "party") {
+				asked += node.Loops
+			}
+		}
+		if asked != want {
+			t.Errorf("%s asks who may read a copy %v times for %d broadcasts to %d agents, want %v", []string{"a page of one", "the total"}[at], asked, broadcasts, agents, want)
+		}
+	}
+}
+
 func TestASendNamesNoSessionItsSenderDoesNotSee(t *testing.T) {
 	t.Parallel()
 	rig := newBroadcastAccessRig(t)
@@ -226,6 +263,130 @@ func TestASendNamesNoSessionItsSenderDoesNotSee(t *testing.T) {
 				t.Errorf("%s: a send to %s alone %s", version, session, difference)
 			}
 		}
+	}
+}
+
+// The listener probes a session that has no registration and whose record it holds, which can take a
+// second or answer 503, and answers 404 at once for an id it knows nothing of. So a send that reads a
+// session its sender does not see tells that person, by the wait or by the refusal, that the session
+// exists. Here each read of VAULT's session answers the failed probe's 503: a person who does not see
+// VAULT gets the same refusal for that session as for a missing one, and for both before any session is
+// read. A send that also names a session she sees reads that one alone. The control is a person who
+// sees VAULT: that send reads the session and is refused for the failed probe.
+func TestASendReadsNoSessionItsSenderDoesNotSee(t *testing.T) {
+	t.Parallel()
+	var reads struct {
+		sync.Mutex
+		sessions []string
+	}
+	rig := newBroadcastAccessRig(t, func(w http.ResponseWriter, r *http.Request) bool {
+		session, read := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+		if r.Method != http.MethodGet || !read {
+			return false
+		}
+		reads.Lock()
+		reads.sessions = append(reads.sessions, session)
+		reads.Unlock()
+		if session != "vaulted" {
+			return false
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"envoy: the probe of the session's relay subject failed"}`))
+		return true
+	})
+	testserver.MakeMessageProjectPrivate(t, rig.deps)
+	read := func() []string {
+		reads.Lock()
+		defer reads.Unlock()
+		return slices.Compact(slices.Sorted(slices.Values(reads.sessions)))
+	}
+
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		key := "-unread-" + uuid.NewString()
+		missing := rig.send(t, version, apitest.UnlistedPerson, "ghost"+key, "Anyone?", "ghost")
+		hidden := rig.send(t, version, apitest.UnlistedPerson, "vaulted"+key, "Anyone?", "vaulted")
+		if missing.Code != http.StatusBadRequest || !strings.Contains(missing.Body.String(), `"BROADCAST_EMPTY"`) {
+			t.Errorf("%s: a send to no session alone: status=%d body=%s, want 400 BROADCAST_EMPTY", version, missing.Code, missing.Body.String())
+		}
+		for _, difference := range apitest.AnswerDifferences(hidden, missing, strings.NewReplacer("ghost", "vaulted")) {
+			t.Errorf("%s: a send to VAULT's session alone %s", version, difference)
+		}
+		if sessions := read(); len(sessions) != 0 {
+			t.Errorf("%s: the refused sends read %v, want no session read", version, sessions)
+		}
+	}
+
+	beside := rig.send(t, "/api/v2", apitest.UnlistedPerson, uuid.NewString(), "Report your state.", "planner", "vaulted", "ghost")
+	if beside.Code != http.StatusCreated {
+		t.Errorf("a send to one session she sees beside a hidden and a missing one: status=%d body=%s, want 201", beside.Code, beside.Body.String())
+	} else {
+		testserver.AwaitBroadcastDeliveries(t, rig.handler, apitest.DecodeBody[apitest.BroadcastResponse](t, beside).ID)
+	}
+	if sessions := read(); !slices.Equal(sessions, []string{"planner"}) {
+		t.Errorf("that send read %v, want the session she sees alone", sessions)
+	}
+
+	control := rig.send(t, "/api/v2", apitest.ListedPerson, uuid.NewString(), "Anyone?", "vaulted")
+	if control.Code != http.StatusServiceUnavailable || !strings.Contains(control.Body.String(), `"ENVOY_UNAVAILABLE"`) ||
+		!slices.Contains(read(), "vaulted") {
+		t.Errorf("a send by a person who sees VAULT: status=%d body=%s after reads of %v, want 503 ENVOY_UNAVAILABLE from the session's read",
+			control.Code, control.Body.String(), read())
+	}
+}
+
+// TestASendLeavesOutASessionLostDuringItsRead holds the listener's answer while the sender stops seeing
+// the session, since a read of a silent session takes long enough for that. The server's clock is held
+// too, so the wait here ends no read.
+func TestASendLeavesOutASessionLostDuringItsRead(t *testing.T) {
+	t.Parallel()
+	sends := []struct{ what, login, session, delivery string }{
+		{"to a session that begins to work on a hidden project", apitest.UnlistedPerson, "planner", "btw"},
+		{"in a mode that such a session does not take", apitest.UnlistedPerson, "planner", "aside"},
+		{"by a sender who is taken off the session's project", apitest.ListedPerson, "vaulted", "btw"},
+	}
+	arrived := make(chan struct{}, len(sends))
+	released, release := apitest.HeldUntilReleased(t)
+	rig := newBroadcastAccessRig(t, func(_ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
+			<-released
+		}
+		return false
+	})
+	testserver.MakeMessageProjectPrivate(t, rig.deps)
+	send := func(login, session, delivery string) *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, rig.handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+			"body": "Anyone?", "delivery": delivery, "session_ids": []string{session},
+		}, login, session+"-lost-"+delivery)
+	}
+
+	answers := make([]*httptest.ResponseRecorder, len(sends))
+	var served sync.WaitGroup
+	for index, sent := range sends {
+		served.Go(func() { answers[index] = send(sent.login, sent.session, sent.delivery) })
+	}
+	for range sends {
+		testwait.Receive(t, "the next send to wait for the listener", arrived)
+	}
+	rig.place(t, "planner", "VAULT")
+	apitest.AccessWrite(t, rig.database, "take the sender off VAULT", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "VAULT", access.PrincipalPerson, apitest.ListedPerson, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	release()
+	served.Wait()
+
+	for index, sent := range sends {
+		missing := send(sent.login, "ghost", sent.delivery)
+		for _, difference := range apitest.AnswerDifferences(answers[index], missing, strings.NewReplacer("ghost", sent.session)) {
+			t.Errorf("a send %s %s", sent.what, difference)
+		}
+	}
+	if broadcasts, messages := broadcastCount(t, rig.handler), apitest.CountMessages(t, rig.database); broadcasts != 0 || messages != 0 {
+		t.Errorf("the sends wrote %d broadcasts and %d messages, want nothing written", broadcasts, messages)
 	}
 }
 

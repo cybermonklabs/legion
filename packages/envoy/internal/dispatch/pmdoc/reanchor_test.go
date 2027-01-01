@@ -24,7 +24,7 @@ func (o reanchorOutcome) skipped() bool {
 }
 
 type reanchorStats struct {
-	placed, reanchored, missed int
+	reanchored, missed int
 }
 
 func textblockAt(doc *Node, position int) *Node {
@@ -46,20 +46,16 @@ func sameError(left, right error) bool {
 	return left.Error() == right.Error()
 }
 
-func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int64, corpus bool) reanchorStats {
+func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int64) reanchorStats {
 	t.Helper()
-	refuse := t.Fatalf
-	if corpus {
-		refuse = t.Skipf
-	}
 	marked, err := Parse(markdown)
 	if err != nil {
-		refuse("%s: Parse refused it (%T)", name, err)
+		t.Fatalf("%s: Parse refused it (%T)", name, err)
 	}
 	refs := placeAnchorMarks(marked, count, seed)
 	target, err := Parse(markdown)
 	if err != nil {
-		refuse("%s: Parse refused it (%T)", name, err)
+		t.Fatalf("%s: Parse refused it (%T)", name, err)
 	}
 
 	type anchor struct {
@@ -122,7 +118,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 		return nil
 	})
 	if err != nil {
-		refuse("%s: Update refused the upload (%T)", name, err)
+		t.Fatalf("%s: Update refused the upload (%T)", name, err)
 	}
 
 	reusedOutcomes := make([]reanchorOutcome, len(anchors))
@@ -157,7 +153,6 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	}
 
 	var stats reanchorStats
-	stats.placed = len(refs)
 	for index := range anchors {
 		perCallOutcome, reusedOutcome := perCallOutcomes[index], reusedOutcomes[index]
 		if perCallOutcome.skipped() != reusedOutcome.skipped() {
@@ -187,7 +182,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 		outcome := reusedOutcomes[index]
 		written := outcome.findErr == nil && outcome.markErr == nil
 		want, hasText := textWithin(target, outcome.r)
-		spans := MarkSpans(readBack, ref.Type, ref.ID)
+		spans := frozenMarkSpans(readBack, ref.Type, ref.ID)
 		if written && (!hasText || len(spans) != 1 || spans[0] != want) || !written && len(spans) != 0 {
 			t.Errorf("%s: mark %d (%s): reads back as %d spans, first %v; written %t over the text at %v", name, index, ref.Type, len(spans), append(spans, Range{})[0], written, want)
 		}
@@ -218,32 +213,18 @@ func TestReanchorReuseMatchesPerCall(t *testing.T) {
 	for _, document := range corpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
 			t.Parallel()
-			checkReanchorReuse(t, document.name, document.markdown, 47, 47, false)
+			for _, count := range []int{12, 47, 80} {
+				checkReanchorReuse(t, fmt.Sprintf("%s at %d marks", document.name, count), document.markdown, count, int64(count))
+			}
 		})
 	}
 	for _, size := range realSizeDocuments {
 		t.Run(size.name, func(t *testing.T) {
 			t.Parallel()
-			stats := checkReanchorReuse(t, size.name, realSizeMarkdown(size.bytes, size.seed), 47, size.seed, false)
+			stats := checkReanchorReuse(t, size.name, realSizeMarkdown(size.bytes, size.seed), 47, size.seed)
 			if stats.reanchored == 0 || stats.missed == 0 {
 				t.Fatalf("%d marks re-anchored and %d missed: want both", stats.reanchored, stats.missed)
 			}
-		})
-	}
-}
-
-func TestReanchorReuseMatchesPerCallOnAnchorCorpus(t *testing.T) {
-	t.Parallel()
-	for _, document := range anchorCorpusMarkdown(t) {
-		t.Run(document.name, func(t *testing.T) {
-			var total reanchorStats
-			for _, count := range []int{12, 47, 80} {
-				stats := checkReanchorReuse(t, fmt.Sprintf("%s at %d marks", document.name, count), document.markdown, count, int64(count), true)
-				total.placed += stats.placed
-				total.reanchored += stats.reanchored
-				total.missed += stats.missed
-			}
-			t.Logf("%s: %d marks placed, %d re-anchored, %d missed", document.name, total.placed, total.reanchored, total.missed)
 		})
 	}
 }

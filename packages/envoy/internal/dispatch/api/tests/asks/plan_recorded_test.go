@@ -323,7 +323,7 @@ func TestPlanRecordEventsFollowTheirIssueVisibility(t *testing.T) {
 			event := apitest.PlanEventsOf(t, rig.Database, plan.issue)[0]
 			testwait.Until(t, "the outbox to publish plan "+plan.id, func() (bool, bool) {
 				var done bool
-				if err := rig.Database.Pool.QueryRow(t.Context(), `select published_at is not null from events where id = $1`, event.ID).Scan(&done); err != nil {
+				if err := rig.Database.Pool.QueryRow(t.Context(), `select published_at is not null from event_delivery where id = $1`, event.ID).Scan(&done); err != nil {
 					t.Fatalf("read publication of plan %s: %v", plan.id, err)
 				}
 				return done, done
@@ -401,7 +401,7 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 		t.Fatalf("the log holds %d plans, want %d: %v", len(stored), 2*len(shapes), err)
 	}
 	alone := func(event *model.Event) error {
-		_, err := api.ServerProjectEventRelationshipsForTest(rig.Served, ctx, event, viewer, func() bool { return false })
+		_, err := api.ServerProjectEventRelationshipsForTest(rig.Served, ctx, event, viewer, func() bool { return false }, core.EventNames{})
 		return err
 	}
 	want := slices.Clone(stored)

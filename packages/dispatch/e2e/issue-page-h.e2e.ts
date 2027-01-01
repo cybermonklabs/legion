@@ -1,7 +1,10 @@
 /** @stack real the seed's approvals, claim, blockers and pins are the server's own, and one row
  *  writes each control's value through Dispatch and reads it back after a reload */
 import AxeBuilder from "@axe-core/playwright";
-import { dueDateTextControlName } from "../web/src/features/issue/DueDateControl";
+import {
+  dueDateControlName,
+  dueDateTextControlName,
+} from "../web/src/features/issue/DueDateControl";
 import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
@@ -910,7 +913,7 @@ for (const width of [1440, 1024]) {
 
 for (const width of [390, 1366]) {
   // SLOW(>=2s): Details' seed and a load of the issue on a touch screen
-  test(`on a touch screen ${width} px wide a section's heading and the repository's box in Details take a press over 44 px`, async ({
+  test(`on a touch screen ${width} px wide a section's heading, the due date and the repository in Details take a press over 44 px`, async ({
     browser,
   }) => {
     const seeded = await seedDetailsIssue();
@@ -942,13 +945,13 @@ for (const width of [390, 1366]) {
         if (row === undefined || !sign) throw new Error("the heading lost its row or its sign");
         return [
           row.right - button.getBoundingClientRect().right,
-          row.right - sign.getBoundingClientRect().right,
+          sign.getBoundingClientRect().left - row.left,
         ];
       });
-      expect(gap, "the heading and its sign do not end where their row ends").toEqual([
-        expect.closeTo(0, 0),
-        expect.closeTo(0, 0),
-      ]);
+      expect(
+        gap,
+        "the heading does not end, or its sign does not start, where the row does"
+      ).toEqual([expect.closeTo(0, 0), expect.closeTo(0, 0)]);
       for (const across of [0.1, 0.98]) {
         for (const away of [-21, 21]) {
           await tap(heading, across, away);
@@ -961,13 +964,32 @@ for (const width of [390, 1366]) {
       }
 
       const row = detailsRow(page, PROPERTY_LABELS.repository);
-      await row
-        .getByRole("button", {
-          exact: true,
-          name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: { CONTROL_LABELS } }),
-        })
-        .tap();
+      const repositoryWords = row.getByRole("button", {
+        exact: true,
+        name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: { CONTROL_LABELS } }),
+      });
       const repository = row.getByRole("combobox", { exact: true, name: repoControlName(one) });
+      const dueDateRow = detailsRow(page, PROPERTY_LABELS.due_date);
+      const dueDateWords = dueDateRow.getByRole("button", {
+        exact: true,
+        name: dueDateTextControlName(one, { dueDate: null, words: { CONTROL_LABELS } }),
+      });
+      const dueDate = dueDateRow.getByLabel(dueDateControlName(one), { exact: true });
+      for (const [what, words, box] of [
+        ["due date", dueDateWords, dueDate],
+        ["repository", repositoryWords, repository],
+      ] as const) {
+        for (const away of [-21, 21]) {
+          await tap(words, 0.5, away);
+          await expect(
+            box,
+            `a tap ${away} px from the middle of the ${what}'s words opens no box`
+          ).toBeFocused();
+          await page.keyboard.press("Escape");
+          await expect(words).toBeFocused();
+        }
+      }
+      await repositoryWords.tap();
       await expect(repository).toBeFocused();
       for (const away of [-21, 21]) {
         await tap(repository, 0.5, away);

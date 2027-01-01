@@ -1,11 +1,13 @@
 import {
+  Listbox,
   ListboxAction,
   ListboxOption,
   type ListboxOptionProps,
+  type ListboxProps,
   ListboxSearch,
   type ListboxSearchProps,
 } from "@legion/design/ui";
-import { type MouseEvent, type ReactNode, type Ref, useId } from "react";
+import { type MouseEvent, type ReactNode, type Ref, useId, useState } from "react";
 
 import {
   focusBorder,
@@ -144,16 +146,18 @@ function SearchMark(): ReactNode {
 
 export function FieldSearch({
   headRef,
+  inline = false,
   input,
 }: {
-  headRef: Ref<HTMLLabelElement>;
+  headRef?: Ref<HTMLLabelElement>;
+  inline?: boolean;
   input: ListboxSearchProps;
 }): ReactNode {
   const tooltips = useTooltips();
   const boxId = useId();
   return (
     <label
-      className={`field-search ${FIELD_NOTE} sticky -top-1 z-(--layer-popup) -mt-1 items-center any-pointer-coarse:pointer-fine:py-2 ${tooltips ? card : ON_PAGE.panel}`}
+      className={`field-search ${FIELD_NOTE} ${inline ? "relative" : "sticky -top-1 z-(--layer-popup) -mt-1"} items-center any-pointer-coarse:pointer-fine:py-2 ${tooltips ? card : ON_PAGE.panel}`}
       htmlFor={boxId}
       ref={headRef}
     >
@@ -176,27 +180,125 @@ export function FieldFailure({ id, message }: { id: string; message: string }): 
   );
 }
 
+export function useKeptFoot(allowed: boolean, picked: number): boolean {
+  const [kept, setKept] = useState(false);
+  const draws = allowed && (picked > 0 || kept);
+  if (draws !== kept) setKept(draws);
+  return draws;
+}
+
+export interface ChoiceRowsProps {
+  readonly active: string | undefined;
+  readonly children?: ReactNode;
+  readonly detailOf?: (value: string) => string | undefined;
+  readonly disabled?: boolean;
+  readonly held?: { readonly selected: boolean; readonly words: string };
+  readonly labelOf: (value: string) => string;
+  readonly list: ListboxProps;
+  readonly mark: "box" | "check";
+  readonly note: string | undefined;
+  readonly onChoose: (value: string, event: MouseEvent<HTMLButtonElement>) => void;
+  readonly onChooseCapture?: (value: string, event: MouseEvent<HTMLButtonElement>) => void;
+  readonly optionId: (value: string) => string;
+  readonly optionTabIndex?: number;
+  readonly picked: (value: string) => boolean;
+  readonly shortcutOf?: (value: string) => string | undefined;
+  readonly spokenDetailOf?: (value: string) => string | undefined;
+  readonly values: readonly string[];
+  readonly whole?: boolean;
+}
+
+export function ChoiceRows({
+  active,
+  children,
+  detailOf,
+  disabled,
+  held,
+  labelOf,
+  list,
+  mark,
+  note,
+  onChoose,
+  onChooseCapture,
+  optionId,
+  optionTabIndex,
+  picked,
+  shortcutOf,
+  spokenDetailOf,
+  values,
+  whole,
+}: ChoiceRowsProps): ReactNode {
+  return (
+    <Listbox {...list}>
+      {held === undefined ? null : (
+        <FieldChoice
+          active={false}
+          aria-disabled="true"
+          held
+          mark={mark}
+          onMouseDown={(event) => event.preventDefault()}
+          selected={held.selected}
+          words={held.words}
+        />
+      )}
+      {values.map((value) => {
+        const words = labelOf(value);
+        const detail = detailOf?.(value);
+        const spoken = spokenDetailOf?.(value) ?? detail;
+        return (
+          <FieldChoice
+            active={active === value}
+            {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
+            detail={detail}
+            disabled={disabled}
+            id={optionId(value)}
+            key={value}
+            mark={mark}
+            onClick={(event) => onChoose(value, event)}
+            onClickCapture={
+              onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
+            }
+            onMouseDown={(event) => event.preventDefault()}
+            selected={picked(value)}
+            shortcut={shortcutOf?.(value)}
+            tabIndex={optionTabIndex}
+            whole={whole}
+            words={words}
+          />
+        );
+      })}
+      {note === undefined ? null : <FieldEmpty>{note}</FieldEmpty>}
+      {children}
+    </Listbox>
+  );
+}
+
 export function FieldClear({
   disabled,
   footRef,
-  held,
+  inline = false,
+  label,
   onClickCapture,
   onPress,
-  words,
+  picked,
 }: {
   disabled: boolean;
-  footRef: Ref<HTMLDivElement>;
-  held: boolean;
+  footRef?: Ref<HTMLDivElement>;
+  inline?: boolean;
+  label: string;
   onClickCapture: ((event: { readonly currentTarget: EventTarget }) => void) | undefined;
   onPress: () => void;
-  words: string;
+  picked: number;
 }): ReactNode {
   const tooltips = useTooltips();
+  const held = picked === 0;
+  const noun = label.toLocaleLowerCase();
+  const words = held ? `No ${noun} picked` : `Clear ${noun}`;
+  const frame = inline
+    ? ""
+    : `sticky -bottom-1 -mb-1 border-t pt-1 pb-1 any-pointer-coarse:pointer-fine:py-2 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`;
   return (
-    <div
-      className={`sticky -bottom-1 -mb-1 border-t pt-1 pb-1 any-pointer-coarse:pointer-fine:py-2 ${tooltips ? `${borderDefault} ${card}` : ON_PAGE.panel}`}
-      ref={footRef}
-    >
+    <div className={frame} ref={footRef}>
       <ListboxAction
         className={`${FIELD_CHOICE_SHAPE} ${tooltips ? `${textMutedOnSurfaceMuted} ${surfaceMutedHoverBg}` : ON_PAGE.choice}`}
         disabled={disabled}

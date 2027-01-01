@@ -2,7 +2,6 @@ package asks
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -222,50 +221,6 @@ func followChange(askID, sessionID string, asserted bool, who model.Actor, at ti
 	return relation
 }
 
-// kept for one release: catch-up
-func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, added bool, who model.Actor, at time.Time, event int64) (bool, error) {
-	if !graphstore.AddressFits(sessionID) {
-		return false, nil
-	}
-	if added {
-		var since time.Time
-		err := tx.QueryRow(ctx, `
-			update ask_followers f set node_kind = $3, node_address = $1::uuid::text
-			where f.ask_id = $1 and f.session_id = $2 and f.node_kind is null
-			  and exists (select 1 from graph_nodes node where node.kind = $3 and node.id = $1::uuid::text)
-			returning f.since
-		`, askID, sessionID, graphstore.KindAsk).Scan(&since)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("mark the follow of ask %q: %w", askID, err)
-		}
-		nodes := []graphstore.Node{graphstore.SessionNode(sessionID, who, since, event)}
-		if err := graphstore.Write(ctx, tx, nodes, []graphstore.Tuple{FollowedBy(askID, sessionID, true, who, since, event)}); err != nil {
-			return false, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
-		}
-		return true, nil
-	}
-	var gone, asserted bool
-	if err := tx.QueryRow(ctx, `
-		select not exists (select 1 from ask_followers where ask_id = $1 and session_id = $2),
-		       coalesce((select t.asserted from graph_tuples t
-		                 where t.from_kind = $3 and t.from_id = $1::uuid::text and t.kind = $4
-		                   and t.to_kind = $5 and t.to_id = $2
-		                 order by t.seq desc limit 1), false)
-	`, askID, sessionID, graphstore.KindAsk, graphstore.TupleFollowedBy, graphstore.KindSession).Scan(&gone, &asserted); err != nil {
-		return false, fmt.Errorf("read the unfollow of ask %q: %w", askID, err)
-	}
-	if !gone || !asserted {
-		return false, nil
-	}
-	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{FollowedBy(askID, sessionID, false, who, at, event)}); err != nil {
-		return false, fmt.Errorf("state that a session no longer follows ask %q: %w", askID, err)
-	}
-	return true, nil
-}
-
 // FollowersUnchecked are the sessions that follow the ask, the first to follow first.
 func FollowersUnchecked(ctx context.Context, db store.Queryer, askID string) ([]model.AskFollower, error) {
 	found, err := db.Query(ctx, followersOfEachStatement, []string{askID})
@@ -322,20 +277,6 @@ func ScanFollower(row pgx.Row) (string, model.AskFollower, error) {
 		return "", model.AskFollower{}, fmt.Errorf("scan ask follower: %w", err)
 	}
 	return askID, follower, nil
-}
-
-// FollowersOfEachUnchecked are the sessions that follow each of the asks, the first to follow first.
-func FollowersOfEachUnchecked(ctx context.Context, q store.Queryer, ids []string) (map[string][]model.AskFollower, error) {
-	followers := make(map[string][]model.AskFollower, len(ids))
-	if len(ids) == 0 {
-		return followers, nil
-	}
-	found, err := q.Query(ctx, followersOfEachStatement, ids)
-	if err != nil {
-		return nil, fmt.Errorf("load ask followers: %w", err)
-	}
-	defer found.Close()
-	return followers, giveEach(found, "ask followers", ScanFollower, followers)
 }
 
 var followersOfEachStatement = rows.FollowersOfUnchecked(`$1::text[]::uuid[]`)

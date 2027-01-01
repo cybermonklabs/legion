@@ -2,7 +2,6 @@ package stores
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -79,7 +78,7 @@ func TestMissingOrUnmatchedRecoveryLossIsRetryable(t *testing.T) {
 
 func TestRecoveryConfirmationKeepsAnUnreadableLossUnknown(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"state":{"subjects":{"$KV.envoy_fanout.loss.log":1}},"cluster":{"leader":"n1"}}`
+	listed := listedInfo("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+".loss.log")
 	s := recordStore(t, fanoutInfo, missing, listed, missing, listed, missing)
 	err := s.confirmRecovery(t.Context(), "current", "log")
 	require.ErrorIs(t, err, ErrRecoveryNotSettled)
@@ -168,7 +167,7 @@ func TestUnrecoveredReadsNeedNoRecoveryLoss(t *testing.T) {
 			if method == "list" {
 				request = `{"last_by_subj":"notifications.envoy.list.ses_a"}`
 			}
-			info := string(snapshotInfo("current", 9))
+			info := string(snapshotInfo(stream, "current", 9))
 			answers := &fanoutAnswers{pending: []fanoutExchange{
 				{subject: "$JS.API.STREAM.INFO." + stream, answer: info},
 				{subject: "$JS.API.STREAM.MSG.GET." + stream, body: request, answer: string(snapshotValue(subject, 7))},
@@ -210,9 +209,9 @@ func recoveryListEntry(t *testing.T) listentry.Entry {
 }
 
 func TestUnrecoveredListWritesNeedNoRecoveryLoss(t *testing.T) {
-	info := string(snapshotInfo("current", 9))
+	info := string(snapshotInfo(bus.Stream, "current", 9))
 	const subject = "notifications.envoy.list.ses_a"
-	const listed = `{"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
+	listed := listedInfo(bus.Stream, subject)
 	message := string(snapshotValue(subject, 7))
 	answers := &fanoutAnswers{pending: []fanoutExchange{
 		{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info},
@@ -232,19 +231,13 @@ func TestUnrecoveredListWritesNeedNoRecoveryLoss(t *testing.T) {
 	require.Empty(t, answers.pending)
 }
 
-func recoveryInfo(t *testing.T, identity string, metadata map[string]string) string {
+func recoveryInfo(t *testing.T, stream, identity string, metadata map[string]string) string {
 	t.Helper()
 	all := map[string]string{bus.StreamIDMetadataKey: identity}
 	for key, value := range metadata {
 		all[key] = value
 	}
-	body, err := json.Marshal(map[string]any{
-		"config":  map[string]any{"metadata": all},
-		"state":   map[string]any{"first_seq": 1, "last_seq": 9},
-		"cluster": map[string]any{"leader": "n1"},
-	})
-	require.NoError(t, err)
-	return string(body)
+	return string(infoAnswer(stream, all, map[string]any{"first_seq": 1, "last_seq": 9}))
 }
 
 func recoveryLossExchanges(t *testing.T, store, loss string) []fanoutExchange {
@@ -285,7 +278,7 @@ func TestRecoveredReadsWithholdAllFactsUntilLossMatches(t *testing.T) {
 				if method == "list" {
 					request = `{"last_by_subj":"notifications.envoy.list.ses_a"}`
 				}
-				info := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+				info := recoveryInfo(t, stream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 				exchanges := []fanoutExchange{
 					{subject: "$JS.API.STREAM.INFO." + stream, answer: info},
 					{subject: "$JS.API.STREAM.MSG.GET." + stream, body: request, answer: string(snapshotValue(subject, 7))},
@@ -331,8 +324,8 @@ func TestPendingRecoveryHidesAnIdentityChangeAndMissingNumber(t *testing.T) {
 		`{"error":{"code":404,"err_code":10037,"description":"no message found"}}`,
 		`{"message":{"subject":"mailbox.ses_a","seq":8,"data":"eA=="}}`,
 	} {
-		before := string(snapshotInfo("previous", 9))
-		after := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+		before := string(snapshotInfo(native.MailboxStream, "previous", 9))
+		after := recoveryInfo(t, native.MailboxStream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 		replies := []string{before, message, after, fanoutInfo, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, fanoutInfo, fanoutInfo}
 		s := recordStore(t, replies...)
 		got, err := s.ReadMailbox(t.Context(), 7)
@@ -345,8 +338,8 @@ func TestPendingRecoveryHidesAnIdentityChangeAndMissingNumber(t *testing.T) {
 
 func TestPendingRecoveryHidesAnUnreadableList(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
-	info := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+	listed := listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")
+	info := recoveryInfo(t, bus.Stream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 	s := recordStore(t, info, missing, listed, missing, listed, missing, info, fanoutInfo, missing, fanoutInfo, fanoutInfo)
 	got, err := s.ReadList(t.Context(), "ses_a")
 	require.ErrorIs(t, err, ErrRecoveryNotSettled)
@@ -356,8 +349,8 @@ func TestPendingRecoveryHidesAnUnreadableList(t *testing.T) {
 
 func TestPendingRecoveryHidesAnUnreadableLoss(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"state":{"subjects":{"$KV.envoy_fanout.loss.mailboxes":1}},"cluster":{"leader":"n1"}}`
-	info := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+	listed := listedInfo("KV_"+native.FanoutBucket, "$KV."+native.FanoutBucket+".loss.mailboxes")
+	info := recoveryInfo(t, native.MailboxStream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 	s := recordStore(t, info, string(snapshotValue("mailbox.ses_a", 7)), info, fanoutInfo, missing, listed, missing, listed, missing)
 	got, err := s.ReadMailbox(t.Context(), 7)
 	require.ErrorIs(t, err, ErrRecoveryNotSettled)
@@ -367,7 +360,7 @@ func TestPendingRecoveryHidesAnUnreadableLoss(t *testing.T) {
 
 func TestRecoveredListWritesSendNothingBeforeLossMatches(t *testing.T) {
 	for _, loss := range []string{"", `{"value":"11111111111111111111111111111111","before":"","through":"0","at":"1798240800000","stream_id":"previous"}`} {
-		info := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+		info := recoveryInfo(t, bus.Stream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 		exchanges := append([]fanoutExchange{{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info}}, recoveryLossExchanges(t, "log", loss)...)
 		answers := &fanoutAnswers{pending: exchanges}
 		api := bus.JetStreamAPI{Requests: answers}
@@ -381,8 +374,8 @@ func TestRecoveredListWritesSendNothingBeforeLossMatches(t *testing.T) {
 }
 
 func TestRecoveryStartingInsideAListPublishSendsNothing(t *testing.T) {
-	info := string(snapshotInfo("current", 9))
-	recovered := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+	info := string(snapshotInfo(bus.Stream, "current", 9))
+	recovered := recoveryInfo(t, bus.Stream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 	exchanges := []fanoutExchange{
 		{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info},
 		{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: recovered},
@@ -404,18 +397,18 @@ func TestRecoveryStartingInsideAListPublishSendsNothing(t *testing.T) {
 func TestAListRereadWithPendingRecoveryLeaksNoWriteFacts(t *testing.T) {
 	for _, conflict := range []bool{false, true} {
 		t.Run(fmt.Sprint(conflict), func(t *testing.T) {
-			info := string(snapshotInfo("current", 9))
-			recovered := recoveryInfo(t, "restored", map[string]string{"envoy_recovery.before": "current", "envoy_recovery.through": "6"})
+			info := string(snapshotInfo(bus.Stream, "current", 9))
+			recovered := recoveryInfo(t, bus.Stream, "restored", map[string]string{"envoy_recovery.before": "current", "envoy_recovery.through": "6"})
 			exchanges := []fanoutExchange{{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info}}
 			entry, after := recoveryListEntry(t), uint64(0)
 			if conflict {
 				exchanges = append(exchanges,
-					fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: `{"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`},
+					fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")},
 					fanoutExchange{subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", body: `{"last_by_subj":"notifications.envoy.list.ses_a"}`, answer: string(snapshotValue(native.SessionListPrefix+"ses_a", 7))},
 				)
 			} else {
 				after, entry.Before, entry.WriteBefore = 7, 7, "22222222222222222222222222222222"
-				exchanges = append(exchanges, fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: string(snapshotInfo("restored", 9))})
+				exchanges = append(exchanges, fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: string(snapshotInfo(bus.Stream, "restored", 9))})
 			}
 			exchanges = append(exchanges,
 				fanoutExchange{subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", body: `{"last_by_subj":"notifications.envoy.list.ses_a"}`, answer: string(snapshotValue(native.SessionListPrefix+"ses_a", 7))},
@@ -437,11 +430,11 @@ func TestAListRereadWithPendingRecoveryLeaksNoWriteFacts(t *testing.T) {
 }
 
 func TestMatchingRecoveryLossKeepsRawListWriteIdentity(t *testing.T) {
-	info := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+	info := recoveryInfo(t, bus.Stream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
 	const loss = `{"value":"11111111111111111111111111111111","before":"","through":"0","at":"1798240800000","stream_id":"current"}`
 	exchanges := append([]fanoutExchange{{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info}}, recoveryLossExchanges(t, "log", loss)...)
 	exchanges = append(exchanges,
-		fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: `{"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`},
+		fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", body: `{"subjects_filter":"notifications.envoy.list.ses_a"}`, answer: listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")},
 		fanoutExchange{subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", body: `{"last_by_subj":"notifications.envoy.list.ses_a"}`, answer: string(snapshotValue(native.SessionListPrefix+"ses_a", 7))},
 		fanoutExchange{subject: "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", body: `{"last_by_subj":"notifications.envoy.list.ses_a"}`, answer: string(snapshotValue(native.SessionListPrefix+"ses_a", 7))},
 		fanoutExchange{subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", answer: info},
@@ -470,7 +463,7 @@ func TestRecoveryMetadataOutlivesTheActiveRun(t *testing.T) {
 		{name: "active run alone", metadata: map[string]string{"envoy.recovery.run": "run"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			before := recoveryInfo(t, "current", row.metadata)
+			before := recoveryInfo(t, native.MailboxStream, "current", row.metadata)
 			replies := []string{before, string(snapshotValue("mailbox.ses_a", 7)), before}
 			if row.pending {
 				replies = append(replies, fanoutInfo, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`, fanoutInfo, fanoutInfo)
@@ -489,8 +482,8 @@ func TestRecoveryMetadataOutlivesTheActiveRun(t *testing.T) {
 }
 
 func TestRecoveryConfirmationDoesNotRecurseIntoFanout(t *testing.T) {
-	info := recoveryInfo(t, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
-	fanout := recoveryInfo(t, "fanout-a", map[string]string{"envoy_recovery.before": "previous-fanout", "envoy_recovery.through": "9"})
+	info := recoveryInfo(t, native.MailboxStream, "current", map[string]string{"envoy_recovery.before": "previous", "envoy_recovery.through": "6"})
+	fanout := recoveryInfo(t, "KV_"+native.FanoutBucket, "fanout-a", map[string]string{"envoy_recovery.before": "previous-fanout", "envoy_recovery.through": "9"})
 	exchanges := []fanoutExchange{
 		{subject: "$JS.API.STREAM.INFO.ENVOY_MAILBOXES", answer: info},
 		{subject: "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES", body: `{"seq":7}`, answer: string(snapshotValue("mailbox.ses_a", 7))},
@@ -511,9 +504,9 @@ func TestRecoveryConfirmationDoesNotRecurseIntoFanout(t *testing.T) {
 
 func TestAFirstListWriteHidesAnUnreadableSubjectDuringRecovery(t *testing.T) {
 	const missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-	const listed = `{"state":{"subjects":{"notifications.envoy.list.ses_a":1}},"cluster":{"leader":"n1"}}`
-	info := string(snapshotInfo("current", 9))
-	recovered := recoveryInfo(t, "restored", map[string]string{"envoy_recovery.before": "current", "envoy_recovery.through": "6"})
+	listed := listedInfo(bus.Stream, native.SessionListPrefix+"ses_a")
+	info := string(snapshotInfo(bus.Stream, "current", 9))
+	recovered := recoveryInfo(t, bus.Stream, "restored", map[string]string{"envoy_recovery.before": "current", "envoy_recovery.through": "6"})
 	s := recordStore(t, info, listed, missing, listed, missing, recovered, fanoutInfo, missing, fanoutInfo, fanoutInfo)
 	got, err := s.WriteList(t.Context(), 0, "ses_a", "current", 0, recoveryListEntry(t), false)
 	require.ErrorIs(t, err, ErrRecoveryNotSettled)

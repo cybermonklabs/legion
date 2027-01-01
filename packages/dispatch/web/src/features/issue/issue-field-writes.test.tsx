@@ -52,9 +52,15 @@ import type {
   Project,
   UpdateIssueInput,
 } from "../../api/types";
+import { armHeldControl, pressLive, pressOfWrite } from "../../components/focus-place";
 import { PriorityControl } from "../../components/list/priority";
 import { useBoardMoves } from "../project/board-moves";
-import { MAX_BACKOFF_MS, SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
+import {
+  MAX_BACKOFF_MS,
+  SEND_DEADLINE_MS,
+  SendStoppedError,
+  stoppedWriteNote,
+} from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
@@ -2628,6 +2634,59 @@ test("a refused due-date pick puts back the day Dispatch last confirmed", async 
   }
 });
 
+test.each([
+  ["priority", 1, "until Dispatch has answered the read after it"],
+  ["assignee", "bob", "no longer"],
+  ["due_date", "2026-12-10", "no longer"],
+  ["repo", "acme/gadgets", "no longer"],
+] as const)(
+  "once Dispatch has refused a pick of the %s %o, its press is live %s",
+  async (field, value, live) => {
+    const save = Promise.withResolvers<Issue>();
+    const read = Promise.withResolvers<IssueDetails>();
+    const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+    const client = signedIn();
+    const detailRead = mock(() => read.promise);
+    const picker = renderHook(
+      () => {
+        useQuery({ ...issueQuery(issue.key), queryFn: detailRead, staleTime: Infinity });
+        return useIssueFieldWrite(issue.key, field, null);
+      },
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      }
+    );
+    const control = document.createElement("button");
+    document.body.append(control);
+    try {
+      control.focus();
+      armHeldControl(control);
+      const press = pressOfWrite();
+      await act(async () => {
+        picker.result.current.submit(value);
+        await Promise.resolve();
+      });
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+      expect(pressLive(press)).toBe(true);
+      await act(async () => {
+        save.reject(closed());
+        await save.promise.catch(() => undefined);
+      });
+      await waitFor(() => expect(detailRead).toHaveBeenCalledTimes(1));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(pressLive(press)).toBe(live !== "no longer");
+      await act(async () => read.resolve({ ...details, last_seq: 2 }));
+      await waitFor(() => expect(pressLive(press)).toBe(false));
+    } finally {
+      control.remove();
+      picker.unmount();
+      patchIssue.mockRestore();
+    }
+  }
+);
+
 test("a due-date pick kept across a reload is sent again", async () => {
   const resent = Promise.withResolvers<void>();
   const patchIssue = answerIssuePatches()
@@ -4175,7 +4234,8 @@ test("Stop trying on a late pick with a newer pick live behind it keeps the newe
     const alert = screen.getByRole("alert");
     expect(alert).toHaveTextContent(
       stoppedWriteNote("the priority of CORE-1", "saved", {
-        anew: "The newer change shown goes to Dispatch after it, so that one is stored last.",
+        anew: "The newer change shown goes to Dispatch after it.",
+        stopped: new SendStoppedError(),
       })
     );
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();

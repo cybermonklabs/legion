@@ -20,6 +20,7 @@ import {
   envoyImportPrefix,
   physicalFile,
 } from "./dispatch-blocks-environment";
+import { SPLIT_API_PACKAGES } from "./dispatch-blocks-glue";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
@@ -124,9 +125,8 @@ for (const pair of served) {
   const keptModule = path.join(builds.checkout, path.relative(sourceRoot, moduleFile));
   mkdirSync(path.dirname(keptModule), { recursive: true });
   copyFileSync(moduleFile, keptModule);
-  const core = path.join("internal", "dispatch", "api", "core");
-  const packages = existsSync(path.join(module, core)) ? [...READ_PACKAGES, core] : READ_PACKAGES;
-  for (const relative of packages) {
+  const split = SPLIT_API_PACKAGES.filter((name) => existsSync(path.join(module, name)));
+  for (const relative of [...READ_PACKAGES, ...split]) {
     mkdirSync(path.join(kept, relative), { recursive: true });
     for (const name of readdirSync(path.join(module, relative))) {
       if (!name.endsWith(".go") || name.endsWith("_test.go")) continue;
