@@ -130,29 +130,29 @@ func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T)
 func TestACommentResolvesAnOldCredentialAgain(t *testing.T) {
 	t.Parallel()
 	pair := testserver.NewCheckPair(t, 0)
-			pair.CreateSpec(t)
+	pair.CreateSpec(t)
 	served, fake, counted := newCountedWriteServer(pair)
 	const name = "POST /api/v2/issues/{key}/comments"
-			routes := api.ServerRoutesForTest(served)
+	routes := api.ServerRoutesForTest(served)
 	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == name })
-			if at < 0 {
+	if at < 0 {
 		t.Fatalf("the table holds no route %s", name)
 	}
-			route := routes[at]
-			own := route.Handler
-			route.Handler = func(w http.ResponseWriter, r *http.Request) {
-				fake.Advance(time.Second + time.Nanosecond)
-				own(w, r)
+	route := routes[at]
+	own := route.Handler
+	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		fake.Advance(time.Second + time.Nanosecond)
+		own(w, r)
 	}
-			mux := http.NewServeMux()
+	mux := http.NewServeMux()
 	mux.Handle(name, api.ServerRouteHandlerForTest(served, route))
 	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/TEST-1/comments", map[string]any{"body": "Stored after the wait."}, "")
-			request.Header = pair.Cookie.Clone()
-			request.Header.Set("Content-Type", "application/json")
+	request.Header = pair.Cookie.Clone()
+	request.Header.Set("Content-Type", "application/json")
 	if response := apitest.ServedBy(mux, request); response.Code != http.StatusCreated {
 		t.Fatalf("answered %d %s, want 201", response.Code, response.Body)
 	}
-			if got := counted.reads.Load(); got != 2 {
+	if got := counted.reads.Load(); got != 2 {
 		t.Errorf("resolved the credential %d times, want 2", got)
 	}
 }

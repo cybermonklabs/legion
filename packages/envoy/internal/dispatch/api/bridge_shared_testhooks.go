@@ -147,13 +147,6 @@ var OpenAPIDocumentPathOfForTest = openAPIDocumentPathOf
 
 func OpenAPIEmitterFailuresForTest(v *openAPIEmitter) []string { return v.failures }
 
-type PlannedStepFieldsForTest struct {
-	Body   []byte
-	Path   string
-	Route  *core.ApiRoute
-	Values core.StepPath
-}
-
 var ReadClassRefusalsForTest = readClassRefusals
 
 var RegisterForTest = register
@@ -299,8 +292,6 @@ var ServerGateCallerScopesForTest = func(s *server, route apicore.ApiRoute, next
 var ServerGoingBodiesForTest = func(apiMoveServer *server, arg0 string, arg1 apiMoveModel.Actor) func(apiMoveContext.Context, []going.Hit) (map[string]going.Body, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingBodies(arg0, arg1)
 }
-
-func ServerGoingForTest(v *server) core.GoingCatalogue { return v.Going }
 
 var ServerGoingSearchForTest = func(apiMoveServer *server, arg0 searchorigin.Origin, arg1 string, arg2 apiMoveModel.Actor, arg3 apiMoveModel.Actor) func(apiMoveContext.Context, string) (going.Found, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).GoingSearch(arg0, arg1, arg2, arg3)

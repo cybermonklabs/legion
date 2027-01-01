@@ -1,7 +1,7 @@
 package apicode
 
 var (
-	GoingRequestMissing   = Condition{"going request missing"}
+	GoingRequestMissing = Condition{"going request missing"}
 )
 
 var (

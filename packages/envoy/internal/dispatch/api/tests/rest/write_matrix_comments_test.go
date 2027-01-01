@@ -121,7 +121,7 @@ func TestAStateThatACommentHoldsAlready(t *testing.T) {
 	rig := newWriteMatrixRig(t, writeMatrixFamilies["comments"], "browser")
 	accepted := rig.RowID(t, matrixAcceptedID)
 	apitest.SeedExec(t, rig.Database, "another person resolved the accepted suggestion's thread since",
-			`update comments set resolved_by = '{"kind":"user","id":"matrix-resolver"}' where id = $1`, accepted)
+		`update comments set resolved_by = '{"kind":"user","id":"matrix-resolver"}' where id = $1`, accepted)
 	for _, row := range []struct {
 		name, id, state string
 		want            apitest.CallWant
@@ -528,8 +528,8 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, arguments: map[string]any{"reply_to_ask": "not-an-ask-id", "body": matrixCommentBody},
 		want: matrixIssuesWant(apitest.CallRefused("ASK_ID_INPUT"), nil)},
 	{tool: "dispatch_comment", state: "reply-to-an-ask-with-its-id-in-quotes",
-		targets:  map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)},
-		lookup:   map[string]string{"reply_to_ask": `select '"' || id || '"' from (` + matrixAskID + `) asked`},
+		targets:   map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)},
+		lookup:    map[string]string{"reply_to_ask": `select '"' || id || '"' from (` + matrixAskID + `) asked`},
 		arguments: map[string]any{"body": matrixCommentBody}, want: matrixIssuesWant(apitest.CallRefused("ASK_ID_INPUT"), nil)},
 	{tool: "dispatch_comment", state: "in-the-delegated-project",
 		targets: map[string]string{"issue": apitest.WriteIssueTitled}, arguments: map[string]any{"body": matrixCommentBody},
@@ -552,11 +552,11 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		arguments: map[string]any{"quote": matrixPendingQuote, "replace_with": "A sentence the matrix suggests."},
 		want:      matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_suggest", state: "a-quote-of-the-project-document",
-		lookup: map[string]string{"artifact": matrixProjectDocumentID},
+		lookup:    map[string]string{"artifact": matrixProjectDocumentID},
 		arguments: map[string]any{"quote": "A note the matrix comments on.", "replace_with": "A note the matrix suggests."},
 		want:      matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_suggest", state: "on-a-closed-issue",
-		targets: map[string]string{"issue": matrixCommentsIssue(matrixClosedCommentIssue)},
+		targets:   map[string]string{"issue": matrixCommentsIssue(matrixClosedCommentIssue)},
 		arguments: map[string]any{"quote": "A sentence of a closed issue.", "replace_with": "A sentence the matrix suggests."},
 		want:      matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), nil)},
 	{tool: "dispatch_suggest", state: "in-the-delegated-project",
@@ -625,7 +625,7 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		want:   matrixIssuesWant(apitest.CallRefused("NOT_AUTHOR"), map[string]apitest.CallWant{"browser": apitest.CallTaken()})},
 	{tool: "dispatch_delete_comment", state: "actor-of-another-session",
 		targets: map[string]string{"comment": matrixOtherSessionComment},
-		added: map[string]any{"actor": matrixOtherSession},
+		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixIssuesWant(apitest.CallTaken(), matrixWithProvingSession(map[string]apitest.CallWant{"browser": apitest.CallRefused("NOT_AUTHOR")}))},
 	{tool: "dispatch_delete_comment", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID},
@@ -660,7 +660,7 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		want:   matrixIssuesWant(apitest.CallRefused("ALREADY_ACTIONED"), map[string]apitest.CallWant{"browser": apitest.CallTaken()})},
 	{tool: "dispatch_resolve_comment", state: "actor-of-another-session",
 		targets: map[string]string{"comment": matrixOpenCommentForActor},
-		added: map[string]any{"actor": matrixOtherSession},
+		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixIssuesWant(apitest.CallTaken(), matrixProvingSession)},
 	{tool: "dispatch_resolve_comment", state: "in-the-delegated-project",
 		targets: map[string]string{"comment": apitest.ChosenID(apitest.WriteCommentPrefix, 1)},
@@ -680,7 +680,7 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		want:    matrixAskFollowWant(apitest.CallRefused("ASK_THREAD"), nil)},
 	{tool: "dispatch_follow", state: "comment-for-another-session",
 		targets: map[string]string{"comment": matrixOpenCommentForActor},
-		added: map[string]any{"actor": matrixOtherSession},
+		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
 	{tool: "dispatch_follow", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID},
@@ -697,7 +697,7 @@ var writeMatrixCommentsCases = []writeMatrixCase{
 		want:    matrixAskFollowWant(apitest.CallRefused("ASK_THREAD"), nil)},
 	{tool: "dispatch_unfollow", state: "comment-for-another-session",
 		targets: map[string]string{"comment": matrixOpenCommentForActor},
-		added: map[string]any{"actor": matrixOtherSession},
+		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixAskFollowWant(apitest.CallRefused("ACTOR_SESSION_MISMATCH"), nil)},
 	{tool: "dispatch_unfollow", state: "missing-comment",
 		targets: map[string]string{"comment": writeMissingID},

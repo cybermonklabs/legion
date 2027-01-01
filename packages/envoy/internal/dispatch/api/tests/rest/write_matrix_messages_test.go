@@ -467,7 +467,7 @@ var writeMatrixMessagesCases = []writeMatrixCase{
 		want:    matrixSessionAuthorWant(apitest.CallRefused("POST_DELETED"))},
 	{tool: "dispatch_delete_message", state: "actor-of-another-session",
 		targets: map[string]string{"message": matrixMessageID(matrixMismatchMessage)},
-		added: map[string]any{"actor": matrixOtherSession},
+		added:   map[string]any{"actor": matrixOtherSession},
 		want:    matrixMessagesWant(matrixIssuesGate, apitest.CallRefused("NOT_AUTHOR"), matrixProvingSession)},
 	{tool: "dispatch_delete_message", state: "missing-message",
 		targets: map[string]string{"message": writeMissingID},

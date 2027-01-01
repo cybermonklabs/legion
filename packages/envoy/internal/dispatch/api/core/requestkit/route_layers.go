@@ -14,9 +14,9 @@ import (
 // LayerJudgement is what one layer answers a call before it is made. undecided says that only the
 // call itself finds the answer, or that a row the call names is missing or unreadable to its caller.
 type LayerJudgement struct {
-	Refusal         error            `json:"-" dispatch:"private"`
+	Refusal   error           `json:"-" dispatch:"private"`
 	Undecided bool            `json:"-" dispatch:"private"`
-	Marked          context.Context  `json:"-" dispatch:"private"`
+	Marked    context.Context `json:"-" dispatch:"private"`
 }
 
 func RouteUsesControllerRule(route core.ApiRoute) bool {
@@ -52,7 +52,7 @@ func (s *Server) JudgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 	rule := step.Route.Caller
 	var refusal error
 	switch rule.Kind {
-	case core.CallerSignedInForAPI, core.CallerPersonForAPI, core.CallerFollowerForAPI:
+	case core.CallerSignedInForAPI, core.CallerPersonForAPI, core.CallerFollowerForAPI, core.CallerIssueCloserForAPI:
 		return LayerJudgement{}, nil
 	case core.CallerBearerForAPI:
 		refusal = core.BearerRefusal(rule)
@@ -69,6 +69,16 @@ func (s *Server) JudgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 
 func (*Server) JudgeCallerRuleLate(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (LayerJudgement, error) {
 	rule := step.Route.Caller
+	if rule.Kind == core.CallerIssueCloserForAPI {
+		var input core.IssueCloseInput
+		if step.Decoded != nil {
+			input, _ = step.Decoded.Body.(core.IssueCloseInput)
+		}
+		if core.IssueCloserRefuses(caller, step.Path.PathValue("key"), input) {
+			return LayerJudgement{Refusal: core.Errorf(core.CallerRuleRefusalCode(rule), "%s", core.CallerKindFactsOf(rule.Kind).Message)}, nil
+		}
+		return LayerJudgement{}, nil
+	}
 	if rule.Kind != core.CallerFollowerForAPI || core.ActsForAnySession(caller.Actor, caller.Human) {
 		return LayerJudgement{}, nil
 	}

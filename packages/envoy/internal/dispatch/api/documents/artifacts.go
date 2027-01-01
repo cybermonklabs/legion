@@ -1385,11 +1385,6 @@ func (s *Server) loadArtifactRowForRequest(ctx context.Context, q core.Queryer, 
 		func(matched model.Artifact) (model.Artifact, error) { return matched, nil }))
 }
 
-func (s *Server) loadDocumentOfPath(ctx context.Context, q core.Queryer, path core.PathValues, owner core.DocumentOwnerKindForAPI, pattern string) (model.Artifact, error) {
-	return documentkit.Of(s.Server).DocumentOfPath(ctx, q, path, owner, pattern, documentkit.Of(s.Server).LoadArtifactAtSlug, s.LoadArtifact,
-		func(matched model.Artifact) (model.Artifact, error) { return s.LoadArtifact(ctx, q, matched.ID) })
-}
-
 func loadVersionRow(ctx context.Context, q core.Queryer, artifact model.Artifact, number int) (model.Version, error) {
 	version, err := core.ScanVersion(q.QueryRow(ctx, `
 		select `+core.VersionColumns+`

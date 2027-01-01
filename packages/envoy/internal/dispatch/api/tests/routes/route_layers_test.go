@@ -154,8 +154,15 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 		values := core.StepPathForTest{"key": project, "session_id": "s-path"}
 		for _, caller := range callers {
 			decoded := core.NewV2RequestForTest(core.V2RequestFieldsForTest{BodyRead: true})
-			if route.Caller.Kind == core.CallerFollowerForTest {
-				body, err := json.Marshal(core.ActorInputForTest{Actor: caller.names})
+			var body []byte
+			var err error
+			switch route.Caller.Kind {
+			case core.CallerFollowerForTest:
+				body, err = json.Marshal(core.ActorInputForTest{Actor: caller.names})
+			case core.CallerIssueCloserForTest:
+				body = []byte(`{"request_id": "00000000-0000-4000-8000-000000000001", "expected_revision": 0}`)
+			}
+			if body != nil {
 				if err == nil {
 					decoded, err = usecases.V2DecoderDecodeBodyForTest(usecases.MustV2DecoderForTest(route), values, body)
 				}
@@ -187,7 +194,7 @@ func TestTheCallerJudgesRefuseAsTheirGates(t *testing.T) {
 			refused[route.Caller.Kind] = refused[route.Caller.Kind] || !gate.Passed
 		}
 	}
-	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest} {
+	for _, kind := range []core.CallerKindForTest{core.CallerPersonForTest, core.CallerBearerForTest, core.CallerIssueCreatorForTest, core.CallerFollowerForTest, core.CallerIssueCloserForTest} {
 		if !refused[kind] {
 			t.Errorf("no route of the caller rule %s refused a caller of this test", requestkit.CallerKindNameForTest(kind))
 		}

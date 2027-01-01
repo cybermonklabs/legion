@@ -43,6 +43,7 @@ import type {
   CreateCommentInput,
   InboxRow,
 } from "../../api/types";
+import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
@@ -53,7 +54,13 @@ import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
-import { answerDraft, answerDraftsSignedIn, setAnswerDraft, setAnswerPick } from "./answer-drafts";
+import {
+  answerDraft,
+  answerDraftsSignedIn,
+  reloadAnswerDrafts,
+  setAnswerDraft,
+  setAnswerPick,
+} from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
@@ -68,7 +75,7 @@ import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { replyDraft, setReplyDraft } from "./reply-drafts";
+import { reloadReplyDrafts, replyDraft, replyDraftsSignedIn, setReplyDraft } from "./reply-drafts";
 import { ThreadBody } from "./ThreadBody";
 
 pressEachControlAtItsOwnPlace();
@@ -2659,6 +2666,64 @@ for (const edited of [true, false]) {
   });
 }
 
+for (const edited of [true, false]) {
+  test(`a refused request for changes, sent again with Retry ${edited ? "after the reader changed the reason, keeps the new reason" : "with the reason unchanged, empties the reason"}`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-changes-retry-${edited ? "edited" : "same"}` };
+    const sent = "Step 4 needs the staging number.";
+    const typed = "Step 5 needs the rollback owner.";
+    const landed = Promise.withResolvers<Ask>();
+    const answer = answerAskAnswers()
+      .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this answer." }))
+      .mockReturnValue(landed.promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      await user.click(await scope.findByRole("button", { name: "Request changes" }));
+      const box = (await scope.findByRole("textbox", {
+        name: "Reason (required)",
+      })) as HTMLTextAreaElement;
+      await user.type(box, sent);
+      await user.click(scope.getByRole("button", { name: "Send request for changes" }));
+      const alert = await scope.findByRole("alert");
+      expect(alert).toHaveTextContent("Dispatch refused this answer.");
+      if (edited) {
+        await user.clear(box);
+        await user.type(box, typed);
+      }
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(answer).toHaveBeenCalledTimes(2));
+      expect(answer.mock.calls[1]?.[1]).toMatchObject({
+        selected: ["Request changes"],
+        text: sent,
+      });
+      await act(async () =>
+        landed.resolve({
+          ...open,
+          answer: {
+            at: "2026-10-08T01:00:00Z",
+            selected: ["Request changes"],
+            text: sent,
+            user: "alice",
+          },
+          state: "answered",
+        })
+      );
+      await waitFor(() => expect(scope.queryByRole("alert")).toBeNull());
+      await afterFrameAndTasks();
+      expect(answer).toHaveBeenCalledTimes(2);
+      expect(answerDraft(open.id)).toBe(edited ? typed : "");
+      if (edited) {
+        const unsent = scope.getByTestId("ask-unsent-answer");
+        expect(unsent).toHaveTextContent(typed);
+        expect(unsent).toHaveTextContent(ASK_CARD_WORDS.unsent_after_answer);
+      } else expect(scope.queryByTestId("ask-unsent-answer")).toBeNull();
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
 for (const note of ["", "Looks right to me."]) {
   test(`a reply typed in an open approval's own reply box before its foot took replies shows in the foot's box${note === "" ? "" : ", after the note"}`, async () => {
     const open = { ...approvalAsk(), id: `ask-stranded-reply-${note === "" ? "alone" : "note"}` };
@@ -2677,6 +2742,42 @@ for (const note of ["", "Looks right to me."]) {
     }
   });
 }
+
+test("a reply typed in an open approval's own reply box, too long to keep together with the note in the foot's box, stays kept over a reload and moves into the box once it has room", async () => {
+  answerDraftsSignedIn("alice");
+  replyDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-stranded-reply-long" };
+  const note = "The note runs long. ".repeat(2_000).trim();
+  const reply = "The reply runs long. ".repeat(1_500).trim();
+  setReplyDraft(open.id, { text: reply, writtenSettled: false });
+  setAnswerDraft(open.id, note);
+  const first = renderCard(approvalNoteCard(open, () => {}));
+  try {
+    await within(first.view.container).findByRole("textbox", NOTE);
+    await afterFrameAndTasks();
+  } finally {
+    first.view.unmount();
+  }
+
+  reloadAnswerDrafts();
+  reloadReplyDrafts();
+  answerDraftsSignedIn("alice");
+  replyDraftsSignedIn("alice");
+  expect(answerDraft(open.id)).toBe(note);
+  expect(replyDraft(open.id)).toBe(reply);
+
+  const again = renderCard(approvalNoteCard(open, () => {}));
+  try {
+    const box = await within(again.view.container).findByRole("textbox", NOTE);
+    expect(box).toHaveValue(note);
+    await user.clear(box);
+    await waitFor(() => expect(box).toHaveValue(reply));
+    expect(replyDraft(open.id)).toBe("");
+  } finally {
+    again.view.unmount();
+  }
+});
 
 test("the approval's foot holds Approve while a picture pasted into the note uploads, takes no click like the one on it while held as it frees, and Enter sends the note with it", async () => {
   const user = userEvent.setup();
@@ -2769,6 +2870,62 @@ test("the approval's foot holds Send request for changes while a picture pasted 
     });
   } finally {
     drawn.view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("Send request for changes stays held for a picture that still uploads after the reader left the item and came back", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-upload-held-on-return" };
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const answer = answerAskAnswers().mockResolvedValue({ ...open, state: "answered" });
+  const first = renderCard(approvalNoteCard(open, () => {}));
+  const reason = "Step 4 needs the staging number.";
+  let again: DrawnCard | undefined;
+  try {
+    const scope = within(first.view.container);
+    await user.click(await scope.findByRole("button", { name: "Request changes" }));
+    const box = await scope.findByRole("textbox", { name: "Reason (required)" });
+    await user.click(box);
+    await user.paste(reason);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await scope.findByText("Uploading file…");
+    first.view.unmount();
+
+    again = renderCard(
+      approvalNoteCard(open, () => {}),
+      first.queryClient
+    );
+    const back = within(again.view.container);
+    const send = await back.findByRole("button", { name: "Send request for changes" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    await user.click(send);
+    act(() => send.closest("form")?.requestSubmit());
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${reason} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    const reasonBox = back.getByRole("textbox", { name: "Reason (required)" });
+    await waitFor(() => expect(reasonBox).toHaveValue(withPicture));
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await user.click(send);
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(answer.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Request changes"],
+      text: withPicture,
+    });
+  } finally {
+    again?.view.unmount();
+    land();
     uploadArtifact.mockRestore();
   }
 });

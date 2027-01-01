@@ -20,7 +20,7 @@ func TestAWriteRigsServerGoesWhenItsCaseEnds(t *testing.T) {
 	t.Run("the case", func(t *testing.T) {
 		rig := testserver.NewWriteServingRig(t, testserver.TestServerOptions{
 			Store: storetest.OpenFilled(t, testserver.WriteFixture(t)),
-	})
+		})
 		ended, served = t, weak.Make(rig.Served)
 	})
 	testwait.Eventually(t, "the server of the ended case to be collected while its test is still held", func() bool {

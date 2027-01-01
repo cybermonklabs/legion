@@ -250,57 +250,57 @@ func TestACloseReadsStoredPlanRefusalsBeforeOutsideState(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newWriteMatrixRig(t, writeMatrixFamilies["issues"], "browser")
-				var verification, planArtifact string
-				var planVersion int
+			var verification, planArtifact string
+			var planVersion int
 			if err := rig.Database.Pool.QueryRow(t.Context(), `
-					select id::text from artifacts where issue_key = $1 and slug = 'verification-md'`, issue).Scan(&verification); err != nil {
-					t.Fatalf("read the close's Verification: %v", err)
+				select id::text from artifacts where issue_key = $1 and slug = 'verification-md'`, issue).Scan(&verification); err != nil {
+				t.Fatalf("read the close's Verification: %v", err)
 			}
 			if row.approved {
 				apitest.RequireTaken(t, "approve the close's Verification", rig.Serve(rig.class.Request(t, http.MethodPost,
-						"/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
+					"/api/v1/artifacts/"+verification+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 			}
 			testserver.PublishRoleHolders(t, rig.Handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
 			result := apitest.RecordResultAsSession(t, rig.Handler, issue, apitest.BrokerTestSession,
-					apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), map[string]any{"role": "reviewer"}))
-				if result.Role != "reviewer" || result.CheckArtifactID != verification {
-					t.Fatalf("the reviewer fixture recorded %+v, want the reviewer's result on Verification %s", result, verification)
+				apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), map[string]any{"role": "reviewer"}))
+			if result.Role != "reviewer" || result.CheckArtifactID != verification {
+				t.Fatalf("the reviewer fixture recorded %+v, want the reviewer's result on Verification %s", result, verification)
 			}
 			apitest.SeedExec(t, rig.Database, "the reviewer's persisted absent-job result", `
-					update check_results set ci_absent = true, commit_repo = $2 where id = $1::uuid`, result.ID, matrixCloseChecksRepo)
+				update check_results set ci_absent = true, commit_repo = $2 where id = $1::uuid`, result.ID, matrixCloseChecksRepo)
 			if absent := apitest.CountRows(t, rig.Database, `select count(*) from check_results
-					where id = $1::uuid and role = 'reviewer' and ci_absent and commit_repo = $2`,
-					result.ID, matrixCloseChecksRepo); absent != 1 {
-					t.Fatalf("the fixture holds %d absent-job reviewer results, want one", absent)
+				where id = $1::uuid and role = 'reviewer' and ci_absent and commit_repo = $2`,
+				result.ID, matrixCloseChecksRepo); absent != 1 {
+				t.Fatalf("the fixture holds %d absent-job reviewer results, want one", absent)
 			}
 			if err := rig.Database.Pool.QueryRow(t.Context(), `
-					select a.id::text, v.number from artifacts a join artifact_versions v on v.artifact_id = a.id
-					where a.issue_key = $1 and a.is_primary order by v.number desc limit 1`, issue).Scan(&planArtifact, &planVersion); err != nil {
-					t.Fatalf("read a stored document for the selected plan: %v", err)
+				select a.id::text, v.number from artifacts a join artifact_versions v on v.artifact_id = a.id
+				where a.issue_key = $1 and a.is_primary order by v.number desc limit 1`, issue).Scan(&planArtifact, &planVersion); err != nil {
+				t.Fatalf("read a stored document for the selected plan: %v", err)
 			}
-				if !row.malformedPlan {
-					planVersion++
+			if !row.malformedPlan {
+				planVersion++
 			}
 			apitest.PutPlanRecordOK(t, rig.Handler, issue, writeMissingID, map[string]any{
-					"actor": apitest.DaemonSessionOf(matrixIssuesUnruled), "generation": 1, "source": "owner",
-					"artifact_id": planArtifact, "version": planVersion,
-					"tasks": []map[string]any{{"id": "default", "steps": []string{"checker", "reviewer"}}},
+				"actor": apitest.DaemonSessionOf(matrixIssuesUnruled), "generation": 1, "source": "owner",
+				"artifact_id": planArtifact, "version": planVersion,
+				"tasks": []map[string]any{{"id": "default", "steps": []string{"checker", "reviewer"}}},
 			})
-				if row.malformedPlan {
+			if row.malformedPlan {
 				apitest.SeedExec(t, rig.Database, "the selected plan's malformed stored block pointer", `
-						update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`,
-						planArtifact, planVersion, ":::plan_task{#default needs=\"not-a-block-reference\"}\nVerify the change.\n:::\n")
+					update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`,
+					planArtifact, planVersion, ":::plan_task{#default needs=\"not-a-block-reference\"}\nVerify the change.\n:::\n")
 			}
-				if row.emptyVerification {
+			if row.emptyVerification {
 				apitest.SeedExec(t, rig.Database, "the approved prose-only Verification retaining a historical result", `
-						update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`,
-						verification, "# Verification\n\nNo checks remain applicable.\n")
+					update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`,
+					verification, "# Verification\n\nNo checks remain applicable.\n")
 			}
-				if row.newerVerification {
+			if row.newerVerification {
 				apitest.SeedExec(t, rig.Database, "the approved Verification's unreadable schema", `
 					insert into artifact_version_forms (version_id, schema_version)
 					select id, $2::integer from artifact_versions where artifact_id = $1::uuid and number = 1
-						on conflict (version_id) do update set schema_version = excluded.schema_version`, verification, pmdoc.SchemaVersion()+1)
+					on conflict (version_id) do update set schema_version = excluded.schema_version`, verification, pmdoc.SchemaVersion()+1)
 			}
 			document := &closeLiveDocument{API: api.ServerDepsForTest(rig.Served).Docs, artifact: verification}
 			api.ServerDepsForTest(rig.Served).Docs = document
@@ -354,35 +354,35 @@ func TestACloseRedactsUnreadableDerivedChildren(t *testing.T) {
 			browser := rig.WriteRig.Class(t, "browser")
 			if row.managed {
 				apitest.SeedExec(t, rig.Database, "the private child's own Legion label", `
-						update issues set labels = array_append(labels, $2) where key = $1`, child, legion.Label)
+					update issues set labels = array_append(labels, $2) where key = $1`, child, legion.Label)
 			}
 			apitest.SeedExec(t, rig.Database, "the private child's Verification gate", `
-					update projects set gated_steps = $2 where key = $1`, matrixIssuesPrivate, []string{model.GatedStepCriteria})
+				update projects set gated_steps = $2 where key = $1`, matrixIssuesPrivate, []string{model.GatedStepCriteria})
 			apitest.WritePullRequestHeads(t, rig.Database, apitest.PullRequestHead{
-					Repo: matrixCloseChecksRepo, Number: 901, State: "merged", Issue: child, MergedAt: &apitest.MergedHeadsAt,
+				Repo: matrixCloseChecksRepo, Number: 901, State: "merged", Issue: child, MergedAt: &apitest.MergedHeadsAt,
 			})
-				if row.document {
+			if row.document {
 				uploaded := rig.Serve(browser.Request(t, http.MethodPost, "/api/v1/issues/"+child+"/artifacts",
-						map[string]any{"name": "verification.md", "content": matrixCloseCheck}))
-					apitest.RequireTaken(t, "upload the private child's Verification", uploaded, http.StatusCreated)
+					map[string]any{"name": "verification.md", "content": matrixCloseCheck}))
+				apitest.RequireTaken(t, "upload the private child's Verification", uploaded, http.StatusCreated)
 				document := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
 				if row.approved {
 					apitest.RequireTaken(t, "approve the private child's Verification", rig.Serve(browser.Request(t, http.MethodPost,
 						"/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 				}
 				testserver.AwaitSettled(t, rig.Database, document.Artifact.ID)
-					if row.newer {
+				if row.newer {
 					apitest.SeedExec(t, rig.Database, "the private child's unreadable approved schema", `
 						insert into artifact_version_forms (version_id, schema_version)
 						select id, $2::integer from artifact_versions where artifact_id = $1::uuid and number = 1
-							on conflict (version_id) do update set schema_version = excluded.schema_version`,
-							document.Artifact.ID, pmdoc.SchemaVersion()+1)
+						on conflict (version_id) do update set schema_version = excluded.schema_version`,
+						document.Artifact.ID, pmdoc.SchemaVersion()+1)
 				}
 			}
 			apitest.RequireTaken(t, "read the public named parent", rig.Serve(rig.class.Request(t, http.MethodGet,
-					"/api/v2/issues/"+parent, nil)), http.StatusOK)
+				"/api/v2/issues/"+parent, nil)), http.StatusOK)
 			apitest.RequireTaken(t, "withhold the private derived child", rig.Serve(rig.class.Request(t, http.MethodGet,
-					"/api/v2/issues/"+child, nil)), http.StatusNotFound)
+				"/api/v2/issues/"+child, nil)), http.StatusNotFound)
 			targets := map[string]string{"issue": parent}
 			policy := map[string]any{"status": "done", "include_children": true}
 			if row.staleSequence {
@@ -414,14 +414,14 @@ func TestApprovedEmptyChecksContinueToLaterRules(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newWriteMatrixRig(t, writeMatrixFamilies["issues"], "browser")
 			uploaded := rig.Serve(rig.class.Request(t, http.MethodPost, "/api/v1/issues/"+row.issue+"/artifacts",
-					map[string]any{"name": "verification.md", "content": "# Verification\n\nNo automated checks apply.\n"}))
-				apitest.RequireTaken(t, "upload prose-only Verification", uploaded, http.StatusCreated)
+				map[string]any{"name": "verification.md", "content": "# Verification\n\nNo automated checks apply.\n"}))
+			apitest.RequireTaken(t, "upload prose-only Verification", uploaded, http.StatusCreated)
 			document := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
 			apitest.RequireTaken(t, "approve prose-only Verification", rig.Serve(rig.class.Request(t, http.MethodPost,
 				"/api/v1/artifacts/"+document.Artifact.ID+"/reviews", map[string]any{"state": "approved"})), http.StatusCreated)
 			testserver.AwaitSettled(t, rig.Database, document.Artifact.ID)
 			apitest.WritePullRequestHeads(t, rig.Database, apitest.PullRequestHead{
-					Repo: matrixCloseChecksRepo, Number: 902, State: "merged", Issue: row.issue, MergedAt: &apitest.MergedHeadsAt,
+				Repo: matrixCloseChecksRepo, Number: 902, State: "merged", Issue: row.issue, MergedAt: &apitest.MergedHeadsAt,
 			})
 			targets := map[string]string{"issue": row.issue}
 			policy := map[string]any{"status": "done"}
@@ -799,11 +799,11 @@ var writeMatrixIssuesCases = []writeMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, arguments: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_issue_update", state: "close-at-priority-0-moved-next-to-itself",
-		targets:    map[string]string{"issue": matrixIssue(matrixMovedClose)},
+		targets:   map[string]string{"issue": matrixIssue(matrixMovedClose)},
 		arguments: map[string]any{"status": "done", "priority": 0, "before": matrixIssue(matrixMovedClose)},
 		want:      matrixIssuesWant(apitest.CallRefused("OAUTH_SCOPE_REQUIRED"), map[string]apitest.CallWant{"browser": apitest.CallAnswers(http.StatusBadRequest, "RANK_INPUT")})},
 	{tool: "dispatch_issue_update", state: "close-moved-to-a-valid-place",
-		targets:    map[string]string{"issue": matrixIssue(matrixValidMoveClose)},
+		targets:   map[string]string{"issue": matrixIssue(matrixValidMoveClose)},
 		arguments: map[string]any{"status": "done", "after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want:      matrixIssuesWant(apitest.CallTaken(), nil)},
 	{tool: "dispatch_issue_update", state: "close-moved-replacing-the-legion-label",
@@ -814,7 +814,7 @@ var writeMatrixIssuesCases = []writeMatrixCase{
 			"person-broker": apitest.CallTaken(), "box-sign-in": apitest.CallTaken(), "writing-personal": apitest.CallTaken()}),
 		pod: new(apitest.CallRefused("LEGION_LABEL_NOT_PERMITTED"))},
 	{tool: "dispatch_issue_update", state: "labels-past-the-cap-under-a-done-parent",
-		targets: map[string]string{"issue": matrixIssue(matrixLabelCapMoved)},
+		targets:   map[string]string{"issue": matrixIssue(matrixLabelCapMoved)},
 		arguments: map[string]any{"labels_add": []any{"matrix-label-past-the-cap"}, "parent": matrixIssue(matrixDoneParent)},
 		want:      matrixIssuesWant(apitest.CallRefused("PARENT_STATUS_CONFLICT"), nil)},
 	{tool: "dispatch_issue_update", state: "status-change-with-a-move",
@@ -981,7 +981,7 @@ var writeMatrixIssuesCases = []writeMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixPersonClaim)},
 		want:    matrixIssuesWant(apitest.CallRefused("ISSUE_CLAIMED"), nil)},
 	{tool: "dispatch_claim", state: "session-held",
-		targets: map[string]string{"issue": matrixIssue(matrixSessionClaim)},
+		targets:    map[string]string{"issue": matrixIssue(matrixSessionClaim)},
 		want:       matrixIssuesWant(apitest.CallAnswers(http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE"), nil),
 		restricted: new(apitest.CallAnswers(http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE"))},
 	{tool: "dispatch_claim", state: "closed",

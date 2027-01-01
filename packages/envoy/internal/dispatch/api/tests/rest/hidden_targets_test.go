@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -38,14 +39,14 @@ func TestAWriteToATargetItsCallerDoesNotSee(t *testing.T) {
 	}
 	t.Run("an ask on a conversation's file, for a caller outside it", func(t *testing.T) {
 		if _, err := rig.Database.Pool.Exec(t.Context(), `
-				with file as (
-					insert into artifacts (session_id, slug, name, kind, created_by)
+			with file as (
+				insert into artifacts (session_id, slug, name, kind, created_by)
 				values ($1, 'conversation-file', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-					returning id)
-				insert into asks (id, artifact_id, author, question)
-				select $2::uuid, id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file`,
+				returning id)
+			insert into asks (id, artifact_id, author, question)
+			select $2::uuid, id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file`,
 			apitest.ConversationSession, writeConversationAsk); err != nil {
-				t.Fatalf("store an ask on a conversation's file: %v", err)
+			t.Fatalf("store an ask on a conversation's file: %v", err)
 		}
 		requireCall(t, rig.Class(t, "person-broker"), "dispatch_follow", map[string]any{"ask": writeConversationAsk}, targetHidden)
 	})
@@ -71,7 +72,7 @@ func TestAWriteToATargetItsCallerDoesNotSee(t *testing.T) {
 			apitest.CallRefused("PARENT_INPUT"))
 	})
 	t.Run("a closed issue and a deleted document of a project its caller does not read", func(t *testing.T) {
-	owner := rig.Class(t, "browser")
+		owner := rig.Class(t, "browser")
 		requireCall(t, owner, "dispatch_artifact", map[string]any{"issue": apitest.WriteIssuePrivate, "name": "gone.md", "content": "alpha"}, apitest.CallTaken())
 		deleted := rig.RowID(t, `select id::text from artifacts where issue_key = '`+apitest.WriteIssuePrivate+`' and name = 'gone.md'`)
 		apitest.MarkDeleted(t, rig.Database, deleted, 1)
@@ -80,7 +81,7 @@ func TestAWriteToATargetItsCallerDoesNotSee(t *testing.T) {
 		outsider := browserClassOf(t, "browser-outsider", apitest.UnlistedPerson, rig)
 		for _, write := range []struct {
 			command, argument string
-	pair      hiddenTargetPair
+			pair              hiddenTargetPair
 			arguments         map[string]any
 			owner             apitest.CallWant
 		}{
@@ -233,16 +234,16 @@ func newHiddenPairRig(t *testing.T, fixture storetest.Filled, className string) 
 	rig := testserver.NewWriteRigOn(t, fixture, options)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	apitest.SeedExec(t, rig.Database, "mark session pairs filled",
-			`insert into session_projects_filled default values on conflict do nothing`)
+		`insert into session_projects_filled default values on conflict do nothing`)
 	apitest.SeedExec(t, rig.Database, "place the hidden session in the private project",
-			`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
+		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
 		writePairHiddenSession, apitest.PrivateTestProject)
 	apitest.SeedExec(t, rig.Database, "tie the hidden session to the private project owner",
-			`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`,
+		`insert into session_owners (session_id, login) values ($1, $2) on conflict do nothing`,
 		writePairHiddenSession, apitest.BrokerTestPerson)
 	apitest.SeedExec(t, rig.Database, "store a private screenshot artifact",
-			`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
-			 values ($1, $2, $3, $4, 'image', $5::jsonb) on conflict do nothing`,
+		`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		 values ($1, $2, $3, $4, 'image', $5::jsonb) on conflict do nothing`,
 		apitest.WriteIssuePrivate, apitest.PrivateTestProject, writePairPrivateShot, writePairPrivateShot+".png", apitest.IdPrefixAuthor)
 	if className == "browser-outsider" {
 		return rig, browserClassOf(t, className, apitest.UnlistedPerson, rig)
@@ -553,7 +554,7 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 		},
 		"DELETE /api/v2/artifacts/{id}": {
 			tool:            "dispatch_artifact_delete",
-			noRefusedReason: "judgeDocumentRemoval checks routeScopeRefusal (person scope, tripped by project-scoped) and actingPersonOf before reading; dispatch_artifact_delete sends no body inputs",
+			noRefusedReason: "the route refuses by the token's scope and by its acting person before it reads the document; dispatch_artifact_delete sends no body inputs",
 		},
 		"PATCH /api/v2/issues/{key}": {
 			tool:     "dispatch_issue_update",
@@ -626,6 +627,11 @@ func writeTargetDrives(targets hiddenTargetFixtures) map[string]writeTargetDrive
 			tool:     "dispatch_claim",
 			pathArgs: map[string]any{"release": true},
 			refused:  otherActor,
+		},
+		"POST /api/v2/issues/{key}/close": {
+			tool:            "dispatch_issue_update",
+			pathArgs:        map[string]any{"status": "done", "ended": true, "reason": "The work was superseded.", "expected_sequence": 1},
+			noRefusedReason: "the close route's caller rule runs in its late layer, inside the sight layer that reads the issue",
 		},
 		"POST /api/v2/issues/{key}/messages": {
 			tool:     "dispatch_message",
@@ -849,6 +855,10 @@ func sendPlannedWrite(t *testing.T, rig testserver.WriteRig, class apitest.Crede
 	var body map[string]any
 	if err := json.Unmarshal(apigoing.GoingRequestBody(entry, chosen, given).JSON(), &body); err != nil {
 		t.Fatalf("%s: read its body: %v", tool, err)
+	}
+	if route.Pattern == "/api/v2/issues/{key}/close" {
+		delete(body, "status")
+		body["request_id"] = uuid.NewString()
 	}
 	if actor != nil {
 		body["actor"] = actor
