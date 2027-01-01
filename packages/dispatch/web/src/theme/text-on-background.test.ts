@@ -297,12 +297,8 @@ describe("every text-on-background composition with a statically resolvable back
 
 test("a template-literal export of the theme's modules of classes is classified and its pairs are checked", () => {
   expect(shellClasses.kbdHint).toBe("bg-surface-muted text-ink-muted-strong");
-  expect(classes.pageSend).toContain("text-page-paper");
-  expect(classes.pageSend).toEndWith(" bg-page-ink");
   expect(bgComposites.get("kbdHint")).toEqual({ dark: "slate-800", light: "slate-100" });
   expect(textComposites.get("kbdHint")).toEqual({ dark: "slate-400", light: "slate-600" });
-  expect(bgComposites.get("pageSend")).toEqual({ dark: "slate-100", light: "page-ink" });
-  expect(textComposites.get("pageSend")).toEqual({ dark: "slate-950", light: "page-paper" });
 
   const file = "controls.tsx";
   const findings = scanTextOnBackground(
@@ -310,7 +306,7 @@ test("a template-literal export of the theme's modules of classes is classified 
     [
       "<>",
       "  <kbd className={kbdHint}><span className={textMutedOnSurface} /></kbd>",
-      "  <button className={pageSend}><span className={textMutedOnSurface} /></button>",
+      "  <button className={pageInkFill}><span className={textMutedOnSurface} /></button>",
       "  <div className={surfaceMutedBg}><span className={textMutedOnSurface} /></div>",
       "</>",
     ].join("\n"),
@@ -323,13 +319,13 @@ test("a template-literal export of the theme's modules of classes is classified 
     textIdentifier: "kbdHint",
   });
   expect(findings).toContainEqual({
-    bgIdentifiers: ["pageSend"],
+    bgIdentifiers: ["pageInkFill"],
     line: 3,
-    textIdentifier: "pageSend",
+    textIdentifier: "pageInkFill",
   });
   expect(unregisteredTextOnBackground(file, findings, pairs)).toEqual([
     { bgIdentifier: "kbdHint", file, line: 2, textIdentifier: "textMutedOnSurface" },
-    { bgIdentifier: "pageSend", file, line: 3, textIdentifier: "textMutedOnSurface" },
+    { bgIdentifier: "pageInkFill", file, line: 3, textIdentifier: "textMutedOnSurface" },
     { bgIdentifier: "surfaceMutedBg", file, line: 4, textIdentifier: "textMutedOnSurface" },
   ]);
 });

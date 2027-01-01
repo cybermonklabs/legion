@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
@@ -11,9 +12,8 @@ import { ApiError, REQUEST_DEADLINE_MS } from "../api/client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../features/writes/keyed-write";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
-import { heldChoice, heldField, heldPress, useHeldThroughAnswer } from "./held-press";
+import { armHeldClick, heldChoice, heldField, heldPress, useHeldThroughAnswer } from "./held-press";
 import { QueryError } from "./QueryError";
-import { RefusableButton } from "./RefusableButton";
 
 type Ending = "may have been made" | "no answer" | "late";
 
@@ -104,13 +104,15 @@ function BusyRemoval({ write }: { write: RowWrite }): ReactNode {
     <main>
       <button type="button">Back</button>
       {made ? null : (
-        <RefusableButton
-          busy={save.isPending ? "Removing…" : undefined}
-          onPress={() => save.mutate()}
-          refusal={null}
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            save.mutate();
+          }}
+          pending={save.isPending}
         >
-          Remove
-        </RefusableButton>
+          {save.isPending ? "Removing…" : "Remove"}
+        </Button>
       )}
     </main>
   );
@@ -233,17 +235,17 @@ test.each([
     "late",
   ],
   [
-    "a busy RefusableButton hands the focus on when its keyed write may have been made and a later read takes it away",
+    "a busy Button hands the focus on when its keyed write may have been made and a later read takes it away",
     "busy",
     "may have been made",
   ],
   [
-    "a busy RefusableButton hands the focus on when its keyed write lands with no answer and its re-read takes it away",
+    "a busy Button hands the focus on when its keyed write lands with no answer and its re-read takes it away",
     "busy",
     "no answer",
   ],
   [
-    "a busy RefusableButton hands the focus on when its keyed write lands past the write deadline and takes it away",
+    "a busy Button hands the focus on when its keyed write lands past the write deadline and takes it away",
     "busy",
     "late",
   ],

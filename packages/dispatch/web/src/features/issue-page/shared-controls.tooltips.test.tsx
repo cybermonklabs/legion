@@ -25,7 +25,6 @@ import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill, Pill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
-import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
 import * as classes from "../../theme/classes";
 import * as shellClasses from "../../theme/shell-classes";
@@ -491,17 +490,6 @@ const MOUNTS: readonly Mount[] = [
         <PinButton label="Unpin CORE-1" onClick={() => undefined} pinned />
         <PinButton label="Pin CORE-1" onClick={() => undefined} pinned={false} />
         <PinButton label="Pin this turn" onClick={() => undefined} pinned={false} quiet />
-      </>
-    ),
-  },
-  {
-    name: "RefusableButton, primary refused and compact secondary",
-    node: () => (
-      <>
-        <RefusableButton refusal="Write a reason first.">Send</RefusableButton>
-        <RefusableButton look="secondary-compact" refusal={null}>
-          Attach
-        </RefusableButton>
       </>
     ),
   },
@@ -1437,7 +1425,6 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
     ["Unpin CORE-1", "Pin CORE-1", "Pin this turn"],
   ],
   [pinWithTitle, ["Pin CORE-1"]],
-  [mountNamed("RefusableButton, primary refused and compact secondary"), ["Write a reason first."]],
   [
     mountNamed("the design package's Button and IconButton, refused"),
     ["Write a reason first.", "Only the owner assigns."],

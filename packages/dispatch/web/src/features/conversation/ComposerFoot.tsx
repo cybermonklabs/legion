@@ -1,9 +1,9 @@
 import type { ComponentProps, ReactNode } from "react";
 
-import { RefusableButton } from "../../components/RefusableButton";
 import { ReplySent } from "../ask-body/held-foot";
 import { useMediaQuery } from "../shell/useDialog";
 import { DraftPills } from "./draft-pills";
+import { SendButton } from "./SendButton";
 
 const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 
@@ -17,7 +17,7 @@ export function ComposerFoot(props: {
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
   readonly sendBusy: string | undefined;
-  readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
+  readonly sendMark: ComponentProps<typeof SendButton>["wordsMark"];
   readonly sentTone?: string;
   readonly unsent?: ComponentProps<typeof ReplySent>["unsent"];
   readonly submitReason: string | undefined;
@@ -55,16 +55,15 @@ function renderComposerFoot(
     <>
       {pillsBeforeSend ? draftPills : null}
       {children}
-      <RefusableButton
+      <SendButton
         busy={sendBusy}
         held={held}
         refusal={submitReason ?? null}
         refusalShownBy={footId}
-        type="submit"
         wordsMark={sendMark}
       >
         {title}
-      </RefusableButton>
+      </SendButton>
       {sentTone === undefined ? null : (
         <ReplySent
           className={`${unsent === undefined ? "ps-2" : ""} ${sentTone}`}

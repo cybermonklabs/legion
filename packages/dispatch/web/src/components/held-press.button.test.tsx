@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Button } from "@legion/design/ui";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
@@ -7,28 +8,7 @@ import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { pressHeld } from "../__tests__/held-press";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
-import { PAGE_WORDS } from "../features/issue-page/NoTooltips";
-import { PAGE_LOOKS, RefusableButton } from "./RefusableButton";
-import { PageWordsProvider } from "./tooltips";
-
-test.each(Object.keys(PAGE_LOOKS) as (keyof typeof PAGE_LOOKS)[])(
-  "a refused %s button is drawn as refused, on the page and in the app",
-  (look) => {
-    const button = (
-      <RefusableButton look={look} refusal="Write a reason first.">
-        Send
-      </RefusableButton>
-    );
-    const view = render(button);
-    const drawnAsRefused = () =>
-      expect(view.getByRole("button", { name: "Send" }).className).toMatch(
-        /(?:^| )refused:(?:bg|opacity|text)-/u
-      );
-    drawnAsRefused();
-    view.rerender(<PageWordsProvider words={PAGE_WORDS}>{button}</PageWordsProvider>);
-    drawnAsRefused();
-  }
-);
+import { armHeldClick, pressState } from "./held-press";
 
 function SaveForm({ onSave }: { onSave: () => void }): ReactNode {
   const [saving, setSaving] = useState(false);
@@ -40,9 +20,9 @@ function SaveForm({ onSave }: { onSave: () => void }): ReactNode {
         setSaving(true);
       }}
     >
-      <RefusableButton busy={saving ? "Saving…" : undefined} refusal={null} type="submit">
-        Save
-      </RefusableButton>
+      <Button onClick={armHeldClick} pending={saving} type="submit">
+        {saving ? "Saving…" : "Save"}
+      </Button>
     </form>
   );
 }
@@ -56,17 +36,20 @@ function RemoveButton({
 }): ReactNode {
   const [removing, setRemoving] = useState(false);
   return (
-    <RefusableButton
-      busy={removing ? "Removing…" : undefined}
-      onPress={() => {
+    <Button
+      onClick={(event) => {
+        armHeldClick(event);
         onRemove();
         setRemoving(true);
       }}
       onRefusedPress={onRefusedPress}
-      refusal={removing ? "The removal is still out." : null}
+      {...pressState({
+        busy: removing,
+        refusal: removing ? "The removal is still out." : null,
+      })}
     >
-      Remove
-    </RefusableButton>
+      {removing ? "Removing…" : "Remove"}
+    </Button>
   );
 }
 
@@ -125,9 +108,9 @@ function Removal({
       <button type="button">Back</button>
       <div ref={control}>
         {!done || loss === "disabled at landing" ? (
-          <RefusableButton
-            busy={busy ? "Removing…" : undefined}
-            onPress={() => {
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
               if (loss === "removed at press") setDone(true);
               else {
                 setBusy(true);
@@ -137,10 +120,10 @@ function Removal({
                 });
               }
             }}
-            refusal={null}
+            pending={busy}
           >
-            Remove
-          </RefusableButton>
+            {busy ? "Removing…" : "Remove"}
+          </Button>
         ) : null}
       </div>
     </main>
@@ -148,12 +131,9 @@ function Removal({
 }
 
 test.each([
-  [
-    "a busy RefusableButton hands the focus on when the landing takes it away",
-    "removed at landing",
-  ],
-  ["a busy RefusableButton hands the focus on when the landing disables it", "disabled at landing"],
-  ["a busy RefusableButton hands the focus on when its press takes it away", "removed at press"],
+  ["a busy Button hands the focus on when the landing takes it away", "removed at landing"],
+  ["a busy Button hands the focus on when the landing disables it", "disabled at landing"],
+  ["a busy Button hands the focus on when its press takes it away", "removed at press"],
 ] as const)("%s", async (_name, loss) => {
   const answer = Promise.withResolvers<void>();
   const stopFocusFixup = emulateChromiumFocusFixup();

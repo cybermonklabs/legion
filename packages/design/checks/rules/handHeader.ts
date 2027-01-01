@@ -40,7 +40,6 @@ const ACTIONS = {
   CopyRefButton: true,
   PinButton: true,
   MenuTrigger: true,
-  RefusableButton: true,
   SplitButton: true,
   AskMoreMenu: true,
 };

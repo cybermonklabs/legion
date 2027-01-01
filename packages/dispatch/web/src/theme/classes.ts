@@ -2,13 +2,7 @@ import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 
 import type { Swatch } from "./palette";
 import * as P from "./palette";
-import {
-  badgeBlocking,
-  calloutDangerBg,
-  focusVisibleRing,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-} from "./shell-classes";
+import { badgeBlocking, calloutDangerBg } from "./shell-classes";
 
 export type ColorPair = Readonly<Record<"light" | "dark", Swatch>>;
 
@@ -504,9 +498,6 @@ export const connectionDotFailed = "bg-dot-danger";
 export const unreadDotBg = "bg-accent";
 
 export const PRIMARY_BUTTON_DISABLED_BG = THEME_COLORS["line-strong"];
-export const primaryButtonDisabled =
-  "refused:cursor-not-allowed refused:bg-line-strong refused:text-ink-secondary";
-export const primaryButton = `rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`;
 
 registerText("primary button text (resting)", THEME_COLORS["on-accent"], THEME_COLORS.primary);
 registerText(
@@ -717,15 +708,9 @@ export const pageComposer = {
   option:
     "inline-flex items-center gap-1 rounded-full border border-page-waiting px-2 text-xs leading-5 font-semibold text-page-waiting-text aria-pressed:bg-page-waiting-tint aria-pressed:text-page-ink",
   target:
-    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
+    "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted max-md:not-any-pointer-coarse:mb-1 any-pointer-coarse:mb-3 md:any-pointer-coarse:mb-4",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
-  targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
 } as const;
-const pageSendBox = `ml-1 rounded-[7px] px-3 py-px text-xs leading-prose font-semibold text-page-paper refused:cursor-default refused:bg-page-hair refused:text-page-muted ${focusVisibleRing}`;
-export const pageSend = `${pageSendBox} bg-page-ink`;
-export const pageSendAnswer = `${pageSendBox} bg-page-waiting-text`;
-
-export const pageComposerControl = "inline-flex items-center justify-center";
 
 export const pageRowActs =
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
