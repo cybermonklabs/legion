@@ -33,6 +33,8 @@ const (
 	searchStepEmbed       = "embed"
 	SearchStepEmbedWait   = "embed_wait"
 	searchStepBM25Read    = "bm25_read"
+	SearchStepSecondConn  = "second_connection"
+	SearchStepWordsRead   = "words_read"
 
 	searchStepStatement       = "statement"
 	searchStepCount           = "statement_count"
@@ -254,7 +256,7 @@ func (t *SearchTrace) take(origin searchorigin.Origin, parameters SearchParamete
 	t.words, t.wordsCut = searchRecordWords(parameters.Text)
 	t.filters = searchRecordFiltersOf(parameters)
 	t.keywordsOnly, t.limit, t.offset = parameters.KeywordsOnly, parameters.Limit, parameters.Offset
-	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms
+	t.ownLine, t.vectorArms = parameters.LogKey != "", parameters.VectorArms && parameters.Versions == nil
 }
 
 func searchRecordWords(written string) (words string, cut bool) {

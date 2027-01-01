@@ -12,14 +12,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -94,7 +92,10 @@ import (
 // read of its own, so a verdict reached before both are known says nothing about the stored issue,
 // and applying it would take the issue from a merged pull request that no later event restores.
 // The issue is only kept, never given: a pull request credited to nobody stays so until its ids
-// hold an issue. The rule a head write stores follows from the issue the row ends with
+// hold an issue. A row whose ids stay unknown, as one written before Dispatch kept them, keeps its
+// issue by its name alone. A results read that crosses names takes no row without an id (api/core's
+// mergedIn, workflowstore's sameRepository), and one that does not takes its walk's rows by name, as
+// main does, so neither tells a repository that took the name from the one that had it by such a row. The rule a head write stores follows from the issue the row ends with
 // (PullRequestHead.attributionRules), since a write that did not read every source keeps the row's.
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
@@ -548,6 +549,21 @@ func RepositoryIDHeld(ctx context.Context, q store.Queryer, issue string, reposi
 	return false, cmp.Or(reasons[issue], "the issue "+issue+" is not stored"), nil
 }
 
+// IssueRepositoryID is GitHub's id that issue's project recorded for the repository the issue
+// resolves to (project_repository_ids, recordProjectRepositoryIDs), the id attributionHeld holds
+// the issue's pull requests by, and 0 where it recorded none or the issue resolves to none.
+func IssueRepositoryID(ctx context.Context, q store.Queryer, issue string) (int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
+		select coalesce((select b.repository_id from project_repository_ids b
+			where not `+refs.IssueRepoTooDeep+` and b.project = i.project_key and b.repo = lower(`+refs.IssueRepoResolved+`)), 0)
+		from issues i `+refs.IssueRepoJoin+` where i.key = $1`, issue).Scan(&id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("read the GitHub repository id %s's project recorded: %w", issue, err)
+	}
+	return id, nil
+}
+
 var attributionOneColumns = attributionColumns{
 	URL: "$1", TitleKeys: "$2::text[]", CitedIssues: "$3::text[]",
 	BranchKeys: "$4::text[]", CommitKeys: "$5::text[]",
@@ -736,21 +752,17 @@ func resolvedCandidatesQuery() string {
 // NewAttributor builds its statements once. cmd/dispatch's main builds one Attributor and gives
 // it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
-// (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
-// none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
+// (api.NewDeps). WithMergeWindow selects the repositories the window observes.
+// WithPageWaits sets the clock used between page read attempts.
 type Attributor struct {
-	mergeWindow        []string
-	mergeBotClaims     []string
-	approvalCheck      mergewindow.ApprovalCheck
-	mergeableReadSince time.Time
-	batchQuery         string
-	resolvedQuery      string
-	headQuery          string
-	windowQuery        string
-	windowClaimsQuery  string
-	waits              pageClock
+	mergeWindow       []string
+	mergeBotClaims    []string
+	batchQuery        string
+	resolvedQuery     string
+	headQuery         string
+	windowQuery       string
+	windowClaimsQuery string
+	waits             pageClock
 }
 
 // NewAttributor is an Attributor with its statements built, whose own reads wait on the real clock.
@@ -793,24 +805,6 @@ func (a *Attributor) readsMergeBotClaims(repo string) bool {
 // (askGitHubPage). waits is a clock, never nil. It answers a.
 func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 	a.waits = waits
-	return a
-}
-
-// WithApprovalCheck gives a the merge window's approval check: the boot's
-// DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID where the window
-// runs, and none where it does not. The window's snapshot reads each pull request's approval by it
-// in a repository whose rules require it (LoadWindowSnapshot), and the intake asks the window's
-// reconcile for a read of it where a settlement names a run of it (Intake.route,
-// recordWindowChecks). It answers a.
-func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
-	a.approvalCheck = check
-	return a
-}
-
-// WithMergeableReadSince makes evaluator snapshots require an affirmative mergeability read
-// begun at or after this process's database-clock start. Zero leaves ordinary readers unchanged.
-func (a *Attributor) WithMergeableReadSince(since time.Time) *Attributor {
-	a.mergeableReadSince = since
 	return a
 }
 

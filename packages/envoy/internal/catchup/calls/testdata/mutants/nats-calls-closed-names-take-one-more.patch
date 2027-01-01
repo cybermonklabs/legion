@@ -1,15 +1,15 @@
 # nats-calls-closed-names-take-one-more: names that a handover has closed take one more, which the handover does not give away.
 # package: ./internal/catchup/calls/
-# must fail: TestAClosedValueTakesNoNameAndTheListIsStored
+# must fail: TestAClosedValueOpensOnlyOnTheSessionsOwnList
 --- a/packages/envoy/internal/catchup/mailrules/names.go
 +++ b/packages/envoy/internal/catchup/mailrules/names.go
-@@ -34,9 +34,6 @@
+@@ -94,9 +94,6 @@
  // Full names take none of these: they have counted in LeftOut each one that they lack.
- // Closed names take none at all. write is false where each name stood there already.
- func TakeNames(own string, n Names, taken []Name, unfinished []string) (next Names, write bool) {
+ // Closed names mean that own was replaced itself, so the caller judges anew who reads.
+ func TakeNames(own string, n Names, taken []TakenNames, unfinished []string) NamesTaken {
 -	if n.ClosedAt != 0 {
--		return n, false
+-		return NamesTaken{Names: n}
 -	}
- 	next = n
+ 	next := n
  	next.Sessions = make([]Name, 0, len(n.Sessions)+len(taken))
  	at := make(map[string]int, len(n.Sessions)+len(taken))

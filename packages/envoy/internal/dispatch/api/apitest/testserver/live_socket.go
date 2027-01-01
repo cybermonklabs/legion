@@ -441,7 +441,7 @@ func (l heldListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return conn, err
 	}
-	return &heldConn{Conn: conn, held: l.held}, nil
+	return &heldConn{Conn: conn, held: l.held, closed: make(chan struct{})}, nil
 }
 
 type heldConn struct {
@@ -449,6 +449,14 @@ type heldConn struct {
 	held     *HeldWrites
 	mu       sync.Mutex
 	deadline time.Time
+	closing  sync.Once
+	closed   chan struct{}
+}
+
+func (c *heldConn) Close() error {
+	err := c.Conn.Close()
+	c.closing.Do(func() { close(c.closed) })
+	return err
 }
 
 func (c *heldConn) SetDeadline(at time.Time) error {
@@ -471,7 +479,10 @@ func (c *heldConn) Write(p []byte) (int, error) {
 	if gate := c.held.Current(); gate != nil {
 		reached := time.Now()
 		c.held.Waiting.Add(1)
-		<-gate
+		select {
+		case <-gate:
+		case <-c.closed:
+		}
 		c.held.Waiting.Add(-1)
 		c.mu.Lock()
 		deadline := c.deadline
