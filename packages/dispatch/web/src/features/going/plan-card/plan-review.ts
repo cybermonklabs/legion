@@ -73,6 +73,14 @@ export function approveHeld(
   return undefined;
 }
 
+export function rowEdited(row: PlanRow, edits: RowEdits, values: ValueEdits): boolean {
+  const sent =
+    row.class === "call"
+      ? changedValues(row, values[row.row])
+      : editedArguments(row, edits[row.row]);
+  return sent !== undefined;
+}
+
 export function reviewOf(
   plan: ChangePlan,
   ticks: Ticks,

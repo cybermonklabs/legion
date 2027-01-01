@@ -55,6 +55,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
+import { IssueLabels } from "../../issue/IssueLabels";
 import { laneLabel, statusText } from "../../project/board-model";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { issueKeyPattern } from "../../refs/page-routes";
@@ -66,7 +67,7 @@ import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
-import { type Editor, rowEditors } from "./plan-edits";
+import { type Editor, listedWords, rowEditors, rowProject } from "./plan-edits";
 import {
   CHIP,
   ChangeLine,
@@ -85,6 +86,7 @@ import {
   inReview,
   isTicked,
   PLAN_TICK_ATTRIBUTE,
+  rowEdited,
   type Ticks,
 } from "./plan-review";
 import {
@@ -485,6 +487,44 @@ function PersonField({
   return <PickField choices={choices} editor={editor} onEdit={onEdit} readOnly={readOnly} />;
 }
 
+const NO_LINKS: readonly [] = [];
+
+function LabelsField({
+  editor,
+  onEdit,
+  project,
+  readOnly,
+}: {
+  readonly editor: Editor;
+  readonly onEdit: (words: string) => void;
+  readonly project: string;
+  readonly readOnly: boolean;
+}): ReactNode {
+  const id = useId();
+  return (
+    <fieldset className="m-0 flex min-w-0 flex-col gap-1 border-0 p-0">
+      <legend className={`mb-1 p-0 text-xs font-medium ${textSecondaryOnSurface}`}>
+        {editor.label}
+      </legend>
+      <IssueLabels
+        disabled={readOnly}
+        externalLinks={NO_LINKS}
+        labels={listedWords(editor.value)}
+        onSave={(labels) => {
+          onEdit(labels.join(", "));
+          return Promise.resolve();
+        }}
+        project={project}
+        saving={false}
+        variant="rail"
+      />
+      {editor.refusal === undefined ? null : (
+        <ErrorText id={`${id}-error`}>{editor.refusal}</ErrorText>
+      )}
+    </fieldset>
+  );
+}
+
 const CHOICE_WORDS: Readonly<Record<string, string>> = {
   explicit: "Named components",
   inherit: "Inherited",
@@ -494,13 +534,17 @@ const CHOICE_WORDS: Readonly<Record<string, string>> = {
 function EditorField({
   editor,
   onEdit,
+  project,
   readOnly,
 }: {
   readonly editor: Editor;
   readonly onEdit: (words: string) => void;
+  readonly project: string;
   readonly readOnly: boolean;
 }): ReactNode {
   switch (editor.kind) {
+    case "labels":
+      return <LabelsField editor={editor} onEdit={onEdit} project={project} readOnly={readOnly} />;
     case "status":
       return (
         <PickField
@@ -616,10 +660,12 @@ function EditToggle({
 function RowEditors({
   editing,
   model,
+  project,
   row,
 }: {
   readonly editing: RowEditing;
   readonly model: RunModel;
+  readonly project: string;
   readonly row: number;
 }): ReactNode {
   if (!editing.open || editing.editors.length === 0) return null;
@@ -630,6 +676,7 @@ function RowEditors({
           editor={editor}
           key={editor.field}
           onEdit={(words) => model.edit(row, editor.field, words)}
+          project={project}
           readOnly={model.busy === "approve"}
         />
       ))}
@@ -1078,6 +1125,11 @@ function PlanRowItem({
           Needs the change above
         </span>
       ) : null}
+      {reviewing && rowEdited(row, model.edits, model.values) ? (
+        <span className={`ml-2 ${QUIET_CHIP}`} data-plan-edited="">
+          Edited
+        </span>
+      ) : null}
       {model.changed.has(row.row) ? (
         <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
           {changedWords(view)}
@@ -1213,7 +1265,7 @@ function PlanRowItem({
           />
         )}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
-        <RowEditors editing={editing} model={model} row={row.row} />
+        <RowEditors editing={editing} model={model} project={rowProject(row)} row={row.row} />
         {view.quote === undefined ? null : (
           <p
             className={`border-l-2 pl-2 text-xs leading-prose ${borderDefault} ${textMutedOnSurface}`}
@@ -1478,6 +1530,13 @@ function appliedWords(made: number, asked: number): string {
   return made === asked ? `Applied ${made} ${noun}` : `Applied ${made} of ${asked} ${noun}`;
 }
 
+function inPicker(target: EventTarget): boolean {
+  return (
+    target instanceof HTMLElement &&
+    target.closest('[aria-autocomplete], [role="listbox"]') !== null
+  );
+}
+
 export function PlanList({
   model,
   now = false,
@@ -1491,7 +1550,7 @@ export function PlanList({
   const rows = plan.rows ?? [];
   const running = runningRow(rows, model.phase === "landing" && !model.waitsForChanges);
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (inputMethodKey(event)) return;
+    if (inputMethodKey(event) || inPicker(event.target)) return;
     const ticks = [
       ...event.currentTarget.querySelectorAll<HTMLElement>(`[${PLAN_TICK_ATTRIBUTE}]`),
     ];

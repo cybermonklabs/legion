@@ -9,6 +9,7 @@ import {
   type Bar,
   box,
   flush,
+  focusOn,
   openBar,
   planRowElement,
   planSeen,
@@ -96,6 +97,24 @@ async function retype(bar: Bar, at: number, field: string, words: string): Promi
   await flush();
 }
 
+function projectLabels() {
+  return spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["compass", "rota", "sextant"],
+  });
+}
+
+async function pickLabel(bar: Bar, at: number, field: string, label: string): Promise<void> {
+  const trigger = within(row(at).getByRole("group", { name: field })).getByRole("button", {
+    name: "Edit labels",
+  });
+  await bar.user.click(trigger);
+  await screen.findByRole("combobox", { name: "Search or create label" });
+  await flush();
+  await bar.user.click(screen.getByRole("option", { name: label }));
+  await bar.user.click(trigger);
+  await flush();
+}
+
 async function enterFromField(bar: Bar): Promise<void> {
   await bar.user.keyboard("{Enter}");
   await flush();
@@ -114,9 +133,7 @@ test("a row opens a picker or a field for each value it proposes, each holding t
     expect(row(0).getByRole("combobox", { name: "Status" }).textContent).toContain("In progress");
     expect(row(0).getByRole("combobox", { name: "Priority" }).textContent).toContain("P1");
     expect(row(0).getByLabelText<HTMLInputElement>("Due date").value).toBe("2027-01-09");
-    expect(row(0).getByRole<HTMLInputElement>("textbox", { name: "Labels to add" }).value).toBe(
-      "sextant"
-    );
+    expect(row(0).getByRole("group", { name: "Labels to add" }).textContent).toContain("sextant");
     expect(row(0).queryByRole("textbox", { name: /issue|sequence/iu })).toBeNull();
   } finally {
     bar.restore();
@@ -143,15 +160,18 @@ test("Edit stands at the end of the row's value line, not on a line of its own",
 
 test("Enter approves with every value the person changed, as the arguments the row writes", async () => {
   const bar = openBar();
+  const labels = projectLabels();
   try {
     await planSeen(bar, changePlan([raised]));
     await openEditors(bar, 0);
     await pick(bar, 0, "Status", "Needs review");
     await pick(bar, 0, "Priority", "No priority");
-    await retype(bar, 0, "Labels to add", "sextant, compass");
+    await pickLabel(bar, 0, "Labels to add", "compass");
     expect(planRowElement(0).textContent).toContain("Needs review");
     expect(planRowElement(0).textContent).toContain("compass");
-    await enterFromField(bar);
+    await focusOn(box());
+    await bar.user.keyboard("{Enter}");
+    await flush();
     expect(reviewed(bar)).toEqual([
       expect.objectContaining({
         rows: [
@@ -164,6 +184,115 @@ test("Enter approves with every value the person changed, as the arguments the r
       }),
     ]);
   } finally {
+    labels.mockRestore();
+    bar.restore();
+  }
+});
+
+test("the labels to add open the issue page's label picker, which holds only the labels the row adds", async () => {
+  const bar = openBar();
+  const labels = projectLabels();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    await openEditors(bar, 0);
+    expect(row(0).queryByRole("textbox", { name: "Labels to add" })).toBeNull();
+    expect(row(0).queryByText("Separate them with commas.")).toBeNull();
+    const group = within(row(0).getByRole("group", { name: "Labels to add" }));
+    expect(group.getByText("sextant")).toBeTruthy();
+    expect(group.queryByText("rota")).toBeNull();
+    await bar.user.click(group.getByRole("button", { name: "Edit labels" }));
+    await screen.findByRole("combobox", { name: "Search or create label" });
+    expect(screen.getByRole("option", { name: "sextant" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(screen.getByRole("option", { name: "rota" })).toHaveAttribute("aria-selected", "false");
+    expect(labels).toHaveBeenCalledWith("DEMO");
+  } finally {
+    labels.mockRestore();
+    bar.restore();
+  }
+});
+
+test("arrows, Enter and Esc in the label picker work the picker, and do not send the focus back to the box", async () => {
+  const bar = openBar();
+  const labels = projectLabels();
+  try {
+    await planSeen(bar, changePlan([raised]));
+    await openEditors(bar, 0);
+    const trigger = within(row(0).getByRole("group", { name: "Labels to add" })).getByRole(
+      "button",
+      { name: "Edit labels" }
+    );
+    await bar.user.click(trigger);
+    const search = await screen.findByRole("combobox", { name: "Search or create label" });
+    await flush();
+    await bar.user.type(search, "brass");
+    await bar.user.keyboard("{ArrowDown}{Enter}");
+    await flush();
+    expect(document.activeElement).toBe(search);
+    expect(screen.getByRole("option", { name: "brass" })).toHaveAttribute("aria-selected", "true");
+    await bar.user.keyboard("{Escape}");
+    await flush();
+    expect(screen.queryByRole("combobox", { name: "Search or create label" })).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(runView().isConnected).toBe(true);
+    expect(planRowElement(0).textContent).toContain("brass");
+    expect(reviewed(bar)).toEqual([]);
+  } finally {
+    labels.mockRestore();
+    bar.restore();
+  }
+});
+
+test("a labels row opens the label picker with the labels the row sets", async () => {
+  const set = planRow(0, {
+    after: { labels: ["rota", "compass"] },
+    arguments: { issue: "DEMO-15", labels: ["rota", "compass"] },
+    before: { labels: ["rota"] },
+    fields: ["labels"],
+    tool: "dispatch_issue_update",
+  });
+  const bar = openBar();
+  const labels = projectLabels();
+  try {
+    await planSeen(bar, changePlan([set]));
+    await openEditors(bar, 0);
+    const group = within(row(0).getByRole("group", { name: "Labels" }));
+    expect(group.getByText("rota")).toBeTruthy();
+    expect(group.getByText("compass")).toBeTruthy();
+    await pickLabel(bar, 0, "Labels", "rota");
+    await bar.user.click(within(runView()).getByRole("button", { name: /^Approve/u }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({ rows: [{ row: 0, tick: true, values: { labels: ["compass"] } }] }),
+    ]);
+  } finally {
+    labels.mockRestore();
+    bar.restore();
+  }
+});
+
+test("a row the person edited says Edited, a row they did not edit does not, and a value put back takes the mark away", async () => {
+  const people = spyOn(api, "listUsers").mockResolvedValue([
+    { login: "ada@example.com" },
+    { login: "grace@example.com" },
+  ] as DispatchUser[]);
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([raised, assigned]));
+    expect(runView().querySelectorAll("[data-plan-edited]")).toHaveLength(0);
+    await openEditors(bar, 0);
+    await pick(bar, 0, "Status", "Needs review");
+    expect(row(0).getByText("Edited")).toBeTruthy();
+    expect(row(1).queryByText("Edited")).toBeNull();
+    await openEditors(bar, 1);
+    await pick(bar, 1, "Assignee", "grace@example.com");
+    expect(row(1).getByText("Edited")).toBeTruthy();
+    await pick(bar, 0, "Status", "In progress");
+    expect(row(0).queryByText("Edited")).toBeNull();
+  } finally {
+    people.mockRestore();
     bar.restore();
   }
 });
