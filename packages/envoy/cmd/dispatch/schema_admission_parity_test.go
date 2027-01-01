@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -112,7 +113,10 @@ func TestGoAndBrowserAgreeOnSchemaAdmission(t *testing.T) {
 			}
 			manifest := readManifest(t, filepath.Join(c.page, manifestPath))
 			writer := documentSide{manifest: manifest, page: manifest.page(pageSendsCreatable(t, filepath.Join(c.page, "web")))}
-			fleet := builds.fleet(t)
+			fleet, err := builds.fleetWithin(ctx, processes.LiveWindow)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if fleet != c.wantFleet {
 				t.Errorf("live fleet: got %+v, want %+v", fleet, c.wantFleet)
 			}

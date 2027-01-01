@@ -313,6 +313,10 @@ func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
 	if err != nil {
 		return fleetNumbers{}, fmt.Errorf("read the server's live window: %w", err)
 	}
+	return b.fleetWithin(ctx, window)
+}
+
+func (b *twoBuilds) fleetWithin(ctx context.Context, window time.Duration) (fleetNumbers, error) {
 	var numbers fleetNumbers
 	if err := b.database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(min(schema_version), 0), coalesce(max(schema_creatable), 0)
