@@ -57,7 +57,7 @@ func chooseMixDocs(ownerSpread, slugSpread mixKeySpread, owners []string, docs m
 	}
 	c.places = make([]float64, max(len(keysAt), tailFrom+tailPlaces))
 	if free > 0 {
-		for k, kw := range away {
+		for k, kw := range away[:min(len(away), free)] {
 			keysAt[k%free] = append(keysAt[k%free], kw.Key)
 			c.places[k%free] += kw.Weight
 		}
