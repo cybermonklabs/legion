@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Session is the session that moves, Topic one that it follows, and Token the tool's token. Words
@@ -84,6 +85,30 @@ func serveLog(t testing.TB, url string, set func(log *nats.StreamConfig)) *Hub {
 		}
 	}
 	return s
+}
+
+// Fanout serves fan-out's bucket, which Start leaves out.
+func (s *Hub) Fanout(t testing.TB) {
+	t.Helper()
+	s.newStore(t, nats.StreamConfig{
+		Name: "KV_" + native.FanoutBucket, Subjects: []string{"$KV." + native.FanoutBucket + ".>"}, Storage: nats.MemoryStorage, MaxMsgsPerSubject: 1,
+	})
+}
+
+// SessionRecords serves the read service's bucket, which takes the three servers of StartThree.
+func (s *Hub) SessionRecords(t testing.TB) {
+	t.Helper()
+	config := *topology.SessionRecords().Stream
+	config.MaxBytes = -1
+	s.newStore(t, config)
+}
+
+func (s *Hub) newStore(t testing.TB, config nats.StreamConfig) {
+	t.Helper()
+	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "the-one"}
+	if _, err := s.JS.AddStream(&config); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Config is a server with two users. The administrator is also who connects without a name, and the

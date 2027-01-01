@@ -300,15 +300,15 @@ type oldSide struct{ *world }
 
 func (o oldSide) Look(_ context.Context, _ string) (state sessionmove.OldState, err error) {
 	lost := o.call("look at the old side", func() {
-		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes, Stay: o.stay, TopicsStay: o.topicsStay, Told: o.told}
+		state = sessionmove.OldState{Log: o.log, First: o.first, PlaceErr: o.placeErr, ListErr: o.listErr, Topics: slices.Clone(o.topics), Lanes: o.lanes, TopicsStay: o.topicsStay, Told: o.told}
 		switch {
 		case o.placeErr != nil:
 		case o.changing:
 			state.PlaceErr = sessionmove.ErrChanging
 		case o.consumer:
-			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceServer}
+			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceServer, Stay: o.stay}
 		case o.noted:
-			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceNote}
+			state.Place = &sessionmove.Place{Seq: o.settled, Source: native.StartSourceNote, Stay: o.stay}
 		default:
 			state.Lost = native.FloorUnknownConsumerMissing
 		}

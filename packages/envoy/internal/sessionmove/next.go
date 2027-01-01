@@ -276,17 +276,16 @@ func untold(from *native.TransferChange, told Told) []native.TransferLoss {
 	if start.Back != nil {
 		back = *start.Back
 	}
-	var wentTo time.Time
-	if back.WentTo != nil {
-		wentTo = back.WentTo.Since
-	}
-	if told.Stay == from.Stay() && told.LostSince.Equal(lost.Since) && told.WentToSince.Equal(wentTo) {
+	if told.Stay == from.Stay() && !start.TellsMore(told.LostSince, told.WentToSince) {
 		return nil
 	}
 	if start.Reason != "" || back.Left != nil && !back.Left.Known {
 		since.Since = start.At.Add(-logKeeps)
 	}
-	all := []native.TransferLoss{lost, since, {Since: back.UnreadSince}, {Since: wentTo}}
+	all := []native.TransferLoss{lost, since, {Since: back.UnreadSince}}
+	if back.WentTo != nil {
+		all = append(all, native.TransferLoss{Since: back.WentTo.Since})
+	}
 	if back.Places != nil {
 		all = append(all, native.TransferLoss{Since: back.Places.Since})
 	}

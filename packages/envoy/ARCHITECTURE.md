@@ -380,6 +380,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `deploy/session-move.md` is the operator's page.
 
 - A way back of a session to the old path (`internal/sessionmove`, `NewSide`) has its steps and its output, and no command yet: `envoy-admin` offers the move to the native path alone.
+  `live.Hub.NewSide` reads the stores with the read service's own code (`internal/catchup/stores`), each at its leader.
+  Its caller gives what no store holds: fan-out's sum over the log, the end of the session's list and the loss that the session has not been told of.
+  Where fan-out has drawn no value for the log as it stands, or its store does not give one, only the stream's identity is known, and no number counts as proven under it.
   It goes only forward from the change of the path on, since turning round would lead to a side that cannot deliver.
   A program that is connected on the native path stays served there until its login ends, and then nobody serves the session until the record closes.
   The old side begins after the last message that the session has finished, and never after fan-out's second look at the log: a message that the first look missed would otherwise reach nobody.

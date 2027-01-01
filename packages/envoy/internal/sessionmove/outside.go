@@ -51,9 +51,9 @@ type Records interface {
 // place in this log stands, and Lost says why. PlaceErr and ListErr are why the place and the topics
 // could not be read: PlaceErr is ErrChanging while an operation on the session's consumer has not
 // ended, and ErrOldEnd while nobody can tell whether the log lost the message at the place. Lanes
-// holds each of Topics that is a controller's notice lane. Stay is the number of the stay that Place belongs to,
-// 0 where it names none. TopicsStay is the number of the stay for which the listener took Topics over from the
-// session's record, 0 where it took none, and Told what it has told the agent of a way back.
+// holds each of Topics that is a controller's notice lane. TopicsStay is the number of the stay for which the
+// listener took Topics over from the session's record, 0 where it took none, and Told what it has told the agent of a
+// way back.
 type OldState struct {
 	Log               string
 	First             uint64
@@ -62,21 +62,23 @@ type OldState struct {
 	PlaceErr, ListErr error
 	Topics            []string
 	Lanes             map[string]Lane
-	Stay, TopicsStay  uint64
+	TopicsStay        uint64
 	Told              Told
 }
 
-// Told is the listener's note that it has told the agent of the return with the number Stay, with the two times that
-// it then named.
+// Told is the listener's note that its letter to the agent about the return with the number Stay is out, with the two
+// times that the letter names (native.TransferStart.MissingSince). It is zero while the letter is still to be sent.
 type Told struct {
 	Stay                   uint64
 	LostSince, WentToSince time.Time
 }
 
-// Place is the last number of the log that the old side has settled.
+// Place is the last number of the log that the old side has settled. Stay is the number of the stay that it belongs
+// to, and 0 where it names none.
 type Place struct {
 	Seq    uint64
 	Source native.StartSource
+	Stay   uint64
 }
 
 // Lane is how many messages the log holds for a notice lane, or why nobody can tell.

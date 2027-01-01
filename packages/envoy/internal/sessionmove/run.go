@@ -202,7 +202,7 @@ func (r *run) lookFor(ctx context.Context, record native.Transfer) (OldState, er
 	if err != nil || from == nil {
 		return old, err
 	}
-	stands := old.Place != nil && old.Stay == from.Stay()
+	stands := old.Place != nil && old.Place.Stay == from.Stay()
 	rowCounts := old.ListErr == nil && old.TopicsStay == from.Stay() || old.ListErr != nil && !errors.Is(old.ListErr, ErrBadRow)
 	if !stands && !rowCounts {
 		old.Topics, old.ListErr = from.Start.Topics, nil

@@ -241,7 +241,7 @@ func (n *nativeSide) Session(context.Context, string) (record *sessionmove.Sessi
 		if n.noRecord {
 			return
 		}
-		record = &sessionmove.SessionRecord{MailboxID: n.mailbox, Place: uint64(n.finished), LostOf: n.lostOf, Alone: !n.replacer}
+		record = &sessionmove.SessionRecord{MailboxID: n.mailbox, Place: uint64(n.finished), LostOf: n.lostOf, ReplacedNone: !n.replacer}
 		if n.finished > 0 {
 			record.LogID, record.LogSeq = n.id, n.copies[n.finished-1]
 		}

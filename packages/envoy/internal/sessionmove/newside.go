@@ -206,15 +206,15 @@ type NewestCopy struct {
 
 // SessionRecord is how far the session has finished its mail: up to the copy Place, made from the message LogSeq.
 // Where Place is 0 it has finished none, and LogID and LogSeq say nothing. LostOf is the number of a move to the
-// native path whose lost mail the session has not been told of, and 0 where there is none. Alone says that the
-// session has replaced none and was never replaced.
+// native path whose lost mail the session has not been told of, and 0 where there is none. ReplacedNone says that
+// the session has replaced no other.
 type SessionRecord struct {
-	MailboxID string
-	Place     uint64
-	LogID     string
-	LogSeq    uint64
-	LostOf    uint64
-	Alone     bool
+	MailboxID    string
+	Place        uint64
+	LogID        string
+	LogSeq       uint64
+	LostOf       uint64
+	ReplacedNone bool
 }
 
 // LogPosition is a number in the log of the identity LogID.

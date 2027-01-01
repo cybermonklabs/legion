@@ -467,7 +467,7 @@ func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result 
 	names, unread := b.NewSide.Subagents(ctx, b.Session, b.record.Change.Start.Seq)
 	subagents, more := named(names)
 	session, err := b.NewSide.Session(ctx, b.Session)
-	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone && b.record.Change.Start.Back.EndOwed.Stay > 0}
+	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.ReplacedNone && entries.signedInOver() == 0 && b.record.Change.Start.Back.EndOwed.Stay > 0}
 	readable := log.Unread == nil || held || b.startStands(ctx, log)
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
 		back.Left = leftOf(counted, subagents, more)
