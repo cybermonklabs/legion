@@ -206,7 +206,7 @@ export const VERIFICATION_WORDS = joinWords("VERIFICATION_WORDS", {
 export type StatementState = keyof typeof VERIFICATION_WORDS.states;
 
 export const PLAN_WORDS = joinWords("PLAN_WORDS", {
-  chart: "Chart",
+  chart: "Timeline",
   cycle: "Steps that need each other",
   no_estimate: "No estimate",
   tasks: "Tasks",

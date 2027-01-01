@@ -1,24 +1,17 @@
-/**
- * The timeline's local-time calendar: the reader's wall clock in a time zone (`wallClock`), the
- * end of a due day (`dayEnd`), and the axis with its ticks (`axisOf`), for every year the API
- * accepts, 1 to 9999. `timeline/Timeline.tsx` lays its axis out with them. All of it is pure: no
- * React, reads or clock.
- */
-
 export const MINUTE = 60_000;
 export const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-export interface GanttTick {
+export interface AxisTick {
   readonly at: number;
   /** The first instant of a local day: the label names the date instead of the hour. */
   readonly day: boolean;
 }
 
-export interface GanttAxis {
+export interface TimeAxis {
   readonly from: number;
   readonly step: number;
-  readonly ticks: readonly GanttTick[];
+  readonly ticks: readonly AxisTick[];
   readonly to: number;
 }
 
@@ -154,8 +147,8 @@ const FOUR_WEEKS = 28;
  *  that this grid steps over is a candidate of its own, and the grid follows it: Singapore's move
  *  from +07:30 to +08 at 23:30 makes the step after 23:00 read 00:30, past the 00:00 that starts
  *  1 January 1982. A day start off the whole hour, such as Kathmandu's 00:15, gets no tick. */
-function hourTicks(from: number, to: number, hours: number, clock: WallClock): GanttTick[] {
-  const ticks: GanttTick[] = [];
+function hourTicks(from: number, to: number, hours: number, clock: WallClock): AxisTick[] {
+  const ticks: AxisTick[] = [];
   const pastHour = (at: number): number => {
     const wall = clock.read(at);
     return (wall.minute * 60 + wall.second) * 1000 + (at % 1000);
@@ -209,8 +202,8 @@ function lastDayStart(to: number, clock: WallClock): WallDate {
 /** Local day starts `days` apart up to `to`, starting with `first`, the first day start on the
  *  axis. A date the clock skips whole starts where the next date does, so it gets no tick of its
  *  own. */
-function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): GanttTick[] {
-  const ticks: GanttTick[] = [];
+function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): AxisTick[] {
+  const ticks: AxisTick[] = [];
   for (let count = 0; ; count += 1) {
     const at = clock.dayStart(first.year, first.month, first.day + count * days);
     if (!(at <= to)) return ticks;
@@ -220,7 +213,7 @@ function dayTicks(first: WallDate, to: number, days: number, clock: WallClock): 
 
 /** The smallest allowed step that fits: 1, 3, 6 or 12 hours, 1 or 7 days, else 28 days or the
  *  smallest whole multiple of 28 days that fits (`fourWeekAxis`). */
-export function axisOf(from: number, to: number, most: number, clock: WallClock): GanttAxis {
+export function axisOf(from: number, to: number, most: number, clock: WallClock): TimeAxis {
   const first = firstDayStart(from, clock);
   const steps = [
     ...HOUR_STEPS.map((hours) => ({
@@ -259,7 +252,7 @@ function fourWeekAxis(
   first: WallDate,
   most: number,
   clock: WallClock
-): GanttAxis {
+): TimeAxis {
   const allowed = Math.floor(most);
   if (allowed < 1) return { from, step: FOUR_WEEKS * DAY, ticks: [], to };
   const last = lastDayStart(to, clock);

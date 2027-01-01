@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import type { IssueTimeline } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { EMPTY_STATE_LINES, PLAN_WORDS } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline-words";
 import { pageGanttLink } from "../web/src/theme/classes";
@@ -234,7 +234,7 @@ function row(page: Page, key: string): Locator {
 }
 
 function stateOf(page: Page, key: string): Locator {
-  return row(page, key).locator(".sr-only[data-page-chrome]");
+  return row(page, key).locator(".sr-only[data-page-chrome]:not([data-timeline-detail])");
 }
 
 function marks(page: Page, key: string): Promise<(string | null)[]> {
@@ -244,12 +244,7 @@ function marks(page: Page, key: string): Promise<(string | null)[]> {
 }
 
 function facts(page: Page, key: string): Locator {
-  return row(page, key)
-    .locator(":scope > div")
-    .first()
-    .locator(
-      ":scope > span.block.text-xs:not([data-timeline-hours], [data-timeline-waits], [data-timeline-links])"
-    );
+  return row(page, key).locator("[data-timeline-facts]");
 }
 
 function hours(page: Page, key: string): Locator {
@@ -406,7 +401,7 @@ test("the timeline reads hours against estimates, forecasts what is still expect
     await expect(hours(page, "t3")).toHaveText("5h of 2h expected");
     await expect(hours(page, "t3").locator("b.text-page-failed")).toHaveText("5h");
     await expect(row(page, "t3").locator("[aria-hidden=true] .bg-page-failed")).toHaveCount(1);
-    await expect(hours(page, "t4")).toHaveText(TIMELINE_WORDS.no_estimate);
+    await expect(hours(page, "t4")).toHaveText(PLAN_WORDS.no_estimate);
     await expect(row(page, "t4")).not.toContainText("by ");
     await expect(facts(page, "t5")).toHaveText(TIMELINE_WORDS.no_date_estimate("Write the notes"));
     await expect(row(page, "t5").getByRole("img", { name: /^Still expected/ })).toHaveCount(0);
@@ -535,7 +530,7 @@ test("a single task Legion made is in the plan, named by the issue's title", asy
       ["tidy", title, true],
     ]);
     await expect(row(page, "tidy").locator("[data-author-text]")).toHaveText(title);
-    await expect(hours(page, "tidy")).toHaveText(`1h · ${TIMELINE_WORDS.no_estimate}`);
+    await expect(hours(page, "tidy")).toHaveText(`1h · ${PLAN_WORDS.no_estimate}`);
     await expect(
       page.locator("[data-plan-body]").getByText(EMPTY_STATE_LINES.plan),
       "the Plan view says the issue has no plan tasks over the task Legion made"

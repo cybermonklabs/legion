@@ -3,7 +3,12 @@ import type { Since, TaskState, Zoom } from "./timeline-arithmetic";
 
 const TITLE_LENGTH = 40;
 
-function cut(title: string): string {
+function inSentence(name: string): string {
+  return name.replace(/[.!?]+$/u, "");
+}
+
+function cut(name: string): string {
+  const title = inSentence(name);
   if (title.length <= TITLE_LENGTH) return title;
   const space = title.slice(0, TITLE_LENGTH + 1).lastIndexOf(" ");
   return `${title.slice(0, space > 0 ? space : TITLE_LENGTH).trimEnd()}…`;
@@ -24,27 +29,59 @@ export const TIMELINE_WORDS = {
     day === undefined ? `Document ${name}` : `Document ${name}, ${day}`,
   document_key: "Document",
   due: (day: string) => `Due ${day}`,
+  edge_open: "Show all",
   expected: (hours: string) => `${hours} expected`,
+  expected_history: (project: string, times: number) =>
+    `${project} tasks take ${Math.round(times * 10) / 10} times as long as written.`,
+  expected_no_history: "No history yet.",
+  expected_written: (hours: string) => `The agent wrote ${hours}.`,
+  folded: (count: number) => `${count} more tasks, not started, no estimate`,
   finish: (day: string) => `Expected to finish ${day}`,
+  finish_at_once: (most: number) =>
+    `at most ${most} ${most === 1 ? "task" : "tasks"} at once, as so far.`,
+  finish_edge: (day: string) => `Finish ${day}`,
+  finish_history: (project: string) => `Hours from the history of ${project}`,
   finish_in_time: "in time",
   finish_late: (days: number) => `${days} day${days === 1 ? "" : "s"} late`,
+  finish_no_history: "Hours as the agents wrote them, no history yet",
   finish_unestimated: (count: number) =>
     `${count} ${count === 1 ? "task has" : "tasks have"} no estimate.`,
   key: "Key",
+  makes_late: (hours: string) => `Still expected, ${hours}, makes the issue late`,
+  makes_late_key: "Makes the issue late",
   merged_key: "Merged",
   no_date_circle: (next: string) => `no date: waits in a circle with ${cut(next)}`,
   no_date_date: (cause: string) => `no date: waits for ${cut(cause)}, which waits in a circle`,
   no_date_estimate: (cause: string) => `no date: waits for ${cut(cause)}, which has no estimate`,
   no_date_itself: "no date: waits for itself",
   no_date_outside: (cause: string) => `no date: waits for ${cut(cause)}, which is not in the plan`,
-  no_estimate: "no estimate",
   no_step: "No step running",
+  nothing_for: (days: number) => `nothing for ${days} ${days === 1 ? "day" : "days"}`,
   not_in_plan: "not in the plan",
   now: "Now",
   of_expected: (hours: string) => ` of ${hours} expected`,
+  column: (from: string, to: string, merged: number, opened: number, documents: number) => {
+    const pulls = (count: number) => (count === 1 ? "pull request" : "pull requests");
+    const parts = [
+      ...(merged === 0 ? [] : [`${merged} ${pulls(merged)} merged`]),
+      ...(opened === 0
+        ? []
+        : [merged === 0 ? `${opened} ${pulls(opened)} opened` : `${opened} opened`]),
+      ...(documents === 0 ? [] : [`${documents} ${documents === 1 ? "document" : "documents"}`]),
+    ];
+    return `${from} to ${to}: ${parts.join(", ")}`;
+  },
+  columns: "Pull requests and documents over time",
   outputs: "Not tied to a task",
-  past_due: (hours: string) => `Past the due date, ${hours}`,
-  past_due_key: "Past the due date",
+  outputs_count: (pulls: number, documents: number) =>
+    [
+      ...(pulls === 0
+        ? []
+        : [`${pulls.toLocaleString("en-GB")} ${pulls === 1 ? "pull request" : "pull requests"}`]),
+      ...(documents === 0
+        ? []
+        : [`${documents.toLocaleString("en-GB")} ${documents === 1 ? "document" : "documents"}`]),
+    ].join(", "),
   pull_request: {
     closed: "closed",
     draft: "draft",
@@ -68,13 +105,14 @@ export const TIMELINE_WORDS = {
     hours: string,
     started: string,
     ended: string | null | undefined,
-    result: string | null
+    result: string | null,
+    backward: boolean
   ) =>
     [
       `${role} ${hours}`,
       `started ${started}`,
       ...(ended === null ? ["still running"] : ended === undefined ? [] : [`ended ${ended}`]),
-      ...(result === null ? [] : [result === "failed" ? "sent back" : result]),
+      ...(result === null ? [] : [result === "failed" && backward ? "sent back" : result]),
     ].join(", "),
   sent_back: (amount: number) => `sent back ${amount}×`,
   sent_back_key: "Sent back",
@@ -91,9 +129,15 @@ export const TIMELINE_WORDS = {
   stopped_key: "Stopped",
   task: "Task",
   tasks: "Tasks",
+  under_an_hour: "under 1h",
   unreadable: "Could not load the timeline.",
   waits_for: (title: string, more: number) =>
     more === 0 ? `waits for ${cut(title)}` : `waits for ${cut(title)} and ${more} more`,
+  waits_for_all: (names: readonly string[]) => {
+    const bare = names.map(inSentence);
+    return `Waits for ${bare.length === 1 ? bare[0] : `${bare.slice(0, -1).join(", ")} and ${bare.at(-1)}`}.`;
+  },
+  waits_on_this: (count: number) => `${count} tasks wait for this`,
   zoom: "Zoom",
   zooms: { all: "All", four_days: "4 days", two_weeks: "2 weeks" } satisfies Record<Zoom, string>,
 } as const;
