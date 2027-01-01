@@ -158,9 +158,11 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
 if [[ -n "$readers_case" && -n "$upgrade_case" ]]; then
   combined_status=0
-  for combined in readers upgrade; do
-    bash "$0" --cases "$combined" --seed writers --evidence-dir "$evidence/$combined" || combined_status=$?
-  done
+  bash "$0" --cases readers --seed writers --evidence-dir "$evidence/readers" >"$evidence/readers.log" 2>&1 &
+  readers_run=$!
+  bash "$0" --cases upgrade --seed writers --evidence-dir "$evidence/upgrade" || combined_status=$?
+  wait "$readers_run" || combined_status=$?
+  cat "$evidence/readers.log"
   exit "$combined_status"
 fi
 
@@ -170,6 +172,20 @@ upgrade_runfile() {
     *) printf '%s\n' "$TEST_SRCDIR/$1" ;;
   esac
 }
+
+if [[ -n "$readers_case$upgrade_case" && -n "${LEGION_E2E_COVERED_MIGRATIONS_DISPATCH:-}" ]]; then
+  LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$(upgrade_runfile "$LEGION_E2E_COVERED_MIGRATIONS_DISPATCH")
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH
+elif [[ -n "$readers_case$upgrade_case" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+  . "$root/scripts/e2e/lib/merge-base.sh"
+  covered_commit=a2ce8e9a73cfafd1d0c033bc0190cd841fd06939
+  fetch_base_commit "$root" "$covered_commit"
+  mkdir "$scratch/covered"
+  git -C "$root" archive "$covered_commit" | tar -xf - -C "$scratch/covered"
+  go -C "$scratch/covered/packages/envoy" build -tags testhooks -o "$scratch/covered-dispatch" ./cmd/dispatch
+  export LEGION_E2E_COVERED_MIGRATIONS_DISPATCH=$scratch/covered-dispatch
+fi
 
 upgrade_built_client() {
   local proof_evidence=$1 release=$2 built identity client_root files commit tree

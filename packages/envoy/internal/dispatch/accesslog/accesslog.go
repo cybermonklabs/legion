@@ -393,6 +393,8 @@ const (
 	fieldEditHistoryBytes  = "edit_history_bytes"
 	fieldEditOperations    = "edit_operations"
 	fieldEditDocumentBytes = "edit_document_bytes"
+	fieldEditAgain         = "edit_again_under_lock"
+	fieldEditLoadedTwice   = "edit_loaded_twice"
 
 	fieldRequestID = "request_id"
 
@@ -657,7 +659,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 var issueListRoutes = []string{"/api/v1/issues", issueListRoute, projectIssueListRoute}
 
 var issueListQueryKeys = []string{
-	"advances", "after", "ancestor", "as_of", "changed_after", "claim", "closed_before", "closed_from", "closed_since",
+	"advances", "after", "ancestor", "as_of", "changed_after", "check_in", "claim", "closed_before", "closed_from", "closed_since",
 	"closed_to", "continuation", "include", "key", "label", "limit", "moved", "offset", "open", "open_asks", "order",
 	"own", "page_token", "parent", "pinned", "priority", "project", "q", "ref", "roots", "route_status", "session",
 	"sort", "status", "unread", "updated_from", "updated_since", "updated_to",

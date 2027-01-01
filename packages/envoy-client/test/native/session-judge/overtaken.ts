@@ -2,7 +2,7 @@ import type { SessionListResult } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
 import type { Host } from "./host";
 import type { Seen } from "./judge";
-import { restoredTopics, startOwed } from "./restoration";
+import { holdsSignIn, startOwed } from "./restoration";
 import type { ListRequest } from "./types";
 import { longestUntil } from "./waits";
 
@@ -25,8 +25,8 @@ export interface Row {
 }
 
 /** @internal The answered lists of one row, whatever each answer was, and how many of them have gone so late that a pause can have
- * held them. No pause holds a list for a topic that none of the row has `asked` for, so its delay has another cause. Only an answer
- * that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last answer. */
+ * held them. No pause holds a list that is not whole and names a topic that none of the row has `asked` for, so its delay has another
+ * cause. Only an answer that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last answer. */
 export interface ListsInRow {
   readonly asked: ReadonlySet<string>;
   readonly answers: number;
@@ -185,7 +185,7 @@ function isFree(facts: Facts, { host, now }: Seen): boolean {
     !bad.has("list") &&
     (wait === undefined || longestUntil(wait) <= now) &&
     !isListOut(facts) &&
-    !listObservations.some((one) => restoredTopics(one).length > 0) &&
+    !listObservations.some(holdsSignIn) &&
     (startOwed(facts) || isWished)
   );
 }
@@ -275,7 +275,7 @@ const isHeldBack = ({ listObservations, question, removals, waitingList }: Facts
   question === "open" ||
   waitingList !== undefined ||
   removals.due.length > 0 ||
-  listObservations.some((one) => restoredTopics(one).length > 0);
+  listObservations.some(holdsSignIn);
 
 /** @internal An answer after which nothing is left to send, but for what a save still has to bring, may end the row, however soon that
  * save comes. */

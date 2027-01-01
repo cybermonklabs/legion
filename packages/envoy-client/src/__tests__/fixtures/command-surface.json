@@ -2812,6 +2812,16 @@
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts&include=legion",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
         }
       ],
       "outcome": "result",
@@ -2908,7 +2918,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects/CORE/related",
+          "path": "/api/v2/projects/CORE/related-searches?include=other_projects",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

@@ -415,8 +415,6 @@ const (
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
 		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
-	catalogueCoverageIssue = `insert into public.search_coverage_issues (key, has_text, matched, model, dead, waited_since, inputs)
-		values ('CAT-1', true, false, 'cat-model', false, now(), '') on conflict do nothing`
 	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
 	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
@@ -639,6 +637,11 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject},
 		Calls: ownerCalls(`select * from public.dispatch_read_project_rank_revisions(array['CAT'])`),
 	},
+	"dispatch_meaning_owners_queued": {
+		Rows: []string{`insert into public.meaning_vectors_owner_repairs (id, kind, owner_id)
+			overriding system value values (900000001, 'message_block', 'message/` + catalogueMessageID + `') on conflict do nothing`},
+		Calls: ownerCalls(`select public.dispatch_meaning_owners_queued('message_block')`),
+	},
 	"dispatch_message_search_keys": {
 		Rows:  []string{catalogueProject, catalogueMessages},
 		Calls: ownerCalls(`select * from public.dispatch_message_search_keys('catalogueword'::tsquery, null, 10)`),
@@ -691,6 +694,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows: []string{
 			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject, catalogueTiedSession,
 			catalogueListedSessions, catalogueListedWrites,
+			`insert into public.agent_sessions (id, person) values ('cat-older', 'a')`,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
 			`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
@@ -718,10 +722,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls:  ownerCalls(`select * from public.dispatch_search_condition_words('catalogueword'::tsquery, 100, interval '1 minute', null)`),
 		Tables: catalogueSearchedTables,
 		Unread: map[string]string{"agent_sessions": "only a filter by author reads it, and this function passes none; dispatch_search_items proves the same statement with one"},
-	},
-	"dispatch_search_coverage": {
-		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue, cataloguePublicProjects, catalogueNothingPrepared},
-		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
 	},
 	"dispatch_role_for_build": {
 		Calls: ownerCalls(`select public.dispatch_role_for_build(2)`),
@@ -783,16 +783,17 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
+			catalogueTiedSession,
 		},
 		Calls: []OwnerFunctionCall{
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-session', null)`},
 			{Setup: []string{catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-token', null)`},
 			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-older', null)`},
+			{Setup: []string{catalogueLimitedViewer, catalogueSeesNothing}, SQL: `select public.dispatch_session_hidden('cat-tied', null)`},
 		},
 		Unread: map[string]string{
-			"events":         "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
-			"session_owners": "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
+			"events": "only the branch of an open reader in session_clause_visible reads it, and this function asks that one only for a reader who is not open",
 		},
 	},
 	"dispatch_session_recorded": {
@@ -871,9 +872,25 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueIssues},
 		Calls: ownerCalls(`select public.priority_members_recompute(array['CAT-1'], null, true)`),
 	},
+	"session_addressed_visible": {
+		Rows: []string{
+			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject,
+			`insert into public.agent_sessions (id, target_project_keys) values ('cat-token', '{CAT}') on conflict do nothing`,
+			`insert into public.session_projects (session_id, project_key) values ('cat-token', 'CAT')`,
+			`insert into public.session_projects_filled default values on conflict do nothing`,
+			catalogueUnseenAccess, catalogueTiedSession,
+		},
+		Calls: ownerCalls(
+			`select public.session_addressed_visible('cat-token', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_addressed_visible('cat-session', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_addressed_visible('cat-tied', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+		),
+		Unread: map[string]string{"events": "session_clause_visible reads it for an open reader alone, and this function passes no agent to one"},
+	},
 	"session_clause_visible": {
 		Rows: []string{
 			catalogueProject, catalogueUnseenProject, catalogueSession, catalogueReachedProject, catalogueTiedSession,
+			`insert into public.agent_sessions (id, person) values ('cat-older', 'a')`,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT'), ('cat-older', 'CATUNSEEN')`,
 			catalogueListedSessions, catalogueListedWrites,
 		},
@@ -1092,7 +1109,7 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
 		return nil, fmt.Errorf("become %s for %s: %w", store.RequestRole, name, err)
 	}
-	if err := store.SetViewer(ctx, fnTx, store.Viewer{Open: true, Sees: projects}); err != nil {
+	if err := setViewer(ctx, fnTx, store.Viewer{Open: true, Sees: projects}); err != nil {
 		return nil, fmt.Errorf("set viewer for %s: %w", name, err)
 	}
 

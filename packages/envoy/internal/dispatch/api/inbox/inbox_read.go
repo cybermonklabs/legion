@@ -41,8 +41,11 @@ func inboxReplyMatchQuery(source, mark string) string {
 		  and owner.project_key is not null
 		  and ` + inboxsql.ThreadVisible("owner.project_key", "(select arg from reply_visibility)") + `
 		  and ($7::text[] is null or owner.project_key = any($7::text[]))
-		  and ($8::text[] is null or case owner.kind
-			when 'ask' then (select a.type from ` + askrows.Judged(askrows.ID, askrows.Type) + ` a where a.id = m.thread_id)
+		  and ($8::text[] is null or case
+			when owner.kind = 'ask' then (select a.type from ` + askrows.Judged(askrows.ID, askrows.Type) + ` a where a.id = m.thread_id)
+			when owner.kind = 'comment' and exists (
+				select from check_ins ci where ci.thread_id = m.thread_id and ci.state <> 'removed'
+			) then '` + inboxThreadTypeCheckIn + `'
 			else owner.kind end = any($8::text[]))
 	), subjects as (
 		select distinct o.issue_key as key

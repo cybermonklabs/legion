@@ -70,7 +70,7 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 		return err
 	}
 	if m := r.messages[message]; m != nil {
-		m.turn, m.steered = t, false
+		m.turn, m.steered, m.waiting, m.lost = t, false, false, false
 	}
 	r.prompts.Go(func() { r.prompt(t) })
 	return nil
@@ -105,7 +105,23 @@ func (r *runner) prompt(t *turn) {
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
+	r.settleProgram()
 	r.answered(t, response, err)
+}
+
+// settleTimeout bounds the wait for the program to write a turn that it has answered.
+const settleTimeout = 5 * time.Second
+
+func (r *runner) settleProgram() {
+	settler, ok := r.program.(Settler)
+	if !ok {
+		return
+	}
+	ctx, done := context.WithTimeout(r.life, settleTimeout)
+	defer done()
+	if err := settler.Settle(ctx); err != nil {
+		r.log.Error("the program did not write its last turn in time, so the end of the turn can lack its model, its cost and an error of the model", "error", err)
+	}
 }
 
 func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) {

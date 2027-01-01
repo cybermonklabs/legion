@@ -18,11 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// callerDeal is a kind of mounts that parts of their own send. The start of a world takes most of a
-// part's time: reads that share one fill their parts, and a mount that is alone brings its own.
 type callerDeal int
 
 const (
+	// The start of a world takes most of a part's time, so the reads that share one have parts of their own.
 	callerReadsTogether callerDeal = iota
 	callerReadsAlone
 	callerWritesAlone
@@ -1104,7 +1103,7 @@ func (answer callerAnswer) mounted() callerMounted {
 			IssueCreateScope: answer.IssueCreateScope == callerServerIssueCreateScopeSetting(callerfixture.CallerServer{IssueCreateScope: true}),
 			Public:           answer.Projects == callerServerProjectsSetting(callerfixture.CallerServer{Public: true}),
 		},
-		mount: answer.Method + " " + answer.Pattern,
+		mount: callerfixture.CallerMountName(answer.Method, answer.Pattern, answer.Case),
 	}
 }
 
@@ -1148,13 +1147,17 @@ func holdCallerPartition(t *testing.T, mounts []callerfixture.CallerMount) {
 	for _, problem := range callerKindProblems(callerKindMounts, mounts, listedRoutes(t, v2Going)) {
 		t.Error(problem)
 	}
-	want := readCallerAnswers(t).byRow(t)
+	recording := readCallerAnswers(t)
+	want := recording.byRow(t)
 	var witnesses []callerWitness
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
 	}
 	dealt := dealtCallerParts(mounts)
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
+		t.Error(problem)
+	}
+	for _, problem := range slices.Concat(recording.misplacedCases(mounts), changedCaseAnswers(want, mounts, callerCodeChanges)) {
 		t.Error(problem)
 	}
 	rows := slices.Collect(maps.Values(want))
@@ -1209,7 +1212,7 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerfi
 				if !callerSentTo(kind, server, mount) {
 					continue
 				}
-				row := callerRow{mount.Pattern, mount.Method, callerfixture.CallerSetting(server.Hooks), callerServerIssueCreateScopeSetting(server), callerServerProjectsSetting(server), kind.Id}
+				row := callerMountAnswer(mount, server, kind.Id).row()
 				owed[row] = true
 				if _, ok := want[row]; !ok {
 					add("%s holds no row for %s as %s: a mount or a caller the table was not captured with", callerAnswersPath, at, kind.Id)
@@ -1242,9 +1245,8 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerfi
 	return problems
 }
 
-// TestEveryPartOfTheWriteWalkIsInAGroup holds the tests that walk the writes of callerParts to the
-// groups caller_writes_1, caller_writes_2 and so on, each test in one of them. A part whose test no
-// group holds would run in the package's own shards, among its other tests and under the race detector.
+// A part whose test no group holds would run in the package's own shards, among its other tests and
+// under the race detector.
 func TestEveryPartOfTheWriteWalkIsInAGroup(t *testing.T) {
 	t.Parallel()
 	var want, held []string
@@ -1342,7 +1344,7 @@ func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
 		return made
 	}
 	const (
-		older, old, later, stays = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/zebras", "GET /api/v2/yaks"
+		older, old, later, stays = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/yaks", "GET /api/v2/zebras"
 		person, browser          = routing.CallerPerson, routing.CallerBrowser
 	)
 	kind := callerMountKind(mount(old, person))
@@ -1431,9 +1433,9 @@ func compareCallerPart(t *testing.T) {
 		reads = callerfixture.NewCallerReads(t, part.server, service, iap, callerfixture.CallerQuiet)
 	}
 	sent := map[callerMounted]bool{}
-	whole, chosen := false, false
+	whole, limited := false, false
 	for _, mount := range part.sends(mounts) {
-		whole, chosen = whole || mount.Whole, chosen || !mount.Whole
+		whole, limited = whole || mount.Whole, limited || !mount.Whole
 		sent[callerMounted{part.server, mount.Name()}] = true
 		t.Run(mount.Name(), func(t *testing.T) {
 			world := reads
@@ -1452,7 +1454,7 @@ func compareCallerPart(t *testing.T) {
 	if !whole {
 		passes = slices.DeleteFunc(passes, func(pass string) bool { return pass == passMalformed })
 	}
-	if chosen && part.server == (callerfixture.CallerServer{}) {
+	if limited && part.server == (callerfixture.CallerServer{}) {
 		passes = append(passes, passTold)
 	}
 	if !t.Failed() {

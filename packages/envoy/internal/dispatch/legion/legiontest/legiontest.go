@@ -750,14 +750,14 @@ func (s *seeding) write(ctx context.Context, pool *store.Pool) error {
 // Its keyword-fill read takes writer's transaction id before the insert draws any event id,
 // as events.Broker.Append does, so the horizon can date the writer.
 //
-// The events are dated in the history's past. A keyword fill serving the database, as a server
-// does when a command loads a history into it through Write, may have stored a reach above
-// those dates, which says that every event up to it has its keyword rows. Its batches would then
-// log each of these events as a breach of that reach. So where the database has the fill's cursor
-// table, the events statement also nulls the stored reach. The table's migration (20261120021308) names only a reset of the event log as
-// lowering the reach; a seed of events dated in the past is a second case. The reach is nulled in
-// the same statement as the insert, and so in the same transaction, so no fill batch can store a
-// reach between the two. The fill computes the reach again once the events are committed.
+// The events are dated in the history's past. A keyword fill that ran on the database before the
+// seed may have stored a reach above those dates, which says that every event up to it has its
+// keyword rows. Its batches would then log each of these events as a breach of that reach. So where
+// the database has the fill's cursor table, the events statement also nulls the stored reach. The
+// table's migration (20261120021308) names only a reset of the event log as lowering the reach; a
+// seed of events dated in the past is a second case. The reach is nulled in the same statement as
+// the insert, and so in the same transaction, so no fill batch can store a reach between the two.
+// The fill computes the reach again once the events are committed.
 func insertEvents(ctx context.Context, writer pgx.Tx, events eventRows) error {
 	statement := `
 		insert into events (issue_key, seq, type, actor, payload, notify, created_at)

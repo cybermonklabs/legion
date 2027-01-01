@@ -30,10 +30,8 @@ func TestEveryMessageIsCopiedOnceThenItsRowThenThePlace(t *testing.T) {
 	for _, session := range []string{a, b, other} {
 		rig.list(session, "notifications.team.build")
 	}
-	var told sync.Map
 	run := rig.runner(rig.start("first"), func(cfg *Config, d *Dependencies) {
 		cfg.EmptyEvery = 100 * time.Millisecond
-		d.Stored = func(session string, row native.FanoutRow) { told.Store(session, row) }
 	})
 	first := rig.mail(b, "first")
 	held := rig.mail(b, "held")
@@ -92,9 +90,6 @@ func TestEveryMessageIsCopiedOnceThenItsRowThenThePlace(t *testing.T) {
 		if row.Copy != newest.seq || row.LogSeq != newest.header.LogSeq || row.MessageID != newest.header.MessageID || row.List == nil || len(row.Steps) == 0 {
 			t.Fatalf("row of %s = %+v, want its newest copy %d of message %d and its list", session, row, newest.seq, newest.header.LogSeq)
 		}
-	}
-	if newest, _ := told.Load(b); newest == nil || newest.(native.FanoutRow).LogSeq != last {
-		t.Fatalf("the slice told of %+v as the newest stored row, want message %d", newest, last)
 	}
 	bCopies := rig.copies(b)
 	place = testwait.Until(t, "the mailbox place to reach the newest copy", func() (native.FanoutPlace, bool) {

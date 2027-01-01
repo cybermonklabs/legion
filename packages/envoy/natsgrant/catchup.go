@@ -1,6 +1,7 @@
 package natsgrant
 
 import (
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -41,6 +42,8 @@ func CatchupOperatorCalls() []string {
 
 // CatchupStore grants leader reads without store administration or reply publication, and of the one consumer that reads
 // old mail its state, its reset, its next copies and the move of its lead, never its making or its end.
+// Of the CI events it reads one by the number that a reference in the log names, and nothing else of their store.
+// It looks through the log with pull consumers of the twelve names that are kept for it, and of no other name.
 // A request of its can name a barrier key as the reply, the reach that Edge describes: the server stores
 // only its own answer there, and the barrier's reader refuses that.
 func CatchupStore() Permissions {
@@ -59,6 +62,12 @@ func CatchupStore() Permissions {
 	}
 	for _, stream := range []string{bus.Stream, native.MailboxStream, kvStream + topology.SessionRecordsBucket, kvStream + native.FanoutBucket, kvStream + bus.PrivateProjectsBucket, kvStream + native.TransfersBucket, kvStream + native.PresenceBucket} {
 		publish = append(publish, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream)
+	}
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+cievidence.CopiesStream)
+	for _, name := range topology.CatchupTopicDurables() {
+		for _, call := range []string{"CREATE.", "MSG.NEXT.", "DELETE."} {
+			publish = append(publish, jsAPI+"CONSUMER."+call+bus.Stream+"."+name)
+		}
 	}
 	return built(Permissions{
 		Publish:     publish,
