@@ -191,6 +191,9 @@ They send nothing to a role, so the role service does not run.
 
   one copy of each for `dintents-running`, none for `dintents-b`, and the message reads `sent`
 
+  The event reaches the session on both forms of its issue's subject, under one event id, and a plugin shows it once.
+  So the three `native-` cases count event ids.
+
 - `native-stopped` — `dintents-stopped` registers and ends; the person sends it a direct message, and it registers again
 
   the message reads `queued`; then one copy for `dintents-stopped`, none for `dintents-b`

@@ -42,6 +42,8 @@ export function serveScopedSessions(address: string) {
       person,
       project_scope: "person",
       projects,
+      // A listener gives a private project's message to no session whose projects nobody has checked.
+      projects_checked_at: Date.now(),
       session,
       valid_for: 8,
     });

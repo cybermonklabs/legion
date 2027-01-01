@@ -1756,6 +1756,13 @@ async function aroundFault(from: number): Promise<string | undefined> {
     : `Dispatch's own messages lie on ${around.map((message) => message.subject).join(", ")}`;
 }
 
+/** How many messages marked `marker` the plugin of `session` would show: an event lies in the stream
+ *  once on each form of its issue's subject, both reach a session that follows the issue, and a
+ *  plugin knows the second by its event id. */
+function shownOf(session: string, marker: string): number {
+  return new Set(messagesOf(session, marker).map((frame) => envelopeOf(frame.text).event_id)).size;
+}
+
 async function onceEachNative(
   from: number,
   markers: string[],
@@ -1764,7 +1771,7 @@ async function onceEachNative(
   await settledWithin(
     () =>
       markers.every((marker) =>
-        Object.entries(want).every(([session, count]) => countOf(session, marker) >= count)
+        Object.entries(want).every(([session, count]) => shownOf(session, marker) >= count)
       ),
     repeatWaitMs
   );
@@ -1774,10 +1781,14 @@ async function onceEachNative(
     note(`${marker}: ${countsLine(marker, Object.keys(want))}`);
     note(`${marker}: on ${subjects.map((message) => message.subject).join(", ") || "no subject"}`);
   }
-  const faults = markers.flatMap((marker) => {
-    const wrong = copiesDiffer(marker, want);
-    return wrong === undefined ? [] : [`${marker}: ${wrong}`];
-  });
+  const faults = markers.flatMap((marker) =>
+    Object.entries(want)
+      .filter(([session, count]) => shownOf(session, marker) !== count)
+      .map(
+        ([session, count]) =>
+          `${marker}: ${session} shows ${shownOf(session, marker)}, want ${count}`
+      )
+  );
   return faults.length > 0 ? faults.join("; ") : aroundFault(from);
 }
 
