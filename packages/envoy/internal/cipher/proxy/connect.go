@@ -222,8 +222,9 @@ const tunnelCutMessage = "airlock proxy: a tunnel its grant no longer carries"
 func (s *Server) connectTunnel(w http.ResponseWriter, r *http.Request, hijacker http.Hijacker, info connInfo, admitted admission, addrs []netip.Addr) {
 	// The tunnel's own context: net/http ends the request's as this function returns, which the
 	// tunnel outlives. Until then the command's leaving ends the tunnel too.
-	carried, cut := context.WithCancelCause(context.WithoutCancel(r.Context()))
-	release := context.AfterFunc(r.Context(), func() { cut(context.Cause(r.Context())) })
+	parent := r.Context()
+	carried, cut := context.WithCancelCause(context.WithoutCancel(parent))
+	release := context.AfterFunc(parent, func() { cut(context.Cause(parent)) })
 	defer release()
 	r = r.WithContext(carried)
 	joined := s.watchCarried(info.grant, admitted, info, r, pair{}, answerOf(w).ID(), tunnelCutMessage,
