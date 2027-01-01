@@ -86,7 +86,7 @@ From the infrastructure checkout, run [`store-github-app-key.sh`](https://github
 That repository is internal to Theorem; everyone else stores the key with `agent-secrets secret set` ([manage a secret](/legion/broker/guides/manage-a-secret/)).
 The script confirms the stored version with the broker before deleting the local key.
 To store a new key over one stored before, add `--replace`; without it the script refuses and keeps the `.pem` file.
-On a box that agents use, add `--revoke`: once the script has checked its inputs and found the gcloud configuration of your account, it removes your Google sign-in from the box when it ends, also when a later step fails.
+On a box that agents use, add `--revoke`: once the script has checked its inputs and found the gcloud configuration of your account, it runs `gcloud auth revoke` for your account when it ends, also when a later step fails; if that command fails, the script fails and tells you to run it again.
 If the script stops before that, your sign-in stays: fix the problem and run the script again with `--revoke`, or run `gcloud auth revoke <account>`.
 
 The broker returns a JSON value with one entry for each active installation. The account name of
