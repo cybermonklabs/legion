@@ -14,6 +14,8 @@ body: |-
   Each operation that reads a stored document lists `INVALID_MARKDOWN` at 400, which it answered
   before without naming it, and `GET /api/v2/reference-rows` lists `DOC_SERVICE_UNAVAILABLE`.
   `PUT /api/v2/issues/{key}/plans/{id}` lists `DOC_SERVICE_UNAVAILABLE` and `DOCUMENT_UNLOADABLE`.
+  The writes of an issue's constraints, risks, findings, pointers and node states, and the write and
+  the removal of a spec source, list `EDIT_QUEUE_FULL` at 429.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem

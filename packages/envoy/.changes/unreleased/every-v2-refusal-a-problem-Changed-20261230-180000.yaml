@@ -17,13 +17,15 @@ body: |-
   a malformed one answers `INVALID_BODY` in fixed words. A live-socket refusal written with a code
   that no frame carries is sent as `INTERNAL`, and the server logs the line that wrote it.
 
-  Five operations name a code that they answered before: `PUT /api/v2/issues/{key}/plans/{id}`,
+  Twelve operations name a code that they answered before: `PUT /api/v2/issues/{key}/plans/{id}`,
   `DOC_SERVICE_UNAVAILABLE` and `DOCUMENT_UNLOADABLE` for a Verification document that cannot be
   read; `POST` of a comment on an
   issue and on a document, `INVALID_ATTRIBUTE_VALUE` for a `visibility` other than `project` and `author`;
   `DELETE /api/v2/comments/{id}`, `ARTIFACT_DELETED` for a pending insert suggestion in a deleted
   document; and `POST /api/v2/issues/{key}/role-failures`, `EDIT_QUEUE_FULL` for an issue that
-  other writes hold too long.
+  other writes hold too long. The writes of an issue's constraints, risks, findings, pointers and node
+  states, and the write and the removal of a spec source, name `EDIT_QUEUE_FULL` too, for an issue or
+  a project that other writes hold too long.
 time: 2026-12-30T18:00:00Z
 custom:
     Issue: every-v2-refusal-a-problem

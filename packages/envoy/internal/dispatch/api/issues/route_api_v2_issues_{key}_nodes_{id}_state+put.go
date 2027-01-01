@@ -40,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			nodeAttributeInvalidRefusal, nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal,
 			{Condition: apicode.NodeNotAtProposed, Code: apicode.NodeNotProposed},
 			{Condition: apicode.SettleByOther, Code: apicode.SettleNotPermitted},
