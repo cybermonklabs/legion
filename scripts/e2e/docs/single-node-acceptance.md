@@ -1,7 +1,7 @@
 # single-node-acceptance.sh
 
 One Legion deployment on this box, of its own for each run, drives one real issue end to end:
-a real daemon on the tmux runtime, a scratch Dispatch, the Envoy listener and NATS of [`packages/envoy/deploy/compose/single-node.compose.yml`](../../../packages/envoy/deploy/compose/single-node.compose.yml), real Oh My Pi agents, and the real GitHub test repository.
+a real daemon on the tmux runtime, a scratch Dispatch, the Envoy listener and NATS, real Oh My Pi agents, and the real GitHub test repository.
 The same driver gives a slice's acceptance check both halves:
 a run on a build of `main` shows the failure the slice fixes, and a run on the slice's heads shows it gone.
 
@@ -32,16 +32,15 @@ Run it in the foreground of that session, or as a service the session holds: eac
 Each run draws a project key of its own, `SN` and eight random characters; the shared runner's single-node `create` refuses one under which the test repository already holds a branch or a pull request, or whose branches or pull requests cannot be listed whole.
 Every branch the run touches is one the shared runner's manifest owns for one of its issues ([`staging-run.ts`](staging-run.md)): `legion/<KEY>`, a task's branch, a later give of a task's name, and each of those with its `.join` branch.
 
-Its Envoy listener and NATS are `single-node.compose.yml` of `--source`, under a compose project of the run's own (`docker compose -p legion-sna-<random>-<pid>`), with a file of the run's own beside it.
-That file gives NATS, the bucket one-shot and the listener their ports, their container names and the run's own loopback address, adds `envoy_ci_state` (the bucket the GitHub webhook route opens) to the buckets made, gives the listener the image of `--source`'s commit, the webhook route and the review App as its verdict App, and gives NATS `cpus: 1` and `mem_limit: 512m` and the listener `cpus: 2` and `mem_limit: 1g`.
-The address is one of `127.0.0.0/8` that [`packages/envoy/scripts/lib/nats-host.sh`](../../../packages/envoy/scripts/lib/nats-host.sh)'s `claim_nats_host` claims for the run, released at its teardown: NATS's `--addr` and health check, the buckets' and the listener's NATS URL, the listener's `ENVOY_LISTEN_HOST` and health check, and every URL the daemon, Dispatch and the relay reach them at.
-The listener image is built from `--source`'s own `packages/envoy/docker/Dockerfile`, once per commit, as `legion-sna-envoy:<commit>`, and the run checks the image's revision label is that commit; a `--source` with changes no commit holds, an untracked file among them, is refused.
-The image stays on the box after the run, as a build cache of that commit; remove one with `docker image rm legion-sna-envoy:<commit>`.
-The ports are picked free on that address just before compose binds them, since compose takes no held socket, and no other stack binds there.
+The run starts NATS as a process on a loopback address reserved by [`claim_nats_host`](../../../packages/envoy/scripts/lib/nats-host.sh).
+It builds the version of `nats-server` pinned by `--source`, lets the server choose its own port, and provisions the operator-managed buckets with the checkout's `fixturebuckets` command.
+The run builds the listener from `--source` with `go build ./cmd/listener`, records its revision and digest, and passes it a held socket on the same loopback address.
+It enables GitHub webhooks and configures the listener to recognize the review App's verdict check runs.
+It refuses `--source` when the checkout has changes outside its current commit.
 
-Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_docker_postgres`), and its Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, every process carrying its mark (`LEGION_E2E_RUN`).
-The Postgres container publishes no host port: the run reaches it at its address on Docker's default bridge network, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine, and refuses a `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket.
-Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/leftovers.md) reads its owner from.
+[`legion-testpg`](../../../packages/daemon/docker/legion-testpg) starts a private PostgreSQL cluster containing the `legion` and `dispatch` databases.
+Its Unix socket lives in a directory accessible only to the account that started the run.
+Dispatch, the daemon, the tmux server and the Oh My Pi profile run under the work directory, with each process carrying the run's mark (`LEGION_E2E_RUN`).
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
@@ -124,12 +123,16 @@ The scenario's control as a whole is a scratch build: a commit on the head, on a
 
 ## Inputs
 
-- `--source` names the Legion checkout whose daemon, Dispatch, listener and Oh My Pi plugins the run runs, whose `single-node.compose.yml` brings up its Envoy, and whose `.omp-pin` its panes run.
+- `--source` names the checkout used to build the daemon, Dispatch, the listener, NATS and the Oh My Pi plugins, and supplies the Oh My Pi pin.
   The rig itself, the shared runner, the relay, the counter and the judge are this checkout's.
 
 - `--kit`, optional, names prebuilt `legion`, its sibling `legiond` if `--source` has `packages/daemon/cmd/legiond`, and `envoy-dispatch` (`-tags testhooks`).
   [`lib/built-from.sh`](lib/built-from.md) refuses binaries stamped with another commit or tree.
   Without it the run builds them from `--source`.
+  The driver builds the listener and the bucket tool for every run, including when given `--kit`.
+
+- PostgreSQL 18 with pgvector, pg_textsearch and the `en_US.UTF-8` locale for `legion-testpg`.
+  Set `PGBIN` to the directory holding the server and client binaries when they live outside `/usr/lib/postgresql`.
 
 - `--control child-left-running`, optional and with `--scenario tree-stop` alone, runs that scenario's control ([The tree-stop scenario](#the-tree-stop-scenario)).
 
@@ -151,7 +154,8 @@ The scenario's control as a whole is a scratch build: a commit on the head, on a
 
 ## What the run does
 
-1. Starts Postgres, the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), the compose project's NATS, buckets and listener, and Dispatch ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_scratch_dispatch`).
+1. Starts PostgreSQL, the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), NATS, the listener, and Dispatch ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_scratch_dispatch`).
+   It provisions the buckets after NATS starts and before the listener starts.
 
 2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, and starts the daemon with the keys every scratch rig's daemon takes (`scratch_legion_config`) and the run's App block.
 
@@ -167,7 +171,7 @@ The scenario's control as a whole is a scratch build: a commit on the head, on a
 
 ## Evidence
 
-The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (each service's log, the daemon's, the listener's, the compose project's and the listener image build's among them), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
+The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (the service logs, including `postgres.log`, `nats.log`, `buckets.log`, `listener.log` and the build logs), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
 the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `judge.txt` and `judge-one-merge-control.txt`, `started-at`, `ended-at` and `cleanup.json`.
 The positive `two-merges` run also holds `daemon-restart.json`, with the first pull request's GitHub merge time, the old and new process IDs, the kept port, and the times the daemon stopped, started and answered `/healthz`.
 The final pull request capture supplies both GitHub merge timestamps; `judge.txt` shows both alongside the restart.
@@ -185,8 +189,7 @@ If the run stopped while it waited on a runner command, it ends that runner and 
 It then runs the shared runner's cleanup of each issue, which closes the pull requests and deletes the branches that issue's manifest owns and refuses any other, and reads back that GitHub holds none of the issue's branches and that each of its pull requests is closed.
 Where a cleanup failed and wrote no record, the read-back takes the issue and its pull requests from the runner's manifest, so the objects left behind are named.
 It then stops Dispatch and the other services by their recorded pids and sweeps every process carrying the run's mark, and reads GitHub back again: a command an agent ran in a session of its own ([`lib/own-group.md`](lib/own-group.md)) outlives its pane's group until the sweep, so a write it made after the first read-back shows only now, named.
-It then takes the compose project down with its volume and the bucket image compose built for it (`down -v --rmi local`) and reads back that docker holds none of its containers, volumes and images, removes the Postgres container by the id docker answered, reading that back too, and releases the run's loopback address.
-A create docker answered no id for, a Postgres `docker run` or a compose `up` cut off or failed before it answered, fails the teardown with its outcome unknown after the removal is tried: docker may still be making it, so its absence proves nothing.
+The run stops the PostgreSQL cluster with `legion-testpg stop` before sweeping processes, and releases its loopback address after teardown.
 A cleanup, a list, a read or a removal that fails fails the run: a passing run prints its `PASS` line only after the whole teardown held.
 The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.
 A line that changes under the sweep, such as a short test binary of another session whose parent exits during the read, reads as one that may carry the run's mark; the sweep is tried three times, 10 s apart, and only a third failure fails the run, since a process of the run that cannot be read stays and fails each try.

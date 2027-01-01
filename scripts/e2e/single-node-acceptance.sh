@@ -75,14 +75,9 @@ state="$work/state"
 omp_home="$work/omp-home"
 profile_agent="$omp_home/.omp/profiles/$profile/agent"
 repo=${SINGLE_NODE_REPOSITORY:-sjawhar/legion-smoke}
-pg_container="legion-sna-pg-$run_word-$$"
-compose_project="legion-sna-$run_word-$$"
-listener_container="legion-sna-listener-$run_word-$$"
-envoy_compose_file=
-envoy_compose_started=
-envoy_compose_answered=
-rig_postgres_id=
-rig_postgres_creating=
+testpg_dir=
+listener_pid=
+nats_pid=
 teardown_done=
 teardown_status=0
 pg_url=
@@ -144,6 +139,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 unset DISPATCH_TOKEN DISPATCH_APP_PEM_B64 DISPATCH_APP_CLIENT_ID DISPATCH_APP_ID
 unset DISPATCH_CLOSE_PULL_REQUESTS DISPATCH_MERGE_WINDOW_REPOS DISPATCH_MERGE_BOT_MODES
 
@@ -280,66 +277,38 @@ github_read_back() {
 
 
 
-remove_container() {
-  local ref=$1 attempt out
-  for attempt in 1 2 3 4 5 6; do
-    docker rm -f -v "$ref" >/dev/null 2>&1 || true
-    if out=$(docker container inspect "$ref" 2>&1 >/dev/null); then
-      :
-    elif [[ ${out,,} == *"no such container"* ]]; then
-      return 0
-    else
-      printf 'docker could not say whether %s is gone: %s\n' "$ref" "$out" >&2
-    fi
-    [ "$attempt" = 6 ] || sleep 10
-  done
-  printf 'docker still holds %s\n' "$ref" >&2
-  return 1
+require_postgres() {
+  local LC_ALL=C
+  [[ $work =~ ^/[A-Za-z0-9/._-]+$ ]] ||
+    fail "the run's directory $work cannot be part of a PostgreSQL URL: set TMPDIR to an absolute path of letters, digits, / . _ and - alone"
+  command -v "${PGBIN:+$PGBIN/}psql" >/dev/null || fail "psql is required"
+  "$root/packages/daemon/docker/legion-testpg" check >/dev/null ||
+    fail "legion-testpg check failed (above); set PGBIN to a PostgreSQL 18 bin directory with pgvector and pg_textsearch"
 }
 
-
-
-
-
-
-remove_postgres() {
-  if [ -n "$rig_postgres_id" ]; then
-    remove_container "$rig_postgres_id"
-    return $?
-  fi
-  [ -n "$rig_postgres_creating" ] || return 0
-  remove_container "$pg_container" || true
-  printf 'docker answered no id for the create of %s, so whether docker holds or makes it after this teardown is unknown: check docker ps -a --filter name=%s\n' \
-    "$pg_container" "$pg_container" >&2
-  return 1
+rig_psql() {
+  local database=$1
+  shift
+  "${PGBIN:+$PGBIN/}psql" -X -w -v ON_ERROR_STOP=1 "$(pg_dsn "$database")" "$@"
 }
 
+start_postgres() {
+  local dir=$work/testpg
+  mkdir -m 0700 "$dir" || fail "could not make $dir for the run's Postgres"
+  testpg_dir=$dir
+  pg_url="postgres://legion_sna_$run_word@"
+  pg_query="host=$testpg_dir/sockets&port=5432"
+  # shellcheck disable=SC2094
+  LEGION_TESTPG_DIR="$testpg_dir" LEGION_TESTPG_LOG="$evidence/logs/postgres.log" LEGION_TEST_PG_DSN="$(pg_dsn legion)" \
+    "$root/packages/daemon/docker/legion-testpg" ensure >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "legion-testpg could not serve the run's Postgres; see logs/postgres.log"
+  rig_psql legion -q -c 'create database dispatch' >>"$evidence/logs/postgres.log" 2>&1 ||
+    fail "could not create the dispatch database; see logs/postgres.log"
+}
 
-
-
-remove_envoy() {
-  local containers volumes images
-  [ -n "$envoy_compose_started" ] || return 0
-  docker logs "$listener_container" >"$evidence/logs/listener.log" 2>&1 || true
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose down -v --rmi local --remove-orphans --timeout 30 \
-    >>"$evidence/logs/envoy-compose.log" 2>&1 ||
-    printf 'docker compose down of %s failed (logs/envoy-compose.log)\n' "$compose_project" >&2
-  if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$compose_project") ||
-    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$compose_project") ||
-    ! images=$(docker image ls -q --filter "reference=$compose_project-*"); then
-    printf 'docker could not list what compose project %s holds\n' "$compose_project" >&2
-    return 1
-  fi
-  [ -z "$containers$volumes$images" ] || {
-    printf 'docker still holds compose project %s: %s\n' "$compose_project" \
-      "${containers//$'\n'/ } ${volumes//$'\n'/ } ${images//$'\n'/ }" >&2
-    return 1
-  }
-  [ -n "$envoy_compose_answered" ] || {
-    printf 'docker compose up of %s never answered, so whether docker makes its containers after this teardown is unknown: check docker ps -a --filter label=com.docker.compose.project=%s\n' \
-      "$compose_project" "$compose_project" >&2
-    return 1
-  }
+stop_postgres() {
+  [ -n "$testpg_dir" ] && [ -e "$testpg_dir/data/postmaster.pid" ] || return 0
+  LEGION_TESTPG_DIR="$testpg_dir" "$root/packages/daemon/docker/legion-testpg" stop >>"$evidence/logs/postgres.log" 2>&1
 }
 
 
@@ -360,6 +329,9 @@ teardown() {
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
   stop_pid "$daemon_keeper_pid"
+  stop_pid "$listener_pid"
+  stop_pid "$nats_pid"
+  stop_postgres || { failed=1; echo "teardown: the run's Postgres did not stop; see logs/postgres.log" >&2; }
 
 
 
@@ -375,8 +347,6 @@ teardown() {
   [ "$swept" = 0 ] || { failed=1; echo "teardown: the run's processes were not all stopped (above)" >&2; }
 
   github_read_back || { failed=1; echo "teardown: GitHub holds the run's objects after the sweep (above)" >&2; }
-  remove_envoy || { failed=1; echo "teardown: compose project $compose_project was not all removed (above)" >&2; }
-  remove_postgres || { failed=1; echo "teardown: the Postgres container was not removed (above)" >&2; }
   [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
   rm -rf "$work/model-gateway-cache"
   release_nats_host
@@ -405,33 +375,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 
-free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.argv[1], 0)); print(s.getsockname()[1])' "$nats_host"; }
-
-envoy_compose() {
-  docker compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
-}
-
-
-
-
-
-build_envoy_image() {
-  local commit label
-  commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
-  [ -z "$(git -C "$source_root" status --porcelain)" ] ||
-    fail "--source holds changes no commit holds, so an Envoy image of it would carry them under $commit"
-  envoy_image=legion-sna-envoy:$commit
-  if ! docker image inspect "$envoy_image" >/dev/null 2>&1; then
-    note "building $envoy_image from --source's packages/envoy/docker/Dockerfile (logs/envoy-image.log)"
-    docker build -f "$source_root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" \
-      -t "$envoy_image" "$source_root" >"$evidence/logs/envoy-image.log" 2>&1 ||
-      fail "the Envoy image of $commit did not build; see logs/envoy-image.log"
-  fi
-  label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$envoy_image") ||
-    fail "docker could not read $envoy_image's labels"
-  [ "$label" = "$commit" ] || fail "$envoy_image is labelled with revision '$label', not $commit"
-  note "the listener image $envoy_image, labelled with --source's commit"
-}
 
 
 
@@ -465,66 +408,38 @@ provision_ci_streams() {
 }
 
 start_envoy() {
-  local monitor
-  envoy_compose_file=$source_root/packages/envoy/deploy/compose/single-node.compose.yml
-  [ -f "$envoy_compose_file" ] || fail "--source holds no packages/envoy/deploy/compose/single-node.compose.yml"
-  build_envoy_image
-  port_nats=$(free_port)
-  monitor=$(free_port)
-  port_listener=$(free_port)
-  [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
-    fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
-  cat >"$work/envoy.compose.yml" <<EOF
-services:
-  nats:
-    container_name: legion-sna-nats-$run_word-$$
-    cpus: 1
-    mem_limit: 512m
-    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
-    healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
-  buckets:
-    container_name: legion-sna-buckets-$run_word-$$
-    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
-  listener:
-    container_name: $listener_container
-    image: $envoy_image
-    pull_policy: never
-    cpus: 2
-    mem_limit: 1g
-    healthcheck:
-      test: [CMD, curl, -f, "http://$nats_host:$port_listener/healthz"]
-    environment:
-      ENVOY_LISTEN_HOST: "$nats_host"
-      NATS_URLS: "nats://$nats_host:$port_nats"
-      ENVOY_WEBHOOKS: github
-      ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
-      ENVOY_VERDICT_APP_ID: "$review_app_id"
-EOF
-  envoy_compose_started=1
-  local up=0
+  local envoy=$source_root/packages/envoy nats_version
+  local -a ci_settings=()
+  nats_version=$(GOWORK=off go -C "$envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+    fail "go list could not read the nats-server version --source pins"
+  [ -n "$nats_version" ] || fail "go list read no nats-server version from --source"
+  build_nats_server "$envoy" "$nats_version" "$work/nats-server" >"$evidence/logs/nats-build.log" 2>&1 ||
+    fail "nats-server $nats_version did not build; see logs/nats-build.log"
+  mkdir "$work/nats-store"
+  start_process nats "$work/nats-server" -js -a "$nats_host" -p -1 -sd "$work/nats-store"
+  await_start nats "$nats_pid" 60 "NATS (nats-server $nats_version) to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
+  port_nats=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
+    fail "nats-server logged no client port; see logs/nats.log"
+  provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "$evidence/logs/buckets.log"
   if [ -n "$ci_delivery" ]; then
-    printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
-    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose up -d --wait \
-      --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
-    envoy_compose_answered=1
-    [ "$up" = 0 ] || fail "NATS did not come up; see logs/envoy-compose.log"
-    provision_ci_streams >>"$evidence/logs/envoy-compose.log" 2>&1 ||
-      fail "the CI streams or Dispatch durables did not provision; see logs/envoy-compose.log"
+    provision_ci_streams >"$evidence/logs/ci-streams.log" 2>&1 ||
+      fail "the CI streams or Dispatch durables did not provision; see logs/ci-streams.log"
+    ci_settings=(ENVOY_GITHUB_CI_COPIES=on ENVOY_CI_LANE=on)
   fi
-  envoy_compose_answered=
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
-    ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
-    ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
-    env "${dispatch_identity_listener_env[@]}" docker compose -p "$compose_project" -f "$envoy_compose_file" \
-    -f "$work/envoy.compose.yml" up -d --wait --wait-timeout "$rig_service_wait" >>"$evidence/logs/envoy-compose.log" 2>&1 ||
-    up=$?
-  envoy_compose_answered=1
-  [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
-  until_true 60 "the Envoy listener to answer /v1/sessions" listener_answers
+  setting_flags "ENVOY_API_TOKEN=$(<"$work/envoy-token")" \
+    "ENVOY_GITHUB_WEBHOOK_SECRET=$(<"$work/webhook-secret")" \
+    "${dispatch_identity_listener_env[@]}" "${ci_settings[@]}"
+  start_held listener port_listener ENVOY_LISTEN_FD --host "$listener_host" --env 'PORT={port}' \
+    --env "LEGION_E2E_RUN=$work" --env "ENVOY_LISTEN_HOST=$listener_host" \
+    --env "ENVOY_MACHINE_ID=legion-sna-$$" --env "NATS_URLS=nats://$nats_host:$port_nats" \
+    --env ENVOY_WEBHOOKS=github --env "ENVOY_VERDICT_APP_ID=$review_app_id" \
+    "${setting_flags[@]}" -- "$work/envoy-listener"
+  await_start listener "$listener_pid" 60 "the Envoy listener to be healthy" \
+    curl -fsS --max-time 5 "http://$listener_host:$port_listener/healthz"
+  await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
-listener_answers() { curl -fsS -H "@$work/envoy-auth-header" "http://$listener_host:$port_listener/v1/sessions" >/dev/null; }
+listener_answers() { curl -fsS --max-time 5 -H "@$work/envoy-auth-header" "http://$listener_host:$port_listener/v1/sessions" >/dev/null; }
 
 
 
@@ -689,7 +604,7 @@ agent_turns() {
     done
 }
 
-counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
+counter_db() { rig_psql legion -tAc "$1"; }
 counter_park_queued() {
   local seen
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
@@ -947,7 +862,7 @@ start_fixture_dispatch() {
 
 relay_control_applied() {
   local ledger expected="$evidence/relay-expected.json"
-  ledger=$(docker exec -i "$rig_postgres_id" psql -X -qAt -v ON_ERROR_STOP=1 -U legion -d dispatch \
+  ledger=$(rig_psql dispatch -qAt \
     -v repo="$repo" -v head="$probe_sha" <<'SQL'
 select jsonb_build_object(
   'suites', (select coalesce(jsonb_agg(jsonb_build_object('id', check_suite_id, 'delivery', delivery)), '[]')
@@ -974,12 +889,12 @@ SQL
 }
 
 relay_control_settled() {
-  docker logs "$listener_container" 2>&1 | jq -Rce \
+  jq -Rce \
     --arg owner "${repo%/*}" --arg repo "${repo#*/}" --arg number "$probe_pull" --arg sha "$probe_sha" '
       fromjson? | select(.msg == "checks settlement published" and
         (.owner | ascii_downcase) == ($owner | ascii_downcase) and
         (.repo | ascii_downcase) == ($repo | ascii_downcase) and .number == $number and .sha == $sha)
-    ' >"$evidence/relay-settlement.jsonl"
+    ' "$evidence/logs/listener.log" >"$evidence/relay-settlement.jsonl"
 }
 
 run_relay_control() {
@@ -1033,8 +948,8 @@ fi
 
 app_credential_unsets "$implement_app_secret" "$review_app_secret"
 refuse_leftovers legion-sna
-for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-docker compose version >/dev/null 2>&1 || fail "docker compose is required"
+for tool in jq curl python3 tmux bun mise gh jj git go agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+require_postgres
 if [ "$model_route" = key-file ]; then
   (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
   [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
@@ -1056,6 +971,9 @@ gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof 
 project=$(fresh_project_key)
 ptoken=${project,,}
 note "project $project; the runner's create refuses it if $repo already holds anything under legion/$project-"
+commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
+[ -z "$(git -C "$source_root" status --porcelain)" ] ||
+  fail "--source holds changes outside $commit"
 if [ -z "$kit" ]; then
   kit=$work/kit
   mkdir -p "$kit"
@@ -1072,7 +990,14 @@ kit_binaries+=(envoy-dispatch)
 for binary in "${kit_binaries[@]}"; do
   [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
 done
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
+(cd "$source_root/packages/envoy" &&
+  env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
+  stamp=$(nats_server_stamp .) &&
+  read -r -a stamp_args <<<"$stamp" &&
+  env -u GOWORK go build "${stamp_args[@]}" -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) \
+  >"$evidence/logs/listener-build.log" 2>&1 ||
+  fail "the listener or fixturebuckets of $commit did not build; see logs/listener-build.log"
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}" "$work/envoy-listener" "$work/fixturebuckets") ||
   fail "lib/built-from.sh says the kit was not built from $source_root"
 while IFS= read -r line; do note "$line"; done <<<"$built"
 printf '%s\n' "$built" >"$evidence/build-info.txt"
@@ -1097,22 +1022,22 @@ pass
 
 
 begin rig
-(umask 077 && for name in envoy-token dispatch-token operator-token postgres-password webhook-secret; do
+(umask 077 && for name in envoy-token dispatch-token operator-token webhook-secret; do
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/$name"
 done &&
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header" &&
   printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
   printf 'X-Dispatch-User: %s\n' smoke >"$work/dispatch-human-header")
 ln -s "$kit/legion" "$work/legion"
-start_docker_postgres
+start_postgres
 (umask 077 && printf '%s\n' "$(pg_dsn legion)" >"$work/store-dsn")
-note "Postgres on ${pg_url##*@} (container $rig_postgres_id)"
+note "Postgres on the private socket in $testpg_dir/sockets"
 dispatch_identity_start
 dispatch_broker_start
 claim_nats_host "$work" || fail "no loopback address could be claimed for NATS and the listener (above)"
 listener_host=$nats_host
 start_envoy
-note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
+note "Envoy: NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_fixture_dispatch
 if [ "$scenario" = relay-control ]; then
   pass
@@ -1587,7 +1512,7 @@ tree_stop_watch_stop() {
 
 tree_stop_applied() {
   printf '%s\n' "select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'" |
-    docker exec -i "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -v id="$1" -f - 2>&1
+    rig_psql legion -tA -v id="$1" -f - 2>&1
 }
 
 tree_stop_applied_late() {
