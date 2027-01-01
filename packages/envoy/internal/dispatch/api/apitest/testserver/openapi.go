@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -19,7 +20,13 @@ import (
 
 var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
 
-var RenderedOpenAPI = sync.OnceValues(api.RenderOpenAPI)
+var RenderedOpenAPI = sync.OnceValues(func() ([]api.OpenAPIFile, error) {
+	started := time.Now()
+	fmt.Printf("access-openapi-render begin unix_ns=%d\n", started.UnixNano())
+	files, err := api.RenderOpenAPI()
+	fmt.Printf("access-openapi-render end unix_ns=%d elapsed_ns=%d files=%d\n", time.Now().UnixNano(), time.Since(started).Nanoseconds(), len(files))
+	return files, err
+})
 
 func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
 	t.Helper()
@@ -38,11 +45,20 @@ func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
 
 func ReadOpenAPI(t testing.TB, version core.ApiVersionForTest) ([]byte, apitest.OpenAPIDocumentForTest) {
 	t.Helper()
+	trace := func(phase string) {
+		if t.Name() == "TestEveryCommentRouteRefusesAnOwnerlessComment" {
+			t.Logf("access-openapi-read %s unix_ns=%d", phase, time.Now().UnixNano())
+		}
+	}
+	trace("wait-for-render.begin")
 	raw := RenderOpenAPI(t, version)
+	trace("wait-for-render.end")
+	trace("decode.begin")
 	var document apitest.OpenAPIDocumentForTest
 	if err := json.Unmarshal(raw, &document); err != nil {
 		t.Fatalf("read the emitted /api/v%d document: %v", version, err)
 	}
+	trace("decode.end")
 	return raw, document
 }
 
