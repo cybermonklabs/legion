@@ -11,7 +11,7 @@ func addRoleView(program *clikit.Program, parent *cobra.Command) {
 
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Resource, Source: "local",
+		Kind: clikit.Resource, Source: "local", Right: clikit.NoRight,
 		Description: "Read a role from the listener. This does not claim or release a role. Use role claim to take a role for the calling session.",
 		Input:       "None. The command does not read stdin.",
 		Output:      "The live holder in text by default, or the listener’s holder object with --json.",

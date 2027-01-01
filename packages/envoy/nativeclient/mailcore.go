@@ -17,6 +17,7 @@ type mailCore struct {
 
 	awaitsRoles bool
 	hadPage     bool
+	readSince   uint64
 	lastHandled *native.SessionHandled
 }
 
@@ -56,6 +57,8 @@ func (c *mailCore) disconnect() {
 	c.settles()
 }
 
+func (c *mailCore) settled() uint64 { return c.list.settled + c.box.settled }
+
 func (c *mailCore) stops() { c.box.ending = true }
 
 func (c *mailCore) ends(until time.Time, pause time.Duration) {
@@ -72,7 +75,7 @@ func (c *mailCore) isBusy() bool {
 	case m.hasEnded, m.cannotRead && c.box.reading == noReading:
 		return false
 	}
-	return c.box.owes()
+	return c.box.owes() || !m.cannotRead && c.box.awaitsPage()
 }
 
 func (c *mailCore) beatGoes(now time.Time) {
@@ -82,7 +85,7 @@ func (c *mailCore) beatGoes(now time.Time) {
 
 func (c *mailCore) settles() {
 	m := c.list.mail()
-	c.box.slept, c.box.answerGaps, c.box.listDue = m.slept, m.answerGaps, m.listDue
+	c.box.slept, c.box.answerGaps, c.box.listDue, c.box.waitsUntil = m.slept, m.answerGaps, m.listDue, m.ownWaitsUntil
 	c.box.ending = c.box.ending || m.isEnding
 	if m.signedIn {
 		c.box.opens(m.sign, m.first)
@@ -131,6 +134,9 @@ func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.Sessi
 		c.list.mailHasNoList(now)
 	case a.Refusal == nil:
 		c.list.mailCame()
+		if c.readSince == c.list.answers {
+			c.list.pageNames(a.Result.LogID)
+		}
 		if !c.hadPage {
 			c.hadPage, c.lastHandled = true, a.Result.HostHandled
 		}
@@ -184,6 +190,9 @@ func (c *mailCore) next(now time.Time) mailDue {
 	c.settles()
 	if !c.list.mail().hasEnded {
 		due.box = c.box.next(now)
+	}
+	if due.box.mail != nil {
+		c.readSince = c.list.answers
 	}
 	due.lastHandled, c.lastHandled = c.lastHandled, nil
 	return due

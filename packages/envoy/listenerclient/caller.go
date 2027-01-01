@@ -347,9 +347,6 @@ func pause(ctx context.Context) bool {
 
 type traceKey struct{}
 
-// listenerTrace is what one attempt learns of its connections to the listener: whether the request
-// reached the listener's transport, and each connection it got with the bytes written on that
-// connection by then.
 type listenerTrace struct {
 	reached   atomic.Bool
 	mu        sync.Mutex
@@ -370,9 +367,6 @@ func (t *listenerTrace) got(conn net.Conn) {
 	t.before = append(t.before, counted.written.Load())
 }
 
-// sent says whether a byte of the request went out on a connection to the listener. A connection
-// whose bytes are not counted counts as a byte sent once it is open. After the round trip returned,
-// the counts are final: an HTTP/1 transport ends its write before it reports an error.
 func (t *listenerTrace) sent() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -387,8 +381,6 @@ func (t *listenerTrace) sent() bool {
 	return false
 }
 
-// countedOf finds the counting connection under conn, through TLS. An HTTP/2 connection carries
-// the frames of other requests, so its count says nothing of one request, and it is not counted.
 func countedOf(conn net.Conn) *countedConn {
 	for {
 		switch c := conn.(type) {
@@ -405,7 +397,6 @@ func countedOf(conn net.Conn) *countedConn {
 	}
 }
 
-// countedConn counts the bytes written on a connection to the listener.
 type countedConn struct {
 	net.Conn
 	written atomic.Int64
@@ -419,10 +410,6 @@ func (c *countedConn) Write(b []byte) (int, error) {
 
 var countingTransports sync.Map
 
-// countingTransport is a copy of base, nil being http.DefaultTransport, whose dialed connections
-// count the bytes written on them. One copy serves every caller of the same base, so they share its
-// idle connections. A base that is not an *http.Transport is returned as it is, and the
-// connections of its own DialTLSContext or DialTLS are not counted.
 func countingTransport(base http.RoundTripper) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport

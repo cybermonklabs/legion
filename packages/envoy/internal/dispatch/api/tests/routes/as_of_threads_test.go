@@ -887,7 +887,8 @@ const deliveredPosts = apitest.DeliveredPosts
 // is of a log that already holds twice as many of each, since on a shorter log the planner takes
 // other scans of the same rows, which read more. The agent has 700 attempts of each kind from
 // before the window of its answers: with the few in the window alone, the planner looks each up by
-// its key whether or not the statement holds it to that.
+// its key whether or not the statement holds it to that. Each read also has a limit of its own, which
+// fails a statement whose first count already reads the whole log.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
 	recorder := &testserver.EventReads{}
@@ -908,9 +909,13 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
+	most := map[string]float64{targets[0]: 1000, targets[1]: 5000}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
+		if took.Rows > most[target] {
+			t.Errorf("GET %s as of the cut read %.0f rows, want at most %.0f:\n%s", target, took.Rows, most[target], strings.Join(took.Scans, "\n"))
+		}
 		if strings.Count(took.Answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, apitest.AbbreviateAnswer([]byte(took.Answer)))
 		}
@@ -1033,7 +1038,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 			[]apitest.CutBulkStatement{{Text: `alter table artifacts disable trigger artifacts_scope_marks`, Arguments: nil}},
 			apitest.CutBulkInsert(apitest.CutBulkStatement{Text: unaskedOwners, Arguments: []any{"OTHER", first, last, since.Add(-time.Hour)}}, keys),
 			[]apitest.CutBulkStatement{
-				{Text: `alter table artifacts enable trigger artifacts_scope_marks`, Arguments: nil},
+				{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
 				{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
 			}))
 	}

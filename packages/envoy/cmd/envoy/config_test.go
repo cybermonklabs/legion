@@ -26,7 +26,7 @@ func TestConfigScripts(t *testing.T) {
 	for _, tags := range [][]string{nil, {"testhooks"}} {
 		t.Run("tags="+strings.Join(tags, ","), func(t *testing.T) {
 			clitest.Scripts(t, cmdtest.Build(t, "envoy", tags...), testscript.Params{
-				Dir:  filepath.Join("testdata", "config"),
+				Dir:  filepath.Join("testdata", "settings"),
 				Cmds: map[string]func(*testscript.TestScript, bool, []string){"exits": exitsCommand},
 				Condition: func(cond string) (bool, error) {
 					if cond != "testhooks" {

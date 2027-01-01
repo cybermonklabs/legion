@@ -3,6 +3,7 @@
 package main
 
 import (
+	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
@@ -12,6 +13,6 @@ func processAncestry() agentsession.Ancestry { return agentsession.ProcessAncest
 
 func socketTimeout() time.Duration { return 0 }
 
-func previewWithoutRead() bool { return false }
-
 func detect() func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection { return nil }
+
+func listenerTransport() http.RoundTripper { return nil }

@@ -26,8 +26,7 @@ func newOps(cmd *cobra.Command) (*envoyops.Ops, error) {
 		UserAgent:     clikit.UserAgent(cmd, cmd.Root().Version),
 		SocketTimeout: socketTimeout(),
 		Detect:        detect(),
-		// PreviewWithoutRead is spec R15's outcome: false, its yes, in a production build.
-		PreviewWithoutRead: previewWithoutRead(),
+		Transport:     listenerTransport(),
 	})
 	if err != nil {
 		return nil, opsFailure(err)

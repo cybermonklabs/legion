@@ -25,8 +25,8 @@ var (
 
 // Orders are the controller's orders to a running agent. Each names the conversation that it is for.
 //
-// CancelTurn stops this turn and no other, as a person's stop does. It returns false when the turn has
-// ended already, and ErrNotKnown when the turn has not ended after cancelTimeout.
+// CancelTurn stops this turn and no other, as a person's stop does. It returns false when this turn does
+// not run, and ErrNotKnown when it has not ended after cancelTimeout.
 //
 // Compact compacts the conversation of an idle agent, in a turn of its own. Instructions say what the
 // summary must keep. It returns when that turn has ended. When ctx ends first, it returns ErrNotKnown,

@@ -5,4 +5,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 )
 
-func init() { refs.IndexBlocks = refsindex.IndexBlocks }
+func init() {
+	refs.IndexBlocks = refsindex.IndexBlocks
+	refs.WriteDocumentWindows = refsindex.WriteDocumentWindows
+}

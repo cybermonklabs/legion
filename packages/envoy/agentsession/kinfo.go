@@ -5,8 +5,6 @@ import (
 	"fmt"
 )
 
-// kinfo is darwin's sysctl kern.proc.pid answer for one process id: the id of the process it
-// describes (zero when no process has the id asked for), its p_comm and its parent.
 type kinfo struct {
 	PID    int
 	Comm   []byte

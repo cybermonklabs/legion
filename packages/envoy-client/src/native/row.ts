@@ -83,16 +83,20 @@ export function putNext<T>(
   return { ...row, entries };
 }
 
+/** @internal `end` is the place in the row from which on nothing is given. */
 export function giveNext<T>(
   row: Row<T>,
-  now: number
+  now: number,
+  end = row.entries.length
 ): {
   readonly row: Row<T>;
   readonly give?: { readonly call: number; readonly item: T };
   readonly at?: number;
 } {
   const { from, at } = row.pause === "whole-row" ? holdOfRow(row, now) : holdOfEntry(row, now);
-  const index = reached(row.entries.slice(0, from)).findIndex((entry) => !isOpen(entry));
+  const index = reached(row.entries.slice(0, Math.min(from, end))).findIndex(
+    (entry) => !isOpen(entry)
+  );
   const entry = row.entries[index];
   if (entry === undefined || row.entries.filter(isOpen).length >= HOST_CALLS_MAX)
     return { row, ...(at === undefined ? {} : { at }) };
@@ -217,7 +221,7 @@ export function reached<T>(entries: readonly Entry<T>[]): readonly Entry<T>[] {
   return gone === -1 ? entries : entries.slice(0, gone);
 }
 
-export function hostSince({ entries }: Row<unknown>): number | undefined {
+export function hostSince({ entries }: Pick<Row<unknown>, "entries">): number | undefined {
   const times = entries.flatMap(({ since }) => (since === undefined ? [] : [since]));
   return times.length === 0 ? undefined : Math.min(...times);
 }
@@ -226,7 +230,7 @@ export function refusedSince({ entries }: Row<unknown>): number | undefined {
   return entries.find(({ refused }) => refused)?.since;
 }
 
-export function hostIsDone({ entries }: Row<unknown>): boolean {
+export function hostIsDone({ entries }: Pick<Row<unknown>, "entries">): boolean {
   return !entries.some(isOpen);
 }
 

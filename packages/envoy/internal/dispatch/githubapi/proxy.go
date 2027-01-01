@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -320,6 +321,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		stales = read.stales(owner, repo, group)
 	}
 	ask := func(target string) (proxyRead, error) {
+		httpanswer.DeclareReadBound(w, cache.readTimeout+httpanswer.OwnBoundMargin)
 		key := responseKey{client: client, path: target}
 		if read.sharesSpellings {
 			key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)

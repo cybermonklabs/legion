@@ -31,6 +31,7 @@ type flagContract struct {
 type commandContract struct {
 	Path         []string       `json:"path"`
 	Kind         Kind           `json:"kind"`
+	Right        Right          `json:"right"`
 	Source       string         `json:"source"`
 	Summary      string         `json:"summary"`
 	Usage        string         `json:"usage"`
@@ -65,6 +66,7 @@ func (p *Program) helpCommand() *cobra.Command {
 		Args:  cobra.ArbitraryArgs,
 	}
 	machine := cmd.Flags().Bool("json", false, "Print the command catalogue")
+	all := cmd.Flags().Bool("all", false, "List every command, also those that the held rights do not allow")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if !*machine && len(args) == 1 {
 			switch args[0] {
@@ -92,6 +94,7 @@ func (p *Program) helpCommand() *cobra.Command {
 			}
 			return p.printCatalogue(cmd.OutOrStdout(), args)
 		}
+		p.showAll = *all
 		return target.Help()
 	}
 	cmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
@@ -111,11 +114,20 @@ func (p *Program) helpCommand() *cobra.Command {
 }
 
 func (p *Program) help(cmd *cobra.Command, _ []string) {
+	p.Settings.endParsing()
 	d, declared := p.decls[cmd]
 	if !declared {
-		fmt.Fprint(cmd.OutOrStdout(), cmd.UsageString())
+		out := cmd.OutOrStdout()
+		left := p.leftOut(cmd)
+		restore := hide(left)
+		fmt.Fprint(out, cmd.UsageString())
 		if cmd == p.Root {
-			fmt.Fprintln(cmd.OutOrStdout(), "\nHelp topics: environment, output, exit-codes\nCatalogue: "+cmd.Name()+" help --json")
+			p.printTree(out)
+			fmt.Fprintln(out, "\nHelp topics: environment, output, exit-codes\nCatalogue: "+cmd.Name()+" help --json")
+		}
+		restore()
+		if len(left) != 0 {
+			fmt.Fprintln(out, p.rightsLine(left))
 		}
 		return
 	}
@@ -157,6 +169,23 @@ func (p *Program) help(cmd *cobra.Command, _ []string) {
 	}
 }
 
+func (p *Program) printTree(out io.Writer) {
+	var rows [][2]string
+	width := 0
+	walk(p.Root, func(cmd *cobra.Command) {
+		if cmd == p.Root || cmd.Hidden || cmd.HasSubCommands() && !cmd.HasAvailableSubCommands() {
+			return
+		}
+		path := p.Root.Name() + " " + strings.Join(pathOf(cmd), " ")
+		rows = append(rows, [2]string{path, cmd.Short})
+		width = max(width, len(path))
+	})
+	fmt.Fprintln(out, "\nAll commands:")
+	for _, row := range rows {
+		fmt.Fprintf(out, "  %-*s  %s\n", width, row[0], row[1])
+	}
+}
+
 func flagsOf(cmd *cobra.Command, d Declaration) []flagContract {
 	flags := []flagContract{}
 	cmd.LocalFlags().VisitAll(func(flag *pflag.Flag) {
@@ -183,11 +212,18 @@ func flagOf(flag *pflag.Flag, detail FlagDetails) flagContract {
 
 func contractOf(cmd *cobra.Command, d Declaration) commandContract {
 	return commandContract{
-		Path: pathOf(cmd), Kind: d.Kind, Source: d.Source, Summary: cmd.Short, Usage: cmd.UseLine(), Description: d.Description,
+		Path: pathOf(cmd), Kind: d.Kind, Right: d.Right, Source: d.Source, Summary: cmd.Short, Usage: cmd.UseLine(), Description: d.Description,
 		Arguments: arr(d.Arguments), Flags: flagsOf(cmd, d), Input: d.Input, Output: d.Output, OutputFields: d.Fields,
 		OutputSchema: d.OutputSchema, Operation: d.Operation, ExitCodes: d.exits(), Authority: d.Authority,
-		Examples: arr(d.Examples), Steps: d.Steps, Checks: d.Checks, Marks: d.Marks,
+		Examples: arr(d.Examples), Steps: d.Steps, Checks: d.Checks, Marks: marksOf(d.Marks),
 	}
+}
+
+func marksOf(marks Marks) Marks {
+	if marks.AskGate == "" {
+		marks.AskGate = "never"
+	}
+	return marks
 }
 
 func arr[T any](items []T) []T {
@@ -213,9 +249,11 @@ func (p *Program) contract(path []string) catalogueContract {
 		}
 		decl, ok := p.decls[cmd]
 		if !ok {
-			decl = Declaration{Kind: Group, Source: "local", Description: cmd.Short, Input: "None.", Output: "Help text.", Errors: "Could not write help or completion.", Authority: "Local."}
+			decl = Declaration{Kind: Group, Right: NoRight, Source: "local", Description: cmd.Short, Input: "None.", Output: "Help text.", Errors: "Could not write help or completion.", Authority: "Local."}
 			if parts[0] == "help" {
 				decl.Kind, decl.Output = Composite, "Text help or the command catalogue."
+				decl.OutputSchema = map[string]any{"type": "object", "required": []any{"schema", "commands", "contract_digest", "build"},
+					"properties": map[string]any{"schema": map[string]any{"const": CatalogueSchema}}}
 				decl.Arguments = []Argument{{Name: "path", Binding: "command path or topic", Description: "Command path or help topic."}}
 			} else if !cmd.HasSubCommands() && builtin(cmd) {
 				decl.Kind, decl.Output = Bytes, "Completion script for this shell."

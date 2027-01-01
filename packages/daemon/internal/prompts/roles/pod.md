@@ -72,7 +72,8 @@
 - **Use the pull request in your brief.** For an input's pull request, read its repository, number and exact revision from the brief or Dispatch. A plain issue link does not assign a pull request to your task.
 - **Report your current attempt.** When the role instructions call for completion, use `handoff_complete` and give `summary` what the next worker needs. Where your role writes a handoff, give it in `report` as JSON with `head` set to the exact revision you worked on. Identify the required inputs you used, including indirect inputs at their revisions in their own repositories. In a failing check that attests several tasks, give the failed task IDs in `failed_tasks`. Copy `task_report` unchanged from this task's `Task report identity:` line. Do not reuse it for a different task or attempt. For a returned report, copy the identity from the return notice, including `after_receipt`. If the answer is lost, repeat the same call. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: no -->
 - **Report your current attempt.** When the role instructions call for completion, report as the end of your task's text says. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: yes -->
-- **On a refused completion,** follow the refusal. If the attempt was replaced or stopped, read the task record before acting again.
+- **On a refused completion,** follow the refusal. If the attempt was replaced or stopped, read the task record before acting again. <!-- task_by_command: no -->
+- **On a refused report,** follow the refusal. If the attempt was replaced or stopped, read `dispatch steps --issue <key>` before acting again. <!-- task_by_command: yes -->
 - **Wakes.** Wait for the result's wake. Do not poll or sleep, except in the shell wait for a claimed log or artifact copy under **CI reads**. You can also sleep in the shell in the rate-limit wait under **GitHub App budget**. <!-- task_by_command: no -->
 - **Wakes.** Wait for the result's wake. Do not poll. Sleep in the shell only in a wait that these instructions name. <!-- task_by_command: yes -->
   Repeat no CI or pull request read in a loop or after a `sleep`.
@@ -187,7 +188,10 @@
   Give each brief that can read GitHub the **GitHub App budget** and **CI reads** sections, or the exact path of a file that holds them and that the subagent can read.
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
-- **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly. Do not rebuild it.
+- **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly.
+  Before each `codegraph` call, run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
+  If `find` prints the path, Legion is building the index: read the source, and make no `codegraph` call, `status` included.
+  Do not run `codegraph init`, `index`, `sync` or `unlock`: Legion alone builds the index.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.
 - **Before your turn's first commit, preserve both branch heads and inherited edits.** Use the branch and workspace that your brief names, in its `Working copy:` line or in the line that says "Your task's branch is". Its `origin` uses the deployment's configured repository route.

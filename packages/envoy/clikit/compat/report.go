@@ -10,18 +10,14 @@ import (
 
 // Report is the diff of the head against one baseline.
 type Report struct {
-	Program string
-	// Baseline is "the migration table", or the release or catalogue the head was compared with.
+	Program  string
 	Baseline string
 	Base     string
 	Head     string
 	Rows     int
-	// Checked lists each form that CheckTable read, with its verdict.
 	Checked  []string
 	Breaking []Change
 	Additive []Change
-	// Problems are faults of the table or of the inputs, and the parts of the diff that could not
-	// run. Each one fails the report.
 	Problems []string
 }
 
@@ -153,17 +149,9 @@ type T interface {
 
 // Input is what a program's test gives Verify.
 type Input struct {
-	// Head is the program's live catalogue, from FromProgram or from `help --json` of the built
-	// program.
-	Head *Catalogue
-	// Table is the program's migration table. Leave it empty to check the table that the head's
-	// catalogue lists.
-	Table []Row
-	// Releases are the catalogues of the supported releases. Leave it empty before the first
-	// Go release of the program.
-	Releases []Release
-	// RecordDir, when set, receives the diff as compat-diff-PROGRAM.txt. Under Bazel, pass
-	// TEST_UNDECLARED_OUTPUTS_DIR.
+	Head      *Catalogue
+	Table     []Row
+	Releases  []Release
 	RecordDir string
 }
 

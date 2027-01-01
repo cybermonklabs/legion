@@ -44,7 +44,7 @@ func searchMeaningCandidates(name, selection, distance, depth string) string {
 
 func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
 	if scope.joined() {
-		return searchMeaningIssueArmJoined(scope, window, seen)
+		return searchMeaningJoinedIssues("meaning_issue", scope, window, seen, "") + searchMeaningIssueProjection
 	}
 	unfiltered := searchUnfiltered(window)
 	return searchMeaningCandidates("meaning_issue", `
@@ -75,16 +75,8 @@ meaning_issue_nearest as (
    order by distance
    limit $7
 ),
-` + searchMeaningCandidates("meaning_issue_filtered", `
-  select i.key as issue_key, i.title as issue_title, i.status as issue_status, i.updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join issues i on i.key = e.id, q
-   where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
-     and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
-     and (select not (`+unfiltered+`) from q)`, "e.embedding <=> $9::vector", "$7") +
+` + searchMeaningJoinedIssues("meaning_issue_filtered", scope, window, seen, `
+     and (select not (`+unfiltered+`) from q)`) +
 		`meaning_issue as (
   select 'issue' as kind, 'meaning' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
          null::text as window_id, null::text[] as covers,
@@ -112,8 +104,8 @@ func searchUnfiltered(window searchWindow) string {
 	return test
 }
 
-func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
-	return searchMeaningCandidates("meaning_issue", `
+func searchMeaningJoinedIssues(name string, scope meaningProjectScope, window searchWindow, seen int, also string) string {
+	return searchMeaningCandidates(name, `
   select i.key as issue_key, i.key as id, i.title as issue_title, i.status as issue_status, i.updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
@@ -121,8 +113,7 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+`
      and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
-		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
-		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
+		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+also, "e.embedding <=> $9::vector", "$7")
 }
 
 func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen int) string {
@@ -238,6 +229,22 @@ func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
+	return searchAsOfMeaningArms(cut, scope, seen, kinds) + searchAsOfMeaningPage(cut, ranksFirst, exclude, seen, kinds)
+}
+
+func searchAsOfMeaningPage(cut string, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
+	counted := "kinds"
+	if ranksFirst {
+		counted = "(select kind, id from kinds union all select kind, id from text_others"
+		if exclude != "" {
+			counted += " where not (" + exclude + ")"
+		}
+		counted += ") counted"
+	}
+	return searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds, searchRankedLegs, counted)
+}
+
+func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kinds SearchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
@@ -287,9 +294,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                  `+project(searchAsOfIssueProject("m.issue_key"))+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author")+searchAsOfPostFilters("messages", "m", cut),
 			searchAsOfEntryIssueAtCut(cut), searchWindowLimit)) + `,
 ` + searchMeaningMessageProjection
-	arms := kinds | searchMeaningUnindexedKinds
-	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
+	return joinMeaningSearchArms(kinds|searchMeaningUnindexedKinds, [...]string{issue, "", "", ask, message})
 }
 
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {

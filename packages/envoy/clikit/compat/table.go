@@ -26,17 +26,10 @@ const (
 
 // Row is one row of a program's migration table.
 type Row struct {
-	// Old is the form that the row maps, as a command line that starts with the program name.
 	Old   string
 	Class Class
-	// New holds the new forms of a retired or split row, each a whole call that starts with the
-	// program name. An operand or a value in capitals, such as SESSION or FILE, is a placeholder.
-	New []string
-	// Note says what the new forms alone do not, such as where a call with no new form goes.
-	Note string
-	// Names lists each breaking change, against a released catalogue, that the row accepts. A
-	// breaking change passes the diff only when a row lists its Key. Each key's path is a path of
-	// the old form, and an unchanged row names nothing.
+	New   []string
+	Note  string
 	Names []Key
 }
 
@@ -99,8 +92,6 @@ func CheckTable(head *Catalogue, table []Row) Report {
 	return report
 }
 
-// tableProblems compares a table with the one the catalogue lists, when it lists one: the old
-// form, class, new forms and note of each row, in order.
 func tableProblems(head *Catalogue, table []Row) []string {
 	listed := TableOf(head)
 	if len(listed) == 0 {
@@ -120,8 +111,6 @@ func tableProblems(head *Catalogue, table []Row) []string {
 	return problems
 }
 
-// optionalForms gives a form with and without each optional [part], every mix of them, in the
-// order of the parts. A form with no [part] is itself.
 func optionalForms(form string) []string {
 	start := strings.Index(form, "[")
 	end := strings.Index(form, "]")
@@ -139,9 +128,6 @@ var placeholder = regexp.MustCompile(`^[A-Z][A-Z0-9_]*(\.\.\.)?$`)
 
 var rootFlags = []string{"-h", "--help", "--version"}
 
-// checkForm reads a form as cobra and pflag read a call: the longest run of words after the
-// program name that is a command path, then flags (--name, --name=value, -x, -xVALUE) and
-// operands, with -- ending the flags and a lone - as an operand.
 func checkForm(program string, commands map[string]*Command, form string, leaf bool) []Change {
 	words := strings.Fields(form)
 	if len(words) == 0 || words[0] != program {
@@ -269,11 +255,6 @@ func shorthand(command *Command, letter string) *Flag {
 	return nil
 }
 
-// rowProblems checks the shape of each row: a known class, the count of new forms that the class
-// needs, old forms that start with the program name (a retired name names another executable),
-// one row for each old form, and names only on a row that is not unchanged and only for a path of
-// its old form. A retired row with no new form needs a note that says where the call goes, such
-// as "the new form of the rest of the call".
 func rowProblems(program string, table []Row) []string {
 	var problems []string
 	add := func(i int, row Row, format string, args ...any) {
@@ -325,7 +306,6 @@ func rowProblems(program string, table []Row) []string {
 	return problems
 }
 
-// name gives each breaking change the first row that lists its Key.
 func (r *Report) name(table []Row) {
 	for i := range r.Breaking {
 		r.Breaking[i].Row = slices.IndexFunc(table, func(row Row) bool { return slices.Contains(row.Names, r.Breaking[i].Key) })

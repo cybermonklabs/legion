@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  A stop notice to an issue whose record still shows it done, sent after the issue's own Dispatch
+  log moved it out of done, is no longer lost: the issue worker leaves the notice untaken until the
+  record takes that move, then applies it at its own event.
+time: 2026-12-30T17:58:00Z
+custom:
+    Issue: INFRA-6469

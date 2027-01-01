@@ -76,10 +76,8 @@ func (k Key) String() string {
 type Change struct {
 	Key
 	Detail string
-	// Source names the migration row and form that a table check read, in CheckTable.
 	Source string
-	// Row is the index of the migration row that names a breaking change, or -1.
-	Row int
+	Row    int
 }
 
 // Diff compares the head's catalogue with a baseline catalogue, the catalogue of a supported
@@ -240,9 +238,6 @@ func (r *Report) compareValues(path, name string, was, now []string) {
 	}
 }
 
-// compareOutputs reads the declared output fields and the properties of a composite output's
-// JSON Schema. A top-level field is keyed by its name, a nested one by its JSON Pointer, and an
-// array's items by the token "*".
 func (r *Report) compareOutputs(path string, was, now *Command) {
 	before, after := outputFields(was), outputFields(now)
 	for _, field := range sortedKeys(before) {
@@ -288,9 +283,6 @@ func walkSchema(prefix string, schema map[string]any, fields map[string]any) {
 	}
 }
 
-// compareExits lists a code that the head no longer declares, a code that it newly declares, and
-// a changed meaning of a program's own code. The meanings of 0, 1 and 2 are the shared convention
-// of design 1.8, and the text of 1 is the command's errors section, so their text is not compared.
 func (r *Report) compareExits(path string, was, now []clikit.Exit) {
 	heads := map[int]string{}
 	for _, exit := range now {

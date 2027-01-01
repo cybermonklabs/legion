@@ -42,7 +42,7 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	settle()
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
-	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+priority, nil, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v2/priorities/"+priority, nil, "alice")
 	settle()
 
 	issueTarget := "/api/v1/issues/" + issue.Key

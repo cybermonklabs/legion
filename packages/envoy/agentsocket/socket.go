@@ -40,7 +40,6 @@ type Client struct {
 	check   func(Session) error
 }
 
-// binding is the state a client and its views share: one call at a time, and the owner they bind.
 type binding struct {
 	gate    chan struct{}
 	owner   string
@@ -241,9 +240,6 @@ func (c *countedConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// exchange writes one request on conn and reads its answer. A refusal whose body is cut is still
-// that refusal, read from the part of its body that arrived; only a cut 2xx answer, or a read the
-// call's own context ended, is a lost answer.
 func exchange(ctx context.Context, conn *countedConn, reader *bufio.Reader, userAgent, method, path string, payload []byte, output any) error {
 	req, err := http.NewRequest(method, "http://envoy"+path, bytes.NewReader(payload))
 	if err != nil {

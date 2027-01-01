@@ -305,7 +305,7 @@ Runs too large for an issue pod run in a Job on the build cluster, from a pushed
   It exits 0 when every route meets the limits, 3 when one does not, 4 when the step was set aside or the harness or its log collection failed.
 
 - `job/issue-list-job.yaml` runs `job/issue-list-run.sh` in one mode a run: the issue list's load at the base or the head, its lists at ten times the data, its query plans and its other heavy checks; `job/v2-tenfold-start-state.sh` is a `--before-window` script.
-  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build with `-tags testhooks`.
+  No mode runs `TestTheSharedV1ReadsAnswerTheBaseBytes` (`cmd/dispatch`): its only proof input is `DISPATCH_BASE_SERVER`, an ordinary base build of `legion-envoy-v51.5.9` or later with `-tags testhooks`.
 
 - `job/continuation-job.yaml` runs `job/continuation-run.sh`: `loadgen continuation-cost` on a seed of 178,440 issues, on a build that the judge must fail, or on a restored copy of production's data.
   The script's `--help` gives its modes, its exits, and its commands `render` and `bed`.
@@ -487,7 +487,7 @@ Three measures go with `open-docs`:
   It judges neither figure.
   If the command is killed with SIGKILL in its outage, NATS stays stopped: `kubectl -n <ns> scale statefulset nats --replicas 3` starts it.
 
-- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channels, and reads `pg_stat_statements`.
+- `--count-notifications` counts the PostgreSQL notifications of the document rooms' channel, `dispatch_doc_awareness`, and reads `pg_stat_statements`.
   `cluster.sh` refuses it beside `--nats-down`: the count is of a run with NATS up.
   A roll that the count is meant to cover must fall inside the count's time, which `notifications.json` gives as `began` and `ended`.
   Its `pg_stat_statements_dealloc` above 0 says that PostgreSQL dropped statements in the count, so their calls are a lower bound.

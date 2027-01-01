@@ -2,59 +2,62 @@ package usecases
 
 import (
 	"context"
-	apiMoveContext "context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 var (
-	_ = core.DeclareCapabilityJudge("POST /api/v2/artifacts/{id}/approval-requests", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgeApprovalRequest(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/artifacts/{id}/approval-requests", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgeApprovalRequest(arg0, arg1, arg2, arg3)
 	})
-	_ = core.DeclareCapabilityJudge("POST /api/v2/artifacts/{id}/plan-reviews", func(apiMoveServer *core.Server, arg0 apiMoveContext.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
-		return (&Server{Server: apiMoveServer}).judgePlanReview(arg0, arg1, arg2, arg3)
+	_ = core.DeclareCapabilityJudge("POST /api/v2/artifacts/{id}/plan-reviews", func(s *core.Server, arg0 context.Context, arg1 core.Queryer, arg2 core.RuleCaller, arg3 core.RuleStep) (*core.RuleAtCall, error) {
+		return (&Server{Server: s}).judgePlanReview(arg0, arg1, arg2, arg3)
 	})
 )
 
 func (s *Server) judgeApprovalRequest(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(apiMoveDocuments.ApprovalRequestInput)
+	input := step.Decoded.Body.(apidocuments.ApprovalRequestInput)
 	if _, err := documentkit.LoadLiveArtifactRowByID(ctx, q, step.Path.PathValue("id")); err != nil {
 		return nil, err
 	}
-	summary, err := apiMoveDocuments.ApprovalSummaryOf(input.Summary)
+	summary, err := apidocuments.ApprovalSummaryOf(input.Summary)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := issuekit.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	artifact, err := apiMoveDocuments.Of(s.Server).LoadDocumentOfStep(ctx, q, step)
+	artifact, err := apidocuments.Of(s.Server).LoadDocumentOfStep(ctx, q, step)
 	if err != nil {
 		return nil, err
 	}
-	if err := apiMoveDocuments.ApprovedDocumentRefusal(artifact); err != nil {
+	if err := apidocuments.ApprovedDocumentRefusal(artifact); err != nil {
 		return nil, err
 	}
 	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerForArtifact(artifact), core.RefusedWhenClosed); err != nil {
 		return nil, err
 	}
-	documents, err := (&apiMoveDocuments.Server{Server: s.Server}).ApprovalRequestDocuments(ctx, q, artifact, input.IncludeVerification, core.ApiV2)
+	documents, err := (&apidocuments.Server{Server: s.Server}).ApprovalRequestDocuments(ctx, q, artifact, input.IncludeVerification, core.ApiV2)
 	if err != nil {
 		return nil, err
 	}
-	if err := apiMoveDocuments.RefuseLongSummary(documents, summary); err != nil {
+	if err := apidocuments.RefuseLongSummary(documents, summary); err != nil {
 		return nil, err
 	}
-	settled, err := apiMoveDocuments.ApprovalRequestSettled(ctx, q, documents, artifact)
+	if _, err := apidocuments.LoadArtifactHeads(ctx, q, []*model.Artifact{&artifact}); err != nil {
+		return nil, err
+	}
+	settled, err := apidocuments.ApprovalRequestSettled(ctx, q, documents, artifact)
 	if err != nil || settled {
 		return nil, err
 	}
@@ -87,19 +90,19 @@ func (s *Server) judgeApprovalRequest(ctx context.Context, q core.Queryer, calle
 }
 
 func (s *Server) judgePlanReview(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(apiMoveDocuments.CreatePlanReviewInput)
+	input := step.Decoded.Body.(apidocuments.CreatePlanReviewInput)
 	if _, err := issuekit.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	artifact, err := apiMoveDocuments.Of(s.Server).LoadDocumentOfStep(ctx, q, step)
+	artifact, err := apidocuments.Of(s.Server).LoadDocumentOfStep(ctx, q, step)
 	if err != nil {
 		return nil, err
 	}
-	if err := apiMoveDocuments.PlanReviewDocumentRefusal(artifact); err != nil {
+	if err := apidocuments.PlanReviewDocumentRefusal(artifact); err != nil {
 		return nil, err
 	}
 	if err := core.OpenOwnerRefusal(ctx, q, core.OwnerForArtifact(artifact), core.RefusedWhenClosed); err != nil {
 		return nil, err
 	}
-	return nil, apiMoveDocuments.PlanReviewVersionRefusal(ctx, q, artifact.ID, input.Version)
+	return nil, apidocuments.PlanReviewVersionRefusal(ctx, q, artifact.ID, input.Version)
 }

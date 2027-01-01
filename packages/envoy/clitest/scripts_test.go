@@ -26,6 +26,79 @@ func TestFakeServerScripts(t *testing.T) {
 	})
 }
 
+// Each check of the fake fails when what it checks is false, and fake-refuse refuses.
+func TestFakeChecksFail(t *testing.T) {
+	const start = "fake-start socket AGENT_SOCKET unix\nfake-route socket POST /send sent.json\nfetch socket POST /send one.json\nfetch socket POST /send two.json\n"
+	const files = "-- sent.json --\n[{\"body_file\": \"answer.json\"}]\n-- answer.json --\n{}\n-- one.json --\n{\"key\":\"k-1\",\"m\":\"x\"}\n-- two.json --\n{\"key\":\"k-2\",\"m\":\"x\"}\n"
+	for _, tc := range []struct{ name, check string }{
+		{"count", "fake-count socket POST /send 3"},
+		{"contacts", "fake-contacts socket 3 9"},
+		{"field regex", "fake-field socket POST /send /key 1 '^k-2$'"},
+		{"field absent", "fake-field socket POST /send /none 1 '.'"},
+		{"same", "fake-field socket POST /send /key same"},
+		{"distinct", "fake-field socket POST /send /m distinct"},
+		{"contact gaps", "fake-contact-gaps socket 60000 70000"},
+		{"request gaps", "fake-request-gaps socket POST /send 60000 70000"},
+		{"one instant", "fake-request-gaps socket POST /other 0 70000"},
+		{"present", "! fake-field socket POST /send /key 1"},
+		{"no request", "! fake-field socket POST /send /none 3"},
+		{"refused", "fake-refuse socket 1\nfetch socket POST /send one.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "check.txtar"), []byte(start+tc.check+"\n"+files), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			params, err := ScriptParams(os.Args[0], testscript.Params{Dir: dir, WorkdirRoot: t.TempDir(), Cmds: map[string]func(*testscript.TestScript, bool, []string){"fetch": fetch}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &recordingT{}
+			testscript.RunT(run, params)
+			if !run.failed {
+				t.Fatalf("%q passed; want it to fail\n%s", tc.check, run.log.String())
+			}
+			t.Logf("failed: %s", strings.TrimSpace(lastLine(run.log.String())))
+		})
+	}
+}
+
+// fake-fed fails for a request whose answer the output does not use, for a request the fake did not
+// answer, and, with UNKNOWN, when no request came since the mark.
+func TestFakeFedFails(t *testing.T) {
+	const files = "-- sent.json --\n[{\"body_file\": \"answer.json\"}]\n-- answer.json --\n{\"event_id\":\"e-100\",\"n\":12345}\n-- drop.json --\n[{\"drop\": true}]\n-- one.json --\n{\"key\":\"k-1\"}\n"
+	for _, tc := range []struct{ name, script, want string }{
+		{"unused answer", "fetch socket POST /send one.json\nexec true\nfake-fed socket stdout", "none of the 2 values"},
+		{"no route", "fetch socket GET /none\nfake-fed socket stdout", "no answer"},
+		{"drop", "fake-route socket POST /drop drop.json\n! fetch socket POST /drop one.json\nfake-fed socket stdout", "no answer"},
+		{"one unused of two", "fetch socket GET /none\nfetch socket POST /send one.json\nfake-fed socket stdout", "request 1, GET /none"},
+		{"after a fed run", "fetch socket POST /send one.json\nfake-fed socket stdout\nfetch socket GET /none\nfake-fed socket stdout", "request 2, GET /none"},
+		{"nothing since the mark", "fetch socket POST /send one.json\nfake-mark socket\nfake-fed socket stdout", "UNKNOWN"},
+		{"no request", "fake-fed socket stdout", "UNKNOWN"},
+		{"only left-out routes", "fetch socket GET /none\nfake-fed socket stdout GET /none", "UNKNOWN"},
+		{"left out another route", "fetch socket GET /none\nfetch socket POST /send one.json\nfake-fed socket stdout GET /other", "request 1, GET /none"},
+		{"idle after the mark", "fetch socket POST /send one.json\nfake-mark socket\nfetch socket POST /send one.json\nfake-idle socket", "2 connections, 2 requests (1 connections before the mark)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "fake-start socket AGENT_SOCKET unix\nfake-route socket POST /send sent.json\n" + tc.script + "\n" + files
+			if err := os.WriteFile(filepath.Join(dir, "check.txtar"), []byte(script), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			params, err := ScriptParams(os.Args[0], testscript.Params{Dir: dir, WorkdirRoot: t.TempDir(), Cmds: map[string]func(*testscript.TestScript, bool, []string){"fetch": fetch}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run := &recordingT{}
+			testscript.RunT(run, params)
+			if !run.failed || !strings.Contains(run.log.String(), tc.want) {
+				t.Fatalf("failed %v; want a failure that says %q\n%s", run.failed, tc.want, run.log.String())
+			}
+			t.Logf("failed: %s", strings.TrimSpace(lastLine(run.log.String())))
+		})
+	}
+}
+
 func TestScriptsRefuseLeftoverFilesInHome(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string

@@ -26,8 +26,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
 		"Inbox Type filter draws the thread by that type.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).listMyReplies(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).listMyReplies(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/me/threads"),
 	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},

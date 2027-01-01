@@ -13,7 +13,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
-import { onRemoveReaderReads } from "../../api/query-client";
+import { lastReadContext, onRemoveReaderReads } from "../../api/query-client";
+import { backgroundRead, promote, readingAs, sameRead } from "../../api/read-purpose";
 import { referencedByRowKey } from "./referenced-by-keys";
 import { drawnKinds } from "./referenced-by-kinds";
 
@@ -47,11 +48,12 @@ async function readCountAfter(
   surface: ReferencedBySurface,
   sent: number
 ): Promise<ReferencedByCount | undefined> {
+  const same = sameRead();
   const count = referencedByCountQuery(reference, surface);
   const joined = client.getQueryState(count.queryKey)?.fetchStatus !== "idle";
   const answer = await client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
   if (!joined || (answer?.sent ?? 0) > sent) return answer;
-  return client.fetchQuery({ ...count, staleTime: 0 }).catch(() => undefined);
+  return same(() => client.fetchQuery({ ...count, staleTime: 0 })).catch(() => undefined);
 }
 
 export const referencedByPagesQuery = (reference: string, surface: ReferencedBySurface) =>
@@ -72,6 +74,7 @@ export const referencedByPagesQuery = (reference: string, surface: ReferencedByS
       owner.countAfter(sent, readCountAfter(client, reference, surface, sent));
       return { ...(await page), sent };
     },
+    meta: { readsBeside: 1 },
     queryKey: ["referenced-by", reference, surface] as const,
   });
 
@@ -518,6 +521,8 @@ class ReferencedByReads implements ReferencedByRead {
       retry: false,
       window: reach,
     });
+    const query = this.#client.getQueryCache().get(this.hashes[0]);
+    if (query !== undefined && query.state.fetchStatus !== "idle") promote(lastReadContext(query));
     void this.#run();
   }
 
@@ -591,7 +596,9 @@ class ReferencedByReads implements ReferencedByRead {
     if (this.#state.failed !== undefined) this.#set({ failed: undefined });
     if (next) return;
     this.#set({ refreshFailed: false });
-    if (this.#lists.size > 0) queueMicrotask(() => void this.#run());
+    if (this.#lists.size === 0) return;
+    const automatic = lastReadContext(query)?.purpose === "background";
+    queueMicrotask(() => void this.#run(automatic));
   }
 
   #pagesQuery() {
@@ -638,13 +645,13 @@ class ReferencedByReads implements ReferencedByRead {
     for (const ask of asks) ask.resolve(covered);
   }
 
-  async #run(): Promise<void> {
+  async #run(automatic = false): Promise<void> {
     if (this.#running) return;
     this.#running = true;
     try {
       let followed = false;
       for (let read = this.#next(); read !== undefined; read = this.#next()) {
-        const outcome = await this.#read(read, followed);
+        const outcome = await this.#readAs(automatic, read, followed);
         if (outcome === "failed") {
           this.#settle(false);
           return;
@@ -654,6 +661,15 @@ class ReferencedByReads implements ReferencedByRead {
     } finally {
       this.#running = false;
     }
+  }
+
+  #readAs(
+    automatic: boolean,
+    read: Read,
+    followed: boolean
+  ): Promise<"answered" | "cancelled" | "failed"> {
+    if (!automatic || this.#asks.size > 0) return this.#read(read, followed);
+    return readingAs(backgroundRead(), () => this.#read(read, followed));
   }
 
   #next(): Read | undefined {

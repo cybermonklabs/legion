@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With fresh consumer names, a restart or a registration that cannot learn which path serves a session no
+  longer gives up the replacement of its consumer that a failed restart left open. Nor does a registration
+  that does not know the session's place, while the consumer to be replaced still stands. Until now the
+  saved start went with the replacement, and the session never heard the mail of an added topic that its
+  old consumer had passed over.
+time: 2027-01-01T06:30:00Z
+custom:
+    Issue: INFRA-8537

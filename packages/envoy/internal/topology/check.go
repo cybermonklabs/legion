@@ -26,10 +26,15 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
+	// Owed is why Apply leaves a missing store, or a consumer of it, unmade.
+	Owed string
 }
 
 func (d Difference) String() string {
-	if d.Field == "" {
+	switch {
+	case d.Owed != "":
+		return named(d.Stream, d.Consumer) + " is missing: owed, " + d.Owed
+	case d.Field == "":
 		return named(d.Stream, d.Consumer) + " is missing"
 	}
 	return fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
@@ -55,7 +60,10 @@ func showField(field string) string {
 	return field
 }
 
-func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
+// Check compares each stream of stores and each declared consumer with what the hub holds, and changes
+// nothing. A store the hub lacks that waits for the hub's accounts (Options.AwaitsAccounts) it returns
+// with Owed, and each of its declared consumers.
+func Check(ctx context.Context, conn Requester, stores []topology.Store, options ...Options) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {
 		name := store.Name()
@@ -65,9 +73,13 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
 		if !found {
-			differences = append(differences, Difference{Stream: name})
+			owed := ""
+			if awaitsAccounts(options, store) {
+				owed = AwaitedAccounts
+			}
+			differences = append(differences, Difference{Stream: name, Owed: owed})
 			for _, consumer := range store.Consumers {
-				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable})
+				differences = append(differences, Difference{Stream: name, Consumer: consumer.Config.Durable, Owed: owed})
 			}
 			continue
 		}
@@ -77,24 +89,31 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Diff
 		}
 		differences = append(differences, stream.differences(name, "")...)
 		for _, consumer := range store.Consumers {
-			durable := consumer.Config.Durable
-			held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(name, durable), errCodeConsumerNotFound)
-			eventline.APIErrorCode("Check", "CONSUMER.INFO", code)
+			found, err := checkConsumer(ctx, conn, name, stream.deployed.Replicas, consumer)
 			if err != nil {
-				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
+				return differences, err
 			}
-			if !found {
-				differences = append(differences, Difference{Stream: name, Consumer: durable})
-				continue
-			}
-			compared, err := compareConsumer(consumer, held, stream.deployed.Replicas)
-			if err != nil {
-				return differences, fmt.Errorf("read %s: %w", named(name, durable), err)
-			}
-			differences = append(differences, compared.differences(name, durable)...)
+			differences = append(differences, found...)
 		}
 	}
 	return differences, nil
+}
+
+func checkConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer) ([]Difference, error) {
+	durable := consumer.Config.Durable
+	held, found, code, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)
+	eventline.APIErrorCode("checkConsumer", "CONSUMER.INFO", code)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
+	}
+	if !found {
+		return []Difference{{Stream: stream, Consumer: durable}}, nil
+	}
+	compared, err := compareConsumer(consumer, held, streamReplicas)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
+	}
+	return compared.differences(stream, durable), nil
 }
 
 type comparison[C any] struct {
@@ -199,6 +218,7 @@ const (
 	changedStorage         = "nats-server changes no stream's storage in place"
 	deleteAllowed          = "nats-server turns no stream's deny delete off in place"
 	purgeAllowed           = "nats-server turns no stream's deny purge off in place"
+	ttlsKept               = "nats-server makes no such change in place: \"message TTL status can not be disabled\""
 	notDurable             = "nats-server makes no consumer of another name or durability in place"
 	pushOrPull             = "nats-server turns no pull consumer into a push consumer, or back, and changes no push consumer's deliver subject, in place"
 	changedAckPolicy       = "nats-server changes no consumer's ack policy in place"
@@ -243,6 +263,9 @@ func streamFields(declared, deployed nats.StreamConfig) fields[nats.StreamConfig
 	}
 	if declared.DiscardNewPerSubject != deployed.DiscardNewPerSubject {
 		f.add("discard_new_per_subject", declared.DiscardNewPerSubject, deployed.DiscardNewPerSubject, "", func(c *nats.StreamConfig) { c.DiscardNewPerSubject = declared.DiscardNewPerSubject })
+	}
+	if declared.AllowMsgTTL != deployed.AllowMsgTTL {
+		f.add("allow_msg_ttl", declared.AllowMsgTTL, deployed.AllowMsgTTL, refusedIf(deployed.AllowMsgTTL, ttlsKept), func(c *nats.StreamConfig) { c.AllowMsgTTL = declared.AllowMsgTTL })
 	}
 	if declared.AllowDirect != deployed.AllowDirect {
 		f.add("allow_direct", declared.AllowDirect, deployed.AllowDirect, "", func(c *nats.StreamConfig) { c.AllowDirect = declared.AllowDirect })
@@ -490,7 +513,7 @@ var streamRules = map[string]Rule{
 	"deny_purge":                declaredKey,
 	"allow_rollup_hdrs":         declaredKey,
 	"consumer_limits":           serverDefault(`{}`),
-	"allow_msg_ttl":             serverDefault(`false`).refusedOff("message TTL status can not be disabled"),
+	"allow_msg_ttl":             declaredKey,
 	"subject_delete_marker_ttl": serverDefault(""),
 	"allow_msg_counter":         serverDefault("").refusedAlways("stream configuration update can not change message counter setting"),
 	"allow_atomic":              serverDefault(""),

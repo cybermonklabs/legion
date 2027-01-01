@@ -106,7 +106,6 @@ func TestABrokerTradeDuringACallIsNoByteSentToTheListener(t *testing.T) {
 			f := listenerclienttest.New(t)
 			f.Script(subscribe.method, subscribe.route, notLive, listenerclienttest.Answer{Body: subscribe.done})
 			transport, dials := dialsFailing(t, 2)
-			// Each request dials its own connection, so the second call's request meets the failing dial.
 			transport.DisableKeepAlives = true
 			c := newCaller(t, listenerclient.Options{BaseURL: f.URL(), Lookup: broker.Lookup, OwnerSession: "owner", Transport: transport})
 			wantError(t, subscribe.call(t.Context(), c), listenerwire.CodeBrokerTokenNotActive, listenerclient.AppliedNo)

@@ -88,7 +88,10 @@ export interface SessionContext {
   readonly withdrawQueued?: (
     tags: readonly string[],
     options?: { readonly forInterrupt?: boolean }
-  ) => { readonly withdrawn: readonly { readonly tag: string }[] };
+  ) => {
+    readonly withdrawn: readonly { readonly tag: string }[];
+    readonly taken: readonly string[];
+  };
   readonly withdrawsQueuedCards?: true;
   readonly models?: {
     readonly list: () => readonly HostModel[];

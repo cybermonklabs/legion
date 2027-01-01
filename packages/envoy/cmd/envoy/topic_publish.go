@@ -9,13 +9,14 @@ func addTopicPublish(program *clikit.Program, parent *cobra.Command) {
 	cmd := &cobra.Command{Use: "publish TOPIC", Short: "Publish a message to an Envoy topic.", RunE: runTopicPublish}
 	clikit.AddOutputFlags(cmd)
 	messageFlags(cmd)
+	messageFieldFlags(cmd)
 	cmd.Flags().String("idempotency-key", "", "Key to use for this message; defaults to a generated UUID")
 	cmd.Flags().Bool("keep", false, "Control retention when supplied; omitted uses the listener default")
 	cmd.Flags().String("payload-json", "", "Structured JSON payload data")
 	cmd.Args = messageArgs
 	parent.AddCommand(cmd)
 	program.Declare(cmd, clikit.Declaration{
-		Kind: clikit.Resource, Source: "local",
+		Kind: clikit.Resource, Source: "local", Right: clikit.NoRight,
 		Description: "Publish to TOPIC as source agent, using the credential’s owner session when one exists. Delivery is asynchronous. This does not address one session directly. Use session send for a specific recipient.",
 		Input:       "Use --message-file PATH to read the body, or --message-file - to read stdin once. Use --message TEXT only outside an agent session. Inline bodies can be expanded by the shell before Envoy sees them. Supply --payload-json for structured JSON payload data.",
 		Output:      "The listener’s publish response. --keep and --keep=true request retention, --keep=false disables it, and omitting --keep leaves the listener default.",
@@ -26,6 +27,6 @@ func addTopicPublish(program *clikit.Program, parent *cobra.Command) {
 		Arguments:   []clikit.Argument{{Name: "TOPIC", Binding: "topic", Required: true, Selector: "", Description: "TOPIC identifies the item."}},
 		Marks:       clikit.Marks{Writes: true, Idempotent: true},
 		ExitCodes:   []clikit.Exit{{Code: outcomeUnknown, Meaning: "The write may have landed. Rerun with --idempotency-key and the original key and inputs."}},
-		Flags:       messageFlagDetails(),
+		Flags:       sendFlagDetails(),
 	})
 }

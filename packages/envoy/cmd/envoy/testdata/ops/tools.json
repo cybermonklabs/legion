@@ -1,0 +1,19 @@
+{
+  "source": "Spec v97 of INFRA-3469 (frozen copy envoy-command/lead5/spec-v97.md), Design \"Envoy tool map\", lines 996 to 1020: the eleven tools of today, the leaf and flags of each input, and the message fields of session send and topic publish. Each input is FORM (INPUT): a flag, or an ITEM after the leaf.",
+  "out_of_branch": {
+    "slack_post": "c-slack runs it on the head that holds the poster (verification v59 line 59, part (1))"
+  },
+  "tools": [
+    {"tool": "envoy_subscribe", "leaf": "topic follow", "inputs": ["TOPIC (topics, one for each call)"]},
+    {"tool": "envoy_unsubscribe", "leaf": "topic unfollow", "inputs": ["TOPIC (topics, one for each call)", "--all (no topics)"]},
+    {"tool": "envoy_list", "leaf": "topic list", "inputs": []},
+    {"tool": "envoy_inbox", "leaf": "inbox view", "inputs": []},
+    {"tool": "envoy_send", "leaf": "session send", "inputs": ["SESSION (session_id)", "--message (message)", "--idempotency-key (idempotency_key)", "--in-reply-to (in_reply_to)", "--supersedes (supersedes)", "--urgency (urgency)", "--expects-reply (expects_reply)", "--expires-at (expires_at)"]},
+    {"tool": "envoy_publish", "leaf": "topic publish", "inputs": ["TOPIC (topic)", "--message (message)", "--in-reply-to (in_reply_to)", "--supersedes (supersedes)", "--urgency (urgency)", "--expects-reply (expects_reply)", "--expires-at (expires_at)"]},
+    {"tool": "envoy_role_set", "leaf": "role claim", "inputs": ["ROLE (role)"]},
+    {"tool": "envoy_role_get", "leaf": "role view", "inputs": ["ROLE (role)"]},
+    {"tool": "envoy_whoami", "leaf": "session view", "inputs": ["--self (none)"]},
+    {"tool": "envoy_sessions", "leaf": "session list", "inputs": ["--machine (machine)", "--dir (dir)", "--title (title)"]},
+    {"tool": "slack_post", "leaf": "slack message send", "inputs": ["--channel (channel)", "--thread-ts (thread_ts)", "--message (text)"]}
+  ]
+}

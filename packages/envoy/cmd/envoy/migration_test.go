@@ -32,7 +32,6 @@ func callWith(table []clikit.MigrationRow, args ...string) programCall {
 	return programCall{exit, stdout.String(), stderr.String()}
 }
 
-// specRow is one row of the spec's migration table, as testdata/migration/table.json holds it.
 type specRow struct {
 	Line  int      `json:"line"`
 	Old   string   `json:"old"`
@@ -41,7 +40,6 @@ type specRow struct {
 	Note  string   `json:"note"`
 }
 
-// specCombination is one form rule above the spec's table: the flags a legal call combines.
 type specCombination struct {
 	Line             int        `json:"line"`
 	Command          string     `json:"command"`
@@ -60,8 +58,6 @@ type specTable struct {
 	byOld        map[string]specRow
 }
 
-// specMigration reads the spec's table from its fixture and checks the counts the spec gives
-// (line 1824), so a fixture that lost a row fails here before any form is read.
 func specMigration(t *testing.T) specTable {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "migration", "table.json"))
@@ -111,14 +107,11 @@ func (s specTable) row(t *testing.T, old string) specRow {
 
 const oldSession = "0f8fad5b-d9cb-469f-a165-70867728950e"
 
-// placeholderValues fill a form's placeholders with the words of a call. SESSION is a lower-case
-// UUID and any other target is a TOPIC (spec line 1824).
 var placeholderValues = map[string][]string{
 	"SESSION": {oldSession}, "TOPIC": {topic}, "WORD...": {"hello", "world"}, "WORD": {"extra"},
 	"PATH": {"body.txt"}, "ID": {"box-1"}, "SUBSTR": {"src"}, "ROLE": {"ops-lead"}, "FILE": {"envoy.json"},
 }
 
-// callArgs gives the words after envoy of a call of the form.
 func callArgs(t *testing.T, form string) []string {
 	t.Helper()
 	words := strings.Fields(form)
@@ -138,7 +131,6 @@ func callArgs(t *testing.T, form string) []string {
 	return args
 }
 
-// expected is what a retired or split call must print: each new form, in order, and each note.
 type expected struct {
 	name  string
 	args  []string
@@ -146,15 +138,14 @@ type expected struct {
 	notes []string
 }
 
-// refusalProblems reads the problems of a refusal: the JSON problem's list, or the "- " lines of
-// the text form.
 func refusalProblems(stderr string) ([]string, error) {
 	if strings.HasPrefix(stderr, "{") {
 		var problem struct {
 			Problems []string `json:"problems"`
+			Hint     string   `json:"hint"`
 		}
 		err := json.Unmarshal([]byte(stderr), &problem)
-		return problem.Problems, err
+		return append(problem.Problems, strings.Split(problem.Hint, "\n")...), err
 	}
 	var problems []string
 	for line := range strings.Lines(stderr) {
@@ -165,8 +156,6 @@ func refusalProblems(stderr string) ([]string, error) {
 	return problems, nil
 }
 
-// refusalFault says how a call's outcome differs from a refusal that names want's forms and
-// notes, or "" when it does not.
 func refusalFault(want expected, exit int, stdout, stderr string) string {
 	if exit != clikit.BadUsage || stdout != "" {
 		return fmt.Sprintf("exit %d, stdout %q, stderr %q; want exit 2 and nothing on stdout", exit, stdout, stderr)
@@ -192,7 +181,34 @@ func refusalFault(want expected, exit int, stdout, stderr string) string {
 	return ""
 }
 
-// rowCall is the call of one retired or split row of the table.
+func TestAnOldFormRefusalIsOneProblemWithItsNewFormsInTheHint(t *testing.T) {
+	const detail = "envoy was not called: 1 problem"
+	topicFirst := []string{"envoy topic publish TOPIC --message TEXT", "envoy session send SESSION --message TEXT"}
+	for _, tc := range []struct {
+		args  []string
+		forms []string
+	}{
+		{[]string{"ps"}, []string{"envoy session list"}},
+		{[]string{"notify", "notifications.team.example", "hello"}, topicFirst},
+		{[]string{"send", "--source", "envoy", "notifications.team.example", "hello"}, topicFirst},
+	} {
+		c := callWith(migration, tc.args...)
+		if first, _, _ := strings.Cut(c.stderr, "\n"); c.exit != clikit.BadUsage || first != detail || !strings.Contains(c.stderr, "\n- "+strings.Join(tc.forms, "\n- ")+"\n") {
+			t.Errorf("%v: exit %d, stderr %q; want exit 2, %q, then a line \"- FORM\" for each of %q", tc.args, c.exit, c.stderr, detail, tc.forms)
+		}
+	}
+	c := callWith(migration, "ps", "--json")
+	var problem struct {
+		Detail   string
+		Problems []string
+		Hint     string
+	}
+	if err := json.Unmarshal([]byte(c.stderr), &problem); err != nil || problem.Detail != detail || len(problem.Problems) != 1 ||
+		!strings.HasPrefix(problem.Hint, "envoy session list --json\nOne page keeps the bare JSON array.\n") {
+		t.Errorf("ps --json: stderr %q (%v); want %q, one problem, and a hint that starts with the new form and its note", c.stderr, err, detail)
+	}
+}
+
 func rowCall(t *testing.T, row specRow) expected {
 	t.Helper()
 	want := expected{name: row.Old, args: callArgs(t, row.Old), forms: row.New}
@@ -205,7 +221,6 @@ func rowCall(t *testing.T, row specRow) expected {
 	return want
 }
 
-// orderings gives every sequence that takes at most one spelling of each group, in any order.
 func orderings(groups [][]string) [][]string {
 	var out [][]string
 	used := make([]bool, len(groups))
@@ -227,7 +242,6 @@ func orderings(groups [][]string) [][]string {
 	return out
 }
 
-// formPath splits a new form into its command path and the words after it.
 func formPath(form string) (path string, rest []string) {
 	words := strings.Fields(form)
 	end := 0
@@ -237,8 +251,6 @@ func formPath(form string) (path string, rest []string) {
 	return strings.Join(words[:end], " "), words[end:]
 }
 
-// combined is the new form of a call that combines rows (spec line 1775): the command path the
-// rows share, then the further words of each row in the order of the call, each once.
 func combined(t *testing.T, rows []specRow) expected {
 	t.Helper()
 	var want expected
@@ -274,8 +286,6 @@ func joinForm(words ...string) string {
 	return strings.Join(kept, " ")
 }
 
-// combinations expands each form rule of the fixture into its legal calls, with the forms and
-// notes the rows of each call give.
 func combinations(t *testing.T, table specTable) map[string][]expected {
 	t.Helper()
 	out := map[string][]expected{}
@@ -359,7 +369,6 @@ func combinations(t *testing.T, table specTable) map[string][]expected {
 	return out
 }
 
-// envoyRecorder runs the built envoy against a recording listener and counts its requests.
 type envoyRecorder struct {
 	bin      string
 	recorder *clitest.Recorder

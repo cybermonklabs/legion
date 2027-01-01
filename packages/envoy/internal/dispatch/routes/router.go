@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
@@ -60,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -95,6 +98,7 @@ type AppContext struct {
 	conversationTreeOff            bool
 	rumScript                      []byte
 	rumIntakeURL                   url.URL
+	endedV2                        endedRoutes
 }
 
 // AppContextOptions is the explicit-injection bundle startup_services.go assembles
@@ -316,6 +320,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		conversationTreeOff: opts.ConversationTreeOff,
 		rumScript:           rumScript,
 		rumIntakeURL:        rumIntakeURL,
+		endedV2:             newEndedRoutes(EndedV2Routes),
 	}, nil
 }
 
@@ -373,6 +378,7 @@ type router struct {
 	pageScripts   pageScripts
 	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
+	sourceMap     http.HandlerFunc
 	cspReportRate *rate.Limiter
 }
 
@@ -449,6 +455,7 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	}
 	r.pageLogin = background.PageLogin
 	r.askAtCommit = background.AskAtCommit
+	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares))))
@@ -736,6 +743,14 @@ var serverRoots = []string{"/api", "/v1", "/auth", "/ws", "/healthz"}
 
 const unmatchedRoute = "unmatched"
 
+var addressWords = sync.OnceValue(func() *logform.Words {
+	patterns := text.PagePatterns()
+	for _, route := range api.DeclaredRoutes() {
+		patterns = append(patterns, route.Pattern)
+	}
+	return logform.WordsOf(patterns...)
+})
+
 var assetRoots = []string{"/assets"}
 
 const retainedAssetRoute = "/assets/"
@@ -751,8 +766,12 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
-	if underAPIV1(req) || underAPI(req, apiV2Roots) || isReservedPath(normalized, serverRoots) {
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+	if underAPIV1(req) || underAPI(req, problemRoots) || isReservedPath(normalized, serverRoots) {
+		accesslog.Unserved(unmatchedRoute, addressWords(), r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		return
+	}
+	if platform.NamesSourceMap(req) {
+		r.sourceMap(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
@@ -1087,18 +1106,25 @@ func contentType(path string) string {
 	}
 }
 
-func writeNoRoute(w http.ResponseWriter, req *http.Request) {
+func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	form := routeRefusalForm(req)
 	call := req.Method + " " + req.URL.Path
 	code, message, hint := apicode.NotFound, "no route for "+call, "GET /api/v2 lists every route"
+	successor, endedV2 := r.ctx.endedV2.successorOf(req)
+	endedV1 := underAPIV1(req) && !awaitsAPIV1Route(req)
 	switch {
+	case endedV2:
+		code = apicode.APIRouteEnded
+		message, hint = endedV2Refusal(call, successor)
+	case underAPI(req, internalRoots):
+		code, hint = apicode.NoRoute, "GET "+requestkit.OpenAPIInternalPath+" describes every call"
 	case form.Names() == apirefusal.V2:
 		code = apicode.NoRoute
-	case underAPIV1(req) && !awaitsAPIV1Route(req):
+	case endedV1:
 		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
-		if webcaps.RequestNamesPageBuild(req) {
-			message, hint = apiV1EndedPageMessage, message
-		}
+	}
+	if (endedV1 || endedV2) && webcaps.RequestNamesPageBuild(req) {
+		message, hint = endedPageMessage, message
 	}
 	w.Header().Set("Connection", "close")
 	w.Header().Set("Cache-Control", "no-store")
@@ -1116,7 +1142,7 @@ type hintedBody struct {
 func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, req *http.Request) {
 		if r.ctx.hosts.atFormer(req) {
-			writeNoRoute(w, req)
+			r.writeNoRoute(w, req)
 			return
 		}
 		next(w, req)
@@ -1201,10 +1227,13 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-var apiV2Roots = []string{"/api/v2"}
+var (
+	problemRoots  = []string{"/api/v2", core.InternalPrefix}
+	internalRoots = []string{core.InternalPrefix}
+)
 
 func routeRefusalForm(req *http.Request) apirefusal.Form {
-	if underAPI(req, apiV2Roots) {
+	if underAPI(req, problemRoots) {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V1
@@ -1240,16 +1269,19 @@ const apiV1Index = `</api/v2>; rel="successor-version"`
 
 const apiV1EndedMessage = "Dispatch does not serve %s. " +
 	"If you typed this path or a script holds it, use its /api/v2 route: GET /api/v2 lists every route. " +
-	"If a dispatch command chose it, or its dispatch api refuses /api/v2, that command is old. " +
-	"This request stored nothing. " +
-	"To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. " +
-	"If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at /api/v2). " +
+	"If a dispatch command chose it, or if dispatch api refuses /api/v2, your dispatch command is old. " +
+	storedNothing + " " + getTheNewestCommand
+
+const storedNothing = "This request stored nothing."
+
+const getTheNewestCommand = "To get the newest command, in a Legion pod too, leave the installed plugin as it is and run: `d=$(mktemp -d /tmp/dispatch.XXXXXX); echo {} | tee $d/package.json; bun add --cwd $d --ignore-scripts @sjawhar/pi-dispatch@latest; find $d/node_modules/@sjawhar/pi-dispatch/bin/dispatch`. " +
+	"If the last line is a path, call that path in place of dispatch from now on, and send this request again with it (a path that you typed: at its new route). " +
 	"Never update a plugin that comes with an image or a dotfiles checkout (~/.omp/plugins is then a link), as in a Legion pod. " +
 	"Only if a person installed it by hand, update it too; new sessions use it. " +
 	"In Oh My Pi: omp plugin install @sjawhar/pi-envoy @sjawhar/pi-dispatch. " +
 	"In Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins."
 
-const apiV1EndedPageMessage = "Dispatch was updated and no longer takes this request, so Retry will not help. " +
+const endedPageMessage = "Dispatch was updated and no longer takes this request, so Retry will not help. " +
 	"Copy any text you typed, then reload the page (in the Dispatch app: close it and open it again). " +
 	"If your change is not there, make it again. If this message is still there, discard it."
 

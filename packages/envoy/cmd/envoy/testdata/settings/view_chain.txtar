@@ -1,0 +1,118 @@
+# config view --fields path names the file the chain chooses, in its order, as config-path did,
+# and --fields url the listener that file names. No request goes anywhere.
+fake-start listener LISTENER
+fake-start socket SOCKET unix
+exec sed -i s,@LISTENER@,$LISTENER, handed.json omp-profile/envoy.json claude/envoy.json opencode/envoy.json xdg/legion/envoy.json home.json repo/.envoy/envoy.json
+mkdir $HOME/.config/legion
+cp home.json $HOME/.config/legion/envoy.json
+env ENVOY_CONFIG_FILE=$WORK/handed.json
+env OMP_PROFILE=work
+env PI_CODING_AGENT_DIR=$WORK/omp-profile
+env CLAUDE_CODE_CHILD_SESSION=1
+env CLAUDE_CONFIG_DIR=$WORK/claude
+env OPENCODE_CONFIG_DIR=$WORK/opencode
+env XDG_CONFIG_HOME=$WORK/xdg
+
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/handed\.json$'
+exec $CLI_BINARY config view --fields url
+stdout '^'$LISTENER'/handed$'
+
+env ENVOY_CONFIG_FILE=
+exec $CLI_BINARY config view --fields path,url
+stdout '^path: \S*/omp-profile/envoy\.json$'
+stdout '^url: '$LISTENER'/profile$'
+
+env OMP_PROFILE=default
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/claude/envoy\.json$'
+
+env OMP_PROFILE=work
+env PI_CODING_AGENT_DIR=
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/claude/envoy\.json$'
+
+env CLAUDE_CONFIG_DIR=
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/opencode/envoy\.json$'
+
+env OPENCODE_CONFIG_DIR=
+exec $CLI_BINARY config view --fields path,url
+stdout '^path: \S*/xdg/legion/envoy\.json$'
+stdout '^url: '$LISTENER'/xdg$'
+
+env XDG_CONFIG_HOME=
+exec $CLI_BINARY config view --fields path,url
+stdout '^path: \S*/HOME/\.config/legion/envoy\.json$'
+stdout '^url: '$LISTENER'/home$'
+
+# Claude Code's directory counts only under CLAUDE_CODE_CHILD_SESSION=1.
+env CLAUDE_CONFIG_DIR=$WORK/claude
+env CLAUDE_CODE_CHILD_SESSION=0
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/HOME/\.config/legion/envoy\.json$'
+env CLAUDE_CODE_CHILD_SESSION=true
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/HOME/\.config/legion/envoy\.json$'
+env CLAUDE_CODE_CHILD_SESSION=
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/HOME/\.config/legion/envoy\.json$'
+env OPENCODE_CONFIG_DIR=$WORK/opencode
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/opencode/envoy\.json$'
+env OPENCODE_CONFIG_DIR=
+
+# A relative path the chain reaches is refused, naming the variable, and prints nothing.
+# leaf: config view stderr
+env XDG_CONFIG_HOME=rel
+exits 1 $CLI_BINARY config view --fields path
+! stdout .
+stderr '^SETTINGS_INVALID: XDG_CONFIG_HOME: is not an absolute path$'
+env XDG_CONFIG_HOME=
+env ENVOY_CONFIG_FILE=envoy.json
+exits 1 $CLI_BINARY config view
+! stdout .
+stderr 'ENVOY_CONFIG_FILE: is not an absolute path'
+exits 1 $CLI_BINARY config view --json
+! stdout .
+stderr '"code":"SETTINGS_INVALID"'
+stderr '"applied":"no"'
+
+# A relative variable the chain does not reach is not refused.
+env ENVOY_CONFIG_FILE=$WORK/handed.json
+env CLAUDE_CODE_CHILD_SESSION=
+env CLAUDE_CONFIG_DIR=claude
+env XDG_CONFIG_HOME=rel
+exec $CLI_BINARY config view --fields path
+stdout '^\S*/handed\.json$'
+
+# --config replaces the chain, and may be relative; a checkout's .envoy/envoy.json is never read.
+cd repo
+exec $CLI_BINARY config view --config ../handed.json --fields path
+stdout '^\.\./handed\.json$'
+env ENVOY_CONFIG_FILE=
+env CLAUDE_CONFIG_DIR=
+env XDG_CONFIG_HOME=
+exec $CLI_BINARY config view --fields path,url
+stdout '^path: \S*/HOME/\.config/legion/envoy\.json$'
+stdout '^url: '$LISTENER'/home$'
+cd $WORK
+
+rm $HOME/.config
+fake-idle listener
+fake-idle socket
+
+-- handed.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@/handed"}}
+-- omp-profile/envoy.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@/profile"}}
+-- claude/envoy.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@/claude"}}
+-- opencode/envoy.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@/opencode"}}
+-- xdg/legion/envoy.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@/xdg"}}
+-- home.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@/home"}}
+-- repo/.envoy/envoy.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@/repo","token":"repo"}}

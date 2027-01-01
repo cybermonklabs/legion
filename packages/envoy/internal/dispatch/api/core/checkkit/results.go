@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -194,6 +196,7 @@ func (s *Server) DiscoverIssueChecks(
 		if gate != nil {
 			reader.gateHeads = gate.Heads
 		}
+		ctx = store.WithBackgroundPass(ctx)
 		reader.Learn(ctx, checks)
 		if finishLearning != nil {
 			finishLearning()
@@ -479,11 +482,7 @@ func plainWord(word, punctuation string) bool {
 }
 
 func (s *Server) ReadLineWords(ctx context.Context, q core.Queryer) (LineWords, error) {
-	rows, err := q.Query(ctx, `select key from projects`)
-	if err != nil {
-		return LineWords{}, err
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	keys, err := access.ProjectKeys(ctx, q)
 	if err != nil {
 		return LineWords{}, err
 	}

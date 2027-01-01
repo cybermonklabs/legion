@@ -14,11 +14,15 @@ export function usePressedReason(
   if (stale) setPressed(undefined);
   const pressedReason = stale ? undefined : pressed?.said;
   const pressedReasonId = useId();
-  const refusedPress = () => {
-    if (outlined && submitReason !== undefined && submitReason !== outlineReason) {
-      setPressed({ at: pressedAt, said: submitReason });
+  const pressRefusal = (said: string | undefined) => {
+    if (outlined && said !== undefined && said !== outlineReason) {
+      setPressed({ at: pressedAt, said });
     }
   };
-
-  return { pressedReason, pressedReasonId, refusedPress };
+  return {
+    pressedReason,
+    pressedReasonId,
+    pressRefusal,
+    refusedPress: () => pressRefusal(submitReason),
+  };
 }

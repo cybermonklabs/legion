@@ -1,0 +1,70 @@
+# c-writes part (3) on the standalone path and on each socket kind: a keyed write after its
+# request bytes went out. The fake listener drops the first answer after it read the request, or
+# answers 500, or answers 408. Each records exactly two requests with the same key, 125 to 250 ms
+# apart, and the second answer decides the exit. A publish whose answer is dropped does the same.
+[socket] env ENVOY_TEST_ANCESTRY=omp
+[!socket] env ENVOY_TEST_ANCESTRY=timer
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+env ENVOY_MACHINE_ID=machine-1
+[socket] fake-start socket ENVOY_AGENT_SOCKET unix
+[socket] kind-session session.route 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+[socket] fake-route socket GET /session session.route
+
+fake-start dropped ENVOY_URL
+fake-route dropped POST /v1/messages/send dropped.route
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt
+stdout '^Sent e-1 to 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 \(connected\)$'
+fake-count dropped POST /v1/messages/send 2
+fake-field dropped POST /v1/messages/send /idempotency_key same
+fake-request-gaps dropped POST /v1/messages/send 125 300
+
+fake-start failed ENVOY_URL
+fake-route failed POST /v1/messages/send failed.route
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-500 --json
+cmp stdout sent.json
+fake-count failed POST /v1/messages/send 2
+fake-field failed POST /v1/messages/send /idempotency_key 2 '^key-500$'
+fake-field failed POST /v1/messages/send /idempotency_key same
+fake-request-gaps failed POST /v1/messages/send 125 300
+
+fake-start timeout ENVOY_URL
+fake-route timeout POST /v1/messages/send timeout.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-408 --json
+! stdout .
+stderr '"code":"KEPT"'
+stderr '"applied":"yes"'
+fake-count timeout POST /v1/messages/send 2
+fake-field timeout POST /v1/messages/send /idempotency_key same
+fake-request-gaps timeout POST /v1/messages/send 125 300
+
+fake-start publish ENVOY_URL
+fake-route publish POST /v1/messages/publish published-dropped.route
+envoy-exit 0 topic publish notifications.team.example --message-file body.txt
+fake-count publish POST /v1/messages/publish 2
+fake-field publish POST /v1/messages/publish /idempotency_key same
+fake-request-gaps publish POST /v1/messages/publish 125 300
+
+-- dropped.route --
+[{"drop":true},{"body_file":"sent.json"}]
+-- failed.route --
+[{"status":500,"body_file":"failed.json"},{"body_file":"sent.json"}]
+-- failed.json --
+{"error":"the store failed"}
+-- timeout.route --
+[{"status":408,"body_file":"timeout.json"},{"status":202,"body_file":"kept.json"}]
+-- timeout.json --
+{"error":"request timeout"}
+-- kept.json --
+{"event_id":"e-4","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"kept","kept_until":99}
+-- published-dropped.route --
+[{"drop":true},{"body_file":"published.json"}]
+-- body.txt --
+hello
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}

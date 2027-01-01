@@ -79,15 +79,6 @@ func (e *UnreadError) Unwrap() error { return e.Err }
 // the answer into answer, unless that is nil. It returns the answer's status, with a *Refusal or an
 // *UnreadError too, and 0 when no answer came.
 func (c *Client) Call(ctx context.Context, method, path string, body, answer any) (int, error) {
-	return c.call(ctx, method, path, body, func(read []byte) error {
-		if answer == nil {
-			return nil
-		}
-		return decodeFirst(read, answer)
-	})
-}
-
-func (c *Client) call(ctx context.Context, method, path string, body any, decode func([]byte) error) (int, error) {
 	route := routeOf(method, path)
 	var encoded []byte
 	if body != nil {
@@ -108,8 +99,8 @@ func (c *Client) call(ctx context.Context, method, path string, body any, decode
 		return got.status, &Refusal{Route: route, Status: got.status, Header: got.header, Body: got.body}
 	}
 	err = got.unread
-	if err == nil {
-		err = decode(got.body)
+	if err == nil && answer != nil {
+		err = json.NewDecoder(bytes.NewReader(got.body)).Decode(answer)
 	}
 	if err != nil {
 		return got.status, &UnreadError{Route: route, Err: err}
@@ -168,20 +159,13 @@ func (c *Client) read(body io.Reader) ([]byte, error) {
 	return read, err
 }
 
-func decodeFirst(read []byte, answer any) error {
-	return json.NewDecoder(bytes.NewReader(read)).Decode(answer)
-}
-
 func list[Row any](ctx context.Context, c *Client, path string) ([]Row, error) {
 	var rows []Row
-	_, err := c.call(ctx, http.MethodGet, path, nil, func(read []byte) error {
-		if !bytes.HasPrefix(bytes.TrimSpace(read), []byte("[")) {
-			return errors.New("it is not a JSON array")
-		}
-		return decodeFirst(read, &rows)
-	})
-	if err != nil {
+	if _, err := c.Call(ctx, http.MethodGet, path, nil, &rows); err != nil {
 		return nil, err
+	}
+	if rows == nil {
+		return nil, &UnreadError{Route: routeOf(http.MethodGet, path), Err: errors.New("it is null and not a list")}
 	}
 	return rows, nil
 }

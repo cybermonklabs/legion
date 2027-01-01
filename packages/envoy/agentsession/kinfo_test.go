@@ -11,16 +11,11 @@ import (
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 )
 
-// pComm is name as darwin's p_comm holds it: 17 bytes, NUL after the name, and whatever bytes
-// were there before after that.
 func pComm(name string) []byte {
 	comm := []byte("\x00stale-bytes-here")
 	return append([]byte(name), comm[:17-len(name)]...)
 }
 
-// sysctlTable is a fake sysctl kern.proc.pid: each process of chain, nearest first, has the next
-// one as its parent, and the last one has none; any other id answers as sysctl does for no
-// process, with a zeroed record.
 func sysctlTable(chain []agentsession.Process) func(pid int) (agentsession.Kinfo, error) {
 	table := map[int]agentsession.Kinfo{}
 	for i, p := range chain {

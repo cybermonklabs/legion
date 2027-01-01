@@ -1,0 +1,84 @@
+# c-writes part (5) on the standalone path and on each socket kind: no retry on an answer. A 429,
+# a 400 refusal, a refusal with retry_after_seconds and a 2xx whose body was lost each record one
+# request. When the second attempt after a dropped answer gets no answer either, the command exits
+# 75 and names the key. When the second attempt is refused after a first attempt with no answer,
+# the command exits 75 and does not say that nothing is stored.
+[socket] env ENVOY_TEST_ANCESTRY=omp
+[!socket] env ENVOY_TEST_ANCESTRY=timer
+env ENVOY_TEST_SOCKET_TIMEOUT=2s
+env ENVOY_MACHINE_ID=machine-1
+[socket] fake-start socket ENVOY_AGENT_SOCKET unix
+[socket] kind-session session.route 5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f
+[socket] fake-route socket GET /session session.route
+
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send limited.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-1 --json
+! stdout .
+stderr '"code":"RATE_LIMITED"'
+fake-count listener POST /v1/messages/send 1
+
+fake-route listener POST /v1/messages/send refused.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-2 --json
+! stdout .
+stderr '"applied":"no"'
+fake-count listener POST /v1/messages/send 2
+
+fake-route listener POST /v1/messages/send later.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-3 --json
+! stdout .
+stderr '"applied":"no"'
+fake-count listener POST /v1/messages/send 3
+
+fake-route listener POST /v1/messages/send cut.route
+envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-4 --json
+! stdout .
+stderr '"applied":"answer_lost"'
+stderr '"idempotency_key":"key-4"'
+fake-count listener POST /v1/messages/send 4
+
+fake-start twice ENVOY_URL
+fake-route twice POST /v1/messages/send dropped.route
+envoy-exit 75 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-5 --json
+! stdout .
+stderr '"applied":"unknown"'
+stderr '"idempotency_key":"key-5"'
+fake-count twice POST /v1/messages/send 2
+
+fake-start then-refused ENVOY_URL
+fake-route then-refused POST /v1/messages/send dropped-then-refused.route
+envoy-exit 75 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-6
+! stdout .
+stderr 'Applied: unknown'
+! stderr 'Applied: no'
+stderr 'Idempotency key: key-6'
+fake-count then-refused POST /v1/messages/send 2
+
+-- limited.route --
+[{"status":429,"body_file":"limited.json"}]
+-- limited.json --
+{"error":"too many requests","retry_after_seconds":5}
+-- refused.route --
+[{"status":400,"body_file":"refused.json"}]
+-- refused.json --
+{"error":"the recipient refuses messages"}
+-- later.route --
+[{"status":409,"body_file":"later.json"}]
+-- later.json --
+{"error":"the recipient is busy","retry_after_seconds":5}
+-- cut.route --
+[{"status":200,"headers":{"Content-Length":["400"]},"body_file":"sent.json"}]
+-- dropped.route --
+[{"drop":true}]
+-- dropped-then-refused.route --
+[{"drop":true},{"status":400,"body_file":"refused.json"}]
+-- body.txt --
+hello
+-- sent.route --
+[{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}

@@ -191,8 +191,6 @@ func Detect(lookup Lookup, ancestry Ancestry) Detection {
 	return d
 }
 
-// firstSession returns the first variable of order whose value has the form of a session id, with
-// the session id, and the variables before it that are set and do not.
 func firstSession(lookup Lookup, order []string) (string, string, []string) {
 	var passed []string
 	for _, name := range order {

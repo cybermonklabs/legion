@@ -196,7 +196,20 @@ func (c formCheck) tableRefusal(args []string) []string {
 	if !errors.As(err, &refusal) {
 		return nil
 	}
-	return refusal.Problem.Problems
+	return refusalLines(refusal)
+}
+
+// refusalLines gives the lines that envoy prints for a usage refusal, in its order: each problem,
+// then each line of its hint. A table refusal puts its header in the problems and the new forms
+// and notes in the hint, one to a line.
+func refusalLines(refusal *clikit.CommandError) []string {
+	lines := slices.Clone(refusal.Problem.Problems)
+	for line := range strings.SplitSeq(refusal.Problem.Hint, "\n") {
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // newPath says whether a line of the program's refusal is a new form: its command path, as the
@@ -245,12 +258,12 @@ func (c formCheck) executableRow() (clikit.MigrationRow, bool) {
 // form, such as that of a --source other than envoy, is quoted. Where the program refuses nothing
 // by the table, as envoy role --json with no ROLE, the check names the command path of each new
 // form of the command's rows.
-func (c formCheck) oldForm(command string, args []string) verdict {
+func (c formCheck) oldForm(command string, args []string) formVerdict {
 	lines := c.tableRefusal(args)
 	forms := slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return !c.newPath(line) })
 	switch {
 	case len(forms) == 0 && len(lines) > 0:
-		return verdict{problem: fmt.Sprintf("envoy %s is refused: %s", command, strings.Join(lines, " ")), row: true}
+		return formVerdict{problem: fmt.Sprintf("envoy %s is refused: %s", command, strings.Join(lines, " ")), row: true}
 	case len(forms) == 0:
 		forms = c.paths(command)
 	}
@@ -258,7 +271,7 @@ func (c formCheck) oldForm(command string, args []string) verdict {
 	if len(forms) > 1 {
 		class = split
 	}
-	return verdict{problem: fmt.Sprintf("envoy %s is %s: use %s", command, class, strings.Join(forms, " or ")), replacements: forms, row: true}
+	return formVerdict{problem: fmt.Sprintf("envoy %s is %s: use %s", command, class, strings.Join(forms, " or ")), replacements: forms, row: true}
 }
 
 func trimmed(token string) string {
@@ -367,7 +380,7 @@ func showsCommand(words []word, p place) bool {
 	return slices.ContainsFunc(words, isFlag) || (len(words) > 0 && strings.HasPrefix(words[0].text, "--") && !words[0].quoted)
 }
 
-type verdict struct {
+type formVerdict struct {
 	problem      string
 	replacements []string
 	row          bool
@@ -382,10 +395,10 @@ type verdict struct {
 // first word fails only where the text shows a command (decision 78), an unknown path fails with
 // --help too, and a leaf's operands and the flags' values are not judged. Of an unknown path and
 // an unknown flag, it names the one that the text writes first.
-func (c formCheck) problem(words []word, p place) verdict {
+func (c formCheck) problem(words []word, p place) formVerdict {
 	first := showsCommand(words, p)
 	if first && len(words) > 1 && words[0].text == "--" && !words[0].quoted {
-		return verdict{problem: "envoy runs no command after --"}
+		return formVerdict{problem: "envoy runs no command after --"}
 	}
 	args := make([]string, len(words))
 	for i, w := range words {
@@ -399,17 +412,17 @@ func (c formCheck) problem(words []word, p place) verdict {
 	_ = loose.Parse(rest)
 	strict := flagsOf(cmd)
 	unknown := unknownFlagName(strict.Parse(rest))
-	retiredGroup := func() (verdict, bool) {
+	retiredGroup := func() (formVerdict, bool) {
 		if c.retires(cmd.Name()) && cmd.Parent() == c.root && cmd.HasSubCommands() {
 			return c.oldForm(cmd.Name(), args), true
 		}
-		return verdict{}, false
+		return formVerdict{}, false
 	}
-	noFlag := func() verdict {
+	noFlag := func() formVerdict {
 		if v, ok := retiredGroup(); ok {
 			return v
 		}
-		return verdict{problem: fmt.Sprintf("%s has no flag %s", cmd.CommandPath(), unknown)}
+		return formVerdict{problem: fmt.Sprintf("%s has no flag %s", cmd.CommandPath(), unknown)}
 	}
 	if positional := loose.Args(); cmd.HasSubCommands() && len(positional) > 0 {
 		next := positional[0]
@@ -420,7 +433,7 @@ func (c formCheck) problem(words []word, p place) verdict {
 			if v, ok := retiredGroup(); ok {
 				return v
 			}
-			return verdict{}
+			return formVerdict{}
 		case cmd == c.root:
 			if c.retires(next) {
 				return c.oldForm(next, args)
@@ -429,7 +442,7 @@ func (c formCheck) problem(words []word, p place) verdict {
 				return noFlag()
 			}
 			if first && commandWord.MatchString(next) {
-				return verdict{problem: "envoy has no command " + next}
+				return formVerdict{problem: "envoy has no command " + next}
 			}
 		case flagFirst:
 			return noFlag()
@@ -437,7 +450,7 @@ func (c formCheck) problem(words []word, p place) verdict {
 			if v, ok := retiredGroup(); ok {
 				return v
 			}
-			return verdict{problem: fmt.Sprintf("%s has no command %s", cmd.CommandPath(), next)}
+			return formVerdict{problem: fmt.Sprintf("%s has no command %s", cmd.CommandPath(), next)}
 		}
 	}
 	if unknown != "" {
@@ -452,7 +465,7 @@ func (c formCheck) problem(words []word, p place) verdict {
 			return v
 		}
 	}
-	return verdict{}
+	return formVerdict{}
 }
 
 type textScan struct {
@@ -874,14 +887,14 @@ func TestAValuedFlagTakesTheNextWord(t *testing.T) {
 // programRefuses says whether a fresh envoy refuses args before a command runs, and what it does
 // with them: the migration table (Before), the path (Root.Find), an unknown flag (ParseFlags),
 // --help, and a group's Args. A leaf's operands and the flags' values are not in the contract.
-// Of a refusal by the migration table it quotes the problems that envoy prints: that usage error
-// carries no detail, so its Error text is empty.
+// Of a refusal by the migration table it quotes the lines that envoy prints (refusalLines): that
+// usage error carries no detail, so its Error text is empty.
 func programRefuses(args []string) (bool, string) {
 	program := newProgram(migration)
 	if _, err := program.Before(args); err != nil {
 		var refusal *clikit.CommandError
 		if errors.As(err, &refusal) && refusal.Problem.Detail == "" {
-			return true, "refuses it by the migration table: " + strings.Join(refusal.Problem.Problems, " ")
+			return true, "refuses it by the migration table: " + strings.Join(refusalLines(refusal), " ")
 		}
 		return true, "refuses it by the migration table: " + err.Error()
 	}

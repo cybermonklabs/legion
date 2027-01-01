@@ -313,7 +313,7 @@ type RoleClaimSweep struct {
 // had reached and ctx's error, and StartRoleClaimReaper writes that in one line, where a pass
 // that went on would write a WARN for each of the thousands of roles behind this one - what a
 // shutdown, or a bus outage under a deadline, would otherwise cost.
-// releaseAllRoleClaimsByScan ends its scan on an ended context for this reason too.
+// scanClaimsToRelease ends its scan on an ended context for this reason too.
 //
 // The release and the delete of a key this build cannot read are the arms that read ctx, because
 // they are the only calls an ended context can fail, and each ends the pass where it failed on an
@@ -348,6 +348,9 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 	var sweep RoleClaimSweep
 	for _, scanned := range claims {
 		role := scanned.Role
+		if !r.Serves(role) {
+			continue
+		}
 		if roles := r.roles(); roles.RefusesRead(role) != nil {
 			_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
 				return struct{}{}, roles.DeleteWithin(ctx, role, jetstream.LastRevision(scanned.Claim.Revision))

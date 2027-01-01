@@ -958,7 +958,7 @@ func TestAnAnswerLostBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 	busy := listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`}
 	for _, tc := range []struct {
 		name, applied, whose, reruns string
-		answers                      []listenerclienttest.Answer // to B, C and D; the last answers again
+		answers                      []listenerclienttest.Answer
 	}{
 		{"alone", "", "answer_lost", rerunC, []listenerclienttest.Answer{sent(sessionB), noReceipt, sent(sessionD)}},
 		{"beside an unknown step", "unknown", "unknown or answer_lost", rerunC + "; " + rerunD, []listenerclienttest.Answer{sent(sessionB), noReceipt, busy}},
@@ -991,8 +991,6 @@ func TestAnAnswerLostBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 			if len(toC) != 1 {
 				t.Fatalf("%d broadcast writes to %s; want one, as a 2xx answer is not sent again", len(toC), sessionC)
 			}
-			// The listener's answer to the caller's own key: its earlier message, marked duplicate, with
-			// its source (an answer without one is another sender's, KEY_TAKEN).
 			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","duplicate":true,"source":"agent","source_session":"` + sessionA + `","recipient":"` + sessionC + `","state":"connected"}`})
 			before := len(r.Requests("/v1/messages/send"))
 			receipt, err := ops.Send(t.Context(), envoyops.SendInput{Session: sessionC, Message: envoyops.Message{Text: "hello", IdempotencyKey: keyC}})

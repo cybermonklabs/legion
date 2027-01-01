@@ -93,7 +93,6 @@ func receiverName(expr ast.Expr) string {
 	return ""
 }
 
-// importName is the name a file gives the package at path, or "" when it does not import it.
 func importName(file *ast.File, path string) string {
 	for _, spec := range file.Imports {
 		if value, _ := strconv.Unquote(spec.Path.Value); value == path {
@@ -106,9 +105,6 @@ func importName(file *ast.File, path string) string {
 	return ""
 }
 
-// qualified writes the type expr of a file of p with each package named by its path, so that a
-// type reads the same in every file: *listenerclient.Caller becomes
-// *github.com/sjawhar/envoy/listenerclient.Caller, and a type p declares gets p's path.
 func qualified(p *lintPackage, file *ast.File, expr ast.Expr) string {
 	q := func(inner ast.Expr) string { return qualified(p, file, inner) }
 	switch expr := expr.(type) {
@@ -149,9 +145,6 @@ func qualified(p *lintPackage, file *ast.File, expr ast.Expr) string {
 	return types.ExprString(expr)
 }
 
-// scope gives the syntactic type of each local name of one function: its parameters and named
-// results, var declarations, composite literals, and the results of calls to functions the lint
-// parsed.
 type scope struct {
 	lint   *wireLint
 	pkg    *lintPackage
@@ -229,7 +222,6 @@ func (l *wireLint) problem(p *lintPackage, pos token.Pos, format string, args ..
 	l.problems = append(l.problems, p.fset.Position(pos).String()+": "+fmt.Sprintf(format, args...))
 }
 
-// field is the type of a field of a struct type that the lint parsed, named by its package path.
 func (l *wireLint) field(owner, name string) string {
 	at := strings.LastIndex(owner, ".")
 	if at < 0 {
@@ -266,7 +258,6 @@ func fileOf(p *lintPackage, node ast.Node) *ast.File {
 	return p.files[0]
 }
 
-// results are the result types of the function or method that call names, when the lint parsed it.
 func (l *wireLint) results(s *scope, call *ast.CallExpr) []string {
 	fun := call.Fun
 	if index, ok := fun.(*ast.IndexExpr); ok {
@@ -311,7 +302,6 @@ func (l *wireLint) results(s *scope, call *ast.CallExpr) []string {
 	return out
 }
 
-// walk visits each function of p with a scope that knows the types of its locals.
 func (l *wireLint) walk(p *lintPackage, visit func(*scope, ast.Node)) {
 	for _, file := range p.files {
 		for _, decl := range file.Decls {
@@ -355,8 +345,6 @@ func (l *wireLint) walk(p *lintPackage, visit func(*scope, ast.Node)) {
 	}
 }
 
-// allowed says whether typ, a qualified type of a listener or socket body, comes from the package
-// at owner: listenerwire for the listener, agentsocket for the socket.
 func (l *wireLint) allowed(typ, owner string) bool {
 	typ = strings.TrimLeft(typ, "*")
 	for strings.HasPrefix(typ, "[]") {
@@ -378,8 +366,6 @@ func (l *wireLint) allowed(typ, owner string) bool {
 	return strings.HasPrefix(typ, owner+".")
 }
 
-// assembled says whether a struct that listenerclient declares to hold an answer, such as
-// SessionsList, holds only bodies of owner in its fields.
 func (l *wireLint) assembled(p *lintPackage, name, owner string) bool {
 	spec, ok := p.types[name]
 	if !ok {
@@ -428,8 +414,6 @@ func (l *wireLint) checkMethod(owner *lintPackage, key, body string, site string
 	})
 }
 
-// callSites finds each call from p to a method of a listenerclient Caller or Client, or of an
-// agentsocket Client, and checks the types of the method's bodies.
 func (l *wireLint) callSites(p *lintPackage) {
 	l.walk(p, func(s *scope, node ast.Node) {
 		call, ok := node.(*ast.CallExpr)
@@ -453,8 +437,6 @@ func (l *wireLint) callSites(p *lintPackage) {
 	})
 }
 
-// jsonSites refuses each body that p encodes or decodes through a map, and each decode in a
-// listener path into a struct that is not a wire type.
 func (l *wireLint) jsonSites(p *lintPackage, decodesNeedWire bool) {
 	l.walk(p, func(s *scope, node ast.Node) {
 		call, ok := node.(*ast.CallExpr)
@@ -496,8 +478,6 @@ func (l *wireLint) jsonSites(p *lintPackage, decodesNeedWire bool) {
 	})
 }
 
-// copies refuses each struct of p whose JSON names or field names are those of a listenerwire
-// struct.
 func (l *wireLint) copies(p *lintPackage) {
 	wire := map[string]string{}
 	for name, spec := range l.wire.types {
@@ -523,8 +503,6 @@ func (l *wireLint) copies(p *lintPackage) {
 	}
 }
 
-// structKeys are the sorted JSON names and the sorted field names of a struct of two or more
-// named fields, each as one key.
 func structKeys(structType *ast.StructType) []string {
 	var tags, names []string
 	for _, field := range structType.Fields.List {

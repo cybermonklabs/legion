@@ -23,14 +23,12 @@ type Program struct {
 	Settings    *Settings
 	Before      func([]string) (*cobra.Command, error)
 	GroupError  func(*cobra.Command, []string) error
-	// VersionJSON gives the value that NAME --version --json prints. When it is nil, the program
-	// prints {"name":NAME,"version":Version}.
 	VersionJSON func() any
-	// Migration is the program's migration table. help --json lists it whole as its migration
-	// member, an empty list for a program with no table.
-	Migration []MigrationRow
-	decls     map[*cobra.Command]Declaration
-	prepared  bool
+	Migration   []MigrationRow
+	HeldRights  func() (held []Right, known bool)
+	decls       map[*cobra.Command]Declaration
+	prepared    bool
+	showAll     bool
 }
 
 // Declare registers metadata for a command already in the tree or about to be added to it.
@@ -157,10 +155,14 @@ func (p *Program) groupArgs(cmd *cobra.Command, args []string) error {
 				return err
 			}
 			problem.Problem.Problems = append(problem.Problem.Problems, custom.Problem.Problems...)
+			problem.Problem.Hint = custom.Problem.Hint
 		}
 	}
 	if names := suggestions(cmd, args[0]); len(names) != 0 {
-		problem.Problem.Hint = "Did you mean this?\n  " + strings.Join(names, "\n  ")
+		if problem.Problem.Hint != "" {
+			problem.Problem.Hint += "\n"
+		}
+		problem.Problem.Hint += "Did you mean this?\n  " + strings.Join(names, "\n  ")
 	}
 	return problem
 }
@@ -282,6 +284,9 @@ func (p *Program) Run(ctx context.Context, args []string) int {
 	if exit, handled := p.versionCall(args); handled {
 		return exit
 	}
+	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
+		defer hide(p.leftOut(p.Root))()
+	}
 	if p.Before != nil {
 		cmd, err := p.Before(args)
 		if err != nil {
@@ -361,7 +366,11 @@ func (p *Program) refuse(cmd *cobra.Command, args []string, err error) int {
 	if failure.Exit == BadUsage {
 		problem := &failure.Problem
 		problem.Title = "Invalid command usage"
-		problem.Detail = fmt.Sprintf("%s was not called: %d problems", cmd.CommandPath(), len(problem.Problems))
+		count, noun := len(problem.Problems), "problems"
+		if count == 1 {
+			noun = "problem"
+		}
+		problem.Detail = fmt.Sprintf("%s was not called: %d %s", cmd.CommandPath(), count, noun)
 		var flags []string
 		for _, flag := range flagsOf(cmd, p.decls[cmd]) {
 			flags = append(flags, "--"+flag.Name)

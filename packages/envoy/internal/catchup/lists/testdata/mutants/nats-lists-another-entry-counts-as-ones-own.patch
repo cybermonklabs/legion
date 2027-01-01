@@ -1,0 +1,14 @@
+# nats-lists-another-entry-counts-as-ones-own: a call that finds another entry where its own should stand takes it for its own, and no operator hears that a stranger writes the list.
+# package: ./internal/catchup/lists/
+# must fail: TestAQuietSessionsListOutlivesALossInTheLog/the_list_of_a_stranger_stands_above_the_finished_one_while_another_is_being_written
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -352,7 +352,7 @@
+ }
+ 
+ func (k *Keeper) settleOn(ctx context.Context, c *call, r *reading, taken mailrules.ListEntry, landedAgain bool, begun *mailrules.ListWrite, mark *mailrules.WholeWanted) error {
+-	ours := begun != nil && begun.Entry.WriteID == taken.WriteID
++	ours := begun != nil
+ 	if !ours && (r.finished == nil || r.finished.WriteID != taken.WriteID) {
+ 		k.settings.Found(ListForeign, r.Session)
+ 	}

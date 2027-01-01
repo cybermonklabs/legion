@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -16,11 +17,13 @@ import (
 var gitWaitDelay = 10 * time.Second
 
 // GitCommand is where and how a git command runs: Config goes before the subcommand, Env is the
-// whole environment, and a nil Stdin gives git none.
+// whole environment, a nil Stdin gives git none, and a non-nil Stdout takes what git writes to
+// stdout as git writes it, in place of Run's answer.
 type GitCommand struct {
 	Dir         string
 	Env, Config []string
 	Stdin       []byte
+	Stdout      io.Writer
 }
 
 // Run answers what git wrote to stdout, also beside an error: git merge-tree prints its conflicts
@@ -39,6 +42,9 @@ func (c GitCommand) Run(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {

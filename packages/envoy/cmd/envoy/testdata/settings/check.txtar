@@ -1,0 +1,104 @@
+# config check checks only the settings file: no variable but those that choose the file, no
+# command, no token file, no request. It exits 0 when the file passes and 1 with one problem that
+# lists every failed check.
+fake-start listener LISTENER
+fake-start other OTHER
+env ENVOY_URL=not-a-url
+env ENVOY_TOKEN='secret with space'
+env ENVOY_TOKEN_FILE=$WORK/secret-missing
+env ENVOY_NATS_URL=nats://nats.test
+
+# No file passes: Envoy reads no settings from it.
+# leaf: config check output
+exec $CLI_BINARY config check
+stdout '^\S*/XDG_CONFIG_HOME/legion/envoy\.json: passed$'
+! stderr .
+fake-idle listener
+
+# leaf: config check json
+exec $CLI_BINARY config check --json
+stdout '^\{"passed":true,"reasons":\["no file at \S*/XDG_CONFIG_HOME/legion/envoy\.json, so Envoy reads no settings from it"\]\}$'
+fake-idle listener
+
+# leaf: config check whole
+exec $CLI_BINARY config check --config off.json --json
+cmp stdout off-check.json
+
+# leaf: config check refused-field
+exits 2 $CLI_BINARY config check --config off.json --fields nope
+! stdout .
+stderr 'Available fields: passed, '
+fake-idle listener
+
+# A file that turns Envoy off passes, and its token command does not run.
+exec $CLI_BINARY config check --config off.json
+stdout '^off\.json: passed$'
+! exists ran
+
+# leaf: config check fields
+exec $CLI_BINARY config check --config off.json --json --fields passed,reasons
+stdout '^\{"passed":true,"reasons":\[\]\}$'
+exec $CLI_BINARY config check --config off.json --fields passed
+stdout '^true$'
+
+# A failed check exits 1 with one problem that lists each failure.
+# leaf: config check stderr
+exits 1 $CLI_BINARY config check --config bad-url.json
+! stdout .
+stderr '^CONFIG_INVALID: bad-url\.json did not pass 1 check of envoy\.json$'
+stderr '^- envoy\.url: must be an http or https URL$'
+exits 1 $CLI_BINARY config check --config two-problems.json
+stderr '^CONFIG_INVALID: two-problems\.json did not pass 2 checks of envoy\.json$'
+stderr '^- envoy\.extra: Unrecognized key$'
+stderr '^- envoy\.url: must be an http or https URL$'
+exits 1 $CLI_BINARY config check --config two-problems.json --json
+! stdout .
+stderr '"code":"CONFIG_INVALID"'
+stderr '"problems":\["envoy\.extra: Unrecognized key","envoy\.url: must be an http or https URL"\]'
+exits 1 $CLI_BINARY config check --config not-json.json
+stderr '^- invalid JSON at line 1, column \d+$'
+
+# The chain's file is checked like --config's; a relative chain variable is refused.
+env ENVOY_CONFIG_FILE=$WORK/bad-url.json
+exits 1 $CLI_BINARY config check
+stderr 'bad-url\.json did not pass 1 check'
+env ENVOY_CONFIG_FILE=
+env OPENCODE_CONFIG_DIR=opencode
+exits 1 $CLI_BINARY config check
+stderr '^SETTINGS_INVALID: OPENCODE_CONFIG_DIR: is not an absolute path$'
+env OPENCODE_CONFIG_DIR=
+
+# Positional words are refused as usage; the retired form names the new one.
+exits 2 $CLI_BINARY config check off.json
+
+# leaf: config check old-forms
+exits 2 $CLI_BINARY config-check off.json
+! stdout .
+stderr 'envoy config check --config FILE'
+
+# A file that names the fake listener passes and sends nothing, with ENVOY_URL naming another
+# fake or unset.
+exec sed -i s,@LISTENER@,$LISTENER, live.json
+env ENVOY_URL=$OTHER
+exec $CLI_BINARY config check --config live.json
+stdout '^live\.json: passed$'
+env ENVOY_URL=
+exec $CLI_BINARY config check --config live.json
+stdout '^live\.json: passed$'
+! exists ran
+
+fake-idle listener
+fake-idle other
+
+-- off.json --
+{"envoy":{"enabled":false,"url":"http://127.1:9020","token":"!touch ran"}}
+-- bad-url.json --
+{"envoy":{"url":"http://127.0.0.256:9020"}}
+-- two-problems.json --
+{"envoy":{"extra":1,"url":"http://127.0.0.256:9020"}}
+-- off-check.json --
+{"passed":true,"reasons":[]}
+-- live.json --
+{"envoy":{"enabled":true,"url":"@LISTENER@","token":"!touch ran"}}
+-- not-json.json --
+{"envoy":

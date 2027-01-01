@@ -1,20 +1,27 @@
 // Package seam reads the test seams of an envoy command built with the testhooks tag: a fake
-// process ancestry, a fake outcome of the session predicate, a bound on each socket call and the
-// outcome of spec R15 for the broadcast preview. Each is named by a variable that the command
-// reads through its own lookup, so a production build reads none.
+// process ancestry, a fake outcome of the session predicate, a bound on each socket call and
+// refused dials of the listener. Each is named by a variable that the command reads through its
+// own lookup, so a production build reads none.
 package seam
 
 import (
+	"context"
 	"fmt"
+	"net"
+	"net/http"
 	"slices"
+	"strconv"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 )
 
-// AncestryVar names a fake ancestry: omp, claude, codex, timer, outlived, terminal or
-// unreadable. Empty means the process's own ancestry.
+// AncestryVar names a fake ancestry: omp, claude, codex, timer, outlived, terminal, unreadable or
+// nested, a walk that ends at a nested PID namespace with no host (R7 case 5). Empty means the
+// process's own ancestry.
 const AncestryVar = "ENVOY_TEST_ANCESTRY"
 
 // SocketTimeoutVar holds a Go duration that bounds each socket call; empty or unreadable means
@@ -25,9 +32,9 @@ const SocketTimeoutVar = "ENVOY_TEST_SOCKET_TIMEOUT"
 // Empty means agentsession.Detect.
 const DetectionVar = "ENVOY_TEST_DETECTION"
 
-// PreviewWithoutReadVar set to 1 chooses spec R15 declined (envoyops.Config.PreviewWithoutRead):
-// the broadcast preview makes no connection. Empty or any other value is R15's yes.
-const PreviewWithoutReadVar = "ENVOY_TEST_PREVIEW_WITHOUT_READ"
+// ListenerRefusedDialsVar holds N, a whole number: the first N dials of the listener transport
+// are refused. Empty, unreadable or below 1 means none.
+const ListenerRefusedDialsVar = "ENVOY_TEST_LISTENER_REFUSED_DIALS"
 
 var ancestries = map[string][]agentsession.Process{
 	"omp":      agentsessiontest.UnderOhMyPi,
@@ -44,8 +51,13 @@ func Ancestry(lookup func(string) (string, bool)) agentsession.Ancestry {
 	if name == "" {
 		return agentsession.ProcessAncestry
 	}
-	if name == "unreadable" {
+	switch name {
+	case "unreadable":
 		return func() ([]agentsession.Process, error) { return nil, agentsessiontest.ErrUnreadable }
+	case "nested":
+		return func() ([]agentsession.Process, error) {
+			return slices.Clone(agentsessiontest.InNestedNamespace), agentsessiontest.ErrNestedNamespace
+		}
 	}
 	processes, ok := ancestries[name]
 	return func() ([]agentsession.Process, error) {
@@ -66,11 +78,31 @@ func SocketTimeout(lookup func(string) (string, bool)) time.Duration {
 	return bound
 }
 
-// PreviewWithoutRead reports whether PreviewWithoutReadVar, read through lookup, chooses spec R15
-// declined.
-func PreviewWithoutRead(lookup func(string) (string, bool)) bool {
-	value, _ := lookup(PreviewWithoutReadVar)
-	return value == "1"
+// ListenerTransport is the listener transport that ListenerRefusedDialsVar names through lookup,
+// or nil for http.DefaultTransport. Each of its first N dials connects to the listener, so a fake
+// listener counts the connection and its time, closes it before any byte goes out, and fails as a
+// refused connection (ECONNREFUSED) does; each later dial is a plain one. It is a fault of the
+// client, since a real TCP fake cannot refuse one dial and take the next on one address: the
+// kernel completes each handshake that a listening socket is there for before the fake can refuse
+// it, and with no listening socket it refuses every dial.
+func ListenerTransport(lookup func(string) (string, bool)) http.RoundTripper {
+	value, _ := lookup(ListenerRefusedDialsVar)
+	refused, err := strconv.Atoi(value)
+	if err != nil || refused < 1 {
+		return nil
+	}
+	var dials atomic.Int64
+	var dialer net.Dialer
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err != nil || dials.Add(1) > int64(refused) {
+			return conn, err
+		}
+		_ = conn.Close()
+		return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+	}
+	return transport
 }
 
 // Detect is the session predicate that DetectionVar names through lookup, or nil for

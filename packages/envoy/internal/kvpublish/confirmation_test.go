@@ -34,6 +34,9 @@ var atNoRevision = map[string]write{
 	"remove": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
 		return 0, kvpublish.Remove(ctx, conn, subject)
 	},
+	"once": func(ctx context.Context, conn *nats.Conn, subject string) (uint64, error) {
+		return kvpublish.Once(ctx, conn, "KV_MARKS", subject, "word.1", []byte("x"))
+	},
 }
 
 func confirmed(stream string, sequence uint64) string {

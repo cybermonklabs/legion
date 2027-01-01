@@ -45,7 +45,7 @@ func (r *runner) tell(ctx context.Context) {
 func (r *runner) reportWaits() bool {
 	requests, _ := r.savedRequests()
 	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		return saved.unsentReport() && time.Since(saved.savedAt) > commandTry
+		return saved.unsent() && time.Since(saved.savedAt) > commandTry
 	})
 }
 
@@ -75,16 +75,14 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.free() || len(r.journal.Unconfirmed()) > 0 {
-		return all
+	unsent := len(r.journal.Unconfirmed()) > 0
+	if r.conversation != "" && r.endsUnsent != unsent {
+		r.announce()
 	}
-	r.mu.Unlock()
-	passed := r.passRefusalsOn(ctx)
-	r.mu.Lock()
-	if r.free() && passed {
+	if r.free() && !unsent {
 		r.dropSaved()
 	}
-	return all && passed
+	return all
 }
 
 func (r *runner) sendSaved(ctx context.Context) (left bool) {

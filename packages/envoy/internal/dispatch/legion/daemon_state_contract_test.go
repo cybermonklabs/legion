@@ -291,25 +291,19 @@ func daemonContractWait(t testing.TB, fixture, path string, raw []byte) []string
 	}
 	wait, read := ParseWait(raw)
 	if !read {
-		return []string{fixture + path + ": the board and the stored facts do not read the wait"}
-	}
-	var answer WaitAnswer
-	if err := json.Unmarshal(raw, &answer); err != nil {
-		return []string{fixture + path + ": the metrics do not read the answer: " + err.Error()}
+		return []string{fixture + path + ": the board does not read the wait"}
 	}
 	var detail WaitDetail
 	if err := json.Unmarshal(raw, &detail); err != nil {
 		return []string{fixture + path + ": the issue read does not read the wait: " + err.Error()}
 	}
-	detailAlone := []string{"answeredBy", "artifactId", "ask", "gateVersion"}
 	var differences []string
 	for _, reader := range []struct {
 		name   string
 		read   any
 		leaves []string
 	}{
-		{"the board", wait, detailAlone},
-		{"the metrics", answer, append([]string{"kind", "since"}, detailAlone...)},
+		{"the board", wait, []string{"answeredBy", "artifactId", "ask", "gateVersion"}},
 		{"the issue read", detail, nil},
 	} {
 		selected := daemonContractObject(t, raw)
@@ -893,7 +887,7 @@ func TestDaemonStateContractRejectsFixtureFieldDrift(t *testing.T) {
 	t.Run("the readers of a renamed answer", func(t *testing.T) {
 		raw := []byte(`{"kind":"ask","since":"2026-12-26T00:00:00Z","answeredAt_renamed":"2026-12-26T01:00:00Z"}`)
 		differences := daemonContractWait(t, "state.json", "/waitingOn", raw)
-		for _, reader := range []string{"the board", "the metrics", "the issue read"} {
+		for _, reader := range []string{"the board", "the issue read"} {
 			if !slices.ContainsFunc(differences, func(difference string) bool {
 				return strings.HasPrefix(difference, reader+": state.json/waitingOn/answeredAt_renamed")
 			}) {
