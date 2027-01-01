@@ -423,7 +423,7 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 		judge.reading = pmdoc.TextReading{}
 	}
 	if judged {
-		judge.reading = readChanges(before, written)
+		judge.reading = judge.readChanges(before, written)
 		g.measured = func() pmdoc.DocumentSize { return judge.measure(written) }
 	}
 	if err := refuseGrowth(g); err != nil {
@@ -500,9 +500,10 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 		}
 		qualify := func() error {
 			var precondition *model.EditPrecondition
+			removal := model.RemovalNeedsNoToken
 			working := stillWorking(notInTransaction)
 			if write != nil {
-				precondition, working = write.precondition, write.working
+				precondition, removal, working = write.precondition, write.removal, write.working
 			}
 			if HasTableAnchorMutation(retry.ops) {
 				_, checkErr := runBatch(newBatchTree(retry.batch.beforeTree), retry.ops, func(current *batchTree, operation model.EditOp) error {
@@ -523,6 +524,12 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				start := newBatchTree(retry.batch.beforeTree)
 				start.asRead = write.asRead
 				if _, checkErr := requirePreconditionCoverage(start, retry.ops, *precondition, working); checkErr != nil {
+					return checkErr
+				}
+			}
+			if removal == model.RemovalNeedsToken {
+				held := retry.batch.beforeTree
+				if _, checkErr := runBatch(newBatchTree(held), retry.ops, refuseUnquotedRemoval(held), nil, working); checkErr != nil {
 					return checkErr
 				}
 			}

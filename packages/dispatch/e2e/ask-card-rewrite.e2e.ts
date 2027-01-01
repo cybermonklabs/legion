@@ -62,8 +62,8 @@ async function pressRewrite(page: Page, hand: Hand, askId: string): Promise<void
   await hand.grab();
   const answered = page.waitForResponse(
     (response) =>
-      response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrites`
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
   await page.keyboard.press("r");
   const response = await answered;
@@ -733,7 +733,8 @@ test("rewrite draft that loses its stream shows the final rewrite from the ask's
   try {
     const page = await alice.newPage();
     let refused = 0;
-    await page.route(/\/api\/v2\/asks\/[^/]+\/rewrites\/stream(?:\?|$)/u, (route) => {
+    await page.route(/\/api\/v2\/asks\/[^/]+\/rewrite(?:\?|$)/u, (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
       refused += 1;
       return route.fulfill({
         body: JSON.stringify({ code: "NOT_FOUND", error: "no route" }),

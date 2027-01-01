@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's database closes the rows of the command bar that nobody can place: an answer about an issue that an agent held and that no source names, and the steps, frames and plans of a run that noted no sources. Row security is off, so every answer stays as it was. Once it is on and a project is private, no request reads such a row.
+
+  The key fill closes the rows that are stored already, and `unsourced` in `key_fills` counts them. The migration `20270101160000_going_rows_closed` begins each step of the fill over these tables that has started again, and pauses the fill where it does. `update key_fill_control set paused = false;` lets it go on.
+time: 2027-01-01T15:00:00Z
+custom:
+  Issue: INFRA-10019

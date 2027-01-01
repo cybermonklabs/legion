@@ -31,7 +31,9 @@ import {
   readBackGlue,
   selectParserBuild,
   UPLOAD_PRECONDITION_GLUE_SOURCES,
+  UPLOAD_RECOVERY_GLUE,
   uploadPreconditionGlue,
+  uploadRecoveryGlue,
   VERSION_BLOCKS_GLUE,
   type VersionBlocksGlue,
   versionBlocksGlue,
@@ -141,7 +143,7 @@ test(
     mkdirSync(docs, { recursive: true });
     writeFileSync(
       path.join(docs, "ask.go"),
-      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\n"
+      "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\nfunc requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }\nfunc markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) { return pmdoc.Range{}, nil }\n"
     );
     const pmdoc = path.join(module, "internal/dispatch/pmdoc");
     mkdirSync(pmdoc, { recursive: true });
@@ -1024,6 +1026,94 @@ test("the prepared-upload glue takes the form whose upload readers the api packa
       `declares of prepareArtifactUpload, readPreparedArtifactUpload: ${declarations.join("; ")}`
     );
   }
+});
+
+const UPLOAD_RECOVERY_DECLARATIONS = {
+  withRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget, recovery RecoveryHandle[UploadRecovery]) { _, _ = w.Write([]byte("with recovery")) }',
+  withoutRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget) { _, _ = w.Write([]byte("without recovery")) }',
+  kitsWithRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) { _, _ = w.Write([]byte("documents with recovery")) }',
+  kitsWithoutRecovery:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) { _, _ = w.Write([]byte("documents without recovery")) }',
+  other:
+    'func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("other")) }',
+} as const;
+
+function uploadRecoveryModule(declaration: keyof typeof UPLOAD_RECOVERY_DECLARATIONS): string {
+  const kits = declaration === "kitsWithRecovery" || declaration === "kitsWithoutRecovery";
+  return plantedModule({
+    "internal/dispatch/api/core/artifacts.go": [
+      "package core",
+      "",
+      ...(kits ? [] : ['import "net/http"', ""]),
+      "type Server struct{}",
+      "type ArtifactTarget struct{}",
+      "type UploadRecovery struct{}",
+      "type RecoveryHandle[T any] struct{}",
+      ...(kits ? [] : ["", UPLOAD_RECOVERY_DECLARATIONS[declaration]]),
+    ],
+    ...(kits
+      ? {
+          "internal/dispatch/api/core/documentkit/artifacts.go": ["package documentkit"],
+          "internal/dispatch/api/documents/artifacts.go": [
+            "package documents",
+            "",
+            `import (\n\t"net/http"\n\n\t"${DISPATCH}/api/core"\n)`,
+            "",
+            "type Server struct{ *core.Server }",
+            "",
+            UPLOAD_RECOVERY_DECLARATIONS[declaration],
+          ],
+        }
+      : {}),
+    "internal/dispatch/api/probe.go": [
+      "package api",
+      "",
+      `import (\n\t"net/http"\n\t"net/http/httptest"\n\n\t"${DISPATCH}/api/core"\n)`,
+      "",
+      "type server struct{ *core.Server }",
+      "",
+      "func skillScenariosServer() *server { return &server{Server: &core.Server{}} }",
+      "",
+      "func Probe() string {",
+      "\tanswer := httptest.NewRecorder()",
+      '\tskillScenariosUploadArtifactFor(answer, httptest.NewRequest(http.MethodPost, "/api/v1", nil))',
+      "\treturn answer.Body.String()",
+      "}",
+    ],
+  });
+}
+
+test("the upload-recovery glue selects a buildable form for each signature of the split API's upload handler, and refuses another", () => {
+  const commit = "6".repeat(40);
+  const { withRecovery, withoutRecovery, kitsWithRecovery, kitsWithoutRecovery } =
+    UPLOAD_RECOVERY_GLUE.forms;
+  expect(selectParserBuild(ENVOY_MODULE, commit).forms.uploadRecoveryGlue).toBe(
+    kitsWithRecovery.source
+  );
+  const other = uploadRecoveryModule("other");
+  expect(() => uploadRecoveryGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its upload-recovery glue matches what ${path.join(other, "internal/dispatch/api/core")} declares of UploadArtifactFor: ${UPLOAD_RECOVERY_DECLARATIONS.other}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[UPLOAD_RECOVERY_GLUE.placed, source]], "api"));
+  for (const [declaration, source, answered] of [
+    ["withRecovery", withRecovery.source, "with recovery"],
+    ["withoutRecovery", withoutRecovery.source, "without recovery"],
+    ["kitsWithRecovery", kitsWithRecovery.source, "documents with recovery"],
+    ["kitsWithoutRecovery", kitsWithoutRecovery.source, "documents without recovery"],
+  ] as const) {
+    const module = uploadRecoveryModule(declaration);
+    expect(uploadRecoveryGlue(module, commit)).toBe(source);
+    const called = probe(module, source);
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
+  const mismatched = probe(uploadRecoveryModule("withRecovery"), withoutRecovery.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("not enough arguments in call");
 });
 
 test("the split parser decodes typed request bodies in both API packages", () => {
