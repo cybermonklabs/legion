@@ -51,7 +51,7 @@ var errProofRolledBack = errors.New("the record proof rolls back its transaction
 var (
 	commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	replayProof   = regexp.MustCompile(`^record ([1-9][0-9]*): its migration changed nothing in the schema of previous release ([0-9a-f]{40}) \([0-9]+ objects read\)$`)
+	replayProof   = regexp.MustCompile(`^record ([1-9][0-9]*): its migration changed nothing in the schema of previous release ([0-9a-f]{40}) \([0-9]+ objects read, [0-9]+ kinds counted\)$`)
 )
 
 func writeRecordProofs(dir string, proofs []recordProof) error {
@@ -112,8 +112,10 @@ func (proof recordProof) unproved(err error) error {
 
 // proveRecord applies the record's migration alone to the database in one transaction, reads the
 // schema before and after it, and rolls the transaction back. It fails where the schemas differ,
-// naming each object that differs, and where it cannot read either, apply the migration or roll it
-// back; else it prints that the migration changed nothing in the schema of the previous release.
+// naming each object and each count that differs; where it cannot read either, apply the migration
+// or roll it back; and where the read before holds no object or no count. Else it prints that the
+// migration changed nothing in the schema of the previous release, with the number of objects it
+// read and of kinds it counted.
 func proveRecord(ctx context.Context, out io.Writer, pool *pg.Pool, proof recordProof, sql string) error {
 	sum := sha256.Sum256([]byte(sql))
 	if got := hex.EncodeToString(sum[:]); got != proof.FileSHA256 {
@@ -139,24 +141,36 @@ func proveRecord(ctx context.Context, out io.Writer, pool *pg.Pool, proof record
 		}
 		return errProofRolledBack
 	})
+	objects, counts := 0, 0
+	for _, object := range before {
+		if object.kind == countKind {
+			counts++
+		} else {
+			objects++
+		}
+	}
 	switch {
 	case err == nil:
 		return proof.unproved(errors.New("its transaction committed"))
 	case !errors.Is(err, errProofRolledBack):
 		return proof.unproved(err)
-	case len(before) == 0:
+	case objects == 0:
 		return proof.unproved(errors.New("the schema read before the migration holds no object"))
+	case counts == 0:
+		return proof.unproved(errors.New("the schema read before the migration holds no count"))
 	}
 	if changes := schemaChanges(before, after); len(changes) > 0 {
 		return fmt.Errorf("record %d does not accept migration %s: it changed the schema of previous release %s:\n%s",
 			proof.Version, proof.Migration, proof.Previous, strings.Join(changes, "\n"))
 	}
-	fmt.Fprintf(out, "record %d: its migration changed nothing in the schema of previous release %s (%d objects read)\n", proof.Version, proof.Previous, len(before))
+	fmt.Fprintf(out, "record %d: its migration changed nothing in the schema of previous release %s (%d objects read, %d kinds counted)\n",
+		proof.Version, proof.Previous, objects, counts)
 	return nil
 }
 
 // schemaChanges names each object that after adds, removes or defines otherwise than before, one
-// line each, sorted by kind and name.
+// line each, sorted by kind and name; then each count that differs, sorted by name, with its number
+// before and after, a count that a read lacks being 0.
 func schemaChanges(before, after []schemaObject) []string {
 	type key struct{ kind, name string }
 	index := func(objects []schemaObject) map[key]string {
@@ -179,9 +193,18 @@ func schemaChanges(before, after []schemaObject) []string {
 			keys = append(keys, k)
 		}
 	}
-	slices.SortFunc(keys, func(a, b key) int { return cmp.Or(cmp.Compare(a.kind, b.kind), cmp.Compare(a.name, b.name)) })
+	counted := func(k key) bool { return k.kind == countKind }
+	slices.SortFunc(keys, func(a, b key) int {
+		return cmp.Or(compareBool(counted(a), counted(b)), cmp.Compare(a.kind, b.kind), cmp.Compare(a.name, b.name))
+	})
 	var changes []string
 	for _, k := range keys {
+		if counted(k) {
+			if was, is := cmp.Or(old[k], "0"), cmp.Or(next[k], "0"); was != is {
+				changes = append(changes, "  changed count "+k.name+" from "+was+" to "+is)
+			}
+			continue
+		}
 		was, had := old[k]
 		is, has := next[k]
 		verb := ""
@@ -202,6 +225,16 @@ func schemaChanges(before, after []schemaObject) []string {
 		changes = append(changes, "  "+verb+" "+object)
 	}
 	return changes
+}
+
+func compareBool(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
 }
 
 // readCatalogSchema reads the schema of the database from its catalogs, as catalogSchema says, and
@@ -246,43 +279,103 @@ func readCatalogObjects(ctx context.Context, tx *pg.MigrationTx) ([]schemaObject
 	return objects, nil
 }
 
-// schemaCatalogs are the catalogs of objects that the named kinds of catalogSchema do not read. It
-// reads each of their rows that the database made, with an OID of at least 16384, PostgreSQL's
-// FirstNormalObjectId, by pg_describe_object's name and the row's text.
+// schemaCatalogs are the catalogs of objects that the named kinds of catalogSchema do not read.
+// catalogSchema reads every row of each, the rows PostgreSQL made as well as the database's, by
+// pg_describe_object's name and the row's text.
 var schemaCatalogs = []string{
 	"pg_am", "pg_amop", "pg_amproc", "pg_cast", "pg_collation", "pg_conversion", "pg_default_acl",
 	"pg_foreign_data_wrapper", "pg_foreign_server", "pg_language", "pg_opclass", "pg_operator", "pg_opfamily",
-	"pg_publication", "pg_publication_rel", "pg_statistic_ext", "pg_transform", "pg_ts_config", "pg_ts_dict",
-	"pg_ts_parser", "pg_ts_template", "pg_user_mapping",
+	"pg_publication", "pg_publication_namespace", "pg_publication_rel", "pg_statistic_ext", "pg_transform",
+	"pg_ts_config", "pg_ts_dict", "pg_ts_parser", "pg_ts_template", "pg_user_mapping",
 }
 
-// catalogSchema reads, as rows of kind, name and definition, each schema other than pg_catalog,
-// information_schema and PostgreSQL's other pg_ schemas, and in those schemas each relation with its
-// owner, privileges, options, partition bound and key, parents, view query and sequence parameters;
-// each column with its type, NOT NULL, default, identity, generated expression, collation, privileges
-// and place; each index by pg_get_indexdef and state; each table and domain constraint by
-// pg_get_constraintdef; each trigger, internal or not, by pg_get_triggerdef and tgenabled; each
-// function by pg_get_functiondef, or an aggregate by its pg_aggregate row, with owner and privileges;
-// each type other than a relation's row type or an array type; each policy and rule; then each event
-// trigger, extension, comment on an object the database made, setting of this database, and each row
-// the database made in schemaCatalogs.
+// countedCatalogs are the catalogs of which catalogSchema counts all rows, one count each.
+var countedCatalogs = []string{
+	"pg_aggregate", "pg_am", "pg_amop", "pg_amproc", "pg_attrdef", "pg_auth_members", "pg_cast", "pg_collation",
+	"pg_conversion", "pg_default_acl", "pg_description", "pg_enum", "pg_event_trigger", "pg_extension",
+	"pg_foreign_data_wrapper", "pg_foreign_server", "pg_foreign_table", "pg_index", "pg_inherits",
+	"pg_init_privs", "pg_language", "pg_opclass", "pg_operator", "pg_opfamily", "pg_parameter_acl", "pg_policy",
+	"pg_publication", "pg_publication_namespace", "pg_publication_rel", "pg_range", "pg_rewrite", "pg_seclabel",
+	"pg_statistic_ext", "pg_tablespace", "pg_transform", "pg_trigger", "pg_ts_config", "pg_ts_config_map",
+	"pg_ts_dict", "pg_ts_parser", "pg_ts_template", "pg_user_mapping",
+}
+
+// countKind is the kind of catalogSchema's counts. A count's name is the catalog it counts and, where
+// it counts by kind, the column and the kind; its definition is the number of rows.
+const countKind = "count"
+
+// catalogSchema reads, as rows of kind, name and definition, the schema of the database in every
+// namespace, pg_catalog, information_schema and pg_toast among them:
+//   - each schema, other than a session's temporary schema, with its owner and privileges;
+//   - each relation other than an index or TOAST table, with its kind, persistence, owner, privileges
+//     and options, its TOAST table's options, row security, replica identity, partition bound and
+//     key, view query, access method, tablespace, parents, sequence parameters, the column that owns
+//     a sequence, and foreign server and options;
+//   - each column with its type, NOT NULL, default, identity, generated expression, collation,
+//     privileges, options, statistics target, place, inheritance, storage and compression;
+//   - each index by pg_get_indexdef, with its state, tablespace and statistics targets;
+//   - each table and domain constraint, each trigger, internal or not, each policy and each rule;
+//   - each function by pg_get_functiondef, or an aggregate by its pg_aggregate row, with its owner
+//     and privileges;
+//   - each type other than a relation's row type or an array type, as its pg_type row with its
+//     owner, enum labels and range;
+//   - each event trigger and extension;
+//   - each comment on an object of the database, a role, a tablespace or this database;
+//   - this database with its owner, encoding, locale, template and connection settings, tablespace
+//     and privileges;
+//   - each setting of this database, for every role or one role, and each setting of a role in every
+//     database;
+//   - each role with its attributes and without its password, each role membership, each tablespace
+//     and each privilege on a parameter;
+//   - every row of schemaCatalogs.
+//
+// A function, view or rule that PostgreSQL made, with an OID below 16384, PostgreSQL's
+// FirstNormalObjectId, it reads as the MD5 of its catalog row, which changes with the function's
+// owner, privileges, settings, cost or body and with the rule's query; a view's owner and privileges
+// are its relation's.
+//
+// Then it counts, as rows of countKind, the rows of each of countedCatalogs; the namespaces other than
+// temporary schemas; the rows of pg_class by relkind, pg_attribute's columns by dropped or not, and
+// the rows of pg_proc by prokind, pg_type by typtype, pg_constraint by contype and pg_depend by
+// deptype; this database's shared dependencies by deptype and its subscriptions; and the roles, the
+// settings and the comments on shared objects that it reads.
+//
+// It reads no other database, no setting of another database, no statistic that VACUUM or ANALYZE
+// changes, such as a relation's pages and tuples or the frozen transaction IDs, and no row of data.
+// The proof runs READ COMMITTED while the replay's other tests make, alter and drop other databases on
+// the same server, so a read of them could differ between its two reads; a migration cannot make or
+// drop a database, because CREATE DATABASE and DROP DATABASE do not run in a transaction block.
 var catalogSchema = `
 with ns as (
-  select oid, nspname from pg_namespace where nspname <> 'information_schema' and nspname !~ '^pg_'
+  select oid, nspname from pg_namespace
+), db as (
+  select oid, datname from pg_database where datname = current_database()
 )
 select 'schema'::text, format('%I', ns.nspname), row(pg_get_userbyid(n.nspowner), n.nspacl)::text
   from ns join pg_namespace n on n.oid = ns.oid
+ where ns.nspname !~ '^pg_(toast_)?temp_'
 union all
 select 'relation', format('%I.%I', ns.nspname, c.relname),
-  row(c.relkind, c.relpersistence, pg_get_userbyid(c.relowner), c.relacl, c.reloptions, c.relrowsecurity,
-      c.relforcerowsecurity, c.relreplident, c.relispartition, pg_get_expr(c.relpartbound, c.oid),
+  row(c.relkind, c.relpersistence, pg_get_userbyid(c.relowner), c.relacl, c.reloptions,
+      (select t.reloptions from pg_class t where t.oid = c.reltoastrelid),
+      c.relrowsecurity, c.relforcerowsecurity, c.relreplident, c.relispartition, pg_get_expr(c.relpartbound, c.oid),
       case when c.relkind = 'p' then pg_get_partkeydef(c.oid) end,
-      case when c.relkind in ('v', 'm') then pg_get_viewdef(c.oid) end,
+      case when c.relkind not in ('v', 'm') then null
+           when c.oid >= 16384 then pg_get_viewdef(c.oid)
+           else md5((select r.ev_action::text from pg_rewrite r where r.ev_class = c.oid and r.rulename = '_RETURN')) end,
       (select am.amname from pg_am am where am.oid = c.relam),
+      (select ts.spcname from pg_tablespace ts where ts.oid = c.reltablespace),
       (select string_agg(format('%I.%I', pn.nspname, p.relname), ',' order by i.inhseqno)
          from pg_inherits i join pg_class p on p.oid = i.inhparent join pg_namespace pn on pn.oid = p.relnamespace
         where i.inhrelid = c.oid),
-      (select s::text from pg_sequence s where s.seqrelid = c.oid))::text
+      (select s::text from pg_sequence s where s.seqrelid = c.oid),
+      (select string_agg(format('%s %I.%I.%I', d.deptype, rn.nspname, r.relname, a.attname), ',' order by d.deptype, r.oid, a.attnum)
+         from pg_depend d join pg_class r on r.oid = d.refobjid join pg_namespace rn on rn.oid = r.relnamespace
+         join pg_attribute a on a.attrelid = d.refobjid and a.attnum = d.refobjsubid
+        where c.relkind = 'S' and d.classid = 'pg_class'::regclass and d.objid = c.oid
+          and d.refclassid = 'pg_class'::regclass and d.deptype in ('a', 'i')),
+      (select row((select s.srvname from pg_foreign_server s where s.oid = f.ftserver), f.ftoptions)::text
+         from pg_foreign_table f where f.ftrelid = c.oid))::text
   from pg_class c join ns on ns.oid = c.relnamespace
  where c.relkind not in ('i', 'I', 't')
 union all
@@ -290,13 +383,16 @@ select 'column', format('%I.%I.%I', ns.nspname, c.relname, a.attname),
   row(format_type(a.atttypid, a.atttypmod), a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity,
       a.attgenerated, (select format('%I.%I', cn.nspname, co.collname)
                          from pg_collation co join pg_namespace cn on cn.oid = co.collnamespace where co.oid = a.attcollation),
-      a.attacl, a.attoptions, a.attfdwoptions, a.attnum, a.attislocal, a.attinhcount, a.attstorage, a.attcompression)::text
+      a.attacl, a.attoptions, a.attfdwoptions, a.attstattarget, a.attnum, a.attislocal, a.attinhcount, a.attstorage,
+      a.attcompression)::text
   from pg_attribute a join pg_class c on c.oid = a.attrelid join ns on ns.oid = c.relnamespace
   left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
  where a.attnum > 0 and not a.attisdropped and c.relkind not in ('i', 'I', 't')
 union all
 select 'index', format('%I.%I', ns.nspname, c.relname),
-  row(pg_get_indexdef(x.indexrelid), x.indisvalid, x.indisready, x.indislive, x.indisclustered, x.indisreplident, c.reltablespace)::text
+  row(pg_get_indexdef(x.indexrelid), x.indisvalid, x.indisready, x.indislive, x.indisclustered, x.indisreplident,
+      (select ts.spcname from pg_tablespace ts where ts.oid = c.reltablespace),
+      (select array_agg(a.attstattarget order by a.attnum) from pg_attribute a where a.attrelid = c.oid and a.attnum > 0))::text
   from pg_index x join pg_class c on c.oid = x.indexrelid join ns on ns.oid = c.relnamespace
 union all
 select case when co.contypid <> 0 then 'domain constraint' else 'constraint' end,
@@ -311,14 +407,14 @@ select case when tg.tgisinternal then 'internal trigger' else 'trigger' end,
   from pg_trigger tg join pg_class c on c.oid = tg.tgrelid join ns on ns.oid = c.relnamespace
 union all
 select 'function', format('%I.%I(%s)', ns.nspname, p.proname, pg_get_function_identity_arguments(p.oid)),
-  row(p.prokind, case when p.prokind = 'a' then (select g::text from pg_aggregate g where g.aggfnoid = p.oid)
-                      else pg_get_functiondef(p.oid) end,
-      pg_get_userbyid(p.proowner), p.proacl)::text
+  case when p.oid < 16384 then md5(p::text)
+       else row(p.prokind, case when p.prokind = 'a' then (select g::text from pg_aggregate g where g.aggfnoid = p.oid)
+                                else pg_get_functiondef(p.oid) end,
+                pg_get_userbyid(p.proowner), p.proacl)::text end
   from pg_proc p join ns on ns.oid = p.pronamespace
 union all
 select 'type', format('%I.%I', ns.nspname, t.typname),
-  row(t.typtype, pg_get_userbyid(t.typowner), t.typacl, format_type(t.typbasetype, t.typtypmod), t.typnotnull,
-      t.typdefault, t.typcollation, t.typinput::text, t.typoutput::text, t.typlen, t.typalign, t.typstorage,
+  row(t::text, pg_get_userbyid(t.typowner),
       (select string_agg(e.enumlabel, ',' order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid),
       (select rg::text from pg_range rg where rg.rngtypid = t.oid))::text
   from pg_type t join ns on ns.oid = t.typnamespace
@@ -329,7 +425,8 @@ select 'policy', format('%I.%I.%I', ns.nspname, c.relname, pol.polname),
       pg_get_expr(pol.polwithcheck, pol.polrelid))::text
   from pg_policy pol join pg_class c on c.oid = pol.polrelid join ns on ns.oid = c.relnamespace
 union all
-select 'rule', format('%I.%I.%I', ns.nspname, c.relname, ru.rulename), row(pg_get_ruledef(ru.oid), ru.ev_enabled)::text
+select 'rule', format('%I.%I.%I', ns.nspname, c.relname, ru.rulename),
+  row(case when ru.oid >= 16384 then pg_get_ruledef(ru.oid) else md5(ru::text) end, ru.ev_enabled)::text
   from pg_rewrite ru join pg_class c on c.oid = ru.ev_class join ns on ns.oid = c.relnamespace
 union all
 select 'event trigger', format('%I', et.evtname),
@@ -337,24 +434,93 @@ select 'event trigger', format('%I', et.evtname),
   from pg_event_trigger et
 union all
 select 'extension', format('%I', x.extname),
-  row(x.extversion, x.extnamespace::regnamespace::text, x.extrelocatable, x.extconfig, x.extcondition)::text
+  row(x.extversion, x.extnamespace::regnamespace::text, pg_get_userbyid(x.extowner), x.extrelocatable, x.extconfig, x.extcondition)::text
   from pg_extension x
 union all
 select 'comment on', coalesce(pg_describe_object(d.classoid, d.objoid, d.objsubid), d.classoid || '/' || d.objoid || '/' || d.objsubid),
   d.description
-  from pg_description d where d.objoid >= 16384
+  from pg_description d
 union all
-select 'database setting', case when s.setrole = 0 then 'for every role' else 'for role ' || pg_get_userbyid(s.setrole) end,
+select 'comment on', coalesce(pg_describe_object(d.classoid, d.objoid, 0), d.classoid || '/' || d.objoid),
+  d.description
+  from pg_shdescription d
+ where d.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
+    or d.classoid = 'pg_database'::regclass and d.objoid = (select oid from db)
+union all
+select 'database', format('%I', d.datname),
+  row(pg_get_userbyid(d.datdba), pg_encoding_to_char(d.encoding), d.datlocprovider, d.datistemplate, d.datallowconn,
+      d.datconnlimit, d.datcollate, d.datctype, d.datlocale, d.daticurules, d.datcollversion,
+      (select ts.spcname from pg_tablespace ts where ts.oid = d.dattablespace), d.datacl)::text
+  from pg_database d join db on db.oid = d.oid
+union all
+select 'database setting', case when s.setrole = 0 then 'for every role' else format('for role %I', pg_get_userbyid(s.setrole)) end,
   s.setconfig::text
-  from pg_db_role_setting s where s.setdatabase = (select oid from pg_database where datname = current_database())
-` + catalogRows()
+  from pg_db_role_setting s join db on db.oid = s.setdatabase
+union all
+select 'role setting', format('for role %I in every database', pg_get_userbyid(s.setrole)), s.setconfig::text
+  from pg_db_role_setting s where s.setdatabase = 0
+union all
+select 'role', format('%I', r.rolname),
+  row(r.rolsuper, r.rolinherit, r.rolcreaterole, r.rolcreatedb, r.rolcanlogin, r.rolreplication, r.rolbypassrls,
+      r.rolconnlimit, r.rolvaliduntil)::text
+  from pg_roles r
+union all
+select 'role membership', format('%I in %I granted by %I', pg_get_userbyid(m.member), pg_get_userbyid(m.roleid), pg_get_userbyid(m.grantor)),
+  row(m.admin_option, m.inherit_option, m.set_option)::text
+  from pg_auth_members m
+union all
+select 'tablespace', format('%I', ts.spcname), row(pg_get_userbyid(ts.spcowner), ts.spcacl, ts.spcoptions)::text
+  from pg_tablespace ts
+union all
+select 'parameter privilege', pa.parname, pa.paracl::text
+  from pg_parameter_acl pa
+` + catalogRows() + catalogCounts() + `union all
+select 'count', 'pg_namespace', count(*)::text from pg_namespace where nspname !~ '^pg_(toast_)?temp_'
+union all
+select 'count', 'pg_class relkind ' || relkind::text, count(*)::text from pg_class group by relkind
+union all
+select 'count', 'pg_attribute' || case when attisdropped then ' dropped' else '' end, count(*)::text
+  from pg_attribute where attnum > 0 group by attisdropped
+union all
+select 'count', 'pg_proc prokind ' || prokind::text, count(*)::text from pg_proc group by prokind
+union all
+select 'count', 'pg_type typtype ' || typtype::text, count(*)::text from pg_type group by typtype
+union all
+select 'count', 'pg_constraint contype ' || contype::text, count(*)::text from pg_constraint group by contype
+union all
+select 'count', 'pg_depend deptype ' || deptype::text, count(*)::text from pg_depend group by deptype
+union all
+select 'count', 'pg_shdepend deptype ' || deptype::text, count(*)::text from pg_shdepend where dbid = (select oid from db) group by deptype
+union all
+select 'count', 'pg_subscription', count(*)::text from pg_subscription where subdbid = (select oid from db)
+union all
+select 'count', 'pg_authid', count(*)::text from pg_roles
+union all
+select 'count', 'pg_db_role_setting', count(*)::text from pg_db_role_setting where setdatabase in (0, (select oid from db))
+union all
+select 'count', 'pg_shdescription', count(*)::text from pg_shdescription d
+ where d.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
+    or d.classoid = 'pg_database'::regclass and d.objoid = (select oid from db)
+union all
+select 'count', 'pg_shseclabel', count(*)::text from pg_shseclabel l
+ where l.classoid in ('pg_authid'::regclass, 'pg_tablespace'::regclass)
+    or l.classoid = 'pg_database'::regclass and l.objoid = (select oid from db)
+`
 
 func catalogRows() string {
 	var rows strings.Builder
 	for _, catalog := range schemaCatalogs {
-		fmt.Fprintf(&rows, "union all\nselect '', coalesce(pg_describe_object('%[1]s'::regclass, o.oid, 0), '%[1]s ' || o.oid), o::text\n  from %[1]s o where o.oid >= 16384\n", catalog)
+		fmt.Fprintf(&rows, "union all\nselect '', coalesce(pg_describe_object('%[1]s'::regclass, o.oid, 0), '%[1]s ' || o.oid), o::text\n  from %[1]s o\n", catalog)
 	}
 	return rows.String()
+}
+
+func catalogCounts() string {
+	var counts strings.Builder
+	for _, catalog := range countedCatalogs {
+		fmt.Fprintf(&counts, "union all\nselect '%[2]s', '%[1]s', count(*)::text from %[1]s\n", catalog, countKind)
+	}
+	return counts.String()
 }
 
 type provedRecord struct {

@@ -32,9 +32,11 @@ import (
 // previous is empty and replayProvesNoSchemaChange is set: the record accepts its findings against
 // any previous release, but only the PostgreSQL replay can pass the check. The replay applies the
 // recorded migration alone to the previous release's migrated test template, in a transaction that
-// rolls back, and requires the schema it reads after to equal the one it read before; without
-// -replay, the check refuses. Such a record suits a migration that changes nothing in the schema of
-// each previous release that it can meet, such as one that makes an object only where it is missing.
+// rolls back, and requires the schema it reads after, in every namespace with the roles, settings and
+// privileges of the database and its counts of objects by kind, to equal the one it read before;
+// without -replay, the check refuses. Such a record suits a migration that changes nothing in the
+// schema of each previous release that it can meet, such as one that makes an object only where it is
+// missing.
 // A record with both forms or neither accepts nothing and fails every check.
 type acceptedMigration struct {
 	version                    int
