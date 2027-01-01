@@ -161,7 +161,7 @@ func TestARuleThatHoldsNobodyLeavesARecordedHoldUnread(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			people := peoplestore.NewPgPeopleStore(database.Pool, apitest.TestSigningKey, nil)
-			membership := &identity.Membership{People: people, Rule: rule.Rule}
+			membership := &identity.Membership{People: people, Rule: rule.rule}
 			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Standing: membership})
 			token := testserver.PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson)
 			holdPerson(t, database, "alice", "")
