@@ -2607,6 +2607,9 @@ with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
 the same list.
 
+`/api/internal` holds the calls that only Dispatch's own programs make, such as the Legion daemon's.
+`GET /api/v2` and the references leave them out, and `GET /api/internal/openapi` describes them.
+
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes. An answer of theirs
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
