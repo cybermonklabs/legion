@@ -165,6 +165,8 @@ On a dry run (`--dry-run`), a check that stops at its setup (`STOPPED|not_ready|
 The restore reads them on the instance before it makes `dispatch`, so before the first row, and `prepare` reads them again on `dispatch` after the migration.
 The 1x clone, `derive`, `shape` and `failover` read them in the tool's answer before anything connects to the clone.
 A flag that is missing or differs stops the command, which names it; these flags need no `--flag-differs`.
+Query Insights is off on a prepared copy, its 1x clone and a derived copy.
+`shape`, `failover` and `calibrate` turn it on for the instance that they measure, with 0 plans a minute and no client address, since `neighbour-cpu` reads the other databases' work from it, and stop where the tool answers another form.
 The sweeper deletes each instance at its `--delete-after` time, at most 36 hours on, or 85 for a prepared copy, whose `--instance-part` starts with `prepared-`.
 A copy's build starts at its restore, at most 24 hours after the dump's snapshot, and ends at its freeze, when `prepare` writes copy.json's `ready_at` once (`loadgen copy -mark-ready`; its ranking runs with `-defer-ready`); each run on that copy starts sending load at most 24 hours after it is ready (the run's window).
 `prepare` refuses to freeze a copy that holds a private project, naming it, or a limited member (`loadgen copy -check-visibility public`), and has no flag that lets one through.

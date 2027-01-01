@@ -988,7 +988,8 @@
 #       DELETE_AFTER. SHAPE is --tier TIER, --edition ENTERPRISE|ENTERPRISE_PLUS, --zonal,
 #       --regional, --storage-type PD_SSD|HYPERDISK_BALANCED, --storage-gb N, --iops N, --throughput
 #       MBPS, --data-cache, --no-data-cache and --flag NAME=VALUE (again for each flag); set also takes
-#       --no-flag NAME, which takes a database flag away. Every NAME
+#       --no-flag NAME, which takes a database flag away, and --insights, which turns Query Insights on
+#       with no plan and no client address. Every NAME
 #       and SOURCE starts with P (lower-case letters, digits and '-', at most 78 characters),
 #       DELETE_AFTER is a UTC time YYYY-MM-DDTHH:MM:SSZ after now and at most 36 hours ahead, or 191
 #       for a create whose PART starts with prepared-, which clone refuses (the
@@ -5146,11 +5147,16 @@ scratch_shape_check() {
         shift
         continue
         ;;
+      --insights)
+        [ "$verb" = set ] || die "$cmd: --insights is set's alone: an instance is made with Query Insights off, and the run that measures it turns it on"
+        shift
+        continue
+        ;;
       --tier | --edition | --storage-type | --storage-gb | --iops | --throughput | --flag | --no-flag | --zone)
         [ $# -ge 2 ] || die "$cmd: $1 needs a value"
         v=$2
         ;;
-      *) die "$cmd: '$1' is not a SHAPE flag of $verb (--tier, --edition, --zonal, --regional, --storage-type, --storage-gb, --iops, --throughput, --data-cache, --no-data-cache or --flag; create also takes --zone, and set --no-flag)" ;;
+      *) die "$cmd: '$1' is not a SHAPE flag of $verb (--tier, --edition, --zonal, --regional, --storage-type, --storage-gb, --iops, --throughput, --data-cache, --no-data-cache or --flag; create also takes --zone, and set --no-flag and --insights)" ;;
     esac
     case $1 in
       --tier) [[ $v =~ ^db-[A-Za-z0-9-]{1,60}$ ]] || die "$cmd: --tier '$v' is not a Cloud SQL tier (for example db-custom-32-212992)" ;;

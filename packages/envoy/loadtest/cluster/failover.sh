@@ -79,7 +79,7 @@ failover_run() {
   local inst=$1 part=$2 delete_after=$3 reuse=$4 file verdict=""
   if [ -n "${OPT[make-regional]:-}" ]; then
     note "failover: making $inst regional (--make-regional), for at most $FAILOVER_REGIONAL_SECONDS s: Cloud SQL copies the whole disk to the standby's zone"
-    SCRATCH_SQL_WAIT_SECONDS=$FAILOVER_REGIONAL_SECONDS scratch_sql_run set "$inst" --regional
+    SCRATCH_SQL_WAIT_SECONDS=$FAILOVER_REGIONAL_SECONDS scratch_sql_run set "$inst" --regional --insights
   else
     scratch_sql_run start "$inst"
   fi
@@ -87,9 +87,12 @@ failover_run() {
   [ "$(jq -r .availabilityType "$file")" = REGIONAL ] ||
     die "failover: the tool answers that $inst is $(jq -r .availabilityType "$file"), so it has no standby to fail over to; give --make-regional to make it regional first"
   scratch_log_flags "$inst"
+  [ -n "${OPT[make-regional]:-}" ] || scratch_sql_run set "$inst" --insights
+  scratch_insights "$inst" on
   scratch_clone "$inst" "$part" "$delete_after"
   SCRATCH_DELETE=$SCRATCH_SQL_NAME FAILOVER_EARLIER=$SCRATCH_SQL_NAME
   scratch_log_flags "$SCRATCH_SQL_NAME"
+  scratch_insights "$SCRATCH_SQL_NAME" off
   FAILOVER_EARLIER_ADDRESS=$(jq -er .address "$SCRATCH_SQL_DIR/instance-$SCRATCH_SQL_NAME.json") && valid ip "$FAILOVER_EARLIER_ADDRESS" ||
     die "failover: the tool names no address of the clone $SCRATCH_SQL_NAME"
   scratch_up "$inst"

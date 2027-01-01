@@ -787,6 +787,7 @@ prepare_run() {
   name=$SCRATCH_SQL_NAME SCRATCH_KEPT=$SCRATCH_SQL_NAME
   scratch_track_io "$name"
   scratch_log_flags "$name"
+  scratch_insights "$name" off
   scratch_step create "$started"
   started=$(utc_ms)
   scratch_up "$name"
@@ -1360,6 +1361,7 @@ prepare_m1_clone() {
   scratch_clone "$1" "${2#"$SCRATCH_PREPARED_PART"}-m1" "$PREPARE_M1_DELETE_AFTER"
   PREPARE_M1=$SCRATCH_SQL_NAME line=$RUN_DIR/instance-$SCRATCH_SQL_NAME.json
   scratch_log_flags "$PREPARE_M1"
+  scratch_insights "$PREPARE_M1" off
   PREPARE_M1_ADDRESS=$(jq -er '.address | strings' "$line") && PREPARE_M1_SECRET=$(jq -er '.secret | strings' "$line") ||
     die "prepare: reading the 1x clone $PREPARE_M1's address and login Secret from $line failed"
   scratch_step clone-m1 "$started"
@@ -1628,6 +1630,19 @@ scratch_deadlock() {
   runner_check "$CMD: checking that $1 runs with deadlock_timeout $2 (loadgen copy -check-target -deadlock-timeout $2$also)" \
     "$CMD: the target guard of $1 with deadlock_timeout $2 refused it" "; its message is above" \
     "${3:+$3$'\n'}$(copy_script "" dispatch -check-target "-deadlock-timeout $2$also")"
+}
+
+# scratch_insights NAME on|off: Query Insights in the tool's answer for an instance, before anything
+# connects to it. It keeps plans and client addresses outside the instance, and a plan holds a statement's
+# constants. So it is on only where a run is measured, whose load neighbour-cpu reads from it, and keeps neither.
+scratch_insights() {
+  local name=$1 want=$2 file=$SCRATCH_SQL_DIR/instance-$1.json got
+  got=$(jq -r '(.insights // {}) | [.queryInsightsEnabled, .queryPlansPerMinute, .recordClientAddress] | map(if . == null then "not given" else tostring end)
+    | "enabled \(.[0]), plans \(.[1]), addresses \(.[2])"' "$file") || die "$CMD: reading $name's Query Insights from the tool's answer $file failed"
+  case $want:$got in
+    "off:enabled false,"* | "on:enabled true, plans 0, addresses false") ;;
+    *) die "$CMD: nothing connects to $name: its Query Insights has to be $want$([ "$want" = off ] || echo ' with 0 plans a minute and no client address'), and the tool answers $got" ;;
+  esac
 }
 
 # The settings that a session runs with, a role's or a database's own among them, where one differs.
@@ -2183,6 +2198,7 @@ derive_run() {
     scratch_step set "$started"
   fi
   scratch_log_flags "$name"
+  scratch_insights "$name" off
   started=$(utc_ms)
   scratch_up "$name"
   scratch_step up "$started"
@@ -2327,7 +2343,9 @@ calibrate_run() {
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" "${CALIBRATE_SHAPE[@]}"
   name=$SCRATCH_SQL_NAME SCRATCH_DELETE=$SCRATCH_SQL_NAME
+  scratch_sql_run set "$name" --insights
   scratch_track_io "$name"
+  scratch_insights "$name" on
   scratch_step create "$started"
   started=$(utc_ms)
   scratch_up "$name"
