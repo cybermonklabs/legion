@@ -18,8 +18,9 @@ import (
 // a failed status or a failed check run of another App is among the failures (foreign), or no
 // Actions run is behind them, no rerun of a job retests them: the same commit is pushed to a new
 // test branch, and that run of the full list decides. Nothing runs once more while second runs are
-// off (Bot.Reruns), after a push that is or follows a second run, or for a failure that no member
-// can have caused or that gave no result.
+// off (Bot.Reruns), after a push that is or follows a second run, or for a failure that gave no
+// result. A failure that no member can have caused runs once more too: R5 reruns before it judges a
+// cause, and GitHub's failed-test files name no failure of the base.
 func (b *Bot) gitHubSecondRun(s Staging, push StagingPush, cause Cause, evidence []GroupRun, foreign bool) SecondRunPlan {
 	if b.Reruns == nil || slices.ContainsFunc(s.Pushes, func(p StagingPush) bool { return p.N <= push.N && (p.NamedOf > 0 || len(p.Reruns) > 0) }) {
 		return SecondRunPlan{}
@@ -27,7 +28,7 @@ func (b *Bot) gitHubSecondRun(s Staging, push StagingPush, cause Cause, evidence
 	if foreign {
 		return SecondRunPlan{Full: true}
 	}
-	if verdict, _ := cause.Verdict(); verdict == CauseLands || verdict == CauseRunsAgain {
+	if verdict, _ := cause.Verdict(); verdict == CauseRunsAgain {
 		return SecondRunPlan{}
 	}
 	var runs []GroupRun

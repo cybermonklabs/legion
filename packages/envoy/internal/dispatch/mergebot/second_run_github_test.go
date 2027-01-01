@@ -309,13 +309,9 @@ func TestMergeBotRerunsTheRunsBehindFailedChecks(t *testing.T) {
 		r, _, f := gitHubRerunRig(t, mergebot.ModeStage)
 		r.g.everyRun(greenStagingJobs())
 		r.atStagingCommit(passingChecks(), verdictStatus, mergewindow.CommitStatus{Context: mergebot.CIOKCheck, State: "failure"})
-		s := r.steps(t, 4)
-		if s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushSecondRun || s.Pushes[1].NamedOf != 1 || len(f.reranRuns()) != 0 {
-			t.Fatalf("staging = %+v, reran %v; want the commit pushed again as its second run, and no rerun", s, f.reranRuns())
-		}
-		s = r.steps(t, 4)
-		if s.Verdict == "" || len(s.Pushes) != 2 || len(f.reranRuns()) != 0 {
-			t.Fatalf("staging = %+v, reran %v; want the second run judged, with no third run", s, f.reranRuns())
+		s := r.steps(t, 8)
+		if s.Verdict == "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != mergebot.PushSecondRun || s.Pushes[1].NamedOf != 1 || len(f.reranRuns()) != 0 {
+			t.Fatalf("staging = %+v, reran %v; want the commit pushed again as its second run, that run judged, no rerun and no third run", s, f.reranRuns())
 		}
 	})
 
