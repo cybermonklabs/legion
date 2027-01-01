@@ -284,6 +284,12 @@ test("the filter shows only the statements in the chosen state, says when none i
     expect(
       view.page.container.querySelector(`${inRow("check", 12)} [data-view-serves-above]`)
     ).toBeNull();
+    expect(
+      [...view.page.container.querySelectorAll(".text-page-waiting-text")].map((each) =>
+        each.hasAttribute("data-view-no-check")
+      ),
+      "the gap's colour is the no-check gap's alone"
+    ).toEqual([true]);
     expect(view.part('[data-view-filter="met"]').textContent).toBe(
       `${VIEW_WORDS.statementStates.met} 1`
     );

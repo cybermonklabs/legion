@@ -228,7 +228,7 @@ export function VerificationView(): ReactNode {
       })}
       {only !== "all" || reading.loose.length === 0 ? null : (
         <div className={PAIR} data-view-loose="">
-          <p className="pl-6 text-sm leading-prose text-page-waiting-text">{VIEW_WORDS.loose}</p>
+          <p className="pl-6 text-sm leading-prose text-page-quiet">{VIEW_WORDS.loose}</p>
           <div className={PAIR_SECOND}>
             {reading.loose.map((check) => (
               <Check
