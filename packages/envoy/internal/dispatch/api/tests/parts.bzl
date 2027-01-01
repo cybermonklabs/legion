@@ -165,7 +165,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 13)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
         "branch_discovery",
         "carried_results",
         "defined_terms",
@@ -412,6 +412,11 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    "one_source_test": _part(
+        ["one_source"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
@@ -489,6 +494,34 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "search_rerank_test": _part(
+        ["search_rerank"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_routes_test": _part(
+        ["search_rerank_routes"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_callers_test": _part(
+        ["search_rerank_callers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "search_rerank_timeouts_test": _part(
+        ["search_rerank_timeouts"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_attempts_test": _part(
+        ["session_answers_attempts"],
+        check = _SKIPS_CHECK,
+    ),
+    "session_answers_writers_test": _part(
+        ["session_answers_writers"],
+        check = _SKIPS_CHECK,
     ),
     "task_take_races_test": _part(
         ["task_take_races"],
@@ -671,9 +704,6 @@ _PARTS = {
         env_inherit = [
             "DISPATCH_APPEND_COST",
             "DISPATCH_BENCH_DATABASE_URL",
-            "DISPATCH_BENCH_HEAD",
-            "DISPATCH_BENCH_OUT",
-            "DISPATCH_BENCH_PASS",
             "DISPATCH_BENCH_TIMING",
             "DISPATCH_MARK_COST_MEASURE",
             "DISPATCH_PRIORITIES_ANSWER_FILE",
@@ -683,6 +713,8 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
+            "LEGION_TEST_FAILED_HISTORY_ARTIFACTS",
+            "LEGION_TEST_FAILED_HISTORY_PRODUCER",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
             "V1_ANSWERS_OUT",
@@ -778,7 +810,7 @@ def skipped_tests():
     left = [test for group, tests in _groups().items() if group not in _KEPT_BY_THE_GO_TEST for test in tests]
     return ["-test.skip", anchored(left)] if left else []
 
-def _declare(name, part, pattern, plain, long, capped, groups):
+def _declare(name, part, pattern, plain, long, capped, groups, extra_tools):
     """Declares one part. `plain` names the plain part that the package already has, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
@@ -805,16 +837,17 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         shared = not own_build,
         shared_inner = own_build,
         tags = part.tags,
-        tools = part.tools,
+        tools = part.tools + extra_tools,
     )
 
-def test_parts(long_parts = [], capped_parts = []):
+def test_parts(long_parts = [], capped_parts = [], part_tools = {}):
     """Declares the package's parts, after its go_test.
 
     Args:
       long_parts: the parts that keep the longer limit of _PARTS; bazel/test-size-exceptions.tsv
         has a row for each.
       capped_parts: the parts that have rows in bazel/test-case-exceptions.tsv.
+      part_tools: additional tools by part target name.
     """
     groups = _groups()
     plain = None
@@ -825,10 +858,19 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        _declare(
+            name,
+            part,
+            part.pattern or anchored(tests),
+            plain,
+            name in long_parts,
+            name in capped_parts,
+            groups,
+            part_tools.get(name, []),
+        )
         declared.append(name)
         if part.plain and not plain:
             plain = name
-    unknown = [name for name in long_parts + capped_parts if name not in declared]
+    unknown = [name for name in long_parts + capped_parts + part_tools.keys() if name not in declared]
     if unknown:
         fail("//%s: test_parts names %s, which has no test in this package" % (native.package_name(), ", ".join(unknown)))

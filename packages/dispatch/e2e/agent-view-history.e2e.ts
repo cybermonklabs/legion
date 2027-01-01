@@ -377,7 +377,7 @@ test("earlier turns load after reconnect when the view saw its first live turn b
     const turns = thread.locator("[data-message-id]");
     await expect(view.getByTitle("Connection to the session's conversation: Live")).toBeVisible();
     await expect(thread.getByTestId("agent-thread-empty")).toHaveText(
-      "Nothing yet. This session's next turn appears here as it happens."
+      "Waiting for this session to answer. A busy session can be slow to answer. Its conversation appears here when it does."
     );
     await publishAgentStreamFrame(id, turn(3, t3));
     await expect(turns).toHaveText([t3]);
