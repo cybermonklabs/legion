@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -399,6 +400,16 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		a.journal.record(method, path, w.person, key, payload, res)
 	}
 	return res
+}
+
+// transportErrorText is err without the URL that net/http puts before it: the URL can hold an owner, a
+// repository, a branch or a file of the copy.
+func transportErrorText(err error) string {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return failed.Err.Error()
+	}
+	return err.Error()
 }
 
 func isAttachment(disposition string) bool {

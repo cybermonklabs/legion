@@ -95,13 +95,13 @@ func checkAttributionStage(rows int) error {
 
 func parseAttributionRepos(text string) ([]string, error) {
 	var repos []string
-	for r := range strings.SplitSeq(text, ",") {
+	for i, r := range strings.Split(text, ",") {
 		if r == "" {
 			continue
 		}
 		owner, name, ok := strings.Cut(r, "/")
 		if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-			return nil, fmt.Errorf("-attribution-repos: %q is not owner/name", r)
+			return nil, fmt.Errorf("-attribution-repos: entry %d is not owner/name", i+1)
 		}
 		repos = append(repos, r)
 	}
@@ -156,10 +156,10 @@ func stageAttributionRows(ctx context.Context, tx pgx.Tx, repos []string, rows i
 		}
 		var last int
 		if err := tx.QueryRow(ctx, attributionStageLastNumber, repo).Scan(&last); err != nil {
-			return "", fmt.Errorf("read the last pull request number of %s: %w", repo, err)
+			return "", fmt.Errorf("read the last pull request number of repository %d of %d: %w", i+1, len(repos), err)
 		}
 		if _, err := tx.Exec(ctx, attributionStageInsert, repo, issue, attributionStageTitle, last+1, last+n); err != nil {
-			return "", fmt.Errorf("stage %d stored pull requests of %s: %w", n, repo, err)
+			return "", fmt.Errorf("stage %d stored pull requests of repository %d of %d: %w", n, i+1, len(repos), err)
 		}
 	}
 	return issue, nil
@@ -527,8 +527,8 @@ func (st *step) stageAttributionAtWindow(ctx context.Context) {
 		st.lg.Printf("attribution: staging %d stored pull requests at the window's start failed: %v", rows, err)
 		return
 	}
-	st.lg.Printf("attribution: staged %d stored pull requests crediting %s in %s at the window's start, for delivery reconcile's next attribution pass",
-		rows, issue, strings.Join(repos, ", "))
+	st.lg.Printf("attribution: staged %d stored pull requests crediting %s in %d repositories at the window's start, for delivery reconcile's next attribution pass",
+		rows, issue, len(repos))
 }
 
 func stageAttribution(ctx context.Context, pg string, repos []string, rows int) (string, error) {

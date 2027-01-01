@@ -314,3 +314,22 @@ func TestStubMergeWindowRefusesASampleItCannotRead(t *testing.T) {
 		}
 	}
 }
+
+// The stand-in's refusal reaches the log of the server that asked, so it names neither the
+// repository nor a commit's text: it says which of the request's commits is none.
+func TestStubMergeWindowRefusesWithoutTheRequestsText(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		repo   string
+		commit string
+		want   string
+	}{
+		{"plover", stubMergeWindowSHA(1), "the request's repository is not a GitHub owner/name"},
+		{"acme/widgets", "plover", "commit 2 of the request is not a full commit SHA"},
+	} {
+		err := stubMergeWindowCheck(row.repo, 1, []string{stubMergeWindowSHA(2), row.commit})
+		if err == nil || !strings.Contains(err.Error(), row.want) || strings.Contains(err.Error(), "plover") {
+			t.Errorf("the stand-in refused %+v with %v, want %q alone", row, err, row.want)
+		}
+	}
+}

@@ -199,11 +199,11 @@ func stubMergeWindowCheck(repo string, n int, commits []string) error {
 		return fmt.Errorf("a request carries at most %d questions, and this one carries %d", stubMergeWindowMaxQuestions, n)
 	}
 	if !stubMergeWindowRepoRule.MatchString(repo) {
-		return fmt.Errorf("repo %q is not a GitHub owner/name", repo)
+		return errors.New("the request's repository is not a GitHub owner/name")
 	}
-	for _, commit := range commits {
+	for i, commit := range commits {
 		if !stubMergeWindowSHARule.MatchString(commit) {
-			return fmt.Errorf("%q is not a full commit SHA (40 lowercase hex digits)", commit)
+			return fmt.Errorf("commit %d of the request is not a full commit SHA (40 lowercase hex digits)", i+1)
 		}
 	}
 	return nil

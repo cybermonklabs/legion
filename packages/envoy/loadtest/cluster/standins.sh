@@ -322,7 +322,7 @@ github_fake_start() {
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"
   repos=$(jq -r '[.heads[].repo] | unique | join(",")' "$heads") ||
     die "github fake: the runner's $COPY_DIR/seeded-heads.json is not loadgen pr-heads' list"
-  valid repos "$repos" || die "github fake: the copy's heads name no repository the fake can serve ('$repos')"
+  valid repos "$repos" || die "github fake: the copy's heads name no repository the fake can serve, among $(tr ',' '\n' <<<"$repos" | grep -c .) names"
   # shellcheck disable=SC2016 # $r is jq's variable
   state_set '.github_fake.repos = $r' --arg r "$repos"
   if [ -n "$(state '.github_fake.graphql_costs.sha256 // empty')" ]; then
