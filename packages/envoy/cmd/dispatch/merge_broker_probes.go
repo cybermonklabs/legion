@@ -80,18 +80,37 @@ func (p *mergeBrokerProbes) parkJointly(repos []string, profile string) {
 	p.joint[profile] = true
 }
 
-func (p *mergeBrokerProbes) askedWith(key string, state *parkedBrokerRepository, profile string) []string {
+func (p *mergeBrokerProbes) askedWith(key string, state *parkedBrokerRepository, profile string, now time.Time) []string {
 	repos := []string{state.repo}
 	if !p.joint[profile] {
 		return repos
 	}
 	others := slices.Sorted(maps.Keys(p.parked))
 	for _, other := range others {
-		if other != key && slices.Contains(p.parked[other].profiles, profile) {
-			repos = append(repos, p.parked[other].repo)
+		held := p.parked[other]
+		if other != key && slices.Contains(held.profiles, profile) && !now.Before(p.tryAt(now, held)) {
+			repos = append(repos, held.repo)
 		}
 	}
 	return repos
+}
+
+func (p *mergeBrokerProbes) claimDemand(profiles []string, asked [][]string) map[string][]string {
+	covered := map[string][]string{}
+	for i, profile := range profiles {
+		for _, other := range asked[i][1:] {
+			covered[other] = append(covered[other], profile)
+		}
+	}
+	claimed := map[string][]string{}
+	for other, with := range covered {
+		state := p.parked[strings.ToLower(other)]
+		if state != nil && state.pending && !slices.ContainsFunc(state.profiles, func(profile string) bool { return !slices.Contains(with, profile) }) {
+			state.pending = false
+			claimed[other] = with
+		}
+	}
+	return claimed
 }
 
 func (p *mergeBrokerProbes) servedTogether(repos []string, profile string) (resumed []string) {
@@ -161,8 +180,9 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	profiles := slices.Clone(state.profiles)
 	asked := make([][]string, len(profiles))
 	for i, profile := range profiles {
-		asked[i] = p.askedWith(key, state, profile)
+		asked[i] = p.askedWith(key, state, profile, now)
 	}
+	claimed := p.claimDemand(profiles, asked)
 	p.mu.Unlock()
 
 	var missing []string
@@ -171,21 +191,26 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	together := map[string]*jointTry{}
 	answeredAfterOutage := false
 	for i, profile := range profiles {
-		failed, err := p.broker.ProbeEach(ctx, p.apiBase, asked[i], profile)
+		read, err := p.broker.ProbeEach(ctx, p.apiBase, asked[i], profile)
 		if err == nil {
-			err = failed[state.repo]
+			err = read[state.repo]
 		}
 		for _, other := range asked[i][1:] {
+			result, wasRead := read[other]
+			if read != nil && !wasRead {
+				continue
+			}
 			try := together[other]
 			if try == nil {
 				try = &jointTry{}
 				together[other] = try
 			}
 			try.profiles = append(try.profiles, profile)
-			if failed != nil && failed[other] == nil {
+			switch {
+			case wasRead && result == nil:
 				served[profile] = append(served[profile], other)
-			} else if failed != nil && !brokertokens.Unanswered(failed[other]) {
-				try.refusal = failed[other]
+			case wasRead && !brokertokens.Unanswered(result):
+				try.refusal = result
 			}
 		}
 		if ctx.Err() != nil {
@@ -228,6 +253,11 @@ func (p *mergeBrokerProbes) beforeWrite(ctx context.Context, repo string) error 
 	for other, try := range together {
 		p.triedTogether(other, try, state.lastTry)
 	}
+	for other, with := range claimed {
+		if held := p.parked[strings.ToLower(other)]; held != nil && (together[other] == nil || len(together[other].profiles) < len(with)) {
+			held.pending = true
+		}
+	}
 	held := p.holding()
 	p.mu.Unlock()
 	p.signal()
@@ -258,19 +288,22 @@ func (p *mergeBrokerProbes) triedTogether(repo string, try *jointTry, at time.Ti
 	if try.refusal != nil {
 		state.cause = try.refusal
 	}
-	if !slices.ContainsFunc(state.profiles, func(profile string) bool { return !slices.Contains(try.profiles, profile) }) {
-		state.pending = false
-	}
 }
 
-func (p *mergeBrokerProbes) holding() *parkedBrokerRepository {
+type heldRepository struct {
+	repo  string
+	cause error
+}
+
+func (p *mergeBrokerProbes) holding() *heldRepository {
 	if len(p.parked) == 0 {
 		return nil
 	}
-	return p.parked[slices.Min(slices.Collect(maps.Keys(p.parked)))]
+	state := p.parked[slices.Min(slices.Collect(maps.Keys(p.parked)))]
+	return &heldRepository{repo: state.repo, cause: state.cause}
 }
 
-func (p *mergeBrokerProbes) logConfirmed(ctx context.Context, repo string, held *parkedBrokerRepository) {
+func (p *mergeBrokerProbes) logConfirmed(ctx context.Context, repo string, held *heldRepository) {
 	if held == nil {
 		p.log.InfoContext(ctx, "dispatch: merge bot and label writes resumed", "repository", repo)
 		return
@@ -282,7 +315,7 @@ func parkedBrokerWrite(repo string, cause error) error {
 	return fmt.Errorf("writes to %s are parked until the secrets broker serves its required profiles: %w", repo, cause)
 }
 
-func heldBrokerWrite(repo string, held *parkedBrokerRepository) error {
+func heldBrokerWrite(repo string, held *heldRepository) error {
 	return fmt.Errorf("writes to %s wait, as the start before its cap waits, until the secrets broker serves every repository's profiles; %s is still parked: %w",
 		repo, held.repo, held.cause)
 }

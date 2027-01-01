@@ -75,7 +75,7 @@ func (r *Reader) resolveTopics(ctx context.Context, report bool) time.Time {
 			t := r.now()
 			at := t.Add(wait)
 			kept, written, err := update(b, topic.PullRequest, false, func(current *Record) error {
-				if current.OwedSeq != topic.OwedSeq || current.Incarnation != topic.Incarnation || current.Resolved {
+				if current.Incarnation != topic.Incarnation || current.Resolved || absent && current.OwedSeq != topic.OwedSeq {
 					return ErrUnchanged
 				}
 				current.NextReadAt = ms(at)
@@ -83,7 +83,7 @@ func (r *Reader) resolveTopics(ctx context.Context, report bool) time.Time {
 					current.Failed, current.ParkedAt = 0, 0
 					return nil
 				}
-				current.miss(t, current.OwedSeq)
+				current.miss(t, topic.OwedSeq)
 				current.keepWake(began, t)
 				return nil
 			})

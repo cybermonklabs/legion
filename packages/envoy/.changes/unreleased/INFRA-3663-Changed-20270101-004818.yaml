@@ -4,9 +4,10 @@ body: |-
   end. At start, Dispatch stops after 10 unanswered secrets broker probes. It then starts with reads
   on and with the merge bot's and the merge window's label writes off: while the needed profile of
   any repository is not confirmed, no repository writes. It tries the probe again on a write (at
-  most one try every 2 minutes), every hour for 24 hours, after the broker answers again, and at a
-  restart; it probes the label repositories together, as at start, and keeps each repository's
-  reply. A refused profile still stops the start. The merge-state reader parks a pull request after
+  most one try every 2 minutes, and after 24 hours at most one try an hour for each repository),
+  every hour for 24 hours, after the broker answers again, and at a restart; it probes the label
+  repositories together, as at start, and keeps each repository's reply. A refused profile still
+  stops the start. The merge-state reader parks a pull request after
   6 failed reads, and a topic after 6 failed resolutions. It then tries once an hour while a session
   subscribes, and once more on an event of the pull request, a new subscriber, an answer after 3 or
   more failed or unsent queries in a row, or a reader start; a trigger that comes during a try keeps

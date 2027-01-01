@@ -663,34 +663,49 @@ func TestAWakeDuringATryThatWasAlreadyDueKeepsItsTry(t *testing.T) {
 }
 
 // Past the window of hourly tries, a new subscriber of a parked topic wakes a try no sooner than
-// an hour after its last one, as an event does: a new subscriber each minute tries it once an hour.
+// an hour after its last one, as an event does, whether it comes between lookups or while a lookup
+// that fails is in flight: a new subscriber each minute, or one in each lookup with the same
+// subscribers renewing between them, tries the topic once an hour.
 func TestNewSubscribersOfAParkedTopicPastTheWindowTryItOnceAnHour(t *testing.T) {
 	t.Parallel()
-	r := newPacedRig(t)
-	topic := testPR
-	topic.TopicOnly = true
-	tried := r.now.Add(-time.Minute)
-	holdRecords(t, r.bucket, Record{PullRequest: topic, Owed: true, OwedSeq: 1, Failed: FailedMost, Observed: []string{"s0"},
-		TriedAt: ms(tried), ParkedAt: ms(tried.Add(-FailedWindow)), NextReadAt: ms(tried.Add(FailedWait))})
-	var tries []time.Duration
-	r.reader.NewResolver = func() RepositoryResolver {
-		return func(context.Context, PullRequest) ([]PullRequest, error) {
-			tries = append(tries, r.at())
-			return nil, errors.New("502")
-		}
+	for _, during := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during a lookup %t", during), func(t *testing.T) {
+			t.Parallel()
+			r := newPacedRig(t)
+			topic := testPR
+			topic.TopicOnly = true
+			tried := r.now.Add(-time.Minute)
+			holdRecords(t, r.bucket, Record{PullRequest: topic, Owed: true, OwedSeq: 1, Failed: FailedMost, Observed: []string{"s0"},
+				TriedAt: ms(tried), ParkedAt: ms(tried.Add(-FailedWindow)), NextReadAt: ms(tried.Add(FailedWait))})
+			subscribers := staticSubscribers{topic: {"s0"}}
+			l := rigListener(r, subscribers)
+			scan := func(subscribe bool) {
+				if subscribe {
+					subscribers[topic] = append(slices.Clone(subscribers[topic]), fmt.Sprintf("s%d", len(subscribers[topic])))
+				}
+				if err := l.Scan(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var tries []time.Duration
+			r.reader.NewResolver = func() RepositoryResolver {
+				return func(context.Context, PullRequest) ([]PullRequest, error) {
+					tries = append(tries, r.at())
+					if during {
+						scan(true)
+					}
+					return nil, errors.New("502")
+				}
+			}
+			for r.at() < 2*FailedWait {
+				r.now = r.now.Add(time.Minute)
+				scan(!during)
+				r.reader.ResolveTopics(t.Context())
+			}
+			if len(tries) != 2 {
+				t.Fatalf("past the %s window, new subscribers for %s tried the parked topic at %v, want twice, an hour apart", FailedWindow, 2*FailedWait, tries)
+			}
+			requireBetween(t, "the wait between the tries", tries[1]-tries[0], FailedWait, FailedWait+time.Minute)
+		})
 	}
-	subscribers := staticSubscribers{topic: {"s0"}}
-	l := rigListener(r, subscribers)
-	for minute := 1; r.at() < 2*FailedWait; minute++ {
-		r.now = r.now.Add(time.Minute)
-		subscribers[topic] = append(slices.Clone(subscribers[topic]), fmt.Sprintf("s%d", minute))
-		if err := l.Scan(); err != nil {
-			t.Fatal(err)
-		}
-		r.reader.ResolveTopics(t.Context())
-	}
-	if len(tries) != 2 {
-		t.Fatalf("past the %s window, a new subscriber each minute for %s tried the parked topic at %v, want twice, an hour apart", FailedWindow, 2*FailedWait, tries)
-	}
-	requireBetween(t, "the wait between the tries", tries[1]-tries[0], FailedWait, FailedWait+time.Minute)
 }

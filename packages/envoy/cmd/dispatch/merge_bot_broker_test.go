@@ -927,6 +927,59 @@ func TestAConfirmedRepositoryWritesNothingWhileAnotherIsParked(t *testing.T) {
 	})
 }
 
+// A write held while another repository is parked takes that repository's name and cause under
+// the lock, so a failed try of the parked repository, which writes its cause, runs beside held
+// writes with no race.
+func TestAHeldWriteRacesNoFailedTryOfTheParkedRepository(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		const other = "acme/other"
+		boot.MergeBotModes[other] = mergebot.ModeStage
+		var hold atomic.Bool
+		release := make(chan struct{})
+		stand.readStatus = func(repo, _ string) int {
+			if repo != other {
+				return http.StatusOK
+			}
+			if hold.Load() {
+				<-release
+			}
+			return http.StatusBadGateway
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		writer := awaitCappedWriter(t, ctx, boot, app, brokerOf(t, boot), brokerBotRepo, other)
+		tokens := newMergeBot(boot, nil, nil, core.Deps{}, nil, writer).Tokens
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		synctest.Wait()
+		reads := len(stand.probeCalls())
+		hold.Store(true)
+		tried := make(chan struct{})
+		go func() {
+			defer close(tried)
+			_, _ = tokens.StagingAccess(ctx, other, false)
+		}()
+		synctest.Wait()
+		if got := len(stand.probeCalls()) - reads; got != 1 {
+			t.Fatalf("control: %s's write sent %d reads before its reply, want its one try waiting for its reply", other, got)
+		}
+		close(release)
+		held := 0
+		for running := true; running; held++ {
+			select {
+			case <-tried:
+				running = false
+			default:
+			}
+			if _, err := tokens.StagingAccess(ctx, brokerBotRepo, false); err == nil || !strings.Contains(err.Error(), other) {
+				t.Fatalf("a write of the confirmed %s while %s is parked = %v, want it held", brokerBotRepo, other, err)
+			}
+		}
+		if got := len(stand.probeCalls()) - reads; got != 1 || held < 2 {
+			t.Fatalf("control: %s's write sent %d reads beside %d held writes, want its one failed try beside held writes", other, got, held)
+		}
+	})
+}
+
 type brokerProbeStand struct {
 	mu          sync.Mutex
 	grants      int

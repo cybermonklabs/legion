@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -417,6 +418,115 @@ func TestAGroupedLabelProbeCountsAsATryOfEachRepository(t *testing.T) {
 		step(brokerHourlyRecovery+time.Hour+brokerRecoverySpacing+2*time.Second, "acme/label-only", brokerStartupProbeCap+25,
 			"the other repository was tried with the first, so its write waits for its hour")
 		step(brokerHourlyRecovery+2*time.Hour+5*time.Second, "", brokerStartupProbeCap+26, "the waiting write is tried at the end of its hour")
+	})
+}
+
+func repositoryReads(stand *brokerProbeStand) []string {
+	var reads []string
+	for _, call := range stand.probeCalls() {
+		reads = append(reads, call.what)
+	}
+	return reads
+}
+
+// A grouped label probe is a try only of the repositories that it read: when a read before a
+// repository's goes unanswered, that repository keeps its own clock. Past the 24 hours, a grouped
+// probe reads only the repositories whose own hour has passed.
+func TestAGroupedLabelProbeIsATryOnlyOfTheRepositoriesItRead(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap+24 {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		stand.readStatus = func(repo, _ string) int {
+			if repo == "acme/label-only" {
+				return http.StatusBadGateway
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, "acme/label-only"})
+		if err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.startRecovery(ctx)
+		parked := probes.parkedAt
+		time.Sleep(time.Until(parked.Add(brokerHourlyRecovery + 30*time.Minute)))
+		synctest.Wait()
+		if got, reads := stand.grantCount(), repositoryReads(stand); got != brokerStartupProbeCap+24 || len(reads) != 0 {
+			t.Fatalf("control: the start and the 24 hourly tries sent %d grant requests and reads %v, want %d and none", got, reads, brokerStartupProbeCap+24)
+		}
+		time.Sleep(time.Until(parked.Add(brokerHourlyRecovery + time.Hour + time.Second)))
+		_, _ = labels.AddHeld(ctx, "acme/label-only", 7)
+		synctest.Wait()
+		time.Sleep(time.Until(parked.Add(brokerHourlyRecovery + time.Hour + brokerRecoverySpacing + 2*time.Second)))
+		_, _ = labels.AddHeld(ctx, brokerBotRepo, 7)
+		synctest.Wait()
+		want := []string{"GET /repos/acme/label-only", "GET /repos/" + brokerBotRepo}
+		if reads, left := repositoryReads(stand), parkedLabelRepositories(probes); !slices.Equal(reads, want) || stand.grantCount() != brokerStartupProbeCap+26 || !slices.Equal(left, []string{"acme/label-only"}) {
+			t.Fatalf("after an unanswered read of acme/label-only and then a write of %s, reads %v after %d grant requests with %v parked, want reads %v after %d and only acme/label-only parked",
+				brokerBotRepo, reads, stand.grantCount(), left, want, brokerStartupProbeCap+26)
+		}
+	})
+}
+
+// A write of a repository while a grouped label probe that reads it is in flight keeps its own
+// try, as a write inside the recovery spacing does: it is tried at the spacing's end.
+func TestAWriteDuringAGroupedLabelProbeKeepsItsTry(t *testing.T) {
+	withBrokerProbeStand(t, func(t *testing.T, stand *brokerProbeStand, boot bootConfig, app *auth.AppConfig) {
+		stand.grantStatus = func(call int) int {
+			if call <= brokerStartupProbeCap {
+				return http.StatusServiceUnavailable
+			}
+			return http.StatusOK
+		}
+		var hold atomic.Bool
+		release := make(chan struct{})
+		stand.readStatus = func(repo, _ string) int {
+			switch {
+			case repo == brokerBotRepo:
+				return http.StatusForbidden
+			case hold.Load():
+				<-release
+			}
+			return http.StatusOK
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		defer stop()
+		probes := newMergeBrokerProbes(brokerOf(t, boot), boot.GitHubAPIBase, clock.Real(), slog.New(slog.DiscardHandler))
+		labels, err := newMergeWindowLabelsWith(ctx, probes, app, []string{brokerBotRepo, "acme/label-only"})
+		if err != nil {
+			t.Fatalf("label writer blocked startup at the cap: %v", err)
+		}
+		probes.startRecovery(ctx)
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		synctest.Wait()
+		hold.Store(true)
+		tried := make(chan struct{})
+		go func() {
+			defer close(tried)
+			_, _ = labels.AddHeld(ctx, "acme/label-only", 7)
+		}()
+		synctest.Wait()
+		if reads := repositoryReads(stand); len(reads) != 1 {
+			t.Fatalf("control: the grouped probe sent reads %v before its first reply, want one waiting for its reply", reads)
+		}
+		_, _ = labels.AddHeld(ctx, brokerBotRepo, 7)
+		hold.Store(false)
+		close(release)
+		<-tried
+		grants := stand.grantCount()
+		time.Sleep(brokerRecoverySpacing + time.Second)
+		synctest.Wait()
+		want := []string{"GET /repos/acme/label-only", "GET /repos/" + brokerBotRepo, "GET /repos/" + brokerBotRepo}
+		if reads := repositoryReads(stand); stand.grantCount() != grants+1 || !slices.Equal(reads, want) {
+			t.Fatalf("a write of %s during the grouped probe that refused it: %d grant requests after the probe's %d and reads %v, want its own try after %s: 1 more and reads %v",
+				brokerBotRepo, stand.grantCount(), grants, reads, brokerRecoverySpacing, want)
+		}
 	})
 }
 
