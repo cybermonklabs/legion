@@ -1359,7 +1359,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		return a.recordObservation(ctx, tx, *stored, o)
 	}
 	decision, err := a.orphan(ctx, tx, *stored, summary.Status, handed, false, summary.ClosedRootReopened)
-	if err != nil || decision == awaitsReopenedRoot {
+	if err != nil {
 		return err
 	}
 	if decision == isOrphan {
