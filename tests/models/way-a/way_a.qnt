@@ -1966,6 +1966,7 @@ module wayA {
   // ---------------- Steps ----------------
 
   action envStep: bool = any {
+    all { closed, env' = env, log' = log, mbox' = mbox, bkt' = bkt, nodes' = nodes, wire' = wire, ghost' = ghost, keepRest },
     nondet d = Set(1, 4, MIN, STALL, LIFE).oneOf() tick(d),
     nondet t = TOPICS.oneOf() publish(t),
     nondet s = SESSIONS.oneOf() any {
