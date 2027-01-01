@@ -12,18 +12,21 @@ bazel test --config=ci //scripts:dispatch_compose_credential_live_test
 ```
 
 This small, short test uses declared binaries and one loaded image; it builds or pulls nothing at test runtime.
-It loads its one image inside its own time: Dispatch, its fixtures and the staging helper all run from `//packages/envoy:dispatch_proof_image`, the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
+It loads its one image inside its own time: Dispatch, the identity issuer, the callout hub and the staging helper all run from `//packages/envoy:dispatch_proof_image`, the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
 Bazel starts the PostgreSQL server that the target declares ([Optional servers for a target](../../../docs/testing/bazel-test-services.md)) before the test runs, and stops it when the target ends.
 The test refuses a server URL whose host is no loopback address or whose port is outside the machine's local port range.
 The test gives the broker an empty database and clones Dispatch's prepared database from the `postgres_dispatch_client` service.
 The template already holds the checkout's migrations and search indexes, so both starts can use that schema directly.
 Both database commands use the declared `psql` and pass the password in `PGPASSWORD`.
 It starts its own real identity issuer, real broker and NATS auth-callout hub, and starts the production Compose Dispatch twice against that same hub.
-Two chains run side by side: `Dispatch inputs` creates the Dispatch volumes and databases, starts the issuer, stages the tokens and starts the unset-directory Dispatch; `NATS store` provisions the hub's stream and buckets on a bootstrap hub.
-When one chain fails, the other stops before its next Docker call or at its next wait step, and the failure names the chain that failed.
-The callout hub and then the broker start when both chains have ended.
+Three chains run side by side: `Dispatch inputs` creates the Dispatch volumes and databases; `NATS store` provisions the hub's stream and buckets, creates the callout hub's container, starts the issuer and the staging helper, and stages the tokens; the third has Compose resolve the unset-directory start's inputs.
+When they have ended, the unset-directory Dispatch starts.
+Then three more run side by side: the callout hub and then the broker start, the driver checks the unset-directory start's runtime, and Compose resolves the admitted start's inputs.
+When one chain fails, the others stop before their next Docker call or at their next wait step, and the failure names the chain that failed.
 Each start has its own Compose project, loopback address, data volume and database, each database cloned from the same template.
-The issuer, broker, NATS hub and production Compose Dispatch use the daemon's host network, where the broker and Dispatch reach that PostgreSQL server on the loopback.
+The broker, and the bootstrap hub that the stream and buckets are provisioned on, run as processes of the test, straight from its runfiles; the callout hub gets a copy of the bootstrap hub's store.
+The issuer, the callout hub and production Compose Dispatch run in containers on the daemon's host network, which is the test's own, so all of them reach each other and that PostgreSQL server on the loopback.
+Each start of a program costs time on a busy machine whose image is not in memory, so the driver starts the `docker` client from a copy in its private directory.
 The test uses the production entrypoint, image user and read-only token-directory bind.
 A staging helper, root in the Dispatch image, copies the token onto the Docker daemon's host, since the sandbox's file paths are not paths on that host.
 The token directory holds only `token`, mode 0644, with mode 0755 on the directory and mode 0700 on its parent.
@@ -32,30 +35,40 @@ The listener-identity token is staged outside that directory.
 The live assertions require a new authenticated `dispatch/` connection and `/healthz` with `"nats": true` for the admitted start.
 The unset-directory start must have no `NATS_SERVICE_TOKEN_FILE` in PID 1's environment, remain running, serve `/healthz` with `"nats": false`, and cause a broker `no_credential` refusal.
 The test also compares a synthetic dollar-bearing marker in Dispatch's actual database environment and checks Docker's effective limits: 2 CPUs and 2147483648 bytes of memory.
-Each wait ends by the test's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown fits within Bazel's 60-second timeout.
+The proof ends by the test's timeout less 13 seconds, and teardown ends by 55 seconds or the timeout less 3 seconds, whichever comes first, so teardown has its own time and fits within Bazel's 60-second timeout.
 Both limits count from the start of the test's process, and the test's timeout (`TEST_TIMEOUT`) is what is left of Bazel's after PostgreSQL's start.
 Sanitized logs and health, connection, refusal and resource summaries are retained in the test outputs.
 The test log records phase times and bounded sanitized container logs on failure.
-A wait reads Docker's process state of its containers when the log stream of one of them ends, and once more when the wait succeeds, so a container that stops or restarts fails the wait.
+The failure's message tells the proof from its teardown, and each of these is red:
+
+| Message | Meaning |
+| :--- | :--- |
+| `the proof failed: …` | An assertion, a start or a wait failed, or the proof's own time ended; a teardown that fails too is named after it. |
+| `the proof passed, but a container is left: …` | After teardown, Docker still lists a container with the run's ownership label; the message names its role. |
+| `the proof passed, but the clean-up ran out of time: …` | Teardown met its own deadline; the message names the step and, where Docker still answered, each container that is left. |
+| `the proof passed, but the clean-up failed: …` | Another step of teardown failed, such as the removal of a volume. |
+
+A wait reads the process state of its fixtures when the log stream of one of them ends, so a fixture that stops fails the wait.
+The driver also reads the state of every fixture, with Docker's restart count of each container, before it stops the admitted start and again as its last check, so a fixture that stopped or restarted in between fails the proof.
 Without a NATS connection, Dispatch waits 5 seconds for NATS and 5 seconds for its list of private projects before it serves.
-So the unset-directory start begins as soon as its database and the staged listener-identity token exist, before the hub starts, and those waits run while the hub, the broker and the admitted start come up.
+So the unset-directory start begins before the hub starts, and those waits run while the hub, the broker and the admitted start come up.
 The test chooses the hub's loopback address before either starts, as it does for each Dispatch; until the hub listens, Dispatch's NATS client keeps trying.
 The hub starts only after the unset-directory Dispatch: a first try that reaches the hub before the broker answers waits for the hub's authorization timeout.
 The broker starts after the unset-directory Dispatch, and the admitted container's log must hold no NATS authorization violation from its start until it stops, so a broker `no_credential` refusal is the unset-directory start's.
 That start's own log must also hold NATS's `Authorization Violation` answer, as in `envoy nats reconnect attempt failed` with `"error":"nats: Authorization Violation"`.
 A hub that does not listen yet gives `"error":"nats: no servers available for connection"` or `"error":"connection refused"` instead, which passes neither check.
-While the admitted start comes up, the driver checks the unset-directory start's runtime (process environment, network, mounts, user, entrypoint and limits), once that Dispatch has written its first log record and so runs as the container's main process.
-The last check reads that this container still runs and never restarted; it does not read those values again.
+The driver checks the runtime of each start (process environment, network, mounts, user, entrypoint and limits) once that Dispatch has written its first log record and so runs as the container's main process: the unset-directory start's while the hub and the broker start, the admitted start's while it connects.
+The last check reads that the unset-directory container still runs and never restarted; it does not read those values again.
 After the admitted checks, the driver stops the admitted container by its immutable identifier and requires Docker to remove it without force.
 Then the unset-directory start must serve HTTP, and its refusal must be in both logs.
 The driver then reads the hub's connection list until the stopped admitted start's connections are gone; any other authenticated Dispatch connection in any read fails the proof.
 The unset-directory container runs until teardown.
-Teardown removes only the run's Compose services, helper containers, volumes and staged path.
+Teardown removes only the run's Compose services, helper containers, volumes and staged path, and ends the broker.
 Cleanup retains confirmed immutable container IDs when a later inspection fails, and reconciles uncertain acquisitions only when it can read their ownership labels.
 Containers are removed by ID; volumes require fresh ownership validation because their names are not immutable IDs.
-When time permits, the batch of container removals can use more than two seconds.
-It leaves time for the volume ownership check, volume removal, staging path cleanup and staging helper removal within the same teardown deadline.
-The confirmed staging helper attempts marker-checked path removal before helper removal, including when its running state is unknown.
+Teardown removes the staging path, then every container with one command, then the volumes, and last reads which containers with the run's ownership label are left.
+Each of its Docker calls can use the time that is left, less two seconds for each later call of an ordinary teardown.
+The confirmed staging helper attempts marker-checked path removal before the containers are removed, including when its running state is unknown.
 The staging parent is created exclusively; path removal refuses a symbolic link or a mismatched ownership marker.
 Inspection and cleanup errors remain failures even when other owned resources are removed.
 An interrupted run, such as Ctrl-C, can leave its containers and volumes behind: the service wrapper kills the driver before it can clean up.
