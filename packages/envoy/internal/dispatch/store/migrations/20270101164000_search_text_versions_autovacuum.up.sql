@@ -23,4 +23,4 @@
 set local lock_timeout = '500ms';
 
 alter table public.search_text_versions
-  set (autovacuum_vacuum_scale_factor = 0.02, autovacuum_vacuum_insert_scale_factor = 0.02);
+  set (autovacuum_vacuum_scale_factor = 0.02);
