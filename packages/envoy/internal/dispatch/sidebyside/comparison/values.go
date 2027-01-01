@@ -2,6 +2,7 @@ package comparison
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -194,6 +195,11 @@ func (c *Context) sameString(left, right string) bool {
 			return c.sameBytes(lb, rb)
 		}
 	}
+	if l, ok := cursorObject(left); ok {
+		if r, ok := cursorObject(right); ok {
+			return c.sameBytes(l, r) && (left == right || c.take(aCursor))
+		}
+	}
 	if left != right {
 		left, right = c.withoutSizes(left, right)
 	}
@@ -298,6 +304,15 @@ func epochOf(value any) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.UnixMilli(n), true
+}
+
+// cursorObject decodes a text that is a JSON object in base64, as a list's cursor is.
+func cursorObject(text string) ([]byte, bool) {
+	if !strings.HasPrefix(text, "eyJ") {
+		return nil, false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(text)
+	return decoded, err == nil && json.Valid(decoded)
 }
 
 func decodedBytes(text string) ([]byte, bool) {
