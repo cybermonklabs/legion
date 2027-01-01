@@ -68,11 +68,6 @@ const (
 	// the project it got back off the Fixture, so the name itself is this package's own.
 	defaultProject = "LEGION"
 
-	// DefaultTrees is how many trees a Spec that asks for no number writes. Each tree holds
-	// issuesPerTree issues and five of them carry Legion phase work, so the default answers
-	// facts for 210 issues.
-	DefaultTrees = 42
-
 	// issuesPerTree is the root and the five children one tree writes. Every one of them but
 	// the follow-up a person filed carries Legion phase work.
 	issuesPerTree = 6
@@ -100,8 +95,8 @@ const person = `{"kind":"user","id":"alice"}`
 
 // Spec is the history Write writes: the project the issues belong to, how many trees of a root
 // and its children it holds, and the moment the history ends. The caller gives its own Now, so
-// the hours an open issue has run are the hours the caller's own computation measures. A zero
-// field takes its default: the package's own project, DefaultTrees, and this moment.
+// the hours an open issue has run are the hours the caller's own computation measures. An empty
+// Project takes the package's own, and a zero Now takes this moment.
 //
 // The other fields are off where zero, and a Spec that sets none of them writes the history every
 // golden file of this change was recorded over, row for row. They shape the history a check of
@@ -136,8 +131,8 @@ type Spec struct {
 	// implementing again for the reviewed one.
 	InBacklogOrIcebox bool
 	// Merged gives each issue the merger closes (each root and its implemented and reviewed
-	// children) a merged pull request naming it, merged an hour before its close, so the facts
-	// read its merge (metrics' Issue.MergedAt) and store it.
+	// children) a merged pull request naming it, merged an hour before its close, which
+	// metrics reads as Issue.MergedAt.
 	Merged bool
 	// Filings has each tree's Legion sessions file one issue of each class metric 4 counts besides
 	// the architect's own at design (metrics.ClassInTreeAtDesign): the implemented child's
@@ -249,9 +244,6 @@ func Write(ctx context.Context, pool *store.Pool, spec Spec) (Fixture, error) {
 func build(spec Spec) *seeding {
 	if spec.Project == "" {
 		spec.Project = defaultProject
-	}
-	if spec.Trees <= 0 {
-		spec.Trees = DefaultTrees
 	}
 	if spec.Now.IsZero() {
 		spec.Now = time.Now().UTC()

@@ -367,7 +367,7 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time, k
 	kept.age(project, slices.Concat(keys, placed), to)
 	plan := kept.plan(project, keys, placed)
 	// Each read by key reads the issues plan holds cold for its part, and none where it holds
-	// none: a computation whose consumer holds every input its scope reads sends none of them.
+	// none: a computation whose Kept holds every input its scope reads sends none of them.
 	cold := func(keys []string, read func(ctx context.Context, keys []string) error) func(context.Context) error {
 		return func(ctx context.Context) error {
 			if kept != nil && len(keys) == 0 {
@@ -650,9 +650,8 @@ func (p *Population) readFiled(ctx context.Context, pool *store.Pool, project st
 
 // readFiledIssues reads the `issue.created` event a session wrote of each named issue, whatever
 // project it belongs to, and keeps the ones a Legion session of this project filed: readFiled's
-// rule over a set of filed issues rather than a window, which is the filings a consumer that
-// recomputes some issues recomputes with them. The events are read by their issue, so the read
-// is the issues' own and never the whole log's.
+// rule over a set of filed issues rather than a window. The events are read by their issue, so the
+// read is the issues' own and never the whole log's.
 //
 // Its bound: it reads one events row per filed issue it answers, that issue's `issue.created` by
 // a session, through the partial index events_issue_created_by_session (20261211052323), and no

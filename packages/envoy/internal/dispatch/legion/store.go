@@ -113,7 +113,7 @@ func ProjectsOfSignals(ctx context.Context, q store.Queryer, payloads []string) 
 //
 // No server of this build pages the table by id. A server of an earlier release that runs the
 // worker of the Legion facts does, and the lock keeps this build's rows in its order. The lock can
-// go only once no process of such a release can serve beside this build, and a rollback can start
+// go only once no process of such a release can serve beside this build and no rollback can start
 // one.
 //
 // After it a writer locks only what no transaction waiting for it holds, so the lock closes no

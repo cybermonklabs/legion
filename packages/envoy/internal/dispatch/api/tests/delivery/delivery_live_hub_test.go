@@ -2304,21 +2304,22 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 
 // TestAnOpenLegionBoardFollowsAParentWithNoCard: an issue above a card and two roots left the
 // daemon's state, so none of them has a card, and the card's chain still climbs through that issue
-// to the first root. The issue is the card's Dispatch parent, or the tree that the daemon reports
-// for a card with no Dispatch parent. A person moves the issue under the second root. The card's
-// priority is its own, or it inherits the parent's own, so the move changes no inherited priority.
-// No event names the card's issue, the intake sends no notice and no facts row comes, and the open
-// board is sent the card in its new tree all the same.
+// to the first root. The issue is the card's Dispatch parent, the tree that the daemon reports for
+// a card with no Dispatch parent, or the parent of that tree. A person moves the issue under the
+// second root. The card's priority is its own, or it inherits the parent's own, so the move changes
+// no inherited priority. No event names the card's issue, the intake sends no notice and no facts
+// row comes, and the open board is sent the card in its new tree all the same.
 func TestAnOpenLegionBoardFollowsAParentWithNoCard(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name                          string
 		childPriority, parentPriority *int
-		reportsTree                   bool
+		reportsTree, underMoved       bool
 	}{
-		{"the card's own priority", new(2), nil, false},
-		{"a priority inherited from the moved parent", nil, new(2), false},
-		{"a card with no parent that reports the moved issue as its tree", new(2), nil, true},
+		{"the card's own priority", new(2), nil, false, false},
+		{"a priority inherited from the moved parent", nil, new(2), false, false},
+		{"a card with no parent that reports the moved issue as its tree", new(2), nil, true, false},
+		{"a card with no parent that reports a child of the moved issue as its tree", new(2), nil, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -2329,15 +2330,19 @@ func TestAnOpenLegionBoardFollowsAParentWithNoCard(t *testing.T) {
 			first := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 1, "The first root", "a", nil, "")
 			second := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 2, "The second root", "b", nil, "")
 			parent := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 3, "The parent with no card", "c", row.parentPriority, first)
-			childParent := parent
+			left := []string{first, second, parent}
+			childParent, reported := parent, parent
 			if row.reportsTree {
 				childParent = ""
 			}
+			if row.underMoved {
+				reported = apitest.SeedLegionIssue(t, rig.Database, "INFRA", 5, "The reported tree", "e", nil, parent)
+				left = append(left, reported)
+			}
 			child := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 4, "The child", "d", row.childPriority, childParent)
 			if row.reportsTree {
-				apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldTree, strconv.Quote(parent), hourAgo)
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldTree, strconv.Quote(reported), hourAgo)
 			}
-			left := []string{first, second, parent}
 			for _, issue := range left {
 				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `"planning"`, hourAgo.Add(-time.Hour))
 				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `null`, hourAgo)
