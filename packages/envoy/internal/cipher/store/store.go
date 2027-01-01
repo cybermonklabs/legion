@@ -81,6 +81,9 @@ func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Sto
 		return nil, pgdsn.ConnectError(setting, databaseURL, err)
 	}
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
+	// The statement that reads each token of a large introspection is priced far above what it costs, and
+	// PostgreSQL would compile it again at each call, for longer than it runs.
+	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "jit", "off")
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	for _, opt := range opts {
 		opt(config)

@@ -632,16 +632,16 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 // valuesUnder is one run of values under set, the set it captured.
 func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
 	began := m.clock().Now()
-	if !call.CheckedAt.IsZero() && call.CheckedAt.Before(began) {
-		began = call.CheckedAt
+	if call.Checked != nil && call.Checked.Began.Before(began) {
+		began = call.Checked.Began
 	}
 	checked, asked, err := m.checkValues(ctx, set, grantID, enrollmentID, narrowing)
 	if err != nil {
 		return Release{}, err
 	}
 	check := releaseCheck{began: began, again: func(ctx context.Context) error {
-		if call.Recheck != nil {
-			if err := call.Recheck(ctx, deref(checked.enr.Operator)); err != nil {
+		if call.Checked != nil {
+			if err := call.Checked.Again(ctx, deref(checked.enr.Operator)); err != nil {
 				return err
 			}
 		}

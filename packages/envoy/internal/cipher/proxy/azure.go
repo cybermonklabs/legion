@@ -365,7 +365,7 @@ func (s *Server) exchangeToken(info connInfo, r *http.Request, chosen pair, secr
 	// out already and failed a read that never stalled.
 	reads, endReads := s.grantReads(r.Context())
 	defer endReads()
-	minted, err := s.grants.AirlockAccessPlaceholder(reads, info.grant.GrantID, chosen.name, slot)
+	minted, err := s.grants.AirlockAccessPlaceholder(reads, info.grant.GrantID, info.grant.EnrollmentID, chosen.name, slot)
 	if err != nil {
 		status, code, why := s.grantRefusal(reads, "azure access placeholder", err)
 		return nil, status, code, why

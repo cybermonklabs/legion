@@ -112,8 +112,8 @@ func (g *rolledGrants) AirlockCheck(ctx context.Context, grantID string) (string
 
 func (g *rolledGrants) PolicyVersion() string { return g.machine.Load().PolicyVersion() }
 
-func (g *rolledGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error) {
-	return g.machine.Load().AirlockAccessPlaceholder(ctx, grantID, name, slot)
+func (g *rolledGrants) AirlockAccessPlaceholder(ctx context.Context, grantID, enrollmentID, name, slot string) (string, error) {
+	return g.machine.Load().AirlockAccessPlaceholder(ctx, grantID, enrollmentID, name, slot)
 }
 
 func (g *rolledGrants) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exceptGrantID string, names []string) ([]requests.AirlockConnection, error) {

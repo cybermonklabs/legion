@@ -41,7 +41,7 @@ func (s *Server) RelayBrokerResponse(w http.ResponseWriter, r *http.Request, bod
 }
 
 func BrokerRefusalOnV1(brokerErr *cipher.Error) (apicode.Code, brokerRefusalV1) {
-	name := brokerErr.Code
+	name := BrokerCodeName(brokerErr.Code)
 	message := brokerUnreadableMessage
 	if !apicode.IsValidCodeShape(name) {
 		name = apicode.AgentSecretsUnavailable.V1Name()
