@@ -219,7 +219,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			if l.Answer.Status == http.StatusFailedDependency {
 				return none, GoingAgentRefusal(apicode.AgentRowSkipped, "a required change did not land")
 			}
-			return l.Answer, nil
+			return backend.landedAnswer(l.Answer), nil
 		}
 		if sameRow || sameKey {
 			return denied("the row or the call key has already run")
