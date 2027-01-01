@@ -83,6 +83,11 @@ func (a RoleReleaseAuthority) failedAt(role string, err error) error {
 	return a.Rule.failedAt(role, err)
 }
 
+// FailedAtRow is RoleRule.FailedAtRow for a release that names topics, and so the roles of those topics.
+func (a RoleReleaseAuthority) FailedAtRow(topics []string, err error) error {
+	return a.Rule.FailedAtRow(err, append(rolesOfTopics(topics), a.Stated.namedRoles()...)...)
+}
+
 func (rule RoleRule) failedAt(role string, err error) error {
 	if rule == nil {
 		return err

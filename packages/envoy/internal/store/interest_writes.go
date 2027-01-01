@@ -560,7 +560,7 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
-		return InterestRemoval{}, releasedInPart(slices.ContainsFunc(topics, TopicOfRole), release.Rule.FailedAtRow(err, append(rolesOfTopics(topics), release.Stated.namedRoles()...)...))
+		return InterestRemoval{}, releasedInPart(slices.ContainsFunc(topics, TopicOfRole), release.FailedAtRow(topics, err))
 	}
 	return InterestRemoval{Removed: slices.Concat(topics, others), Superseded: superseded, TookTopic: took}, nil
 }

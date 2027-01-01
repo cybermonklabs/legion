@@ -357,8 +357,8 @@ func (s *roleSides) listenerServesAll() bool {
 		return true
 	}
 	now := s.now()
-	return now.small.unfit(now.at) == "" && (now.small.none || now.rest.unfit(now.at) == "" &&
-		now.small.group.Side == roles.GroupListener && now.rest.group.Side == roles.GroupListener)
+	return now.small.none || now.small.unfit(now.at) == "" && now.rest.unfit(now.at) == "" &&
+		now.small.group.Side == roles.GroupListener && now.rest.group.Side == roles.GroupListener
 }
 
 func (n roleKeysNow) stated(small, rest native.RoleGroupState) bool {

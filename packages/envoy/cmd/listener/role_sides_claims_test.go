@@ -433,7 +433,7 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 }
 
 // newLaneRig has the interest row of sidesHolder follow the notices of the controller of PRIV, which is private. So each
-// write of the row reads who holds the controller's role. From moves on, the next call finds that the listener serves
+// write of the row reads who holds the controller's role. After moves, the next call finds that the listener serves
 // that role, and hears that the role moves once it reads who holds it.
 func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
 	t.Helper()
@@ -462,15 +462,20 @@ func newLaneRig(t *testing.T) (rig *sidesRig, controller string, moves func()) {
 		row, _ := rig.deps.registry.Cached(sidesHolder)
 		return slices.Contains(row.Topics, lane)
 	})
+	return rig, controller, rig.refusesFrom(controller, 2, rig.deps.sides.away(controller, roleMoves))
+}
+
+// refusesFrom gives what has the registry hear err from this ask on, whenever it asks whether the listener serves role.
+func (r *sidesRig) refusesFrom(role string, ask int32, err error) func() {
 	var asked atomic.Int32
-	return rig, controller, func() {
+	return func() {
 		asked.Store(0)
-		rig.deps.registry.GuardRoles(func(role string) error {
-			if role == controller && asked.Add(1) > 1 {
-				return rig.deps.sides.away(role, roleMoves)
+		r.deps.registry.GuardRoles(func(of string) error {
+			if of == role && asked.Add(1) >= ask {
+				return err
 			}
-			return rig.deps.sides.serves(role)
-		}, rig.deps.sides.namesHolder)
+			return r.deps.sides.serves(of)
+		}, r.deps.sides.namesHolder)
 	}
 }
 
@@ -502,6 +507,15 @@ func TestARegistrationThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t
 		"session_id": sidesHolder, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
 		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
 	}, controller, moves)
+}
+
+func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesAnotherRoleOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	rig, controller, _ := newLaneRig(t)
+	rig.deps.consumers.afterStoredRowRead = rig.refusesFrom(controller, 2, bus.ErrReconnecting)
+	rig.namesOnlyToWhoMayKnow(t, "the unsubscribe", "/v1/interests/unsubscribe", map[string]any{
+		"session_id": sidesHolder, "client_instance_id": "epoch-1", "topics": []string{"notifications.team.left"},
+	}, controller, func() {})
 }
 
 func TestAClaimThatLandedAtTheServiceIsAnsweredAsItStandsWhereTheSessionsRowIsNotWritten(t *testing.T) {

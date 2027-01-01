@@ -185,7 +185,7 @@ func TestAnInstallationThatIsNotFinishedIsNoRoleServiceYet(t *testing.T) {
 	rig.require(t, "once it is finished", sidesRole, roles.GroupService, roleAtService)
 }
 
-func TestNoRoleServiceCountsForASmallGroupOnlyWhileItIsFreshAndTheOtherGroupHasNoRecord(t *testing.T) {
+func TestNoRoleServiceCountsForASmallGroupOnlyWhileTheOtherGroupHasNoRecord(t *testing.T) {
 	t.Parallel()
 	gone := keyAnswer{read: nobodyRead(roles.StopUnread, roles.GroupUnread, roles.GroupUnread), err: rolestore.ErrNoRoleService}
 	rig := newRouterRig(t, gone, gone)
@@ -198,7 +198,8 @@ func TestNoRoleServiceCountsForASmallGroupOnlyWhileItIsFreshAndTheOtherGroupHasN
 	rig.lookAll(t)
 	servesAll("on a hub without a role service", true)
 	rig.clock.Advance(roleKeyServes)
-	servesAll("ten seconds after the last look", false)
+	rig.require(t, "ten seconds after the last look", sidesRole, roles.GroupMoving, roleKeyUnread)
+	servesAll("ten seconds after the last look", true)
 	rig.lookAll(t)
 
 	rig.answers = map[string]keyAnswer{bus.RoleGroupSmall: onSide(roles.GroupListener, 1, sidesSmall), bus.RoleGroupRest: onSide(roles.GroupService, 2)}

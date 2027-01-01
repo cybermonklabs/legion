@@ -974,6 +974,9 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 				d.presence.stopped(ctx, sessionID, last.Entry.ClientInstanceID, endedAt)
 			}
 		}
+		if outcome == session.EntryDeleted {
+			d.roleCleanup.leave(sessionID, releaser{force: true})
+		}
 		deleting := context.WithoutCancel(r.Context())
 		if conditions == (session.DeleteConditions{}) {
 			if outcome != session.EntryDeleted {
@@ -2011,7 +2014,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if d != nil {
 				projects, edge := heldProjects(r)
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
-				d.roleCleanup.leave(sessionID)
+				d.roleCleanup.leave(sessionID, releaser{force: true})
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
 			}
@@ -2026,7 +2029,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			if removed != nil {
 				if err := removed(ctx, sessionID, removalChangedRow(removal)); err != nil {
-					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+					writeStoreError(ctx, w, release.FailedAtRow(nil, err), http.StatusServiceUnavailable)
 					return
 				}
 			}
@@ -4199,7 +4202,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
 	if len(topics) == 0 {
-		d.roleCleanup.leave(sessionID)
+		d.roleCleanup.leave(sessionID, releaser{process: authority.ClientInstanceID, force: authority.Force})
 	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
 	removal, err = d.registry.Remove(ctx, sessionID, topics, authority, mutation)
@@ -4274,7 +4277,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			d.beforeUnsubscribeAnswer(body.SessionID)
 		}
 		if err != nil {
-			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			writeStoreError(ctx, w, release.FailedAtRow(body.Topics, err), http.StatusServiceUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removal.Removed, RoleRefusals: roleEffectRefusals(removal.Superseded, statedNames)})

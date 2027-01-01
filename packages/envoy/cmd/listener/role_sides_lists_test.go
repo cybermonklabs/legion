@@ -16,9 +16,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -42,6 +44,27 @@ func (r *sidesRig) serveAtOnce(t *testing.T, small, rest roles.Group) {
 	r.stop()
 	r.startService(t)
 	r.deps.lists.forget()
+}
+
+func TestASessionsRolesAreListedWhileAHubWithoutARoleServiceGivesNoAnswer(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	rig := &sidesRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: url}), serviceLogs: &logtest.Buffer{}}
+	rig.admin = testnats.Connect(t, url)
+	rig.followSides(t)
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, sidesRole)
+	rig.loseKeys()
+	if rig.deps.sides.of(sidesRole).listener() {
+		t.Fatal("UNKNOWN: the listener still serves the role, so it has an answer of the hub that counts")
+	}
+	for _, path := range []string{"/v1/sessions?ids=" + sidesHolder, "/v1/registry/" + sidesHolder} {
+		answer := rig.call(t, http.MethodGet, token, path, "")
+		requireStatus(t, answer, http.StatusOK, path)
+		if !strings.Contains(answer.Body.String(), sidesRole) {
+			t.Errorf("%s answers %s, want the session with its role %s", path, answer.Body, sidesRole)
+		}
+	}
 }
 
 func (r *sidesRig) listedRoles(t *testing.T, token, session string) []string {
