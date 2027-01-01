@@ -573,7 +573,7 @@ def replay_closure(tree, checkout, deadline):
     # The replay builds replayPackages with their tests, and with them TESTPG's packages. The release check
     # builds the checker, as release-check-daemon-rollback.sh does with `go build`. Neither builds the tests
     # of TESTPG or of the checker.
-    checker = [os.path.join(checkout, CHECKER.rstrip("/"))]
+    checker = [os.path.join(tree, CHECKER.rstrip("/"))]
     listing(tree, ["-test"], packages)
     listing(tree, [], [os.path.join(tree, TESTPG) + "..."] + (checker if checkout == tree else []))
     module_files(tree)
