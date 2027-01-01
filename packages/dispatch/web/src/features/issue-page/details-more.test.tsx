@@ -46,7 +46,7 @@ import {
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import * as queries from "../../api/queries";
 import {
@@ -82,7 +82,7 @@ import { focusPageMain } from "../shell/roving";
 import { dialogOpen } from "../shell/useDialog";
 import { stepRecord } from "../steps/step-record-fixture";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
@@ -431,7 +431,7 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
     .mockRejectedValueOnce(
       new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
     )
-    .mockResolvedValue([SUBSCRIBER]);
+    .mockResolvedValue({ rows: [SUBSCRIBER] });
   const view = renderFollowing();
   try {
     expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
@@ -472,9 +472,9 @@ test("a failed read of the subscribed agents says so, with Retry", async () => {
 test("a failed Unsubscribe says so, with Retry", async () => {
   let subscribed = [SUBSCRIBER];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours to remove" }))
     .mockImplementation(async () => {
@@ -527,9 +527,9 @@ test("a failed Unsubscribe says so, with Retry", async () => {
 test("Unsubscribe's Retry takes no press while the write it sent again is out", async () => {
   let subscribed = [SUBSCRIBER];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession")
     .mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "not yours to remove" }))
     .mockImplementation(async () => {
@@ -583,7 +583,9 @@ test("Unsubscribe's Retry takes no press while the write it sent again is out", 
 test("a refresh that fails over the subscribed agents held draws no line, and their Retry pressed by keyboard keeps the focus when its read fails again", async () => {
   const refusal = () =>
     new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" });
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [SUBSCRIBER],
+  });
   const restoreFocus = emulateChromiumFocusFixup();
   const view = renderFollowing();
   const key = ["subscribers", KEY];
@@ -594,7 +596,7 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
       expect(screen.queryByRole("button", { name: "Unsubscribe" })).not.toBeNull()
     );
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<Subscriber[]>();
+    const again = Promise.withResolvers<SubscriberList>();
     getIssueSubscribers.mockImplementationOnce(() => again.promise);
 
     retry.focus();
@@ -621,7 +623,9 @@ test("a refresh that fails over the subscribed agents held draws no line, and th
 });
 
 test("two presses of the subscribers' Retry before a render send one read", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([SUBSCRIBER]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [SUBSCRIBER],
+  });
   const view = renderFollowing();
   try {
     await waitFor(() => expect(listedAgents()).toHaveLength(1));
@@ -629,7 +633,7 @@ test("two presses of the subscribers' Retry before a render send one read", asyn
       expect(listedAgents()).toHaveLength(1)
     );
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<Subscriber[]>();
+    const again = Promise.withResolvers<SubscriberList>();
     getIssueSubscribers.mockImplementation(() => again.promise);
 
     act(() => {
@@ -642,7 +646,7 @@ test("two presses of the subscribers' Retry before a render send one read", asyn
     ).toHaveBeenCalledTimes(4);
     await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
 
-    await act(async () => again.resolve([SUBSCRIBER]));
+    await act(async () => again.resolve({ rows: [SUBSCRIBER] }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(getIssueSubscribers).toHaveBeenCalledTimes(4);
   } finally {
@@ -656,14 +660,14 @@ test("a first read of the subscribers that failed keeps its line and its Retry, 
     new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" });
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
     .mockRejectedValueOnce(refusal())
-    .mockResolvedValue([SUBSCRIBER]);
+    .mockResolvedValue({ rows: [SUBSCRIBER] });
   const restoreFocus = emulateChromiumFocusFixup();
   const view = renderFollowing();
   try {
     const failed = await screen.findByRole("alert");
     expect(failed.textContent).toBe(STATE_LINES.subscribers_unreadable);
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<Subscriber[]>();
+    const again = Promise.withResolvers<SubscriberList>();
     getIssueSubscribers.mockImplementationOnce(() => again.promise);
 
     act(() => retry.focus());
@@ -724,9 +728,9 @@ test("an Unsubscribe that goes with its agent hands the focus on only where the 
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed = [SUBSCRIBER, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.filter((one) => one.session_id !== session);
@@ -770,9 +774,9 @@ test("an Unsubscribe of an agent that Dispatch no longer finds hands the focus t
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed = [SUBSCRIBER, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.filter((one) => one.session_id !== session);
@@ -802,9 +806,9 @@ test("an Unsubscribe that turns into its request's mark hands the focus to the n
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed: Subscriber[] = [{ ...SUBSCRIBER, unsubscribe_requested: true }, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.map((one) =>
@@ -856,9 +860,9 @@ test.each([
     const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
     const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
     let subscribed = [SUBSCRIBER, tester, reviewer];
-    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-      async () => subscribed
-    );
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+      rows: subscribed,
+    }));
     const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockRejectedValue(
       new NetworkError(`/api/v2/issues/${KEY}/subscribers/tester`, new TypeError("Failed"))
     );
@@ -910,9 +914,9 @@ test("an Unsubscribe whose write lands after a live update took away the control
   const tester: Subscriber = { ...SUBSCRIBER, session_id: "tester", title: "Tester" };
   const reviewer: Subscriber = { ...SUBSCRIBER, session_id: "reviewer", title: "Reviewer" };
   let subscribed = [SUBSCRIBER, tester, reviewer];
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const written = Promise.withResolvers<void>();
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
@@ -979,9 +983,9 @@ function subscribedAgents(count: number, from = 0): Subscriber[] {
 
 test("the subscribed agents draw 20 at a time under Show more, and an agent read after them joins its pages and its count", async () => {
   let subscribed = subscribedAgents(45);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const view = renderFollowing();
   const agents = () =>
     within(screen.getByRole("region", { name: "Subscribed agents" })).getAllByRole("listitem");
@@ -1022,9 +1026,9 @@ test("the subscribed agents draw 20 at a time under Show more, and an agent read
 
 test("Unsubscribe of the last agent drawn gives the focus to the Unsubscribe of the agent drawn in its place", async () => {
   let subscribed = subscribedAgents(PAGE_SIZE + 5);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
-    async () => subscribed
-  );
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: subscribed,
+  }));
   const unsubscribeIssueSession = spyOn(api, "unsubscribeIssueSession").mockImplementation(
     async (_key, session) => {
       subscribed = subscribed.filter((one) => one.session_id !== session);
@@ -1074,7 +1078,7 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
     .mockRejectedValueOnce(
       new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "envoy listener unreachable" })
     )
-    .mockResolvedValue([SUBSCRIBER]);
+    .mockResolvedValue({ rows: [SUBSCRIBER] });
   const view = renderFollowing();
   try {
     expect((await screen.findByRole("alert")).textContent).toBe(STATE_LINES.subscribers_unreadable);
@@ -1095,7 +1099,7 @@ test("the subscribers' Retry taken away by a read the reader did not press for l
 });
 
 test("each following of the collaborators' address opens their list, though the reader closed it", async () => {
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: KEY,
@@ -1276,10 +1280,10 @@ test("a focused question's facts keep its recipients while an unsubscribe of its
     .mockReturnValueOnce(refused.promise)
     .mockReturnValueOnce(retried.promise);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers")
-    .mockResolvedValueOnce([
-      { ...SUBSCRIBER, session_id: PLANNERS_QUESTION.author.id, title: "Planner" },
-    ])
-    .mockResolvedValue([]);
+    .mockResolvedValueOnce({
+      rows: [{ ...SUBSCRIBER, session_id: PLANNERS_QUESTION.author.id, title: "Planner" }],
+    })
+    .mockResolvedValue({ rows: [] });
   const unclaimed = {
     ...PLANNERS_QUESTION,
     thread: { ...PLANNERS_THREAD, claimant: null, followers: [] },
@@ -3429,7 +3433,7 @@ function drawPeopleInDrawer(path: string, drawn: DetailsDrawn = {}) {
     return null;
   };
   const reads = [
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
       issue_key: KEY,
@@ -4519,7 +4523,7 @@ test("a pending collaborators reveal from an unmounted page cannot reopen the ne
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
   const viewport = stubViewport(DESKTOP_WIDTH);
   const hold: { navigate?: NavigateFunction } = {};
@@ -4625,7 +4629,7 @@ function drawPhoneDetails(path: string) {
   client.setQueryData(["whoami"], { login: "alice" });
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
       issue_key: KEY,
@@ -4928,7 +4932,9 @@ test.each(
       title: session_id,
       ...(session_id === "wide" ? { removable: false, via: "notifications.dispatch.>" } : {}),
     }));
-    const list = spyOn(api, "getIssueSubscribers").mockImplementation(async () => [...subscribed]);
+    const list = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+      rows: [...subscribed],
+    }));
     const write = spyOn(api, "unsubscribeIssueSession").mockImplementation(
       async (_key, session) => {
         subscribed =

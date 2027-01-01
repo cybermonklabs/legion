@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { hashKey, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -9,7 +9,7 @@ import { graphNode, referencedByPageAt } from "../../../__tests__/graph-fixture"
 import { heldNotDisabled } from "../../../__tests__/held-press";
 import { ApiError, api } from "../../../api/client";
 import { accessChangeReads } from "../../../api/event-refresh";
-import { refreshQueries } from "../../../api/query-refresh";
+import { owesRefresh, refreshQueries } from "../../../api/query-refresh";
 import type { GraphEdge, GraphReferences } from "../../../api/types";
 import { linkText } from "../../../theme/shell-classes";
 import { IssueReferencedBy } from "../../refs/IssueReferencedBy";
@@ -527,9 +527,33 @@ test("a closed Referenced by drops its number when the reader's access changes a
       timeout: 5_000,
     });
     details.readCountAlone();
-    expect(details.readsOut(), "an event reads the count of a closed list").toBe(0);
+    expect(
+      owesRefresh(details.queryClient, { queryHash: hashKey(details.countKey) }),
+      "an event reads the count of a closed list"
+    ).toBe(false);
     expect(details.count).toHaveBeenCalledTimes(3);
     expect(details.page, "the closed list read its rows").toHaveBeenCalledTimes(1);
+  } finally {
+    details.restore();
+  }
+});
+
+test("Referenced by closed before its count answered names the number when the reader's access changes", async () => {
+  const details = countedReferencedBy();
+  const unanswered = details.holdCount();
+  try {
+    await details.toggle();
+    await waitFor(() => expect(details.drawn()).toHaveLength(20));
+    await details.toggle();
+    expect(details.margin()).toBe(referencedByControlName(undefined));
+
+    details.list.rows = CITING_COMMENTS.slice(0, 30);
+    act(() => refreshQueries(details.queryClient, accessChangeReads));
+    await waitFor(() => expect(details.margin()).toBe(referencedByControlName(30)), {
+      timeout: 5_000,
+    });
+    await act(async () => unanswered.resolve({ count: 45 }));
+    expect(details.margin()).toBe(referencedByControlName(30));
   } finally {
     details.restore();
   }

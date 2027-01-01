@@ -536,7 +536,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       .click();
     await gone(stale);
 
-    const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
+    const changed: WaitingItem = { id: seed.decisions.second.node, kind: "decision" };
     const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
     await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
     await changedCard
@@ -545,7 +545,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await changedCard.getByRole("button", { exact: true, name: "Send change" }).click();
     await gone(changed);
 
-    const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
+    const kept: WaitingItem = { id: seed.decisions.first.node, kind: "decision" };
     await itemOf(waiting, kept)
       .locator("[data-decision-card]")
       .getByRole("button", { exact: true, name: "Keep" })
@@ -1064,7 +1064,7 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
     await drawEveryItem(waiting, seed);
     await expectItemsDrawn(waiting, seed.items, "every item");
 
-    const card = itemOf(waiting, { id: seed.decisions.first.id, kind: "decision" }).locator(
+    const card = itemOf(waiting, { id: seed.decisions.first.node, kind: "decision" }).locator(
       "[data-decision-card]"
     );
     const ask = itemOf(waiting, { id: seed.asks.byOption.id, kind: "question" }).locator(
@@ -1508,7 +1508,7 @@ test("Cancel of a decision's Change pressed by key gives the focus back to Chang
       await gotoIssue(page, presetPath(seed.key, "dashboard"));
       const waiting = waitingOf(issuePage(page));
       await drawEveryItem(waiting, seed);
-      const decision = itemOf(waiting, { id: seed.decisions.second.id, kind: "decision" });
+      const decision = itemOf(waiting, { id: seed.decisions.second.node, kind: "decision" });
       const change = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.change });
       const cancel = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.cancel });
       for (const words of ["", "Half a change"]) {

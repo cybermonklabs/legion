@@ -135,13 +135,7 @@ func commandError(program string, args []string, err error, stderr string) error
 }
 
 func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...string) ([]byte, error) {
-	full := []string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}
-	if slices.ContainsFunc(extra, func(v string) bool { return strings.HasPrefix(v, "GIT_INDEX_FILE=") }) {
-		// The checksum of an index takes a third of the time of a step that writes it, and only the user's
-		// own index, which other programs read, needs one.
-		full = append(full, "-c", "index.skipHash=true")
-	}
-	full = append(full, args...)
+	full := append([]string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	cmd.Dir = r.Dir
 	cmd.Env = environment(ctx, extra)
@@ -398,13 +392,19 @@ func (r *Repo) HashBlobs(ctx context.Context, contents [][]byte) ([]string, erro
 	return ids, nil
 }
 
+func scratchIndex(file string) []string {
+	return []string{"GIT_INDEX_FILE=" + file, "GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=index.skipHash", "GIT_CONFIG_VALUE_0=true",
+		"GIT_CONFIG_KEY_1=core.splitIndex", "GIT_CONFIG_VALUE_1=false"}
+}
+
 func (r *Repo) CheckoutTree(ctx context.Context, tree, dir string) error {
 	scratch, err := os.MkdirTemp("", "legion-carry-checkout-")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index"), "GIT_WORK_TREE=" + dir}
+	env := append(scratchIndex(filepath.Join(scratch, "index")), "GIT_WORK_TREE="+dir)
 	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
 		return err
 	}
@@ -448,7 +448,7 @@ func (r *Repo) SelectPaths(ctx context.Context, pathspecs, paths []string) (map[
 		if len(layer) == 0 {
 			continue
 		}
-		env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, strconv.Itoa(i))}
+		env := scratchIndex(filepath.Join(scratch, strconv.Itoa(i)))
 		var info bytes.Buffer
 		for _, p := range layer {
 			fmt.Fprintf(&info, "100644 %s\t%s\x00", empty, p)

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The secrets broker cuts the NATS connections of an ended right on both sets of hub servers.
+  `BROKER_NATIVE_NATS_SERVER_NAMES` names each server of the second set, as `BROKER_NATS_SERVER_NAMES` does for the first. With it, connections close on both sets within 10 seconds, and an end counts as done once every server of both has answered.
+  A set that is away holds up no cut on the other one, and keeps each end open until it is back.
+  The broker does not start with these names where `BROKER_NATIVE_NATS_URLS` or `BROKER_NATS_SERVER_NAMES` is unset, or with a name that stands in both lists. Without the names nothing changes.
+time: 2027-01-01T15:00:00Z
+custom:
+  Issue: INFRA-9351

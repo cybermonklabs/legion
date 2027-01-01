@@ -1152,38 +1152,34 @@ func TestWriteRecipientsUnresolvedRoleMentionsRemainUnknown(t *testing.T) {
 
 func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			f := newRecipientFixture(t)
-			response := f.request(t, http.MethodPost, "/api/"+version+"/broadcasts", map[string]any{
-				"body": "A compatible broadcast.", "delivery": "btw", "session_ids": []string{"recipient"},
-			}, false, uuid.NewString(), false)
-			if response.Code != http.StatusCreated {
-				t.Fatalf("broadcast: %d %s", response.Code, response.Body.String())
-			}
-			var oldReader struct {
-				Recipients []struct {
-					SessionID string `json:"session_id"`
-				} `json:"recipients"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &oldReader); err != nil {
-				t.Fatal(err)
-			}
-			if len(oldReader.Recipients) != 1 || oldReader.Recipients[0].SessionID != "recipient" {
-				t.Fatalf("broadcast copies changed: %s", response.Body.String())
-			}
-			var newReader struct {
-				Audience *model.WriteRecipients `json:"write_recipients"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &newReader); err != nil {
-				t.Fatal(err)
-			}
-			if newReader.Audience == nil || !newReader.Audience.Known {
-				t.Fatalf("broadcast audience absent: %s", response.Body.String())
-			}
-			if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
-				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
-			}
-		})
+	f := newRecipientFixture(t)
+	response := f.request(t, http.MethodPost, "/api/v2/broadcasts", map[string]any{
+		"body": "A compatible broadcast.", "delivery": "btw", "session_ids": []string{"recipient"},
+	}, false, uuid.NewString(), false)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("broadcast: %d %s", response.Code, response.Body.String())
+	}
+	var oldReader struct {
+		Recipients []struct {
+			SessionID string `json:"session_id"`
+		} `json:"recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &oldReader); err != nil {
+		t.Fatal(err)
+	}
+	if len(oldReader.Recipients) != 1 || oldReader.Recipients[0].SessionID != "recipient" {
+		t.Fatalf("broadcast copies changed: %s", response.Body.String())
+	}
+	var newReader struct {
+		Audience *model.WriteRecipients `json:"write_recipients"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &newReader); err != nil {
+		t.Fatal(err)
+	}
+	if newReader.Audience == nil || !newReader.Audience.Known {
+		t.Fatalf("broadcast audience absent: %s", response.Body.String())
+	}
+	if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
+		t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
 	}
 }

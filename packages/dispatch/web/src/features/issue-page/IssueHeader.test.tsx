@@ -37,7 +37,7 @@ import {
 import { answerArtifactReviews, answerIssuePatches } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import * as waitingItems from "../dashboard/useWaitingItems";
@@ -53,7 +53,7 @@ import { parseIssuePath } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { producingMessages } from "./contents-entries";
 import { emptyDetailsReads } from "./details-reads-fixture";
@@ -3262,10 +3262,9 @@ function subscriber(session: string, title: string): Subscriber {
 test("Agents following in Issue actions reads the issue's agents only once pressed, lists them under the first line, and then counts them", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
-    subscriber("planner", "Planner"),
-    subscriber("reviewer", "Reviewer"),
-  ]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("planner", "Planner"), subscriber("reviewer", "Reviewer")],
+  });
   const queryClient = headerClient();
   const view = renderHeader("/issues/CORE-1", queryClient);
 
@@ -3312,7 +3311,7 @@ test.each([
     let refuse: (error: Error) => void = () => undefined;
     const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
       () =>
-        new Promise<Subscriber[]>((_resolve, reject) => {
+        new Promise<SubscriberList>((_resolve, reject) => {
           refuse = reject;
         })
     );
@@ -3375,7 +3374,7 @@ test.each([
   async ({ writing }) => {
     const user = userEvent.setup();
     const restore = stubHeader(issue);
-    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     const queryClient = headerClient();
     const view = renderHeader("/issues/CORE-1", queryClient, <input aria-label="Draft" />);
 

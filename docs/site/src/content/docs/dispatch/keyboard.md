@@ -255,6 +255,7 @@ marked, and `Enter` picks it.
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
 `Enter`, the digits, `a`, `e` and `r` act on the selected row.
+The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#global) keys work from a row too; any other letter that the tree does not use does nothing there.
 
 | Keys | Action |
 | --- | --- |

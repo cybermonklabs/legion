@@ -63,7 +63,7 @@ test("tester probe replacing a subscriber in one live read leaves the lost Unsub
       const before = await offsets();
       const release = Promise.withResolvers<void>();
       let held = 0;
-      const readPath = `/api/v1/issues/${seeded.key}/subscribers`;
+      const readPath = `/api/v2/issues/${seeded.key}/subscribers`;
       await page.route(
         (url) => url.pathname === readPath,
         async (route) => {
