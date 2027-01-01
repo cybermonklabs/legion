@@ -1671,6 +1671,15 @@ func TestReplayRecordsEachDatabaseNameTheTestProcessDrawsThroughItsHook(t *testi
 	}
 }
 
+// testdbTemplate and testdbNames stand for the previous daemon's testdb/template.go and testdb.go: they
+// hold what prepareReplayOverlay changes in them.
+const testdbTemplate = "package testdb\n\nimport (\n\t\"fmt\"\n)\n\n" +
+	"func (s *Template) prepare(ctx context.Context, templateURL string) error {\n" +
+	"\tif err := s.migrate(ctx, templateURL); err != nil {\n\t\treturn fmt.Errorf(\"migrate the template database: %w\", err)\n\t}\n\treturn nil\n}\n\n" +
+	"func (s *Template) clone(t testing.TB, borrowed string) string {\n\tclone := borrowed\n\treturn clone\n}\n"
+
+const testdbNames = "func RandomName(prefix string) (string, error) {\n\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n}\n"
+
 // TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites prepares the overlay of a previous tree and
 // reads the line of the t.Log call in the file that the overlay adds to testdb. A test that logs the
 // clone marker from that site used a candidate-migrated clone; the same text from another site, or
@@ -1683,12 +1692,7 @@ func TestTheReplayKnowsACloneOnlyByTheSiteItsOverlayWrites(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const template = "package testdb\n\nimport (\n\t\"fmt\"\n)\n\n" +
-		"func (s *Template) prepare(ctx context.Context, templateURL string) error {\n" +
-		"\tif err := s.migrate(ctx, templateURL); err != nil {\n\t\treturn fmt.Errorf(\"migrate the template database: %w\", err)\n\t}\n\treturn nil\n}\n\n" +
-		"func (s *Template) clone(t testing.TB, borrowed string) string {\n\tclone := borrowed\n\treturn clone\n}\n"
-	const names = "func RandomName(prefix string) (string, error) {\n\treturn prefix + \"_\" + hex.EncodeToString(suffix[:]), nil\n}\n"
-	for file, source := range map[string]string{"template.go": template, "testdb.go": names} {
+	for file, source := range map[string]string{"template.go": testdbTemplate, "testdb.go": testdbNames} {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(source), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -2260,25 +2264,31 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 }
 
-// TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease writes the change base for
-// a previous release whose store migrations are those this commit embeds, below a candidate that adds
-// one. migrationtest.LoadBase, which the previous release's store tests call, reads it through the
-// two variables that runReplayPackage sets, and finds each migration of the previous release and not
-// the candidate's. A stand-in test binary of the store package, which passes only when the state file
-// says base and files.tar lies beside it, passes on the untouched and on the candidate-migrated schema,
-// and fails once the state file is gone.
+// TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease prepares a previous release
+// as the replay does (prepareReplayPrevious), for a previous release whose store migrations are those
+// this commit embeds, below a candidate that adds one. migrationtest.LoadBase, which the previous
+// release's store tests call, reads the change base through the two variables that runReplayPackage
+// sets, and finds each migration of the previous release and not the candidate's. A stand-in test
+// binary of the store package, which passes only when the state file says base and files.tar lies
+// beside it, passes on the untouched and on the candidate-migrated schema, and fails once the state
+// file is gone.
 func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	previous := map[string]string{daemon + "/internal/store/migrations/embed.go": "package migrations\n"}
+	previous := map[string]string{
+		daemon + "/internal/testpg/testdb/template.go": testdbTemplate,
+		daemon + "/internal/testpg/testdb/testdb.go":   testdbNames,
+		daemon + "/internal/store/migrations/embed.go": "package migrations\n",
+	}
 	for _, m := range all {
 		previous[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
 	}
 	gitRepository(t, previous, map[string]string{daemon + "/internal/store/migrations/29991231000000_replay_probe.up.sql": "create table replay_probe (id integer);\n"})
 	build := t.TempDir()
-	if err := writeReplayMigrationBase(build, commitAt(t, "HEAD~1")); err != nil {
+	tree, _, err := prepareReplayPrevious(build, commitAt(t, "HEAD~1"))
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Run("LoadBase reads the previous release's migrations", func(t *testing.T) {
@@ -2291,10 +2301,6 @@ func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t 
 	})
 	const test = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
 	store := replayModule + "internal/store"
-	tree := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(tree, "internal/store"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	script := "#!/bin/sh\necho '=== RUN   " + test + "'\n" +
 		`state=$RUNFILES_DIR/$DAEMON_MIGRATION_BASE_STATE` + "\n" +
 		`if [ -n "$RUNFILES_DIR" ] && [ -n "$DAEMON_MIGRATION_BASE_STATE" ] && [ "$(cat "$state")" = base ] && [ -s "$(dirname "$state")/files.tar" ]; then` + "\n" +

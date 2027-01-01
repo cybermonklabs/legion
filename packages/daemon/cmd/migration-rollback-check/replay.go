@@ -214,14 +214,7 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err := errors.Join(err, checks.Close()); err != nil {
 		return fmt.Errorf("write index checks for rollback replay: %w", err)
 	}
-	previousTree := filepath.Join(base, "previous")
-	if err := os.Mkdir(previousTree, 0o700); err != nil {
-		return err
-	}
-	if err := extractTree(previous, previousTree); err != nil {
-		return err
-	}
-	overlay, err := prepareReplayOverlay(base, previousTree)
+	tree, overlay, err := prepareReplayPrevious(base, previous)
 	if err != nil {
 		return err
 	}
@@ -229,10 +222,6 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	if err != nil {
 		return err
 	}
-	if err := writeReplayMigrationBase(base, previous); err != nil {
-		return err
-	}
-	tree := filepath.Join(previousTree, daemon)
 	build := []string{"test", "-c", "-o", base, "-overlay", overlay}
 	for _, pkg := range replayPackages {
 		build = append(build, "./"+strings.TrimPrefix(pkg, replayModule))
@@ -246,6 +235,27 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
 	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+}
+
+// prepareReplayPrevious prepares below base what the replay needs before it compiles the previous
+// release's tests: their tree, extracted from the commit previous; the overlay that the replay compiles
+// them with; and the change base of their store migrations. It returns the daemon directory of the tree
+// and the path of the overlay.
+func prepareReplayPrevious(base, previous string) (tree, overlay string, err error) {
+	previousTree := filepath.Join(base, "previous")
+	if err := os.Mkdir(previousTree, 0o700); err != nil {
+		return "", "", err
+	}
+	if err := extractTree(previous, previousTree); err != nil {
+		return "", "", err
+	}
+	if overlay, err = prepareReplayOverlay(base, previousTree); err != nil {
+		return "", "", err
+	}
+	if err := writeReplayMigrationBase(base, previous); err != nil {
+		return "", "", err
+	}
+	return filepath.Join(previousTree, daemon), overlay, nil
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
