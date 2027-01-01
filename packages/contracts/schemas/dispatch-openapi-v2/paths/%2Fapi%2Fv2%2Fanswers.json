@@ -1,0 +1,250 @@
+{
+  "get": {
+    "description": "List what was decided, by one of ask=\u003cid\u003e, artifact=\u003cid\u003e and issue=\u003ckey\u003e, or with none of them by the caller. ask lists the answer of the question, those that it replaced, and its decline. artifact lists each review of that artifact, newest first in the order their events committed, and the item names any other artifact of the same act that the caller may read and that is not deleted. issue lists what its questions and its artifacts list, each act once. Without them the list holds the caller's own answers, declines and reviews, the approvals of theirs that Dispatch carried, and the approvals that a parent's architect gave on issues assigned to the caller, and needs the person scope. These lists go by created_at, newest first, then by id as text, in descending order. Each item is one act of one giver: {id, type, kind, outcome, actor, by_person, carried, created_at, selected, text, ask_id, ask, parent_issue_key, artifacts}. type is answer where a person answered a question, also where they approved through a request, decline where they declined one, and review for a review without an answer: one of their own, a parent's approval, and an approval that Dispatch carried. Replies are at GET /comments. created_at of an answer or a review is the time of the transaction that recorded it, and that of a decline is its ask's resolution.at, to the microsecond. kind is person, plan_review or parent_owner, and outcome answered, declined, approved or changes_requested. by_person is true where a person gave it, also through their token. carried is true for an approval that Dispatch carried to a later version. ask is the ask as it is now, left out where there is none, and its current says that it still holds this answer. artifacts names each artifact that the act recorded a review of: {id, review_id, event_seq, name, slug, project, ref, version, carries_version, content_sha256, content_sha256_source, reason, stands}. event_seq is the number of the review's event, the seq that the events of the artifact's issue show, or those of an artifact without an issue, and null for a review that is older than the numbers. carries_version is the version that the person approved where the review was carried, and null on every other review. stands is true for the review that decides now whether the artifact is approved, with any open request left aside. An item of the caller's own list carries project and root where it stands on an issue, root being the topmost issue above it before the first one that the caller may not read, and through_token where the person's agent gave it: its session, the token's name and its scopes. That list alone takes the filters. type is repeatable and keeps the items of any named type, and the count of them; a value other than the three is 400. project is repeatable and matches any named project, standalone project documents included. root names an issue and matches it and every issue below it, their documents included; a standalone project document has no issue tree. through_token is true for a recorded agent act and false for the person directly, and token_name matches exactly the token name recorded at the act. from and to are RFC3339 bounds on the recorded write's time: from is inclusive and to is exclusive, so from equal to to matches nothing. The filters combine before total and the page are read, and an unknown project, root or token name matches nothing. A blank project, root or token_name, and from after to, are 400 INVALID_INPUT. A through_token that is neither true nor false and a malformed or repeated bound are 400. {items, total}: the first limit items, 0 to 200 (default 50), and the count of all. 404 ASK_NOT_FOUND, ARTIFACT_NOT_FOUND or ISSUE_NOT_FOUND.",
+    "operationId": "getApiV2Answers",
+    "parameters": [
+      {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "type",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "answer",
+              "decline",
+              "review"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "root",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "through_token",
+        "in": "query",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "token_name",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "ask",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "artifact",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "issue",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/GivenAnswers"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cases": {
+      "artifact": {
+        "x-auth": "any"
+      },
+      "ask": {
+        "x-auth": "any"
+      },
+      "issue": {
+        "x-auth": "any"
+      },
+      "mine": {
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ]
+      }
+    },
+    "x-list": {
+      "default_limit": 50,
+      "max_limit": 200,
+      "min_limit": 0
+    },
+    "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
+      "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_NOT_FOUND": 404,
+      "ASK_NOT_FOUND": 404,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "ID_AMBIGUOUS": 409,
+      "INTERNAL": 500,
+      "INVALID_BODY": 400,
+      "INVALID_INPUT": 400,
+      "INVALID_KIND": 400,
+      "INVALID_LIMIT": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESTRICTED_MEMBER": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    }
+  }
+}

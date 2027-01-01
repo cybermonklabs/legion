@@ -1,0 +1,124 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "artifacts": {
+      "items": {
+        "$ref": "#/components/schemas/AnsweredArtifact"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "ask": {
+      "$ref": "#/components/schemas/AnsweredAsk"
+    },
+    "ask_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "by_person": {
+      "type": "boolean"
+    },
+    "carried": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "parent_issue_key": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
+    "selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "selected_trees": {
+      "items": {
+        "additionalProperties": true,
+        "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+        "properties": {
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "text": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "text_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAnswerToken"
+    },
+    "type": {
+      "enum": [
+        "answer",
+        "decline",
+        "review"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "kind",
+    "outcome",
+    "actor",
+    "by_person",
+    "carried",
+    "created_at",
+    "selected",
+    "text",
+    "ask_id",
+    "artifacts"
+  ],
+  "type": "object"
+}
