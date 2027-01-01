@@ -1164,6 +1164,7 @@ So its stamp follows one rule for an update, in the function: an update keeps ea
 Until then the post, and each row below it, is for every full member, as each row without keys is.
 A post that has keys keeps its project, its owner and its persons, and the projects of its copies still reach it.
 An edit of a later post takes the facts of its writer anew on purpose: with the old ones, the readers of an agent's former project would read its new text.
+Before a release lets somebody edit a direct post, the older texts in `comment_block_texts` have to keep the keys of their own time: today each of them takes the keys that its post has now.
 
 The steps `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts` come after the walks over the tables.
 They stamp each row again that took its keys while the post had none, because a walk passes by a row that looks whole.
