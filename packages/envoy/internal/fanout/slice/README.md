@@ -191,6 +191,7 @@ A mark write or end without an answer is repeated only after the claim is renewe
 `Dependencies.Wakes` lets the slice wake absent sessions through `notice`, which has the rules for when and on which lane.
 The slice tells it each newest copy of a mailbox whose row is stored, and at the start the newest copy of each mailbox that is younger than the mailboxes' 72 hours.
 Mail is unread while an entry stands above what the session or its successors have handled, by the session records at their leader.
+An entry above it that the leader never gives out counts as unread, and so does one that names no earlier entry before it, because nobody can say what stands below.
 A gap wakes nobody, and a daemon's instruction wakes only a session that no other one has replaced.
 The session to wake is the end of the chain by the newest records, since the slice's own lists can be behind.
 From the first try of a wake until its lanes have accepted it, the message of its copy holds the log place, if the place has not passed it yet.
@@ -291,6 +292,7 @@ A read of the mailboxes without an answer is repeated, and the owner waits.
 An entry that the leader does not give out in twenty tries, a tenth of a second apart, counts as missing, also where the leader lists it.
 An entry whose header cannot be parsed counts as missing at once, since another read gives the same header.
 The slice logs it as an error, counts it in `Counts.MissingCopies` and goes on.
+A number above the leader's last one is no answer, since a leader that is behind can still get that entry, and the slice asks again.
 
 Until the place has reached the last number that the log's loss value has proved, each takeover compares that number too, and the first one before it writes the place.
 
@@ -342,5 +344,5 @@ An entry that is gone and not damaged stays with the rule of `copy_missing`.
 
 ## Hold points
 
-`hold_natslive.go` gives the live tests a stop before a copy write, after a copy write, after a passed list, before the read of a newest copy, before each message of the mailbox reading, after the count of a new session's waiting mail and before the comparison with it.
+`hold_natslive.go` gives the live tests a stop before a copy write, after a copy write, after a passed list, before the read of a newest copy, before each message of the mailbox reading, after the count of a new session's waiting mail, before the comparison with it and before each message of the log is handed to the slice.
 Only builds with the tag `natslive` contain them.

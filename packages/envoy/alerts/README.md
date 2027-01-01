@@ -78,6 +78,7 @@ The render with the production values is committed beside the file as `delivery.
 | `envoy_fanout_hub_refused` | `max by (login) (envoy_fanout_hub_refused) > ${refused}` | `1m` | `refused`: 0 | The gauge says how the last try to connect ended, and while it is 1 a try comes every second, so what lasts for a minute is the build of a server and no reconnect |
 | `envoy_fanout_slice_untaken` | `max by (partition) (envoy_fanout_slice_untaken) > ${refused}` | `1m` | `refused`: 0 | A process raises the gauge only after 15 seconds of refused tries, and lowers it once the slice has an owner, so what then lasts for a minute does not end by itself |
 | `envoy_fanout_ownership_lost` | `sum by (partition) (increase(envoy_fanout_ownership_lost_total[15m])) > ${claims}` | `0s` | `claims`: 3 | A planned restart takes the three NATS servers down one after another, and each time the claims can end once, where the leader of the bucket is away for more than 5 seconds. A stop of a process gives its claims back and counts none |
+| `envoy_fanout_stopped` | `max by (partition, cause) (envoy_fanout_partition_stopped{cause!="hub_refused"}) > ${stands}` | `1m` | `stands`: 0 | A lost message and wrong settings of the log end by a person alone, and a look at the stores gets its answer within seconds, also where a leader moves; the gauge shows the cause whether or not new mail comes; a refused build of a server has a rule of its own |
 | `envoy_fanout_late` | `max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m])) > ${seconds}` | `2m` | `seconds`: 2 | A copy is due within 2 seconds of its message; a message that the slice has not read counts too, so a slice that stands still raises the value; the 2 minutes leave out a takeover, which is done within 15 seconds; the range of a minute outlasts a failed scrape, and ends the value of a process that no longer owns the slice |
 | `envoy_fanout_unreported` | `(count(max by (partition) (last_over_time(envoy_fanout_partition_late_seconds[1m]))) < ${slices} or absent_over_time(envoy_fanout_partition_late_seconds[1m])) and on() sum(kube_deployment_spec_replicas{deployment=~".+-fanout"}) > ${wanted}` | `1m` | `slices`: 8; `wanted`: 0 | Each slice reports every 15 seconds, unless no process owns it or its owner cannot tell what it owes; the range and the minute of the rule make 2 minutes; the absent clause fires where no slice reports, also where none ever has; a Deployment that asks for no replica, or none at all, is no fault |
 | `envoy_fanout_lag` | `max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}` | `0s` | `seconds`: 172800 | Mail ends after 72 hours, so a day is left to put right what holds it; the value counts the sessions whose copies wait, which the value of late copies leaves out |
@@ -454,7 +455,6 @@ Else look at the servers that hold `ENVOY_MAILBOXES`: without two of the three t
 Each of these rules has the owner `fanout`.
 Fan-out copies each message of the log into the mailboxes of the sessions that it is for, so a fault here delays mail.
 It loses none while the log still holds the message, which is for 72 hours.
-No rule here fires when fan-out finds that a NATS server lost a message and stops all slices: see [A lost message stops fan-out](../infra/README.md#a-lost-message-stops-fan-out) for what to run then.
 The two rules on replicas read the series that kube-state-metrics serves of a Deployment whose name ends in `-fanout`, as the component [`gcp:Fanout`](../infra/README.md#gcpfanout) names it.
 
 ### envoy_fanout_away
@@ -527,18 +527,31 @@ Look at `envoy_fanout_ownership_lost_total` of the alert's `partition` by `reaso
 
 Claims on all slices that end at once point at the hub or at one process, and a single slice that goes on losing its claim points at its key.
 
+### envoy_fanout_stopped
+
+The alert's `partition` is the slice, from 0 to 7, and about one session in eight belongs to it.
+The slice stands still for the alert's `cause`, also while no new mail comes:
+
+- `sign_note`: a NATS server lost stored messages of `ENVOY_NOTIFICATIONS`, the log, or of `ENVOY_MAILBOXES`.
+  The key `sign.<slice>` in the bucket `envoy_fanout` names the store and the number of the message, and every slice stands still while one such note stands, so the alert comes for all eight.
+  Run `envoy-infra fanout sign`, which asks each server for the noted message and ends the note once all of them show it: [A lost message stops fan-out](../infra/README.md#a-lost-message-stops-fan-out) has the command and what to do about a server that does not.
+- `settings`: the settings of `ENVOY_NOTIFICATIONS` let somebody remove messages before they are old, and the slice does not begin.
+  The log line `fanout: the log's settings let it lose messages, so the slice waits` names the setting.
+  Compare the stream with its declared settings and put that one right, and the slice goes on by itself.
+- `loss_look`: fan-out asks whether the log or the mailboxes lost messages, and gets no answer.
+  It asks again by itself, and goes on with the first answer.
+  Look at whether `ENVOY_NOTIFICATIONS`, `ENVOY_MAILBOXES` and `KV_envoy_fanout` have a leader, and at the log lines of the slice, which name what it cannot read.
+  Copies can go on meanwhile, but the slice's place waits.
+
+No mail is lost by the stop itself, and mail waits in the log for 72 hours.
+
 ### envoy_fanout_late
 
 The alert's `partition` is the slice, from 0 to 7, and about one session in eight belongs to it.
 Mail of these sessions waits, and none is lost.
 
-Look first at why the slice may stand still.
-`envoy_fanout_partition_stopped{partition="<slice>"} == 1` names the cause:
-
-- `sign_note`: a NATS server lost stored messages, and every slice stands still until the note of it is gone. Run `envoy-infra fanout sign`, which asks each server for the noted message.
-- `loss_look`: fan-out is checking whether the log or the mailboxes lost messages, and goes on by itself once the servers have answered. Look at whether both streams have a leader.
-- `settings`: the log's settings allow somebody to remove messages before they are old. Compare `ENVOY_NOTIFICATIONS` with its declared settings.
-- `hub_refused`: [`envoy_fanout_hub_refused`](#envoy_fanout_hub_refused) fires too. Follow that.
+Where the slice stands still, [`envoy_fanout_stopped`](#envoy_fanout_stopped) or [`envoy_fanout_hub_refused`](#envoy_fanout_hub_refused) fires too.
+Follow that.
 
 Where it does not stand still, it is slow:
 
