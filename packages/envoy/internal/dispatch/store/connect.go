@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const maxSessionName = 63
@@ -32,7 +33,7 @@ func SessionName(name string, identity uuid.UUID) string {
 }
 
 func Connect(ctx context.Context, databaseURL, applicationName string) (*pgx.Conn, error) {
-	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
+	if err := dsntext.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
 	config, err := ConnConfig(databaseURL)

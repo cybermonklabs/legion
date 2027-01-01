@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
+
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 func urlDSN(password string) string {
@@ -39,7 +41,7 @@ var spilled = map[string]string{
 func TestRefusalNamesTheSettingOfEachSpilledShape(t *testing.T) {
 	for shape, dsn := range spilled {
 		t.Run(shape, func(t *testing.T) {
-			err := Refusal("postgres_dsn", dsn)
+			err := dsntext.Refusal("postgres_dsn", dsn)
 			if err == nil {
 				t.Fatalf("Refusal = nil, want the %s shape refused", shape)
 			}
@@ -105,7 +107,7 @@ func TestRefusalKeepsADSNWithNoAtPastItsUserPart(t *testing.T) {
 		"host=db.invalid user=legion sslpassword=https://u:Postgres" + at + "h sslkey=/k dbname=legion",
 		"",
 	} {
-		if err := Refusal("postgres_dsn", dsn); err != nil {
+		if err := dsntext.Refusal("postgres_dsn", dsn); err != nil {
 			t.Errorf("Refusal(%q) = %v, want nil", dsn, err)
 		}
 	}
@@ -140,7 +142,7 @@ func TestEveryHostFormPgxTakesIsKept(t *testing.T) {
 		"postgres:///legion?host= ::1&port=5432",
 	}
 	for _, dsn := range forms {
-		if err := Refusal("postgres_dsn", dsn); err != nil {
+		if err := dsntext.Refusal("postgres_dsn", dsn); err != nil {
 			t.Errorf("Refusal(%q) = %v, want nil", dsn, err)
 		}
 		if _, err := pgconn.ParseConfig(dsn); err != nil {
@@ -237,7 +239,7 @@ func TestANonASCIIParameterNameIsRefusedAsLibpqRefusesIt(t *testing.T) {
 		"host=db.invalid dbname=legion app.naïve=1":     keyMalformedWords,
 		"postgres://db.invalid/legion?app.na%C3%AFve=1": queryKeyWords,
 	} {
-		if err := Refusal("postgres_dsn", dsn); err == nil || !strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+want) {
+		if err := dsntext.Refusal("postgres_dsn", dsn); err == nil || !strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+want) {
 			t.Errorf("Refusal(%q) = %v, want it refused: %s", dsn, err, want)
 		}
 	}
@@ -268,7 +270,7 @@ var maskedShapes = map[string]string{
 func TestRefusalRefusesEachShapePostgresWouldPrint(t *testing.T) {
 	for name, row := range printedShapes {
 		t.Run(name, func(t *testing.T) {
-			err := Refusal("postgres_dsn", row.dsn)
+			err := dsntext.Refusal("postgres_dsn", row.dsn)
 			if err == nil || !strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+row.want) {
 				t.Fatalf("Refusal = %v, want it refused by postgres_dsn: %s", err, row.want)
 			}
@@ -494,7 +496,7 @@ func TestConnectErrorRedactsDriverErrorsWithoutAServer(t *testing.T) {
 		})
 	}
 	for name, dsn := range maskedShapes {
-		if err := Refusal("postgres_dsn", dsn); err != nil {
+		if err := dsntext.Refusal("postgres_dsn", dsn); err != nil {
 			t.Errorf("Refusal of %s = %v, want it kept: its keys and values are a keyword DSN's", name, err)
 		}
 	}
@@ -516,7 +518,7 @@ func TestAcceptedDSNsDialTheConfiguredAddress(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := Refusal("postgres_dsn", row.dsn); err != nil {
+			if err := dsntext.Refusal("postgres_dsn", row.dsn); err != nil {
 				t.Fatalf("Refusal = %v, want admission", err)
 			}
 			config, err := pgconn.ParseConfig(row.dsn)
@@ -552,7 +554,7 @@ func TestAcceptedDSNsReachTheServer(t *testing.T) {
 		"a URL's sslpassword beginning with Postgres:": "postgres://legion" + at + "127.0.0.1:" + port + "/legion?sslpassword=Postgres%3AAdmin1",
 		"a URL's application_name that is a URL":       "postgres://legion" + at + "127.0.0.1:" + port + "/legion?application_name=https://ci.example/run/1",
 	} {
-		if err := Refusal("postgres_dsn", dsn); err != nil {
+		if err := dsntext.Refusal("postgres_dsn", dsn); err != nil {
 			t.Errorf("Refusal of %s = %v, want it kept", name, err)
 			continue
 		}
@@ -573,10 +575,10 @@ func TestRefusalRefusesAnAtInAQueryValueAndPercent40LoadsIt(t *testing.T) {
 		"postgres://db.invalid:5432?password=ab@cd":                                  {"postgres://db.invalid:5432?password=ab%40cd", "", ""},
 		"postgres://legion:pa?password=x@db.invalid/legion":                          {"postgres://legion:pa%3Fpassword=x@db.invalid/legion", "legion", "legion"},
 	} {
-		if err := Refusal("postgres_dsn", refused); err == nil {
+		if err := dsntext.Refusal("postgres_dsn", refused); err == nil {
 			t.Errorf("Refusal(%q) = nil, want it refused", refused)
 		}
-		if err := Refusal("postgres_dsn", decoded.dsn); err != nil {
+		if err := dsntext.Refusal("postgres_dsn", decoded.dsn); err != nil {
 			t.Errorf("Refusal(%q) = %v, want the repaired form kept", decoded.dsn, err)
 		}
 		config, err := pgconn.ParseConfig(decoded.dsn)
@@ -602,7 +604,7 @@ func TestADatabaseNameHoldingAnAtIsRefusedWrittenEitherWay(t *testing.T) {
 		"host=h dbname=my" + at + "db":     databaseWords,
 		"host=h database='my" + at + "db'": databaseWords,
 	} {
-		if err := Refusal("postgres_dsn", dsn); err == nil || !strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+want) {
+		if err := dsntext.Refusal("postgres_dsn", dsn); err == nil || !strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+want) {
 			t.Errorf("Refusal(%q) = %v, want it refused: %s", dsn, err, want)
 		}
 	}
@@ -655,7 +657,7 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 			continue
 		}
 		spills++
-		if Refusal("postgres_dsn", refused.URL) == nil {
+		if dsntext.Refusal("postgres_dsn", refused.URL) == nil {
 			t.Errorf("Refusal(%q) = nil, want the corpus's spill fault %q refused", refused.URL, refused.Fault)
 		}
 	}
@@ -664,7 +666,7 @@ func TestRefusalHoldsToTheSharedPgURLCorpus(t *testing.T) {
 	}
 
 	for _, accepted := range corpus.Accepted {
-		err := Refusal("postgres_dsn", accepted.URL)
+		err := dsntext.Refusal("postgres_dsn", accepted.URL)
 		queryKey := err != nil && strings.HasPrefix(err.Error(), "postgres_dsn cannot be read: "+queryKeyWords)
 		switch {
 		case accepted.ValidatorRefuses != "":
@@ -686,18 +688,18 @@ func TestWithoutPasswordSplitsAsLibpq(t *testing.T) {
 		if wantGiven {
 			wantPassword = *accepted.Password
 		}
-		bare, password, given, err := WithoutPassword(accepted.URL)
+		bare, password, given, err := dsntext.WithoutPassword(accepted.URL)
 		if err != nil || bare != accepted.Bare || password != wantPassword || given != wantGiven {
 			t.Errorf("WithoutPassword(%q) = %q, %q, %t, %v; want %q, %q, %t, nil",
 				accepted.URL, bare, password, given, err, accepted.Bare, wantPassword, wantGiven)
 			continue
 		}
-		if URLHasPassword(bare) {
+		if dsntext.URLHasPassword(bare) {
 			t.Errorf("WithoutPassword(%q) left a password in its URL", accepted.URL)
 		}
 	}
 	for _, refused := range corpus.Refused {
-		bare, password, given, err := WithoutPassword(refused.URL)
+		bare, password, given, err := dsntext.WithoutPassword(refused.URL)
 		switch {
 		case err == nil:
 			t.Errorf("WithoutPassword(%q) split it; want it refused: %s", refused.URL, refused.Fault)
@@ -807,11 +809,11 @@ func TestNoKindOfPasswordIsPrintedHoweverTheDSNWritesIt(t *testing.T) {
 		for form, dsn := range forms {
 			t.Run(kind+"/"+form, func(t *testing.T) {
 				dsn := dsn("madeuphead" + between + "zqtail")
-				err := Refusal("DATABASE_URL", dsn)
+				err := dsntext.Refusal("DATABASE_URL", dsn)
 				if err == nil {
 					config, driver := pgconn.ParseConfig(dsn)
 					if driver == nil {
-						password := cmp.Or(Setting(dsn, "password"), Setting(dsn, "sslpassword"))
+						password := cmp.Or(dsntext.Setting(dsn, "password"), dsntext.Setting(dsn, "sslpassword"))
 						driver = errors.New("cannot dial `host=" + config.Host + " user=" + config.User + " password=" + password + "`")
 						if !holdsPart(driver.Error()) {
 							t.Fatalf("the planted error %q holds none of the password, so this row tests nothing for it", driver)
@@ -848,80 +850,6 @@ func TestRedactPasswordReadsAValueByLibpqsRules(t *testing.T) {
 		got := redactPassword(detail, nil)
 		if leaked(got) || !strings.HasPrefix(got, want) {
 			t.Errorf("redactPassword(%q) = %q, want it to begin %q, with none of the password", detail, got, want)
-		}
-	}
-}
-
-func TestSettingIsTheValueLibpqReadsOfARepeatedKey(t *testing.T) {
-	for _, tc := range []struct{ name, dsn, key, want string }{
-		{"a URL's query value", "postgres://db.invalid:5432/legion?sslmode=verify-full&sslkey=/keys/client.key", "sslkey", "/keys/client.key"},
-		{"a URL's query value percent-decoded", "postgres://db.invalid:5432/legion?passfile=%2Fkeys%2Fdsn%20pgpass", "passfile", "/keys/dsn pgpass"},
-		{"the last of a URL's repeated query keys", "postgres://db.invalid:5432/legion?passfile=/keys/first&passfile=/keys/last", "passfile", "/keys/last"},
-		{"a keyword DSN's value", "host=db.invalid user=legion passfile=/keys/dsn-pgpass", "passfile", "/keys/dsn-pgpass"},
-		{"a keyword DSN's quoted value", `host=db.invalid passfile='/keys/dsn pgpass' sslmode=require`, "passfile", "/keys/dsn pgpass"},
-		{"the last of a keyword DSN's repeated keys", "host=db.invalid passfile=/keys/first passfile=/keys/last", "passfile", "/keys/last"},
-		{"a key the DSN names not at all", "postgres://db.invalid:5432/legion?sslmode=disable", "passfile", ""},
-		{"a URL's database, which its path names", "postgres://db.invalid:5432/legion?sslmode=disable", "database", "legion"},
-		{"a mistyped scheme, which pgx reads as one keyword", "POSTGRES://db.invalid:5432/legion?passfile=/keys/dsn-pgpass", "passfile", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := Setting(tc.dsn, tc.key); got != tc.want {
-				t.Errorf("Setting(%q, %q) = %q, want %q", tc.dsn, tc.key, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestURLHasPasswordReadsEveryPlaceAReaderTakesOne(t *testing.T) {
-	at, password := "@", "zqtail0123"
-	for _, tc := range []struct {
-		name, dsn string
-		want      bool
-	}{
-		{"a user info's password", "postgres://legion:" + password + at + "db.invalid/legion", true},
-		{"a password holding a #", "postgres://legion:zq#" + password + at + "db.invalid/legion", true},
-		{"a password holding a ?", "postgresql://legion:zq?" + password + at + "db.invalid/legion", true},
-		{"a space before the password", "postgres://legion: " + password + at + "db.invalid/legion", true},
-		{"a user name holding a #", "postgres://leg#ion:" + password + at + "db.invalid/legion", true},
-		{"a user name holding an @", "postgres://legion" + at + "server:" + password + at + "db.invalid/legion", true},
-		{"a password holding an @", "postgres://legion:zq" + at + password + at + "db.invalid/legion", true},
-		{"a query password", "postgres://db.invalid/legion?password=" + password, true},
-		{"a query sslpassword", "postgres://db.invalid/legion?sslmode=verify-full&sslpassword=" + password, true},
-		{"a query password after a URL value", "postgres://db.invalid/legion?application_name=https://ci.example&password=" + password, true},
-		{"a percent-encoded query key", "postgres://db.invalid/legion?%70assword=" + password, true},
-		{"a space before a query key's =", "postgres://db.invalid/legion?password =" + password, true},
-		{"a query after a ? in the user name", "postgres://legion?password=" + password + at + "db.invalid/legion", true},
-		{"a user info's password an empty query password overrides", "postgres://legion:" + password + at + "db.invalid/legion?password=", true},
-		{"no password", "postgres://legion" + at + "db.invalid:5432/legion?sslmode=require&application_name=https://ci.example", false},
-		{"an encoded @ in the user name", "postgres://legion%40server" + at + "db.invalid/legion", false},
-		{"an @ in the database name", "postgres://db.invalid:5432/team" + at + "legion", false},
-		{"an empty query password", "postgres://db.invalid/legion?password=&sslmode=require", false},
-		{"another parameter's upper-case key", "postgres://db.invalid/legion?PASSWORD=" + password, false},
-		{"a keyword DSN, which is no URL", "host=db.invalid password=" + password, false},
-		{"a URL of another scheme", "https://legion:" + password + at + "db.invalid/legion", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := URLHasPassword(tc.dsn); got != tc.want {
-				t.Errorf("URLHasPassword(%q) = %v, want %v", tc.dsn, got, tc.want)
-			}
-		})
-	}
-}
-
-func TestSetRuntimeParamLeavesOneKeyForTheSetting(t *testing.T) {
-	params := map[string]string{
-		"DEFAULT_TRANSACTION_ISOLATION": "repeatable read",
-		"Default_Transaction_Isolation": "serializable",
-		"application_name":              "dispatch",
-	}
-	SetRuntimeParam(params, "default_transaction_isolation", "read committed")
-	want := map[string]string{"default_transaction_isolation": "read committed", "application_name": "dispatch"}
-	if len(params) != len(want) {
-		t.Fatalf("params = %v, want %v", params, want)
-	}
-	for key, value := range want {
-		if params[key] != value {
-			t.Errorf("params = %v, want %v", params, want)
 		}
 	}
 }

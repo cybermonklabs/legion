@@ -40,7 +40,7 @@ go_library(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/wait",
         "//packages/envoy/cipheraddr",
-        "//packages/envoy/pgdsn",
+        "//packages/envoy/pgdsn/dsntext",
     ],
 )
 

@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -193,7 +194,7 @@ func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
+	if err := dsntext.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
 	declared, err := declaredParams(databaseURL)
@@ -303,7 +304,7 @@ var sessionSettings = map[string]string{
 
 func applySessionSettings(config *pgx.ConnConfig) {
 	for name, value := range sessionSettings {
-		pgdsn.SetRuntimeParam(config.RuntimeParams, name, value)
+		dsntext.SetRuntimeParam(config.RuntimeParams, name, value)
 	}
 }
 

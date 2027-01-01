@@ -10,13 +10,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	server, password, given, err := pgdsn.WithoutPassword(testServer(t))
+	server, password, given, err := dsntext.WithoutPassword(testServer(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 	}
 	bareServer := server
 	server += separator + "password=" + encodedPassword
-	stripped, extracted, supplied, err := pgdsn.WithoutPassword(server)
+	stripped, extracted, supplied, err := dsntext.WithoutPassword(server)
 	if err != nil || !supplied || extracted != password ||
 		(stripped != bareServer && stripped+"?" != bareServer && stripped+"&" != bareServer) {
 		t.Fatal("the server query-password fixture does not preserve its password and connection")
@@ -63,7 +63,7 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 		}
 		for _, key := range []string{"password", " pass%77ord "} {
 			database := testDatabase(t, server)
-			bare, _, _, err := pgdsn.WithoutPassword(database.URL())
+			bare, _, _, err := dsntext.WithoutPassword(database.URL())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,7 +75,7 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 				}
 			}
 			queryURL := bare + separator + key + "=" + encodedPassword
-			stripped, extracted, supplied, err := pgdsn.WithoutPassword(queryURL)
+			stripped, extracted, supplied, err := dsntext.WithoutPassword(queryURL)
 			if err != nil || !supplied || extracted != password ||
 				(stripped != bare && stripped+"?" != bare && stripped+"&" != bare) {
 				t.Fatal("the driver query-password fixture does not preserve its password and connection")

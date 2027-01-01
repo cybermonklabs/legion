@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The Postgres DSN checks that need no driver stand in a package of their own, `pgdsn/dsntext`, which
+  imports only Go's standard library: `Refusal`, `Setting`, `URLHasPassword`, `WithoutPassword` and
+  `SetRuntimeParam` move there from `pgdsn`, beside the new `Passwords`. `pgdsn` keeps
+  `ConnectError`, the one part that reads a DSN with pgx. What each program checks and prints does not
+  change.
+time: 2027-01-01T18:48:49Z
+custom:
+    Issue: INFRA-9036

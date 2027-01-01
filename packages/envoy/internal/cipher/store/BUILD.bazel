@@ -39,6 +39,7 @@ go_library(
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/pgdsn",
+        "//packages/envoy/pgdsn/dsntext",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

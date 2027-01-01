@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const LargeArgumentBytesForTest = largeArgumentBytes
@@ -393,7 +393,7 @@ func (h *openHooks) configure(config *pgxpool.Config) {
 		config.HealthCheckPeriod = max(*h.idle/5, time.Second)
 	}
 	if h.applicationName != nil {
-		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", *h.applicationName)
+		dsntext.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", *h.applicationName)
 	}
 }
 

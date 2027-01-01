@@ -8,13 +8,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 func CheckFlag(name, dsn string) error {
 	if strings.TrimSpace(dsn) == "" {
 		return fmt.Errorf("%s is required", name)
 	}
-	if err := pgdsn.Refusal(name, dsn); err != nil {
+	if err := dsntext.Refusal(name, dsn); err != nil {
 		return err
 	}
 	if _, err := pgxpool.ParseConfig(dsn); err != nil {

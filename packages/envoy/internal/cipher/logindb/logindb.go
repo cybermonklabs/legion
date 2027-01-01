@@ -24,7 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const versionTable = "nats_login_schema_migrations"
@@ -124,7 +124,7 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
 	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
 	// A login finds each row by a key. A plan kept while a table was nearly empty would read all of it at each login once it is full.
-	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
+	dsntext.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 	}
@@ -289,6 +289,6 @@ func pinParam(setting string, params map[string]string, name, otherwise string) 
 	if named > 1 {
 		return "", fmt.Errorf("%s: it names %s more than once, in small letters and in capitals", setting, name)
 	}
-	pgdsn.SetRuntimeParam(params, name, value)
+	dsntext.SetRuntimeParam(params, name, value)
 	return value, nil
 }

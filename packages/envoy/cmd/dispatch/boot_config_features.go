@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 // All Dispatch boot settings that name projects use the same whole-key pattern.
@@ -280,7 +281,7 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 // dev-sign-in server serves to any local process must be a scratch database here. pgx parses
 // both the URL and the key=value forms, multi-host lists included, exactly as store.Open will. A
 // DSN pgx cannot parse is named through pgdsn.ConnectError, never by pgx's text, which quotes it;
-// resolveBootConfig has refused one whose host would hold part of a password (pgdsn.Refusal).
+// resolveBootConfig has refused one whose host would hold part of a password (dsntext.Refusal).
 func loopbackDatabase(databaseURL string) error {
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {

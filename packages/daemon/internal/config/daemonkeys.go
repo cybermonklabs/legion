@@ -18,7 +18,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials/ssocreds"
 	"github.com/jackc/pgservicefile"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 )
 
@@ -38,20 +38,20 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 	}
 	var service KeyFile
 	var entry map[string]string
-	if name := cmp.Or(pgdsn.Setting(cfg.PostgresDSN, "service"), value("PGSERVICE")); name != "" {
+	if name := cmp.Or(dsntext.Setting(cfg.PostgresDSN, "service"), value("PGSERVICE")); name != "" {
 		service = firstKeyFile(
-			KeyFile{"postgres_dsn's servicefile", pgdsn.Setting(cfg.PostgresDSN, "servicefile")},
+			KeyFile{"postgres_dsn's servicefile", dsntext.Setting(cfg.PostgresDSN, "servicefile")},
 			KeyFile{"PGSERVICEFILE", value("PGSERVICEFILE")},
 			KeyFile{"the daemon user's ~/.pg_service.conf", underHome(".pg_service.conf")})
 		entry = serviceEntry(service.Path, name)
 	}
 	password := firstKeyFile(
-		KeyFile{"postgres_dsn's passfile", pgdsn.Setting(cfg.PostgresDSN, "passfile")},
+		KeyFile{"postgres_dsn's passfile", dsntext.Setting(cfg.PostgresDSN, "passfile")},
 		KeyFile{"the PostgreSQL service's passfile", entry["passfile"]},
 		KeyFile{"PGPASSFILE", value("PGPASSFILE")},
 		KeyFile{"the daemon user's ~/.pgpass", underHome(".pgpass")})
 	clientKey := firstKeyFile(
-		KeyFile{"postgres_dsn's sslkey", pgdsn.Setting(cfg.PostgresDSN, "sslkey")},
+		KeyFile{"postgres_dsn's sslkey", dsntext.Setting(cfg.PostgresDSN, "sslkey")},
 		KeyFile{"the PostgreSQL service's sslkey", entry["sslkey"]},
 		KeyFile{"PGSSLKEY", value("PGSSLKEY")},
 		KeyFile{"the daemon user's ~/.postgresql/postgresql.key", underHome(".postgresql", "postgresql.key")})

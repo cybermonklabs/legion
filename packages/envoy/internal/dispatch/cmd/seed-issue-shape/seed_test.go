@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const (
@@ -46,7 +47,7 @@ func TestSeedIssueShape(t *testing.T) {
 }
 
 func seedNamedDatabase(t *testing.T, databaseURL, shapeFile string) {
-	if err := pgdsn.Refusal(databaseURLEnv, databaseURL); err != nil {
+	if err := dsntext.Refusal(databaseURLEnv, databaseURL); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pgxpool.ParseConfig(databaseURL); err != nil {

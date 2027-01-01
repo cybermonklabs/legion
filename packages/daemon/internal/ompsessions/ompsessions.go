@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -316,7 +317,7 @@ func ReadDSN(file string) (string, error) {
 	if dsn == "" {
 		return "", errors.New("the database URL file is empty")
 	}
-	if err := pgdsn.Refusal(dsnFileSetting, dsn); err != nil {
+	if err := dsntext.Refusal(dsnFileSetting, dsn); err != nil {
 		return "", err
 	}
 	return dsn, nil

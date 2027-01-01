@@ -75,7 +75,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -377,9 +377,9 @@ func seedConfig(databaseURL string, applicationName *string) (*pgxpool.Config, e
 	}
 	params := config.ConnConfig.RuntimeParams
 	if applicationName != nil {
-		pgdsn.SetRuntimeParam(params, "application_name", *applicationName)
+		dsntext.SetRuntimeParam(params, "application_name", *applicationName)
 	}
-	pgdsn.SetRuntimeParam(params, "statement_timeout", "0")
+	dsntext.SetRuntimeParam(params, "statement_timeout", "0")
 	return config, nil
 }
 

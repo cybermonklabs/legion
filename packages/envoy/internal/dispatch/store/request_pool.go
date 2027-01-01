@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const requestPoolName = "request"
@@ -89,9 +89,9 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	if mode := config.ConnConfig.DefaultQueryExecMode; mode != pgx.QueryExecModeCacheStatement {
 		return nil, fmt.Errorf("store: a request pool sends each statement in one batch with its viewer, so it opens in the query mode %s alone, not %s", pgx.QueryExecModeCacheStatement, mode)
 	}
-	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
+	dsntext.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
 	if form == asRequestRole {
-		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
+		dsntext.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
 		previousAfterConnect := config.AfterConnect
 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 			if previousAfterConnect != nil {

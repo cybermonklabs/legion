@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 type options struct {
@@ -320,7 +320,7 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 		return err
 	}
 	if which == "seed" {
-		bare, password, given, split := pgdsn.WithoutPassword(dsn)
+		bare, password, given, split := dsntext.WithoutPassword(dsn)
 		if split != nil {
 			return split
 		}

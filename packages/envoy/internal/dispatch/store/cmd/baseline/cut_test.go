@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const cutVersion = 20261210000000
@@ -289,7 +289,7 @@ func TestTheCutPreservesQuotedRoleOwnershipChecks(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := "-c role=" + strings.ReplaceAll(strings.ReplaceAll(role, `\`, `\\`), " ", `\ `)
-	if prior := pgdsn.Setting(server, "options"); prior != "" {
+	if prior := dsntext.Setting(server, "options"); prior != "" {
 		options = prior + " " + options
 	}
 	asRole := testdb.DatabaseURL(parsed, database.Name, "options="+strings.ReplaceAll(url.QueryEscape(options), "+", "%20"))

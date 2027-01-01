@@ -17,7 +17,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const migrationsPath = "packages/envoy/internal/dispatch/store/migrations"
@@ -68,7 +68,7 @@ func buildDriverMain(ctx context.Context, repo, commit, dir, main string) (strin
 }
 
 func runDriver(ctx context.Context, driver, databaseURL string) error {
-	bare, password, given, err := pgdsn.WithoutPassword(databaseURL)
+	bare, password, given, err := dsntext.WithoutPassword(databaseURL)
 	if err != nil {
 		return err
 	}

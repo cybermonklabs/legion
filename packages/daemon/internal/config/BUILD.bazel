@@ -64,7 +64,7 @@ go_library(
         "//packages/daemon/internal/yamlerr",
         "//packages/envoy/fileerr",
         "//packages/envoy/natsurl",
-        "//packages/envoy/pgdsn",
+        "//packages/envoy/pgdsn/dsntext",
         "@com_github_aws_aws_sdk_go_v2_config//:config",
         "@com_github_aws_aws_sdk_go_v2_credentials//logincreds",
         "@com_github_aws_aws_sdk_go_v2_credentials//ssocreds",

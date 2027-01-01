@@ -11,4 +11,4 @@
 +	if named > 2 {
  		return "", fmt.Errorf("%s: it names %s more than once, in small letters and in capitals", setting, name)
  	}
- 	pgdsn.SetRuntimeParam(params, name, value)
+ 	dsntext.SetRuntimeParam(params, name, value)

@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 // SearchWriteCommittedLine is the line a process writes for each item a transaction of its own
@@ -48,8 +48,8 @@ type takenSearchItems struct {
 }
 
 func stampSearchWrites(config *pgx.ConnConfig) {
-	pgdsn.SetRuntimeParam(config.RuntimeParams, searchWriteStampsSetting, "on")
-	pgdsn.SetRuntimeParam(config.RuntimeParams, "client_min_messages", "notice")
+	dsntext.SetRuntimeParam(config.RuntimeParams, searchWriteStampsSetting, "on")
+	dsntext.SetRuntimeParam(config.RuntimeParams, "client_min_messages", "notice")
 	onNotice := config.OnNotice
 	config.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
 		noteQueuedSearchItem(conn, notice)

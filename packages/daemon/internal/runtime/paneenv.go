@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 )
@@ -54,7 +54,7 @@ func urlPassword(value string) bool {
 		if start < 0 {
 			return false
 		}
-		if pgdsn.URLHasPassword("postgres" + rest[start:]) {
+		if dsntext.URLHasPassword("postgres" + rest[start:]) {
 			return true
 		}
 		rest = rest[start+len("://"):]

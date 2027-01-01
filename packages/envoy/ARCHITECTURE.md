@@ -408,6 +408,10 @@ The four share one module, which pins their dependency versions, and one image; 
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
+- `pgdsn` holds the checks of a Postgres DSN that this module's programs and the daemon share, so it sits at the module's root too.
+  Each check that needs no driver stands in `pgdsn/dsntext`, which imports the standard library alone, and a test holds it there, so checking or reading a DSN links no pgx into a program.
+  `pgdsn` itself holds only `ConnectError`, which reads the DSN with pgx to name the address of a failed connection, and masks the DSN's passwords in the driver's error.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
   The test of `internal/dispatch/access/losshttp` alone imports them, because it runs the broker itself beside the listener's program.

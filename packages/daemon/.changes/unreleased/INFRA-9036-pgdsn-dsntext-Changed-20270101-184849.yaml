@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The configuration, the pane environment and the reader of the session database's URL file check a
+  Postgres DSN with Envoy's `pgdsn/dsntext`, which imports only Go's standard library, in place of
+  `pgdsn`, which links pgx. What the daemon accepts, refuses and prints does not change.
+time: 2027-01-01T18:48:49Z
+custom:
+    Issue: INFRA-9036

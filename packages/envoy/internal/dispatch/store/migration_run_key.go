@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 // MigrationRunLockKey is the shared session advisory key a migration run holds on its own
@@ -70,7 +70,7 @@ func (g *migrationRunGuard) ensure(ctx context.Context) {
 	}
 	config := g.store.Pool.Config()
 	connection := config.ConnConfig.Copy()
-	pgdsn.SetRuntimeParam(connection.RuntimeParams, "idle_session_timeout", "60s")
+	dsntext.SetRuntimeParam(connection.RuntimeParams, "idle_session_timeout", "60s")
 	if config.BeforeConnect != nil {
 		if err := config.BeforeConnect(bounded, connection); err != nil {
 			g.warn(err)

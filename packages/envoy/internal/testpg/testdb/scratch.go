@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const serverSetting = "the server's URL"
@@ -21,7 +22,7 @@ const scratchDropTimeout = 2 * time.Minute
 // postgres:// or postgresql:// URL. No refusal quotes the URL: url.Parse's error does, so it is not
 // printed.
 func ServerOf(flag, serverURL string) (url.URL, error) {
-	if err := pgdsn.Refusal(flag, serverURL); err != nil {
+	if err := dsntext.Refusal(flag, serverURL); err != nil {
 		return url.URL{}, err
 	}
 	server, err := url.Parse(serverURL)

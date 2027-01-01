@@ -5,7 +5,10 @@ go_library(
     srcs = ["pgdsn.go"],
     importpath = "github.com/sjawhar/envoy/pgdsn",
     visibility = ["//visibility:public"],
-    deps = ["@com_github_jackc_pgx_v5//pgconn"],
+    deps = [
+        "//packages/envoy/pgdsn/dsntext",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
 )
 
 go_test(
@@ -17,6 +20,7 @@ go_test(
     ],
     embed = [":pgdsn"],
     deps = [
+        "//packages/envoy/pgdsn/dsntext",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
     ],

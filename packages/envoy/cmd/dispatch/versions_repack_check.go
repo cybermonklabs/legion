@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const versionsRepackCheckUsage = `usage: envoy-dispatch versions-repack-check --source-url-file <path> --pg-bin <dir> [--documents 100] [--min-versions 10000] [--max-text-bytes 32GiB] [--batch-bytes 16MiB] [--connect-for 30m] [--stop-after 2]
@@ -296,7 +297,7 @@ func readSourceURL(path string) (string, error) {
 	if sourceURL == "" {
 		return "", errors.New("the file --source-url-file names holds no URL")
 	}
-	if err := pgdsn.Refusal(sourceURLSetting, sourceURL); err != nil {
+	if err := dsntext.Refusal(sourceURLSetting, sourceURL); err != nil {
 		return "", err
 	}
 	return sourceURL, nil

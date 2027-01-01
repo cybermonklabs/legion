@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/dbcompare",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/pgdsn",
+        "//packages/envoy/pgdsn/dsntext",
         "@com_github_pmezard_go_difflib//difflib",
     ],
 )
@@ -21,6 +21,6 @@ go_test(
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/testpg/testdb",
-        "//packages/envoy/pgdsn",
+        "//packages/envoy/pgdsn/dsntext",
     ],
 )

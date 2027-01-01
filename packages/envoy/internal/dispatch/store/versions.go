@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 var checkedEmbeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
@@ -22,7 +23,7 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}
-	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
+	if err := dsntext.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
 	config, err := ConnConfig(databaseURL)

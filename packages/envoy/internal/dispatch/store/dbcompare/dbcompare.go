@@ -15,7 +15,7 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 // RestrictKey is the key every dump here takes. PostgreSQL 18's pg_dump opens a plain dump with
@@ -59,7 +59,7 @@ func command(ctx context.Context, c Command) (*exec.Cmd, error) {
 	args, password, given := c.Args, "", false
 	if c.DatabaseURL != "" {
 		var bare string
-		if bare, password, given, err = pgdsn.WithoutPassword(c.DatabaseURL); err != nil {
+		if bare, password, given, err = dsntext.WithoutPassword(c.DatabaseURL); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", c.Program, c.Shown, err)
 		}
 		args = append(slices.Clip(args), "--dbname="+bare)

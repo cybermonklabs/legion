@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
@@ -98,7 +98,7 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 	if server == "" {
 		testdb.SkipOutsideCI(t, "set %s to the server whose database the dump reads, as the target's postgres service does", databaseURLEnv)
 	}
-	bareURL, password, given, err := pgdsn.WithoutPassword(server)
+	bareURL, password, given, err := dsntext.WithoutPassword(server)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestAClientKeepsThePasswordOutOfItsArguments(t *testing.T) {
 			}
 		}
 		queryURL := bareURL + separator + " password =" + strings.ReplaceAll(url.QueryEscape(password), "+", "%20")
-		stripped, extracted, supplied, err := pgdsn.WithoutPassword(queryURL)
+		stripped, extracted, supplied, err := dsntext.WithoutPassword(queryURL)
 		if err != nil || !supplied || extracted != password ||
 			(stripped != bareURL && stripped+"?" != bareURL && stripped+"&" != bareURL) {
 			t.Fatal("the query-password fixture does not preserve its password and connection")

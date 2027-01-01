@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 )
 
 // Every file in migrations, so pgmigrate.Load judges each one; pgmigratetest.CheckEmbedsEveryFile
@@ -73,14 +74,14 @@ func Open(ctx context.Context, databaseURL string, opts ...Option) (*Store, erro
 // New is Open without the first connection, so it answers a Store while the database is away. setting
 // names the setting that holds databaseURL in each error.
 func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Store, error) {
-	if err := pgdsn.Refusal(setting, databaseURL); err != nil {
+	if err := dsntext.Refusal(setting, databaseURL); err != nil {
 		return nil, err
 	}
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, pgdsn.ConnectError(setting, databaseURL, err)
 	}
-	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
+	dsntext.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	for _, opt := range opts {
 		opt(config)

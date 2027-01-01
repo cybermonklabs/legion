@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -60,7 +60,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	if boot.DatabaseURL == "" {
 		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
 	} else {
-		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
+		problems.invalid("DATABASE_URL", dsntext.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
 	boot.ConnectionBudget = collectConnectionBudget(env, perProcess, problems)
 	boot = collectBootGitHubAPIBase(env, boot, problems)

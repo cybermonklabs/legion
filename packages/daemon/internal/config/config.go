@@ -18,7 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/natsurl"
-	"github.com/sjawhar/envoy/pgdsn"
+	"github.com/sjawhar/envoy/pgdsn/dsntext"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -998,7 +998,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if strings.TrimSpace(cfg.PostgresDSN) == "" {
 		return Config{}, errors.New("postgres_dsn is required (or set LEGION_POSTGRES_DSN)")
 	}
-	if err := pgdsn.Refusal(postgresKey, cfg.PostgresDSN); err != nil {
+	if err := dsntext.Refusal(postgresKey, cfg.PostgresDSN); err != nil {
 		return Config{}, err
 	}
 
