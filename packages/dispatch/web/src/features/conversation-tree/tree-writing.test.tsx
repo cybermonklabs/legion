@@ -118,7 +118,8 @@ async function withTree(
     readonly readAt: () => number | undefined;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
-  }) => Promise<void>
+  }) => Promise<void>,
+  hasParentIssue = false
 ): Promise<void> {
   const client = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -233,7 +234,7 @@ async function withTree(
   const view = render(
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={false} issueKey={KEY} />
+        <ConversationTreeTab hasParentIssue={hasParentIssue} isClosed={false} issueKey={KEY} />
       </KeymapProvider>
     </QueryClientProvider>
   );
@@ -905,6 +906,34 @@ test("a check written in the tree carries how it could fail, and a check with no
     expect(row(`check/${IDS.c2}`).querySelector("[data-tree-no-fails]")).toBeNull();
   });
 });
+
+test.each([
+  [false, "requirement", "Reads keep the order."],
+  [true, "post", "#requirement Reads keep the order."],
+] as const)(
+  "#requirement under a person's post of an issue whose parent issue is there: %p makes the row a %s",
+  async (hasParentIssue, kind, words) => {
+    const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+    await withTree(
+      store,
+      async ({ row, user }) => {
+        const post = row(`comment/${IDS.post}`);
+        act(() => post.focus());
+        await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+        await user.keyboard("{Enter}{Tab}");
+        const line = await waitFor(() => {
+          const found = document.querySelector<HTMLElement>("[data-tree-line]");
+          if (found === null) throw new Error("Enter opened no row");
+          return found;
+        });
+        await user.keyboard("#requirement Reads keep the order.");
+        expect(line.getAttribute("data-tree-kind")).toBe(kind);
+        expect(line.querySelector("textarea")?.value).toBe(words);
+      },
+      hasParentIssue
+    );
+  }
+);
 
 const MY_RULE = "a1b2c3d4-0000-4000-8000-00000000mine";
 

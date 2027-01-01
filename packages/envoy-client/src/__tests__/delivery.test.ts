@@ -1592,6 +1592,19 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
+    test("a rejected requirement of a child issue is proposed again under what it stood under", () => {
+      for (const under of [
+        "dispatch://requirement/2b3c4d5e-6f70-4182-93a4-b5c6d7e8f901",
+        "dispatch://DSP-9/artifact/plan-md#b-t1",
+      ]) {
+        const told = read(node({ act: "rejected", state_after: "gone", under })).content;
+        expect(told).toContain(
+          `To propose it again: dispatch requirement --issue DSP-1 --under ${under} --text ...`
+        );
+        expect(told).not.toContain("write under the reason");
+      }
+    });
+
     test("a person who takes back an accept makes the node a proposal again, and the session may answer", () => {
       expect(
         read(node({ act: "proposed", state_before: "settled", state_after: "proposed" })).content

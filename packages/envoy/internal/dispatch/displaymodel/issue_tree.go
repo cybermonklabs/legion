@@ -120,7 +120,10 @@ type IssueTreeDocumentNode struct {
 //
 // The conversation view adds, only where they apply: Answer on an answered ask; Revision on a
 // requirement or a check, the revision a write of the node names (graphstore.NodeRevision);
-// Serves on a check, the address of each requirement it serves; InformedBy on a requirement, the
+// Serves on a check, the address of each requirement it serves that the reader may see; ServesAbove
+// (IssueTreeAbove) on a requirement or a check of an issue with a parent issue, each node of an issue
+// above that a requirement stands under or a check serves, the one it stands under first, and where it
+// stands under one its Parent is the issue; InformedBy on a requirement, the
 // canonical address of each ask, comment, message (`dispatch://<ISSUE>/<kind>/<id>`) or constraint
 // (`dispatch://constraint/<id>`) its writer named as informing it beside the source it stands
 // under, in the order they were named, but one the reader may not see or that is gone or deleted;
@@ -193,6 +196,7 @@ type IssueTreeNode struct {
 	Resolution     *IssueTreeResolution `json:"resolution,omitempty"`
 	Revision       string               `json:"revision,omitempty"`
 	Serves         []string             `json:"serves,omitempty"`
+	ServesAbove    []IssueTreeAbove     `json:"serves_above,omitempty"`
 	InformedBy     []string             `json:"informed_by,omitempty"`
 	On             *IssueTreeOn         `json:"on,omitempty"`
 	Under          string               `json:"under,omitempty"`
@@ -276,6 +280,18 @@ type IssueTreeParent struct {
 	ID        string `json:"id"`
 	Supertag  string `json:"supertag"`
 	FirstLine string `json:"first_line"`
+}
+
+// IssueTreeAbove is a requirement or a plan step of another issue that a node of the conversation view
+// serves: its address, its kind, its issue, the first line of its words, and Removed where it is gone,
+// or, for a step, where its document holds it as a step no longer or is retired or deleted. Every member
+// is absent for one the reader may not see, and one such entry stands for all of a node's.
+type IssueTreeAbove struct {
+	Address   string `json:"address,omitempty"`
+	Kind      string `json:"kind,omitempty" enum:"requirement,plan_task"`
+	Issue     string `json:"issue,omitempty"`
+	FirstLine string `json:"first_line,omitempty"`
+	Removed   bool   `json:"removed,omitempty"`
 }
 
 // IssueTreeEnd names a node by its store kind and id: an end of a tuple.

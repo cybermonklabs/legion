@@ -239,6 +239,7 @@ export function checksServingOnly(tree: AssembledTree, requirement: string): rea
     if (row?.kind !== "check" || isRemoved(row.state)) continue;
     const serves = row.node.serves ?? [];
     if (!serves.includes(address)) continue;
+    if (row.node.serves_above?.some((above) => above.removed !== true)) continue;
     if (serves.every((each) => each === address || !live(each))) only.push(id);
   }
   return only;

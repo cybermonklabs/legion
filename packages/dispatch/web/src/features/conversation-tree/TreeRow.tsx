@@ -19,21 +19,24 @@ import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { treeRowPath } from "../refs/page-routes";
 import { parseDispatchReference, referenceHref } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { QuotableText } from "../threads/SelectedWordsBar";
 import {
   closedOf,
+  firstLine,
   isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
   type TreeRow as Row,
   type RowKind,
+  rowIdOf,
 } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
-import type { NodePlace, NodeResolution } from "./conversation-wire";
+import type { NodePlace, NodeResolution, ServedAbove } from "./conversation-wire";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { kindsUnder } from "./tree-lines";
@@ -578,31 +581,53 @@ function StatusLine({
   );
 }
 
-function CheckLines({
-  row,
+function aboveHref({ address, issue }: ServedAbove): string | undefined {
+  const route = address === undefined ? undefined : parseDispatchReference(address);
+  if (route === undefined || issue === undefined) return undefined;
+  return route.kind === "requirement"
+    ? treeRowPath(issue, rowIdOf(route.kind, route.id))
+    : referenceHref(route);
+}
+
+const SERVED_LINK = "dispatch-inline-link text-page-muted underline decoration-page-hair";
+const SERVED_REMOVED = "dispatch-inline-link text-page-quiet line-through decoration-page-quiet";
+
+function ServesLines({
+  above = [],
   serves,
 }: {
-  readonly row: Row;
+  readonly above: readonly ServedAbove[] | undefined;
   readonly serves: readonly ServedRow[];
 }): ReactNode {
+  if (above.length === 0 && serves.length === 0) return null;
+  return (
+    <Field name={fieldLabel("serves")}>
+      {above.map((served) => (
+        <span className="block" data-tree-above="" key={served.address ?? ""}>
+          {served.address === undefined ? (
+            TREE_WORDS.hiddenAbove
+          ) : (
+            <a className={served.removed ? SERVED_REMOVED : SERVED_LINK} href={aboveHref(served)}>
+              {firstLine(served.first_line ?? "", 60) || served.issue}
+            </a>
+          )}
+        </span>
+      ))}
+      {serves.map((served) => (
+        <span className="block" key={served.id}>
+          <a className={SERVED_LINK} data-tree-select={served.id} href={`#${rowDomId(served.id)}`}>
+            {served.words}
+          </a>
+        </span>
+      ))}
+    </Field>
+  );
+}
+
+function CheckLines({ row }: { readonly row: Row }): ReactNode {
   const lines = checkFields(row.node.attributes);
   return (
     <>
-      {serves.length === 0 ? null : (
-        <Field name={fieldLabel("serves")}>
-          {serves.map((served) => (
-            <span className="block" key={served.id}>
-              <a
-                className="dispatch-inline-link text-page-muted underline decoration-page-hair"
-                data-tree-select={served.id}
-                href={`#${rowDomId(served.id)}`}
-              >
-                {served.words}
-              </a>
-            </span>
-          ))}
-        </Field>
-      )}
       {lines.some((line) => line.name === "negative_control") ? null : (
         <Field name={TREE_WORDS.fields.failsWhen}>
           <span className="text-page-failed" data-tree-no-fails="">
@@ -944,7 +969,8 @@ function TreeRowView({
               )}
             </div>
           )}
-          {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          <ServesLines above={row.node.serves_above} serves={serves} />
+          {row.kind === "check" ? <CheckLines row={row} /> : null}
         </div>
       </div>
     </div>

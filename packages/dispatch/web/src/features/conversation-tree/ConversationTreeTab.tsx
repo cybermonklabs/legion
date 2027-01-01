@@ -116,6 +116,7 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
 interface TreeTabProps {
   readonly issueKey: string;
   readonly isClosed: boolean;
+  readonly hasParentIssue?: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
 }
@@ -128,6 +129,7 @@ export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
 function ReadersTree({
   issueKey,
   isClosed,
+  hasParentIssue = false,
   visible = true,
   target = null,
   reader,
@@ -637,11 +639,15 @@ function ReadersTree({
     (parent: string | null): readonly LineKind[] => {
       if (parent !== null && isLineKey(parent)) {
         const line = lineOf.get(parent);
-        return line === undefined ? [] : kindsUnder(undefined, line);
+        return line === undefined ? [] : kindsUnder(undefined, line, hasParentIssue);
       }
-      return kindsUnder(parent === null ? undefined : tree.rows.get(parent));
+      return kindsUnder(
+        parent === null ? undefined : tree.rows.get(parent),
+        undefined,
+        hasParentIssue
+      );
     },
-    [lineOf, tree.rows]
+    [hasParentIssue, lineOf, tree.rows]
   );
 
   const movePlaces = useCallback(
@@ -661,7 +667,7 @@ function ReadersTree({
         return found?.kind === "answer" ? found.parent : id;
       };
       const takes = (parent: TreeRow | undefined): boolean => {
-        if (kind !== "post") return kindsUnder(parent).includes(kind);
+        if (kind !== "post") return kindsUnder(parent, undefined, hasParentIssue).includes(kind);
         if (parent === undefined) return true;
         const held = parent.node.kind;
         if (held !== "ask" && held !== "comment" && held !== "requirement" && held !== "check") {
@@ -701,7 +707,7 @@ function ReadersTree({
       const to = placeIn(out, parent.id);
       return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
     },
-    [issueKey, mayWrite, reader, tree, zoom]
+    [hasParentIssue, issueKey, mayWrite, reader, tree, zoom]
   );
 
   const standingPlace = useCallback(

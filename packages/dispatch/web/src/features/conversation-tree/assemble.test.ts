@@ -17,6 +17,7 @@ import {
   waitsOnReader,
 } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { readNode } from "./read-node";
 import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
 import { keepStanding } from "./tree-standing";
 
@@ -271,6 +272,50 @@ test("rejecting a requirement takes the checks that serve only it, and leaves a 
   expect(checksServingOnly(tree, R3)).toEqual([]);
   const r1Rejected = assembleTree(withState(nodes, IDS.r1, { state: "rejected" }));
   expect(checksServingOnly(r1Rejected, R3)).toEqual([C2]);
+});
+
+test("a check that also serves a requirement above its issue is not taken with its own requirement, unless the one above is removed", () => {
+  const above = "dispatch://requirement/0d4c7b2e-6f15-4a83-9b2d-8e1f3a5c7d90";
+  const taken = (served: NonNullable<ConversationNode["serves_above"]>[number]) =>
+    checksServingOnly(
+      assembleTree(
+        withState(sampleNodes(), IDS.c1, {
+          serves: [`dispatch://requirement/${IDS.r1}`, above],
+          serves_above: [served],
+        })
+      ),
+      R1
+    );
+  const named = {
+    address: above,
+    first_line: "Reads.",
+    issue: "CORE-9",
+    kind: "requirement",
+  } as const;
+  expect(taken(named)).toEqual([]);
+  expect(taken({})).toEqual([]);
+  expect(taken({ ...named, removed: true })).toEqual([C1]);
+});
+
+test("a node that stands under a requirement above its issue is a row at the top, in stored order", () => {
+  const child = treeNode({
+    id: IDS.r2.replace("6", "7"),
+    kind: "requirement",
+    serves_above: [{}],
+    text: "The child keeps its order.",
+  });
+  const tree = assembleTree([...sampleNodes(), { ...child, parent: ISSUE_PARENT }]);
+  const row = rowIdOf("requirement", child.id);
+  expect(tree.roots.at(-1)).toBe(row);
+  expect(tree.rows.get(row)).toMatchObject({ depth: 0, parent: null });
+});
+
+test("a serves_above of the wrong shape costs only that field, and an entry of the wrong shape only that entry", () => {
+  const read = (serves_above: unknown) =>
+    readNode({ ...sampleNodes()[0], serves_above } as unknown as ConversationNode).serves_above;
+  const right = { address: `dispatch://requirement/${IDS.r3}`, first_line: "Reads." };
+  expect(read("x")).toBeUndefined();
+  expect(read([null, 7, { address: 7 }, right, {}])).toEqual([right, {}]);
 });
 
 test("a serves, attributes or resolution of the wrong shape costs only that field, and a node of the right shape is the same object", () => {

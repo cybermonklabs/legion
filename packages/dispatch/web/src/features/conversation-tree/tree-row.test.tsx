@@ -144,6 +144,76 @@ function byLine(author: typeof AGENT, wrap: (node: ReactNode) => ReactNode): Pro
   );
 }
 
+const RULE_ABOVE = "0d4c7b2e-6f15-4a83-9b2d-8e1f3a5c7d90";
+
+function servedAbove(node: ConversationNode): readonly (readonly [string, string | null])[] {
+  const view = drawnRow([node], rowIdOf(node.kind, node.id));
+  try {
+    const field = view.container.querySelector('[data-tree-field="Serves"]');
+    return [...(field?.querySelectorAll("[data-tree-above]") ?? [])].map((each) => [
+      each.textContent ?? "",
+      each.querySelector("a")?.getAttribute("href") ?? null,
+    ]);
+  } finally {
+    view.unmount();
+  }
+}
+
+test("a requirement and a check name what they serve above their issue, each a link to it there", () => {
+  const rule = {
+    address: `dispatch://requirement/${RULE_ABOVE}`,
+    first_line: "Every write keeps its order.",
+    issue: "CORE-9",
+    kind: "requirement",
+  } as const;
+  const step = {
+    address: "dispatch://CORE-9/artifact/plan-md#b-t1",
+    first_line: "Do the work.",
+    issue: "CORE-9",
+    kind: "plan_task",
+  } as const;
+  const text = "The child keeps its order.";
+  const ruleLink = [
+    "Every write keeps its order.",
+    `/issues/CORE-9/conversation?conversation=tree&row=requirement%2F${RULE_ABOVE}`,
+  ] as const;
+  expect(
+    servedAbove(treeNode({ id: IDS.r1, kind: "requirement", serves_above: [rule], text }))
+  ).toEqual([ruleLink]);
+  expect(
+    servedAbove(treeNode({ id: IDS.r1, kind: "requirement", serves_above: [step], text }))
+  ).toEqual([["Do the work.", "/issues/CORE-9/artifacts/plan-md#b-t1"]]);
+  expect(servedAbove(treeNode({ id: IDS.c1, kind: "check", serves_above: [rule], text }))).toEqual([
+    ruleLink,
+  ]);
+  expect(servedAbove(treeNode({ id: IDS.r1, kind: "requirement", text }))).toEqual([]);
+});
+
+test("what a node serves above its issue reads struck once it is removed, and says only that much where the reader may not read it", () => {
+  const text = "The child keeps its order.";
+  const removed = {
+    address: `dispatch://requirement/${RULE_ABOVE}`,
+    first_line: "Every write keeps its order.",
+    issue: "CORE-9",
+    kind: "requirement",
+    removed: true,
+  } as const;
+  const view = drawnRow(
+    [treeNode({ id: IDS.r1, kind: "requirement", serves_above: [removed], text })],
+    rowIdOf("requirement", IDS.r1)
+  );
+  try {
+    expect(view.container.querySelector("[data-tree-above] a")?.className).toContain(
+      "line-through"
+    );
+  } finally {
+    view.unmount();
+  }
+  expect(
+    servedAbove(treeNode({ id: IDS.r1, kind: "requirement", serves_above: [{}], text }))
+  ).toEqual([[TREE_WORDS.hiddenAbove, null]]);
+});
+
 test("a decided question's margin says only that it is decided, never the chosen option, which it would cut", async () => {
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   try {

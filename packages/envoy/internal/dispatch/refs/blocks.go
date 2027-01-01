@@ -2135,26 +2135,38 @@ func BlockTargets(
 }
 
 func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	readable, err := ReadableIssues(ctx, q, actor, issues)
+	if err != nil {
+		return err
+	}
+	for _, issue := range readable {
+		found[issue] = pmdoc.BlockTarget{Issue: issue}
+	}
+	return nil
+}
+
+// ReadableIssues is which of issues actor may read, in no order: none for an actor with no
+// credential, which reads as nobody.
+func ReadableIssues(ctx context.Context, q store.Queryer, actor model.Actor, issues []string) ([]string, error) {
+	if len(issues) == 0 || actor.Credential == nil {
+		return nil, nil
+	}
 	defer access.Span(ctx)()
 	viewer, err := access.Resolve(ctx, q, actor)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+
 		access.ProjectClause("i.project_key", "$2")+` and `+VisibleKind("issue", "i.key", "$3"),
 		issues, access.VisibilityArgument(viewer), VisibilityArg(actor))
 	if err != nil {
-		return fmt.Errorf("read the issues the plan needs: %w", err)
+		return nil, fmt.Errorf("read which of %d issues the caller may read: %w", len(issues), err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var issue string
-		if err := rows.Scan(&issue); err != nil {
-			return err
-		}
-		found[issue] = pmdoc.BlockTarget{Issue: issue}
+	readable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d issues the caller may read: %w", len(issues), err)
 	}
-	return rows.Err()
+	return readable, nil
 }
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block

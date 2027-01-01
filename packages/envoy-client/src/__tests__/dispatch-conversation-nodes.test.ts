@@ -85,6 +85,55 @@ test("dispatch requirement proposes a node under an answer and prints its addres
   );
 });
 
+test("a node of a child issue stands under a requirement or a plan step of the parent issue", async () => {
+  const text = "The child keeps its order.";
+  for (const under of [
+    second,
+    "dispatch://DSP-9/plan#b-t1",
+    "dispatch://DSP-9/artifact/plan-md#b-t1",
+  ]) {
+    const created = await cli(
+      ["requirement", "--issue", "DSP-1", "--under", under, "--text", text],
+      written([first, "proposed", "41"])
+    );
+    expect(created.code, created.output).toBe(0);
+    expect(created.ops).toEqual([[{ op: "create", kind: "requirement", text, under }]]);
+    const moved = await cli(
+      ["requirement", "--issue", "DSP-1", "--node", first, "--under", under],
+      written([first, "proposed", "42"])
+    );
+    expect(moved.code, moved.output).toBe(0);
+    expect(moved.ops).toEqual([[{ op: "move", node: first, under }]]);
+  }
+  const served = await cli(
+    ["check", "--issue", "DSP-1", "--serves", second, "--text", text, "--when", "after_merge"],
+    written([check, "proposed", "7"])
+  );
+  expect(served.code, served.output).toBe(0);
+  expect(served.ops).toEqual([
+    [{ op: "create", kind: "check", text, serves: [second], fields: { when: "after_merge" } }],
+  ]);
+  for (const [argv, problem] of [
+    [
+      ["requirement", "--issue", "DSP-1", "--under", "dispatch://DSP-1/plan", "--text", text],
+      "dispatch://KEY/plan#b-<id>",
+    ],
+    [
+      ["check", "--issue", "DSP-1", "--serves", first, "--under", "dispatch://DSP-1/plan#b-t1"],
+      "--under must be one of",
+    ],
+    [
+      ["requirement", "--issue", "DSP-1", "--under", ask.replace("DSP-1", "DSP-9"), "--text", text],
+      "name two issues",
+    ],
+  ] as const) {
+    const refused = await cli(argv, written());
+    expect(refused.code, refused.output).toBe(2);
+    expect(refused.sent).toEqual([]);
+    expect(refused.output).toContain(problem);
+  }
+});
+
 test("dispatch requirement names each further source with --informed-by, and an edit replaces the list", async () => {
   const comment = "dispatch://DSP-1/comment/01234567-0000-4000-8000-00000000000A";
   const constraint = "dispatch://constraint/01234567-0000-4000-8000-000000000005";

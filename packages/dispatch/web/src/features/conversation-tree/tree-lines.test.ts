@@ -159,6 +159,22 @@ test("a kind is offered only where its parent allows it", () => {
   expect(kindsUnder(tree.rows.get(R1))).toEqual(["post", "question", "check"]);
 });
 
+test("an issue that has a parent issue offers no requirement anywhere, and every other kind where it stood", () => {
+  const tree = smallTree();
+  const offered = (parent: string | undefined, typed?: Line) =>
+    kindsUnder(parent === undefined ? undefined : tree.rows.get(parent), typed, true);
+  expect(offered(undefined)).toEqual(["post", "question"]);
+  expect(offered(POST)).toEqual(["post", "question"]);
+  expect(offered(Q1)).toEqual(["post", "question"]);
+  expect(offered(R1)).toEqual(["post", "question", "check"]);
+  expect(offered(undefined, line({ key: "line:post" }))).toEqual(["post", "question"]);
+  expect(offered(undefined, line({ key: "line:rule", kind: "requirement" }))).toEqual([
+    "post",
+    "question",
+    "check",
+  ]);
+});
+
 test("a kind tag sets the kind and leaves the words, and a kind the parent refuses is left as text", () => {
   const here = ["post", "question", "requirement"] as const;
   expect(readKindTag("#requirement Reads keep the order.", here)).toEqual({

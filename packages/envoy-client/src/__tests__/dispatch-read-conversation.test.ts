@@ -235,6 +235,67 @@ test("dispatch read --view conversation prints every page as one outline of the 
   expect(run.output).not.toContain("Tree tab");
 });
 
+test("dispatch read --view conversation names what a node serves above its own issue", async () => {
+  const above = {
+    address: `dispatch://requirement/${REJECTED}`,
+    kind: "requirement",
+    issue: "DSP-9",
+    first_line: "Every write keeps its order.",
+  };
+  const step = {
+    address: "dispatch://DSP-9/artifact/plan-md#b-t1",
+    kind: "plan_task",
+    issue: "DSP-9",
+    first_line: "Do the work.",
+    removed: true,
+  };
+  const top = ["issue", "DSP-1"] as const;
+  const text = "The child keeps its order.";
+  const run = await read(() =>
+    Response.json({
+      issue: "DSP-1",
+      view: "conversation",
+      cursor: null,
+      nodes: [
+        node("requirement", KEPT, top, { state: "settled", text, serves_above: [step] }),
+        node("requirement", WITHDRAWN, top, { state: "settled", text, serves_above: [{}] }),
+        node("check", CHECK, top, {
+          state: "settled",
+          text,
+          serves: [above.address, `dispatch://requirement/${KEPT}`],
+          serves_above: [above],
+        }),
+        node("check", OPEN, ["requirement", KEPT], {
+          state: "settled",
+          text,
+          serves: [`dispatch://requirement/${KEPT}`, above.address],
+          serves_above: [above],
+        }),
+      ],
+    })
+  );
+  expect(run.code, run.output).toBe(0);
+  expect(run.output).toContain(
+    [
+      "dispatch://DSP-1",
+      `  - [requirement, accepted] dispatch://requirement/${KEPT} by session s-architect`,
+      `    | ${text}`,
+      `    under ${step.address}, a plan step of DSP-9 that is removed: "Do the work."`,
+      `  - [requirement, accepted] dispatch://requirement/${WITHDRAWN} by session s-architect`,
+      `    | ${text}`,
+      "    under a requirement or a plan step of another issue that you may not read",
+      `  - [check, accepted] dispatch://check/${CHECK} by session s-architect`,
+      `    | ${text}`,
+      `    under ${above.address}, a requirement of DSP-9: "Every write keeps its order."`,
+      `    serves dispatch://requirement/${KEPT}`,
+      `    - [check, accepted] dispatch://check/${OPEN} by session s-architect`,
+      `      | ${text}`,
+      `      serves ${above.address}, a requirement of DSP-9: "Every write keeps its order."`,
+      `      serves dispatch://requirement/${KEPT}`,
+    ].join("\n")
+  );
+});
+
 test("dispatch read --view conversation reads the first page again when the tree changed under its cursor", async () => {
   const run = await read(pages((request) => request === 2));
   expect(run.code, run.output).toBe(0);

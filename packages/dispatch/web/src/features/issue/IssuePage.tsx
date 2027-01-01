@@ -686,6 +686,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           ) : conversationTree ? (
             <React.Suspense fallback={null}>
               <ConversationTreeTab
+                hasParentIssue={issue.data.parent !== null}
                 isClosed={isClosed}
                 issueKey={issueKey}
                 target={treeRowOf(search)}

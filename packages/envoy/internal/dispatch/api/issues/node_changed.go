@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -74,7 +75,7 @@ var nodeSnapshotSQL = `
 	left join lateral (
 		select placed.to_kind, placed.to_id from (
 			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
-	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind in (`+graphstore.TreeUnderKindsSQL+`)`) + `
+	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+graphstore.TuplePartOf+`' and `+graphstore.PlacesInTreeSQL(`key.kind`, `t.to_kind`)) + `
 		) placed
 		where placed.asserted
 		order by placed.seq desc
@@ -307,6 +308,8 @@ func underReference(issue, kind, id string) string {
 		return "dispatch://" + issue + "/" + kind + "/" + id
 	case graphstore.KindIssue:
 		return "dispatch://" + id
+	case refs.BlockNodeKind:
+		return refs.BlockNodeRef(id)
 	}
 	return "dispatch://" + kind + "/" + id
 }

@@ -21,6 +21,7 @@ export function dispatch_check() {
       "Propose one check that proves requirements of an issue's spec. " +
       "--serves names each requirement it proves; the check stands under the first one, " +
       `unless --under names another source on this issue: ${CONVERSATION_SOURCES}, or a requirement it serves. ` +
+      "On an issue with a parent issue it stands only under a requirement it serves, of this issue or of an issue above it. " +
       "A before_merge check, the default --when, needs --negative-control, the change that must make the check fail: " +
       "without it Dispatch refuses with 400 NEGATIVE_CONTROL_REQUIRED. " +
       "With --node dispatch://check/<uuid>, change its --text, its fields, its --serves list, move it --under another source, or --delete it. " +

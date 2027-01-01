@@ -31,7 +31,7 @@ func (b *batch) supersede(ctx context.Context, op NodeOperation) (nodeKey, error
 		}
 	}
 	if !shown {
-		return key, needsSource(key, op.Under)
+		return key, b.needsSource(key, op.Under)
 	}
 	var values []graphstore.Tuple
 	if op.Of == graphstore.OfAnswer {
