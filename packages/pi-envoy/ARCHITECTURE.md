@@ -183,7 +183,8 @@ claude-envoy is the same design for Claude Code.
   If the relay closes while a parent card is prepared or waits for the store, the frame goes back at once, and a later relay of that session shows the card or finds its line.
 
 - A card that Oh My Pi has lost unwritten is handed over again at a heartbeat (`handBackWithdrawn` in `src/unwritten-frames.ts`), and one that it drops at a change of session goes back with that session.
-  An idle Oh My Pi can still have the card: after a run ends it holds a waiting card for a second before it starts the card's turn, and neither `isIdle()` nor `hasPendingMessages()` tells of it.
+  An idle Oh My Pi can still have the card: after a run ends it holds a waiting card for a second before it starts the card's turn, and `isIdle()` does not tell of it.
+  `hasPendingMessages()` tells of it from `v19.9.0-sami.20270101-113110` on, so the heartbeat leaves the card there; an older Oh My Pi says that nothing waits.
   So each card goes out under a tag (`hostTag`), and the heartbeat asks for that tag with `withdrawQueued()` before it hands the card again or gives it up.
   A card that Oh My Pi gives back is handed again, and one that a run has taken stays there.
   One that Oh My Pi no longer has is handed again where the session has no line of it: a `/clear`, for example, drops a waiting card.
@@ -472,7 +473,7 @@ claude-envoy is the same design for Claude Code.
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
   agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
 
-- While turn admission is closed (`src/admission-socket.ts`), no Envoy code starts a turn and the relay answers no frame that arrived after the close.
+- While turn admission is closed (`src/admission-socket.ts`), Envoy starts no turn except by typing again a skill that Oh My Pi gives back, and the relay answers no frame that arrived after the close.
   The relay's `ConsumerDelivery` holds those frames without `received`, `done` or `nak`, so the listener's consumer does not move past them; a frame taken before the close may still settle.
   Every other Envoy turn start (a card wake, an ask self-check or reminder, a failure notice, a subagent revival, a hand-back of a card that starts a turn) waits in the gate until `open`, and counts as busy meanwhile.
   Only the top-level session serves the socket; each subagent session's instance reports its own host work to it over one `BroadcastChannel` (`src/actor-work.ts`), and a subagent that does not answer makes the answer an error, never idle.

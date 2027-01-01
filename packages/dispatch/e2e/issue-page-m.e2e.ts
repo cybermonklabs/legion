@@ -193,7 +193,7 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
-import { viewButton } from "./issue-views";
+import { viewTab } from "./issue-views";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -4841,13 +4841,13 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
             table: table?.scrollWidth ?? 0,
           };
         });
+      let widths = { client: 0, scroll: 0, table: 0 };
       await expect
         .poll(async () => {
-          const { client, table } = await readWidths();
-          return table - client;
+          widths = await readWidths();
+          return widths.table - widths.client;
         }, `at ${size.width} px the table is no wider than Details, so the row proves nothing`)
         .toBeGreaterThan(0);
-      const widths = await readWidths();
       expect(
         widths.client,
         `at ${size.width} px the history has no box it scrolls in`
@@ -7977,7 +7977,7 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 
     await page.goto(`/issues/${issue.key}`);
     await expect(
-      viewButton(page, "Spec"),
+      viewTab(page, "Spec"),
       "the address without the parameter drew no view of today's page"
     ).toBeVisible();
     await expect(

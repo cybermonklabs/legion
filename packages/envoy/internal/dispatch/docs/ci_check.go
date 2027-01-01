@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"strings"
 	"time"
@@ -28,6 +29,41 @@ const (
 )
 
 const ciCheckRuleCIOK = "ci_check names the job that runs the check, never ci-ok, which judges every job of a run and passes on a run that tested nothing"
+
+const stagingTargetPrefix = "bazel://"
+
+// StagingTargetSelector reads the local Bazel target and optional test case from ci_check.
+func StagingTargetSelector(value string) (label, test string, ok bool) {
+	selector, found := strings.CutPrefix(strings.TrimSpace(value), stagingTargetPrefix)
+	if !found {
+		return "", "", false
+	}
+	local, test, hasCase := strings.Cut(selector, "#")
+	pkg, target, named := strings.Cut(local, ":")
+	if !named || target == "." || !fs.ValidPath(target) || strings.Contains(target, ":") ||
+		!validStagingBazelPackage(pkg) || strings.IndexFunc(local, func(r rune) bool { return r <= ' ' || r == '\x7f' || r == '\\' }) >= 0 {
+		return "", "", false
+	}
+	if hasCase && (test == "" || strings.TrimSpace(test) != test || strings.ContainsAny(test, "#\r\n")) {
+		return "", "", false
+	}
+	return "//" + local, test, true
+}
+
+func validStagingBazelPackage(pkg string) bool {
+	if pkg == "" {
+		return true
+	}
+	if !fs.ValidPath(pkg) || strings.IndexFunc(pkg, func(r rune) bool { return r > '~' }) >= 0 {
+		return false
+	}
+	for segment := range strings.SplitSeq(pkg, "/") {
+		if strings.Trim(segment, ".") == "" {
+			return false
+		}
+	}
+	return true
+}
 
 func introducesCIOK(check CheckAttributes, held string) bool {
 	return contracts.NamesCIOK(check.CICheck) && check.CICheck != held
@@ -90,6 +126,10 @@ func CICheckRule(check CheckAttributes) string {
 		return ciCheckRuleWhen
 	case check.NegativeControl == "":
 		return ciCheckRuleNegativeControl
+	case strings.HasPrefix(check.CICheck, stagingTargetPrefix):
+		if _, _, ok := StagingTargetSelector(check.CICheck); !ok {
+			return `a staging test takes ci_check="bazel://package:target" with an optional "#TestCase" suffix`
+		}
 	}
 	return ""
 }

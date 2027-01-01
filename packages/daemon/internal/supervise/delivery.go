@@ -1444,6 +1444,9 @@ func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
 	}
 	m.settleOwedWrite(ctx, "RetireDelivery")
 	m.recorded(ctx, nil)
+	if state == StateIdle && m.claim.ServedEntry > 0 && claim.IsTreeArchitect(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		m.report(m.current(), state)
+	}
 }
 
 func (m *Machine) saved(err error) error {
@@ -1839,9 +1842,13 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 	if c.Role == claim.RoleController {
 		return controllerAbandonedTask(c, last)
 	}
-	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
+	branch := ""
+	if d == nil || d.RetroRun == 0 {
+		branch = "your branch " + d.BranchOf(c.Issue) + " and "
+	}
+	read := fmt.Sprintf("read the issue, then %sthe handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
-		d.BranchOf(c.Issue), c.Issue, handoffWords())
+		branch, c.Issue, handoffWords())
 	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)
 	var sentence string
 	if another {

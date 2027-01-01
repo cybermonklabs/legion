@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type heldLookupTransport struct {
@@ -200,7 +201,7 @@ func testColdMintRecovery(t *testing.T, joinRetry bool) {
 		releaseLater := sync.OnceFunc(func() { close(laterReplies) })
 		defer releaseFirst()
 		defer releaseLater()
-		transport := restTransport(func(r *http.Request) (*http.Response, error) {
+		transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			if r.Body != nil {
 				defer r.Body.Close()
 			}
