@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -323,7 +324,7 @@ func TestV2EventPagesAnswerACutAsTheIssueRoute(t *testing.T) {
 				separator = "&"
 			}
 			response := get(path + separator + url.Values{"as_of": {value}}.Encode())
-			refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+			refusal := apitest.DecodeBody[routing.QueryKeyUnknownBody](t, response)
 			if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() || refusal.Key != "as_of" {
 				t.Fatalf("%s as_of=%s: %d %s, want the issue route's 400 QUERY_KEY_UNKNOWN for as_of", path, value, response.Code, response.Body.String())
 			}

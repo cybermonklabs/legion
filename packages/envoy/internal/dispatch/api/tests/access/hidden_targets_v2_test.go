@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -559,7 +560,7 @@ func compareHiddenTargets(t *testing.T, walk string) {
 				t.Error("sendsNothing lists this step, and the walk sends its request: take it off the list")
 			}
 			if unsent {
-				if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
+				if route.Sight == routing.SightPath || route.Sight == routing.SightProjectSettings {
 					t.Errorf("its path names a row of a project, and the step's request names none: %s", sent)
 				}
 				return

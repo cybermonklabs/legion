@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const veiledTitle = "Bramblecote is not for everyone"
@@ -173,7 +174,7 @@ func (walk *lossTour) compare(t *testing.T, step testserver.TourStep, route core
 	}
 	switch {
 	case !names(after):
-	case route.Sight == core.SightUntilPrivateForTest && names(before):
+	case route.Sight == routing.SightUntilPrivate && names(before):
 		tally.open[route.Method+" "+route.Pattern] = true
 	default:
 		t.Errorf("%s by %s names the lost project after the loss: %d %s", step.NameMethod(), token, after.Code, strings.TrimSpace(after.Body.String()))

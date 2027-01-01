@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type sessionAskCount struct {
@@ -92,7 +93,7 @@ func (s *Server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.Clock().Now())})
+	routing.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.Clock().Now())})
 }
 
 func asksWaitingOn(rows []core.InboxCountRow, viewer string, now time.Time) int {
@@ -155,5 +156,5 @@ func (s *Server) AnswerAsksWaitingCount(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, AsksWaitingCount{Count: asksWaitingOn(asks, login, s.Clock().Now())})
+	routing.WriteJSON(w, http.StatusOK, AsksWaitingCount{Count: asksWaitingOn(asks, login, s.Clock().Now())})
 }

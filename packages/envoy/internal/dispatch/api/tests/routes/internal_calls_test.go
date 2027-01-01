@@ -69,7 +69,7 @@ func TestTheServerRefusesAnInternalAddressThatBreaksItsRow(t *testing.T) {
 			row.Internal = core.InternalAddress{Programs: programs, Pattern: "/issues/{issue}/workflow"}
 		}},
 		{"a row at /api/internal itself that names no program", "GET /settings/delivery", "GET /api/internal names no program", func(row *core.RouteRow) {
-			row.Versions, row.Pattern = core.OnlyInternal, ""
+			row.Versions, row.Pattern = routing.OnlyInternal, ""
 		}},
 	} {
 		t.Run(broken.why, func(t *testing.T) {
@@ -120,7 +120,7 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	var table []core.ApiRouteForTest
 	moved := map[string]string{}
 	for _, row := range api.ServerRouteRowsForTest(served) {
-		if row.Versions == core.OnlyInternal || row.CallerIntrospection {
+		if row.Versions == routing.OnlyInternal || row.CallerIntrospection {
 			continue
 		}
 		row.Internal = core.InternalAddress{Programs: []core.Program{"a program of the test"}, Method: otherMethod[row.Method], Pattern: respelled(row.Pattern)}

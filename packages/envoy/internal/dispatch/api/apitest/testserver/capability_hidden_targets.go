@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func WithCallerTx(t *testing.T, rig *BrokerTokenRig, class apitest.CredentialClass, fn func(context.Context, pgx.Tx, core.RuleCallerForTest)) {
@@ -63,7 +64,7 @@ func DirectStepAdvice(t *testing.T, rig *BrokerTokenRig, class apitest.Credentia
 func ServeRawPairCall(t *testing.T, rig *BrokerTokenRig, class apitest.CredentialClass, step requestkit.PlannedStepForTest) apitest.PairCallAnswer {
 	t.Helper()
 	var body any
-	if requestkit.PlannedStepRouteForTest(&step).Body.Kind != requestkit.BodyNoneForTest && len((*requestkit.PlannedStepBodyForTest(&step))) > 0 {
+	if requestkit.PlannedStepRouteForTest(&step).Body.Kind != routing.BodyNone && len((*requestkit.PlannedStepBodyForTest(&step))) > 0 {
 		body = json.RawMessage((*requestkit.PlannedStepBodyForTest(&step)))
 	}
 	response := rig.Serve(class.Request(t, requestkit.PlannedStepRouteForTest(&step).Method, (*requestkit.PlannedStepPathForTest(&step)), body))

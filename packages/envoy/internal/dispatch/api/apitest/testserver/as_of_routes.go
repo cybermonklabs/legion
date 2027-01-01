@@ -14,10 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func DeclaredReads(declared []core.RouteDeclForTest) map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
+func DeclaredReads(declared []core.RouteDeclForTest) map[string]routing.Read {
+	reads := map[string]routing.Read{}
 	for _, route := range declared {
 		if route.Method == http.MethodGet {
 			reads[route.Method+" "+route.Pattern] = route.Read
@@ -39,7 +40,7 @@ func Declared(name string) core.RouteDeclForTest {
 func v2AnswersRows() map[string]core.RouteDeclForTest {
 	rows := map[string]core.RouteDeclForTest{}
 	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if row.Method == http.MethodGet && row.Versions == core.OnlyV2ForTest && row.Read.AsOf == core.AsOfAnswersForTest {
+		if row.Method == http.MethodGet && row.Versions == routing.OnlyV2 && row.Read.AsOf == routing.AsOfAnswers {
 			pattern := core.VersionPrefixForTest(core.ApiV2ForTest) + row.Pattern
 			rows[row.Method+" "+pattern] = core.RouteDeclForTest{
 				Method: row.Method, Pattern: pattern, Caller: row.Caller, Read: row.Read, AbsentFields: row.AbsentFields,
@@ -50,7 +51,7 @@ func v2AnswersRows() map[string]core.RouteDeclForTest {
 }
 
 func RowAnswersAsOf(route core.ApiRouteForTest) bool {
-	return route.Method == http.MethodGet && DeclaredClass(route).AsOf == core.AsOfAnswersForTest
+	return route.Method == http.MethodGet && DeclaredClass(route).AsOf == routing.AsOfAnswers
 }
 
 func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
@@ -61,11 +62,11 @@ func AsOfProbe(route core.ApiRouteForTest, query, reader string) *http.Request {
 	request := httptest.NewRequest(route.Method, target, strings.NewReader(RouteProbeBody(route)))
 	request.Header.Set("Content-Type", "application/json")
 	switch route.Caller.Kind {
-	case core.CallerProjectRepositoryReaderForTest:
+	case routing.CallerProjectRepositoryReader:
 		request.Header.Set("Authorization", "Bearer "+reader)
-	case core.CallerServiceAloneForTest:
+	case routing.CallerServiceAlone:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, coveredRepositoriesReader))
-	case core.CallerExclusionRosterReaderForTest:
+	case routing.CallerExclusionRosterReader:
 		request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, exclusionRosterReader))
 	default:
 		request.Header.Set(asTheRuleAdmits(route))

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func TestAKeyedV2StatusChangePlanWhoseAnswerIsNotKeptAnswersItsProblemWithTheChanges(t *testing.T) {
@@ -29,9 +29,9 @@ func TestAKeyedV2StatusChangePlanWhoseAnswerIsNotKeptAnswersItsProblemWithTheCha
 		t.Fatalf("drop the kept answer of the key: %d rows, %v", tag.RowsAffected(), err)
 	}
 	replayed := apitest.KeyedRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+parent, plan, "alice", key)
-	if replayed.Code != http.StatusOK || replayed.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+	if replayed.Code != http.StatusOK || replayed.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Fatalf("the replay of a close's plan whose answer is not kept: status=%d content-type=%q body=%s, want 200 %s",
-			replayed.Code, replayed.Header().Get("Content-Type"), replayed.Body.String(), apirefusal.ProblemContentType)
+			replayed.Code, replayed.Header().Get("Content-Type"), replayed.Body.String(), refusalform.ProblemContentType)
 	}
 	var problem struct {
 		Code    string           `json:"code"`

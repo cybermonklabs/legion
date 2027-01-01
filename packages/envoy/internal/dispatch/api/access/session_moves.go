@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -175,7 +176,7 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
@@ -267,7 +268,7 @@ func (s *Server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusOK, consumed)
+	routing.WriteJSON(w, http.StatusOK, consumed)
 }
 
 var (
@@ -403,7 +404,7 @@ func (s *Server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusOK, assignment)
+	routing.WriteJSON(w, http.StatusOK, assignment)
 }
 
 func (s *Server) recordSessionMove(ctx context.Context, input sessionMoveAssignInput, sandbox uuid.UUID, generation time.Time) (sessionMoveConsumed, error) {

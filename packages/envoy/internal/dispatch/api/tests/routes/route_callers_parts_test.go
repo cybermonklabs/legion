@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // callerDeal is a kind of mounts that parts of their own send. The start of a world takes most of a
@@ -1308,15 +1308,15 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 
 func TestAKindOfRuleKeepsItsChosenMount(t *testing.T) {
 	t.Parallel()
-	mount := func(name string, kind core.CallerKindForTest) callerMount {
+	mount := func(name string, kind routing.CallerKind) callerMount {
 		method, pattern, _ := strings.Cut(name, " ")
 		made := callerMount{method: method, pattern: pattern}
-		made.route.Caller = core.CallerRuleForTest{Kind: kind}
+		made.route.Caller = routing.Caller{Kind: kind}
 		return made
 	}
 	const (
 		older, old, later, final = "GET /api/v1/things", "GET /api/v2/things", "GET /api/v2/zebras", "GET /api/v2/yaks"
-		person, browser          = core.CallerPersonForTest, core.CallerBrowserForTest
+		person, browser          = routing.CallerPerson, routing.CallerBrowser
 	)
 	kind := mount(old, person).kind()
 	other := mount("GET /api/v2/me", browser)

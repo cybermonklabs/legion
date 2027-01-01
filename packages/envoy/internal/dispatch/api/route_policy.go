@@ -10,9 +10,11 @@ import (
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
+func routeOwnRefusalCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	codes := []apicode.Code{apicode.InternalError}
 	for _, refusal := range p.Refusals {
 		codes = append(codes, refusal.Code)
@@ -29,7 +31,7 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	return codes
 }
 
-func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
+func handlerOnlyRefusalCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	var codes []apicode.Code
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
@@ -47,7 +49,7 @@ func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 }
 
 func routeRefusalPolicy(route core.ApiRoute) *apirefusal.RoutePolicy {
-	if route.RefusalFormForAPI() != apirefusal.V2Problem {
+	if route.RefusalFormForAPI() != refusalform.V2Problem {
 		return nil
 	}
 	p, facts := mountedPolicy(route), routeFactsOf(route)
