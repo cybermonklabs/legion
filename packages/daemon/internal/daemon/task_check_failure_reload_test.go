@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -1549,6 +1551,164 @@ func TestACIFailureReplaysAnAcceptedSendWhoseReplyWasLost(t *testing.T) {
 func TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost(t *testing.T) {
 	t.Parallel()
 	testCIFailureAfterLostReply(t, ciFailureLostReplyCase{forwarded: true, end: true})
+}
+
+func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
+	for _, tc := range []struct {
+		name, brief, mismatch string
+		unread, unavailable   bool
+		wantNotices           int
+	}{
+		{name: "omitted before the check failed", wantNotices: 1},
+		{name: "the worker read the matching brief", brief: "build"},
+		{name: "the worker has not read the matching brief", brief: "build", unread: true},
+		{name: "another check in the unread brief", brief: "lint", unread: true, wantNotices: 1},
+		{name: "another launch", brief: "build", mismatch: "launch", wantNotices: 1},
+		{name: "another binding", brief: "build", mismatch: "binding", wantNotices: 1},
+		{name: "older Dispatch omits stored text", brief: "legacy", wantNotices: 1},
+		{name: "Dispatch cannot read the brief", brief: "build", unavailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
+			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, m, _ := readyExecutionWorker(t, r, life.Epoch, "ci-command")
+			c := m.Claim()
+			const task = "build"
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task,
+				Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskSession(ctx, launch, c.Session); err != nil {
+				t.Fatal(err)
+			}
+			pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
+			at := time.Now().UTC()
+			text := report.SavedTaskText{Text: "Build the change.", BoundAt: new(at)}
+			if !tc.unread {
+				text.ReadAt = new(at)
+			}
+			switch tc.brief {
+			case "legacy":
+				text.Text = ""
+			case "":
+			default:
+				text.Text += "\n\n" + workflow.CheckFailureMessage(custodyTestIssue, liveRepo, pull.Number, tc.brief, pull.Head)
+			}
+			board := &ciFailureCommandBoard{launch: launch.TaskLaunch, proof: launch.TaskLaunchProof, session: c.Session, text: text,
+				snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, PullRequests: []dispatch.WorkflowPull{pull},
+					Tasks:    []dispatch.WorkflowTaskSlot{{Key: task, Attempt: custodyTestAttempt}},
+					Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, Current: true}}}}
+			switch tc.mismatch {
+			case "launch":
+				board.launch.Launch++
+			case "binding":
+				board.proof.BindingID = "another-binding"
+			}
+			down := errors.New("Dispatch task text read unavailable")
+			if tc.unavailable {
+				board.err = down
+			}
+			board.snapshot.Checks = []dispatch.WorkflowCheckSet{{Repository: liveRepo, Head: pull.Head,
+				Checks: []dispatch.WorkflowCheck{{ID: "build", State: "no", Reason: "fail", CI: "failure"}}}}
+			var sent []notify.Message
+			runner := &outbox{pool: st.Pool(), records: record.NewStore(), dispatch: board, project: r.project,
+				dispatchProject: "LEGION", supervisor: r.sup, notices: notify.New("http://unused", ""),
+				log: quietLogger(), now: func() time.Time { return at }, reportSender: func(_ context.Context, m notify.Message) error {
+					sent = append(sent, m)
+					return nil
+				}}
+			queue := func() bool {
+				t.Helper()
+				var queued bool
+				if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					queued, err = queueTaskCheckFailure(ctx, tx, runner.records, custodyTestIssue, pull, "build", claim.RoleImplementer, launch, at)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return queued
+			}
+			if !queue() {
+				t.Fatal("no first CI notice was queued")
+			}
+			var id int64
+			if err := st.Pool().QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'role_message'`, custodyTestIssue).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			row := claimedRow(t, runner, id)
+			answer := runner.execute(ctx, row)
+			if tc.unavailable || tc.unread && tc.brief == "build" {
+				if len(sent) != 0 || tc.unavailable && !errors.Is(answer, down) || tc.unread && !wait.OnlyRoutine(answer) {
+					t.Fatalf("before the worker read or Dispatch recovered, sent %d notices and got %v", len(sent), answer)
+				}
+				runner.settle(ctx, row, answer)
+				board.err, board.text.ReadAt = nil, new(at)
+				at = at.Add(time.Hour)
+				row = claimedRow(t, runner, id)
+				answer = runner.execute(ctx, row)
+			}
+			var finished *finishedWith
+			if !errors.As(answer, &finished) {
+				t.Fatalf("notice did not finish: %v", answer)
+			}
+			runner.settle(ctx, row, answer)
+			if _, held := outboxRowOf(t, st.Pool(), id); held || queue() {
+				t.Fatal("replaying the same failure left a notice pending")
+			}
+			if len(sent) != tc.wantNotices {
+				t.Fatalf("sent %d notices, want %d", len(sent), tc.wantNotices)
+			}
+			if len(sent) != 0 && (sent[0].Target != c.Session || sent[0].IdempotencyKey == "") {
+				t.Fatalf("sent without the addressed session or delivery key: %+v", sent[0])
+			}
+		})
+	}
+}
+
+type ciFailureCommandBoard struct {
+	dispatch.Client
+	snapshot dispatch.WorkflowSnapshot
+	launch   claim.TaskLaunch
+	proof    claim.TaskLaunchProof
+	session  string
+	text     report.SavedTaskText
+	err      error
+}
+
+func (b *ciFailureCommandBoard) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return b.snapshot, nil
+}
+
+func (b *ciFailureCommandBoard) TaskLaunchText(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
+	switch {
+	case b.err != nil:
+		return dispatch.TaskLaunchWord{}, b.err
+	case launch != b.launch:
+		return dispatch.TaskLaunchWord{}, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+	case proof != b.proof || session != b.session:
+		return dispatch.TaskLaunchWord{}, &dispatch.Error{Status: http.StatusForbidden, Code: "RUN_REPORT_FORBIDDEN"}
+	default:
+		return dispatch.TaskLaunchWord{Eligible: true, TaskText: &b.text}, nil
+	}
 }
 
 func TestACIFailureInTheSuccessorBriefIsToldOnce(t *testing.T) {

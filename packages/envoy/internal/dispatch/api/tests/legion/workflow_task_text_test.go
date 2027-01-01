@@ -66,9 +66,9 @@ func TestATaskTextIsSavedWithItsLaunchAndReadByItsWorker(t *testing.T) {
 	}
 
 	seen := rig.Eligibility(t)
-	if !seen.Eligible || seen.TaskText == nil || seen.TaskText.Text != "" || seen.TaskText.BoundAt == nil || !seen.TaskText.BoundAt.Equal(*first.BoundAt) ||
+	if !seen.Eligible || seen.TaskText == nil || seen.TaskText.Text != taskTextWork || seen.TaskText.BoundAt == nil || !seen.TaskText.BoundAt.Equal(*first.BoundAt) ||
 		seen.TaskText.ReadAt == nil || !seen.TaskText.ReadAt.Equal(got.ReadAt) {
-		t.Fatalf("the daemon's check answered %+v, want the two times and no text", seen.TaskText)
+		t.Fatalf("the daemon's check answered %+v, want the saved text and both times", seen.TaskText)
 	}
 	recovered := rig.Saved(t, "a restarted daemon confirms without a text", rig.Bound.Token, nil)
 	if recovered.Text != taskTextWork || !recovered.BoundAt.Equal(*first.BoundAt) || recovered.ReadAt == nil || !recovered.ReadAt.Equal(got.ReadAt) {
@@ -195,6 +195,36 @@ func TestOnlyTheBoundWorkerReadsItsTaskText(t *testing.T) {
 		t.Fatalf("a refused read was recorded at %s", state.TaskText.ReadAt)
 	}
 	apitest.WantStatus(t, "the bound worker", rig.Read(t, rig.Bound), http.StatusOK)
+}
+
+func TestOnlyTheExecutingDaemonGetsTaskTextOnTheLaunchRead(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	rig.Saved(t, "save the text", rig.Bound.Token, map[string]any{"text": taskTextWork, "plan_id": rig.PlanID(t)})
+	path := "/runs/" + rig.Attempt + "/launches/1?task=work"
+	for _, tc := range []struct {
+		name, binding string
+		caller        testserver.TourCaller
+	}{
+		{"a person with the proof", rig.Binding, testserver.TourPerson("alice")},
+		{"a different worker with the proof", rig.Binding, rig.Worker(t, "session-another-worker")},
+		{"the daemon with a different binding", uuid.NewString(), rig.Daemon},
+	} {
+		request := rig.RequestFor(t, http.MethodGet, path, tc.caller, nil)
+		request.Header.Set("X-Dispatch-Task-Session", rig.Bound.Token)
+		request.Header.Set("X-Dispatch-Task-Team", rig.Team)
+		request.Header.Set("X-Dispatch-Task-Binding", tc.binding)
+		requireTextRefusal(t, tc.name, rig.Serve(request), apicode.RunReportForbidden)
+	}
+	worker := apitest.DecodeBody[report.TaskLaunchEligibility](t, apitest.WantStatus(t,
+		"the bound worker checks its launch", rig.Call(t, http.MethodGet, path, rig.Bound, nil), http.StatusOK))
+	if worker.TaskText == nil || worker.TaskText.Text != "" || worker.TaskText.BoundAt == nil || worker.TaskText.ReadAt != nil {
+		t.Fatalf("the worker's launch read answered %+v, want only the bound time", worker.TaskText)
+	}
+	daemon := rig.Eligibility(t)
+	if daemon.TaskText == nil || daemon.TaskText.Text != taskTextWork || daemon.TaskText.ReadAt != nil {
+		t.Fatalf("the daemon's launch read answered %+v, want the saved text without marking it read", daemon.TaskText)
+	}
 }
 
 func TestALaunchThatMayNotWorkGivesNoTaskText(t *testing.T) {

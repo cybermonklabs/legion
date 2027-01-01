@@ -605,6 +605,7 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.TaskLaunchText(ctx, callLaunch, "session", callProof))
 		},
+		answer: map[string]any{"task_text.text": "Build the change."},
 		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"CloseTaskRelease": {

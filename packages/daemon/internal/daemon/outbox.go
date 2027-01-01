@@ -2660,8 +2660,14 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			TaskLaunch: launch.TaskLaunch, BindingID: launch.BindingID,
 			Session: launch.Session, Role: payload.Role, ReplayRolePublish: replayRolePublish,
 		}
-		if check != nil && !replayRolePublish && r.taskCheckInLaunchBrief(ctx, launch, *check) {
-			return finishTaskNotice(row, target)
+		if check != nil && !replayRolePublish {
+			told, err := r.taskCheckInLaunchBrief(ctx, launch, *check)
+			if err != nil {
+				return err
+			}
+			if told {
+				return finishTaskNotice(row, target)
+			}
 		}
 	}
 	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
@@ -2718,26 +2724,51 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
-func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedTaskLaunch, check record.TaskCheckFailure) bool {
+func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedTaskLaunch, check record.TaskCheckFailure) (bool, error) {
 	if launch.ProcessGeneration == 0 || r.supervisor == nil || r.supervisor.store == nil {
-		return false
+		return false, nil
 	}
 	worker, found, err := r.supervisor.store.ClaimOfProject(ctx, r.project, launch.Claim)
 	if err != nil {
 		r.logger().Warn("could not read the addressed task's brief for its CI notice", "claim", launch.Claim, "error", err)
-		return false
+		return false, nil
 	}
 	if !found || worker.Session != launch.Session || worker.Generation != launch.ProcessGeneration {
-		return false
+		return false, nil
 	}
-	brief := worker.Pending
-	if brief == nil || brief.TaskLaunch == nil || *brief.TaskLaunch != launch.TaskLaunch ||
-		brief.TaskLaunchProof != launch.TaskLaunchProof || brief.Relaunch() ||
-		brief.ConfirmedAt.IsZero() || (!brief.Ran && brief.DeliveredAt.IsZero()) {
-		return false
+	if brief := worker.Pending; brief != nil && brief.TaskLaunch != nil && *brief.TaskLaunch == launch.TaskLaunch &&
+		brief.TaskLaunchProof == launch.TaskLaunchProof && !brief.Relaunch() &&
+		!brief.ConfirmedAt.IsZero() && (brief.Ran || !brief.DeliveredAt.IsZero()) && briefNamesTaskCheck(launch.Issue, brief.Task, check) {
+		return true, nil
 	}
-	for paragraph := range strings.SplitSeq(brief.Task, "\n\n") {
-		told, ok := workflow.ReadTaskCheckFailureMessage(launch.Issue, paragraph)
+	client, ok := r.dispatch.(dispatch.TaskLaunchTextClient)
+	if !ok || !r.claimByCommand(worker) {
+		return false, nil
+	}
+	word, err := client.TaskLaunchText(ctx, launch.TaskLaunch, launch.Session, launch.TaskLaunchProof)
+	var refused *dispatch.Error
+	if errors.As(err, &refused) {
+		switch refused.Code {
+		case "RUN_REPORT_CONFLICT", "RUN_REPORT_FORBIDDEN", "RUN_REPORT_NOT_FOUND":
+			return false, nil
+		}
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the task brief for the CI notice to %s: %w", launch.Session, err)
+	}
+	brief := word.TaskText
+	if !word.Eligible || brief == nil || brief.BoundAt == nil || !briefNamesTaskCheck(launch.Issue, brief.Text, check) {
+		return false, nil
+	}
+	if brief.ReadAt == nil || brief.ReadAt.IsZero() {
+		return false, wait.Routine(wait.Errorf("the CI notice for %s waits for %s to read the brief of task %s", launch.Issue, launch.Session, launch.Task))
+	}
+	return true, nil
+}
+
+func briefNamesTaskCheck(issue, text string, check record.TaskCheckFailure) bool {
+	for paragraph := range strings.SplitSeq(text, "\n\n") {
+		told, ok := workflow.ReadTaskCheckFailureMessage(issue, paragraph)
 		if ok && told.Check == check.Check && told.Head == check.Head && told.Pull == check.Pull &&
 			strings.EqualFold(told.Repository, check.Repository) {
 			return true
