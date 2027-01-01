@@ -741,6 +741,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/dispatch/store$"
             - "github.com/sjawhar/envoy/internal/dispatch/store/storetest$"
             - "github.com/sjawhar/envoy/internal/explaintest$"
+            - "github.com/sjawhar/envoy/internal/testwait$"
           deny:
             - {pkg: "github.com/sjawhar/envoy/", desc: "agreements imports model and store alone"}
         inbox:

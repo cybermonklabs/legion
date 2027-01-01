@@ -14,6 +14,10 @@
 -- decision_keeps_make_agreement writes agreements on each write of an old row, also where it changes no agreement, so the old
 -- places are set again after it. The writes of agreements_state_old_decision itself start no trigger on decision_keeps.
 --
+-- decision_keeps_make_agreement has the old places set before it ends. Left to the commit, that work would stand in the same
+-- round as person_nodes_settle, whose locks have to be the last of the commit: a save could then hold a person and wait here
+-- for a save that waits for the person.
+--
 -- The stored agreements move the same way: the last update writes each old row again. Before that, an insert takes the
 -- people whose links stand beside the one that the old row names, because the first trigger takes such links back.
 --
@@ -97,12 +101,14 @@ begin
     if exists (select from artifacts where id = new.artifact_id) then raise warning 'decision_keeps %/%: no link and no event says who agreed', new.artifact_id, new.block_id; end if;
     return null;
   end if;
+  set constraints agreements_state_old_decision_written immediate;
   insert into agreements as g (login, artifact_id, block_id, text_sha256, changed_version, agreed_at, token_id, session)
   values (new.kept_by, new.artifact_id, new.block_id, new.text_sha256, new.changed_version, new.kept_at, keeper -> 'act' ->> 'token_id', keeper -> 'act' ->> 'session')
   on conflict (login, artifact_id, block_id, text_sha256) do update
     set (token_id, session, agreed_at) = (select case when g.token_id is null and g.session is null then null else excluded.token_id end,
           case when g.token_id is null and g.session is null then null else excluded.session end,
           case when (g.token_id is not null or g.session is not null) and excluded.token_id is null and excluded.session is null then excluded.agreed_at else g.agreed_at end);
+  set constraints agreements_state_old_decision_written deferred;
   return null;
 end $$;
 revoke all on function agreement_actor(agreements), agreements_state_old_decision(), decision_keeps_make_agreement() from public;

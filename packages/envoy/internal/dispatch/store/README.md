@@ -301,7 +301,7 @@ In the release of that code, do not drop or rename a table or column, change a c
   The key fill of the first release may still list the place, if no fill runs from the merge of the release that deletes it until every server runs that release.
 
 - Until the release that deletes them, `decision_keeps`, the link `kept_by` and the value `kept_text_sum` show one agreement of each decision to a build that does not know `agreements`.
-  The triggers `agreements_state_old_decision` and `decision_keeps_make_agreement` keep them in step with `agreements` at each commit, whichever build writes.
+  The triggers `agreements_state_old_decision_written`, `agreements_state_old_decision_removed` and `decision_keeps_make_agreement` keep them in step with `agreements` at each commit, whichever build writes.
   They name the newest agreement with the words that somebody agreed with last, because no trigger knows the present words: the program makes those from the document.
   So after the text changes, and until somebody agrees again, such a build can differ in two cases.
   Where the text returns to words that only an earlier agreement has, it says that the decision waits for review, and this build says that somebody agreed.

@@ -43,12 +43,17 @@ func (a agreer) write(p *dispatchProcess, method, path string, body, into any) e
 	if a.token != "" {
 		header, path = http.Header{"Authorization": {"Bearer " + a.token}}, path+"?session="+a.session
 	}
+	began := time.Now()
 	answer, err := p.trySend(method, path, string(encoded), header)
+	took := time.Since(began)
 	if err != nil {
 		return fmt.Errorf("%s: %s %s: %w", a, method, path, err)
 	}
 	if answer.status != http.StatusOK {
 		return fmt.Errorf("%s: %s %s answered %s, want 200", a, method, path, answer)
+	}
+	if took > agreementWriteBound {
+		return fmt.Errorf("%s: %s %s took %s, want at most %s", a, method, path, took, agreementWriteBound)
 	}
 	if err := json.Unmarshal(answer.body, into); err != nil {
 		return fmt.Errorf("%s: %s %s answered %s: %w", a, method, path, answer, err)
@@ -490,10 +495,7 @@ func (l *agreementLoad) finish(t *testing.T, who string) {
 	count := l.writes.Load()
 	t.Logf("%s: %d writes, %d refused, the longest took %s", who, count, l.refused, l.longest)
 	if count == 0 || l.refused > 0 {
-		t.Errorf("%s: %d of %d writes were refused, want at least one write and none refused; the first: %v", who, l.refused, count, l.first)
-	}
-	if l.longest > agreementWriteBound {
-		t.Errorf("%s: a write took %s, want at most %s", who, l.longest, agreementWriteBound)
+		t.Errorf("%s: %d of %d writes were refused or took too long, want at least one write and none of these; the first: %v", who, l.refused, count, l.first)
 	}
 }
 

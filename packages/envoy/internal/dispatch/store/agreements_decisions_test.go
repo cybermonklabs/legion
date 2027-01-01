@@ -386,6 +386,79 @@ func TestTheMigrationCountsTheAgreementsLostBefore(t *testing.T) {
 	}
 }
 
+func triggersThatPassOverAnAgreement(t *testing.T) map[string][]string {
+	t.Helper()
+	database := openAgreementActs(t)
+	tx, _ := beginTitlesWrite(t, database, "agreements of both builds")
+	for _, statement := range []string{
+		`select older_agrees(1, 'd1', 'p1', 'A', null)`, `select older_agrees(1, 'd1', 'p1', 'A', 'session-a')`, `select newer_agrees(1, 'd1', 'p2', 'B', null)`,
+		`set constraints all immediate`, `select set_config('dispatch.agreements_states', 'on', true)`,
+	} {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var idle []string
+	for relation, rows := range map[string]string{
+		"decision_keeps": `select * from decision_keeps`,
+		"graph_nodes":    `select * from graph_nodes where kind = 'person'`,
+		"graph_tuples":   `select * from graph_tuples where source_event = 0`,
+	} {
+		found, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger
+			where not tgisinternal and tgdeferrable and tgrelid = $1::regclass and tgtype & 20 <> 0`, relation)
+		if err != nil {
+			t.Fatalf("read the commit-time triggers of %s: %v", relation, err)
+		}
+		triggers, err := pgx.CollectRows(found, pgx.RowToStructByPos[struct{ Name, Definition string }])
+		if err != nil {
+			t.Fatalf("read the commit-time triggers of %s: %v", relation, err)
+		}
+		for _, trigger := range triggers {
+			condition := triggerCondition.FindStringSubmatch(trigger.Definition)
+			if condition == nil {
+				continue
+			}
+			var written, started int
+			if err := tx.QueryRow(t.Context(), `select count(*), count(*) filter (where `+condition[1]+`) from (`+rows+`) "new"`).Scan(&written, &started); err != nil {
+				t.Fatalf("ask the condition of %s of what an agreement writes: %v", trigger.Name, err)
+			}
+			if written == 0 {
+				t.Fatalf("an agreement writes no row of %s, so the condition of %s says nothing", relation, trigger.Name)
+			}
+			if started == 0 {
+				idle = append(idle, relation+"."+trigger.Name)
+			}
+		}
+	}
+	return map[string][]string{"agreements.agreements_state_old_decision_written": idle, "agreements.agreements_state_old_decision_removed": idle}
+}
+
+func TestTheOldPlacesFollowAnOlderBuildBeforeACommitLocksAPerson(t *testing.T) {
+	t.Parallel()
+	database := openAgreementActs(t)
+	seedPersonNodeOwners(t, database)
+	contentExec(t, database, `select older_agrees(1, 'd1', 'alice', 'A', null)`)
+	execScript(t, t.Context(), database, "note what the commit does", `
+		create table planted_order (place bigint generated always as identity, act text not null);
+		create function planted_note() returns trigger language plpgsql as $$ begin insert into planted_order (act) values (tg_argv[0]); return null; end $$;
+		create trigger planted_agreement after insert on graph_tuples for each row when (new.kind = 'kept_by' and new.source_event = 0) execute function planted_note('link');
+		create trigger planted_person after insert or update on person_nodes for each row execute function planted_note('person')`)
+	save, _ := beginTies(t, database, "a save that ties a comment and then agrees", []any{"comment", nodeOnIssue, "authored_by", "alice", true})
+	if _, err := save.Exec(t.Context(), `select older_agrees(1, 'd1', 'alice', 'A', 'session-a')`); err != nil {
+		t.Fatalf("agree on the older build for the person: %v", err)
+	}
+	if err := save.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the save: %v", err)
+	}
+	wantNoAgreementFault(t, database, "after the save", "^$")
+	if acts := readText(t, database, `select string_agg(distinct act, ' ' order by act) from planted_order`); acts != "link person" {
+		t.Fatalf("the commit did %q, want it to set the link again and to lock the person", acts)
+	}
+	if last := readText(t, database, `select act from planted_order order by place desc limit 1`); last != "person" {
+		t.Error("the commit sets the old places after it has locked the person, so a save that holds them and waits for the person would deadlock with it")
+	}
+}
+
 func TestOnlyFourFunctionsNameTheOldTable(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

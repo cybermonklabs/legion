@@ -24,8 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"stands until they take it back, beside those of " +
 			"others and, once the text changes, beside their own with the new text; the person's own agreement replaces " +
 			"one that their agent made, and no agent's replaces the person's own. Answers the caller's agreement and " +
-			"appends decision.kept, which wakes nobody; an agreement with that text that stands already stays as it is " +
-			"and appends nothing. 400 STATE_INVALID for any other state; a decision marked replaced " +
+			"appends decision.kept, which wakes nobody, where the agreement changed: a write that leaves the standing " +
+			"agreement with that text and the agent it names as they are appends nothing. 400 STATE_INVALID for any other state; a decision marked replaced " +
 			"and any other block are 404 BLOCK_NOT_FOUND; " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).putDecisionStateV2,
