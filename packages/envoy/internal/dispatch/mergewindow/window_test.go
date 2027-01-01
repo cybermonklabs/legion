@@ -1275,9 +1275,6 @@ func TestStackJudgedByWhatItLands(t *testing.T) {
 		}
 		return s
 	}
-	// #1 on its own trunk is based on release, #4's head branch, in no GitHub stack. #8, based on
-	// release too, forks the chain there, so #1 is no layer of a chain made by hand on #4
-	// (mergewindow.HandChains) and lands on release, while #2's chain still steps through #1 and #4.
 	ownTrunk := func(p *mergewindow.PullRequest) {
 		p.BaseRef, p.GitHubReadiness.BaseRef, p.GitHubReadiness.Rules.Ref = "release", "release", "release"
 		p.GitHubReadiness.Base = ""

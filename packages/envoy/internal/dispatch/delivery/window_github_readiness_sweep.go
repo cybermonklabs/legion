@@ -325,10 +325,6 @@ func (r *WindowReconcile) readReadinessCensus(ctx context.Context, repo windowRe
 	}
 }
 
-// windowReadinessRepo is the repository a readiness read covers: its trunk, the pull requests whose
-// task owns them (taskSubjects), and its open pull requests' chains made by hand as the window
-// reads them (hands, mergewindow.ReadHandTopology), so a pull request the window reads as a layer
-// of such a chain is read under the rules of the trunk the window gives it (rulesRef).
 type windowReadinessRepo struct {
 	windowRepo
 	trunk         string
@@ -380,12 +376,6 @@ func (r *WindowReconcile) readinessRepo(ctx context.Context, repo windowRepo, tr
 	return scope, err
 }
 
-// rulesRef is the branch whose rules p is judged under: its GitHub stack's trunk; the trunk of the
-// chain made by hand p is a layer of, which the merge bot makes a GitHub stack right before it
-// merges it, resolved from the same facts and by the same rules as the window's
-// (mergewindow.HandTopology.TrunkOf); or else its own base branch. It is empty where p's stack was
-// not read. The window takes the rules only where their branch is the trunk it gives p, so a chain
-// that lands elsewhere is not judged by them.
 func (repo windowReadinessRepo) rulesRef(p windowGitHubPull) string {
 	switch {
 	case p.StackUnread:

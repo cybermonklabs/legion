@@ -258,6 +258,7 @@ type window struct {
 	strictQueueUnread []bool
 	atHead            map[string][]int
 	flying            []bool
+	handWait          []int
 	// staleLandings is each landing the conflict worker could not judge because the layer's own
 	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
 	staleLandings map[landingChange]bool
@@ -283,9 +284,9 @@ type rankSources struct {
 
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
-	setHandTrunks(prs, s.DefaultBranch)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)),
+	handWait := setHandTrunks(prs, s.DefaultBranch)
+	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)), handWait: handWait,
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs)), running: make([]runningHold, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
@@ -315,7 +316,7 @@ func newWindow(s Snapshot) *window {
 		}
 		w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
 			(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
-		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
+		w.trunk[i], w.trunkKnown[i] = w.trunkRead(i)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
@@ -488,10 +489,6 @@ func (w *window) stackRun(u int) []int {
 	return run
 }
 
-// handRun is run, the chain of a pull request in no GitHub stack, where it is a chain made by hand
-// that the merge bot makes a GitHub stack before it merges it: the top layer lands on its chain's
-// trunk (PullRequest.HandTrunk), every layer's stack is read now, and the layers in a GitHub stack
-// are the lowest ones, all of one stack, which the bot adds the others to. It is nil otherwise.
 func (w *window) handRun(run []int) []int {
 	if w.prs[run[len(run)-1]].HandTrunk == "" {
 		return nil
@@ -541,6 +538,25 @@ func trunkOf(p PullRequest, defaultBranch string) (string, bool) {
 	return "", false
 }
 
+func (w *window) trunkRead(i int) (string, bool) {
+	if w.handWait[i] >= 0 {
+		return "", false
+	}
+	return trunkOf(w.prs[i], w.s.DefaultBranch)
+}
+
+func (w *window) stackOwner(i int) int {
+	if w.handWait[i] >= 0 {
+		return w.handWait[i]
+	}
+	return i
+}
+
+func (w *window) stackFactOf(i int) (string, string, int) {
+	o := &w.prs[w.stackOwner(i)]
+	return fmt.Sprintf("the stack of #%d", o.Number), o.UnreadCauses[UnreadStack], o.Number
+}
+
 // HandChains is s with the HandTrunk of each of its pull requests set (setHandTrunks): a chain of
 // pull requests made by hand, each based on the head branch of the one below, is a stack for the
 // merge bot, which makes it a GitHub stack right before it merges it (INFRA-7964 R14).
@@ -550,26 +566,15 @@ func HandChains(s Snapshot) Snapshot {
 	return s
 }
 
-// setHandTrunks sets the HandTrunk of each of prs from their own stacks and branches alone, so
-// setting it again gives the same answer. A pull request whose stack is read now, in no GitHub
-// stack, based on a branch that is not defaultBranch and that another of prs heads
-// (layersByHeadRef), is a layer of a chain made by hand. Its trunk is where the chain's layers
-// below it reach: defaultBranch, where a layer is based on it, or the trunk of the GitHub stack a
-// layer is in. A chain made by hand is one line of layers: a branch it steps onto that another of
-// prs is based on too forks it, whatever that other one is (a layer of a GitHub stack, one whose
-// stack is not read, a second chain made by hand), so a fork leaves the HandTrunk of every layer
-// above it empty, a GitHub stack keeps the continuation GitHub shows, and no two chains claim one
-// lower layer. A chain that reaches a branch no pull request heads, a layer whose stack is not read
-// now and that is not based on defaultBranch, a loop or more than maxChain layers leaves it empty
-// too.
-func setHandTrunks(prs []PullRequest, defaultBranch string) {
+func setHandTrunks(prs []PullRequest, defaultBranch string) []int {
 	byHeadRef, based := layersByHeadRef(prs), basedOn(prs)
+	waits := make([]int, len(prs))
 	for i := range prs {
-		prs[i].HandTrunk = handTrunk(prs, i, byHeadRef, based, defaultBranch)
+		prs[i].HandTrunk, waits[i] = handTrunk(prs, i, byHeadRef, based, defaultBranch)
 	}
+	return waits
 }
 
-// basedOn counts, by branch, the pull requests of prs based on it.
 func basedOn(prs []PullRequest) map[string]int {
 	based := make(map[string]int, len(prs))
 	for _, p := range prs {
@@ -580,31 +585,31 @@ func basedOn(prs []PullRequest) map[string]int {
 	return based
 }
 
-func handTrunk(prs []PullRequest, i int, byHeadRef, based map[string]int, defaultBranch string) string {
+func handTrunk(prs []PullRequest, i int, byHeadRef, based map[string]int, defaultBranch string) (string, int) {
 	p := &prs[i]
 	if !stackReadNow(p) || p.Stack != nil || p.BaseRef == "" || p.BaseRef == defaultBranch {
-		return ""
+		return "", -1
 	}
 	seen := map[int]bool{i: true}
 	for at := i; len(seen) < maxChain; {
 		branch := prs[at].BaseRef
 		below, ok := byHeadRef[branch]
 		if !ok || seen[below] || based[branch] > 1 {
-			return ""
+			return "", -1
 		}
 		seen[below] = true
 		at = below
 		l := &prs[at]
 		switch {
 		case defaultBranch != "" && l.BaseRef == defaultBranch:
-			return defaultBranch
+			return defaultBranch, -1
 		case !stackReadNow(l):
-			return ""
+			return "", at
 		case l.Stack != nil:
-			return l.Stack.Trunk
+			return l.Stack.Trunk, -1
 		}
 	}
-	return ""
+	return "", -1
 }
 
 // HandTopology is a repository's open pull requests as the window reads their chains made by hand
@@ -647,7 +652,8 @@ func (t HandTopology) TrunkOf(p PullRequest) string {
 		p.HeadRef = ""
 		prs = append(prs, p)
 	}
-	return handTrunk(prs, at, layersByHeadRef(prs), basedOn(prs), t.defaultBranch)
+	trunk, _ := handTrunk(prs, at, layersByHeadRef(prs), basedOn(prs), t.defaultBranch)
+	return trunk
 }
 
 // ReadHandTopology reads repo's HandTopology from the facts delivery's LoadEveryWindowSnapshot
@@ -1365,7 +1371,8 @@ func (w *window) unreadFact(q int) (string, string) {
 	unread := w.unread(q)
 	switch {
 	case unread && (!w.trunkKnown[q] || w.chain[q] == nil || w.stackUnread(q)):
-		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+		fact, cause, _ := w.stackFactOf(q)
+		return fact, cause
 	case unread && w.strictQueueUnread[q]:
 		return queue, cause
 	case unread && w.readiness[q].Unread != "":
@@ -1373,7 +1380,8 @@ func (w *window) unreadFact(q int) (string, string) {
 	case w.botUnread(q) != "":
 		return w.botUnread(q), ""
 	case unread || !QueuePlaceUnread(p):
-		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+		fact, cause, _ := w.stackFactOf(q)
+		return fact, cause
 	}
 	return queue, cause
 }
@@ -1495,7 +1503,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		unread.add(w.s.Unread, "", 0)
 	}
 	if !w.trunkKnown[i] || w.chain[i] == nil {
-		unread.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
+		unread.add(w.stackFactOf(i))
 		return judgement{kind: unreadKind, unread: unread, subjectUnread: true}
 	}
 	if !p.Rank.Known {

@@ -463,10 +463,7 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 	// Before a pull request's first observation (bootstrap) the rules recorded on the repository's
 	// row say which statuses can make a read due, while they are read: a ruleset wake makes them
 	// unread (reviews_read) until the window records the rules GitHub applies now, and until then
-	// the intake keeps every status, as it does where no rules are known. A pull request read in no
-	// GitHub stack and based on a branch other than the default (hand) may be a layer of a chain made
-	// by hand, whose rules delivery reads at the chain's trunk: whether its rules are the ones it is
-	// judged by is read below, from the window's chains (mergewindow.HandTopology), not here.
+	// the intake keeps every status, as it does where no rules are known.
 	rows, err := tx.Query(ctx, `select f.number, f.head_sha, v.observation, f.github_readiness_fence,
 			proof.verified, proof.hand,
 			case when proof.bootstrap and w.reviews_read then w.required_checks end,

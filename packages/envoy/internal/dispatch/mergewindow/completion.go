@@ -264,7 +264,8 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayRank, name: UnreadRankFact(*p)}, "", i)
 		}
 		if w.stackFact(i) {
-			add(replayKey{kind: replayStack, name: fmt.Sprintf("the stack of #%d", p.Number)}, p.UnreadCauses[UnreadStack], i)
+			name, cause, _ := w.stackFactOf(i)
+			add(replayKey{kind: replayStack, name: name}, cause, w.stackOwner(i))
 		}
 		offer := w.botUnread(i)
 		if offer == "" && w.s.Bot != nil && w.unreadLayer[i].Unread != "" && w.mayLendUnreadRank(i) && !w.botLeavesOut(i) {
@@ -478,15 +479,10 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 		}
 	}
 	if byHeadRef != nil {
-		// A stack read in this world can move where a chain made by hand above it lands
-		// (setHandTrunks), so each pull request's trunk and chain are read again, and each one whose
-		// chain's trunk moved, whether its own stack was read here or one below it, is judged again
-		// under the rules of the trunk it lands on now, as a fresh read of this world's facts
-		// judges it.
-		setHandTrunks(v.prs, v.s.DefaultBranch)
+		v.handWait = setHandTrunks(v.prs, v.s.DefaultBranch)
 		for i := range v.prs {
 			p := &v.prs[i]
-			v.trunk[i], v.trunkKnown[i] = trunkOf(*p, v.s.DefaultBranch)
+			v.trunk[i], v.trunkKnown[i] = v.trunkRead(i)
 			v.chain[i], v.reach[i] = v.walk(i, byHeadRef)
 			if p.HandTrunk != w.prs[i].HandTrunk && !v.queued(i) {
 				v.readiness[i] = WindowReadiness(*p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission)
@@ -890,8 +886,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				}
 			}
 			if w.stackFact(i) && (!w.trunkKnown[i] || w.stackUnread(i)) && !followsTops {
-				p := &w.prs[i]
-				subjectFacts.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack], p.Number)
+				subjectFacts.add(w.stackFactOf(i))
 			}
 			n := w.prs[i].Number
 			var classes [maxCompletionWorlds]VerdictKind

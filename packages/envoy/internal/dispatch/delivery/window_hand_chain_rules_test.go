@@ -69,14 +69,18 @@ func TestAChainMadeByHandIsReadUnderItsTrunksRules(t *testing.T) {
 // (mergewindow.Trunks of the snapshot delivery gives the window): a chain made by hand to the
 // default branch, one above a GitHub stack on another trunk, one that a sibling forks, one above a
 // branch a fork or a pull request from a repository not read heads too, one above a layer whose
-// stack is not read, and one above a closed pull request.
+// stack is not read, and one above a closed pull request. A pull request whose own stack was read
+// but whose trunk the window does not know, since a layer below it is not read, is judged under the
+// rules of its base branch until that layer reads. Each open pull request names the trunk of its
+// GitHub stack in stack, "?" where its stack is not read, and the repository of its head branch in
+// from, where it was read.
 func TestDeliveryReadsTheRulesOfTheTrunkTheWindowGivesAChainMadeByHand(t *testing.T) {
 	t.Parallel()
 	type open struct {
 		n          int
 		head, base string
-		stack      string // the trunk of its GitHub stack, "?" where its stack is not read
-		from       string // the repository of its head branch, where it was read
+		stack      string
+		from       string
 		closed     bool
 	}
 	for _, row := range []struct {
@@ -171,10 +175,13 @@ func TestDeliveryReadsTheRulesOfTheTrunkTheWindowGivesAChainMadeByHand(t *testin
 					t.Errorf("delivery reads #%d under the rules of %q, want %q", n, got, want)
 				}
 				window := ""
-				if trunk, ok := trunks[n]; ok && trunk.Known && !pulls[n].StackUnread {
-					window = trunk.Branch
-				} else if !ok {
+				if trunk, ok := trunks[n]; !ok {
 					t.Errorf("UNKNOWN: the window's snapshot holds no #%d", n)
+				} else if !pulls[n].StackUnread {
+					window = trunk.Branch
+					if !trunk.Known {
+						window = pulls[n].BaseRef
+					}
 				}
 				if got != window {
 					t.Errorf("delivery reads #%d under the rules of %q, but the window judges it on the trunk %q", n, got, window)
@@ -184,9 +191,6 @@ func TestDeliveryReadsTheRulesOfTheTrunkTheWindowGivesAChainMadeByHand(t *testin
 	}
 }
 
-// seedHandLayer records acme/widgets#2, head branch l2, based on l1, which #1 heads, based on main:
-// a layer of a chain made by hand on main, read in no GitHub stack at its head and base, whose
-// readiness facts are o, read under the rules delivery reads for it, main's (rulesRef).
 func seedHandLayer(t *testing.T, r *WindowReconcile, o *mergewindow.GitHubReadiness) {
 	t.Helper()
 	ctx := t.Context()
@@ -257,7 +261,7 @@ func TestAStatusOfACheckTheTrunksRulesRequireMakesAHandLayersReadDue(t *testing.
 				t.Fatal(err)
 			}
 			if due != row.due || checks == row.due {
-				t.Fatalf("a %s status on #2 left its read due %t with its head checks kept %t; want due %t", row.context, due, checks, row.due)
+				t.Fatalf("a status of %s on #2 left its read due %t with its head checks kept %t; want due %t", row.context, due, checks, row.due)
 			}
 		})
 	}

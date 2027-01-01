@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// basedOn makes a pull request based on branch base, in no GitHub stack.
 func basedOn(base string) func(*mergewindow.PullRequest) {
 	return func(p *mergewindow.PullRequest) {
 		p.BaseRef = base
@@ -19,7 +18,6 @@ func basedOn(base string) func(*mergewindow.PullRequest) {
 
 func stackUnknown(p *mergewindow.PullRequest) { p.StackKnown = false }
 
-// landsOn is the trunk of a pull request the window reads as landing on branch through run.
 func landsOn(branch string, run ...int) mergewindow.Trunk {
 	return mergewindow.Trunk{Known: true, Branch: branch, Run: run}
 }
@@ -27,10 +25,11 @@ func landsOn(branch string, run ...int) mergewindow.Trunk {
 // TestAChainMadeByHandLandsWhereItsLowestLayerDoes reads a chain of pull requests made by hand,
 // each based on the head branch of the one below, as a stack that lands on the branch its lowest
 // layer is based on: the default branch, or the trunk of the GitHub stack below it. A chain that
-// reaches a branch no pull request heads, a layer whose stack is not read, a loop, or a branch that
-// a second pull request is based on, a fork, lands nowhere the window names, so each layer stays on
-// its own base branch, and a GitHub stack keeps the continuation GitHub shows. A HandTopology of the
-// same pull requests gives each the trunk the window gives it.
+// reaches a branch no pull request heads, a loop, or a branch that a second pull request is based
+// on, a fork, lands nowhere the window names, so each layer stays on its own base branch, and a
+// GitHub stack keeps the continuation GitHub shows. A layer whose stack is not read leaves the
+// trunk of each layer above it unknown until it reads. A HandTopology of the same pull requests
+// gives each the trunk the window gives it.
 func TestAChainMadeByHandLandsWhereItsLowestLayerDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -54,7 +53,7 @@ func TestAChainMadeByHandLandsWhereItsLowestLayerDoes(t *testing.T) {
 		{"on a layer whose stack is not read",
 			[]mergewindow.PullRequest{pull(1, issueAt("ACME", 10)), pull(2, issueAt("ACME", 10), basedOn("b1"), stackUnknown), pull(3, issueAt("ACME", 10), basedOn("b2"))},
 			map[int]string{1: "", 2: "", 3: ""},
-			map[int]mergewindow.Trunk{1: landsOn("main", 1), 2: {}, 3: landsOn("b2", 3)}},
+			map[int]mergewindow.Trunk{1: landsOn("main", 1), 2: {}, 3: {}}},
 		{"in a loop",
 			[]mergewindow.PullRequest{pull(2, issueAt("ACME", 10), basedOn("b3")), pull(3, issueAt("ACME", 10), basedOn("b2"))},
 			map[int]string{2: "", 3: ""},
@@ -157,12 +156,12 @@ func TestAChainMadeByHandIsJudgedUnderItsTrunksRules(t *testing.T) {
 
 // TestAChainMadeByHandAboveAnUnreadStackIsJudgedAsEveryReadingOfItJudgesIt evaluates main <- #1 <-
 // #2 <- #3 under a queue cap of 3, beside #10 below them in rank, where #2's stack is not read. #3,
-// read in no GitHub stack, lands on #2's head branch until #2's stack reads, and was read under that
-// branch's rules, which it does not meet. Each reading of #2's stack moves #3's chain off that
-// branch: in no GitHub stack #2 and #3 are a chain made by hand on main, where #3's readiness under
-// main's rules is not read, and in a GitHub stack whose trunk is #1's head branch both land there.
-// #10 passes or waits for the cap by those readings, so it must be Not judged, and a replay that kept
-// #3's readiness under the rules of the branch it left would pass it.
+// read in no GitHub stack, was read under the rules of #2's head branch, which it does not meet, and
+// no reading of #2's stack lands it there: in no GitHub stack #2 and #3 are a chain made by hand on
+// main, where #3's readiness under main's rules is not read, and in a GitHub stack whose trunk is
+// #1's head branch both land there. #10 passes or waits for the cap by those readings, so it must be
+// Not judged. A window that took #3 to land on #2's head branch while #2's stack is not read, or a
+// replay that kept #3's readiness under the rules of that branch, would pass it.
 func TestAChainMadeByHandAboveAnUnreadStackIsJudgedAsEveryReadingOfItJudgesIt(t *testing.T) {
 	t.Parallel()
 	rulesOf := func(ref string, required ...string) func(*mergewindow.PullRequest) {

@@ -284,10 +284,6 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 		return err
 	}
 	rows.Close()
-	// A pull request read in no GitHub stack and based on another open pull request's head branch
-	// may be a layer of a chain made by hand, whose rules delivery reads at the trunk the window
-	// gives the chain (mergewindow.HandTopology), so the rules it stored are current where they are
-	// that trunk's, or its base branch's where it is no such layer.
 	hands := map[string]mergewindow.HandTopology{}
 	for i := range read {
 		r := &read[i]
