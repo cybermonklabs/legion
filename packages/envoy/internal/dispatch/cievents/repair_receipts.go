@@ -208,8 +208,7 @@ const receiptOpensToTheScan = `(` + receiptLearnsVersion + ` and d.claimed_throu
 // receiptCopyAccepted is true where a receipt names the accepted copy of a row that named none
 // (copy_seq 0). The row then takes that copy's sequence as its own (raw_seq), as the receipt of a
 // copy-first listener names it: the lower bound it held was no copy's, so a claim or an answer that
-// reached only the bound does not reach the copy, and a need-12 answer kept apart
-// (answered_without_copy) no longer counts.
+// reached only the bound does not reach the copy.
 const receiptCopyAccepted = `(coalesce(d.copy_seq, -1) = 0 and ` + receiptNamedCopy + ` is not null)`
 
 // receiptNamedCopy is the exact copy sequence that learnReceipt's receipt names ($14 copy_seq, $9
@@ -348,10 +347,6 @@ func applyReceiptGaps(records []headRecord, sameContext func(string, string) boo
 	}
 }
 
-// finishReceipt settles the receipt rows that a read's answer proves. A status read of need 12 settles
-// only a row whose copy the stream never accepted (copy_seq 0), and only while no copy is accepted
-// (answered_without_copy): need 12 reads the status for such a row, as no loss range holds it
-// (ci_repair_needs), and the rows with an exact copy sequence are need 11's.
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
 	r := msg.Repair
 	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
@@ -361,8 +356,7 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	legacy := r.BoundaryEpoch == msg.StreamEpoch && r.Boundary < msg.StreamSeq
 	dedicated := r.Need == receiptNeed
 	coldStatus := r.Reason == contracts.RepairColdStart && r.Kind == contracts.GithubStatusKind
-	gapStatus := r.Need == strconv.Itoa(statusBeforeGap) && r.Kind == contracts.GithubStatusKind
-	if !legacy && !dedicated && !coldStatus && !gapStatus {
+	if !legacy && !dedicated && !coldStatus {
 		return nil
 	}
 	i := slices.IndexFunc(applied, func(a Applied) bool { return strings.EqualFold(a.Repo, r.Repo) && a.SHA == r.HeadSHA })
@@ -376,49 +370,26 @@ func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applie
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
 		return err
 	}
-	var settled bool
-	if legacy || dedicated || coldStatus {
-		tag, err := tx.Exec(ctx, `update ci_receipt_debts
-			set answered_through = greatest(answered_through, $8),
-				answered_status_created_at = greatest(answered_status_created_at, $15::timestamptz),
-				answered_status_id = case
-					when $15 is not null and (answered_status_created_at is null or answered_status_created_at < $15) then $16::bigint
-					when answered_status_created_at = $15 then greatest(answered_status_id, $16)
-					else answered_status_id end
-			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and answered_through < $8 and greatest(raw_seq, coalesce(copy_seq, 0)) <= $8
-				and (status_created_at is null or ($15::timestamptz is not null and `+
-			statusAnswerNotOlder("status_created_at", "status_id", "$15::timestamptz", "$16::bigint")+`))
-				and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
-					(raw_stream = $11 and $12 and exists (select 1 from ci_event_positions
-						where durable = $13 and worker = 0 and stream_epoch = $7)))`,
-			r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
-			bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID)
-		if err != nil {
-			return err
-		}
-		settled = tag.RowsAffected() > 0
+	tag, err := tx.Exec(ctx, `update ci_receipt_debts
+		set answered_through = greatest(answered_through, $8),
+			answered_status_created_at = greatest(answered_status_created_at, $15::timestamptz),
+			answered_status_id = case
+				when $15 is not null and (answered_status_created_at is null or answered_status_created_at < $15) then $16::bigint
+				when answered_status_created_at = $15 then greatest(answered_status_id, $16)
+				else answered_status_id end
+		where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
+			and stream_epoch = $7 and answered_through < $8 and greatest(raw_seq, coalesce(copy_seq, 0)) <= $8
+			and (status_created_at is null or ($15::timestamptz is not null and `+
+		statusAnswerNotOlder("status_created_at", "status_id", "$15::timestamptz", "$16::bigint")+`))
+			and ((raw_stream = $9 and $10) or (raw_stream = $11 and $14) or
+				(raw_stream = $11 and $12 and exists (select 1 from ci_event_positions
+					where durable = $13 and worker = 0 and stream_epoch = $7)))`,
+		r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, int64(r.Boundary),
+		bus.Stream, legacy, cievidence.CopiesStream, dedicated, copyPositionKey(cievidence.CopiesStream), coldStatus, newest, newestID)
+	if err != nil {
+		return err
 	}
-	if gapStatus {
-		// The copy never entered the stream, so no boundary reaches it: the status version the receipt
-		// names, which the answer holds or passes, is its whole proof. The answer is kept apart from the
-		// row's answered_through, which a copy accepted later must find as the receipt of a copy-first
-		// listener would: answered only by what answered the object through that copy.
-		tag, err := tx.Exec(ctx, `update ci_receipt_debts set answered_without_copy = true
-			where repo = lower($1) and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
-				and stream_epoch = $7 and raw_stream = $10 and copy_seq = 0 and not answered_without_copy
-				and answered_through < raw_seq
-				and status_created_at is not null and $8::timestamptz is not null and `+
-			statusAnswerNotOlder("status_created_at", "status_id", "$8::timestamptz", "$9::bigint")+`
-				and exists (select 1 from ci_event_positions where durable = $11 and worker = 0 and stream_epoch = $7)`,
-			r.Repo, r.HeadSHA, r.Kind, r.ObjectID, r.ObjectName, r.Attempt, r.BoundaryEpoch, newest, newestID,
-			cievidence.CopiesStream, copyPositionKey(cievidence.CopiesStream))
-		if err != nil {
-			return err
-		}
-		settled = settled || tag.RowsAffected() > 0
-	}
-	if settled {
+	if tag.RowsAffected() > 0 {
 		applied[i].Changed = true
 	}
 	return nil

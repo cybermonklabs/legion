@@ -59,6 +59,7 @@ go_test(
         "staging_queue_isolation_test.go",
         "staging_reads_test.go",
         "staging_timeouts_test.go",
+        "stored_runs_receipt_first_test.go",
         "stored_runs_test.go",
         "unreadable_artifact_test.go",
     ],
@@ -70,7 +71,9 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         ":mergebotgithub",
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cievents",

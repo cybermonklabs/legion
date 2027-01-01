@@ -353,5 +353,4 @@ alter table ci_receipt_debts
     drop column copy_seq,
     drop column answered_status_created_at,
     drop column answered_status_id,
-    drop column copy_wait_through,
-    drop column answered_without_copy;
+    drop column copy_wait_through;

@@ -4,14 +4,10 @@ alter table ci_receipt_debts
     add column copy_seq bigint,
     add column answered_status_created_at timestamptz,
     add column answered_status_id bigint,
-    add column copy_wait_through bigint not null default 0,
-    add column answered_without_copy boolean not null default false;
+    add column copy_wait_through bigint not null default 0;
 
 -- copy_wait_through is kept for the release before; the pass reads a row as soon as its range is
--- ready. answered_without_copy says that a need-12 read answered the row's status version while the
--- stream had accepted no copy of it (copy_seq 0); it counts only while copy_seq is 0, so a copy
--- accepted later leaves the row owed as a copy-first listener's receipt of that copy is. Constant
--- defaults add the columns without a rewrite.
+-- ready. A constant default adds the column without a rewrite.
 
 -- ci_receipt_exact_copy_seq is the sequence of a ci_receipt_debts row's copy in its stream, or null
 -- where the row holds only a lower bound of it: raw_seq where copy_seq is null (a receipt that names
@@ -24,24 +20,36 @@ $$;
 
 -- ci_receipt_uncovered names its columns and adds copy_seq as its last, so the repair can place an
 -- uncovered receipt in a loss range by its exact copy sequence (ci_receipt_exact_copy_seq). The rows
--- it holds are as 20261224000932_ci_receipt_copy_stream made them, less a row with no accepted copy
--- (copy_seq 0), whose raw_seq is a lower bound of its copy's sequence, where main holds no receipt. A
--- row with no copy_seq names its copy's own sequence, as every row of main's release does, and stays.
--- The row with no accepted copy drops out where:
--- - no covered loss range of its stream (ci_loss_range_covered) has a lost sequence at or past that
---   bound that no receipt names as its copy's (ci_receipt_exact_copy_seq). Main writes its one
---   receipt after the broker accepts the copy, so until a receipt names the accepted copy such a row
---   holds no context, as main's missing receipt holds none. A covered range is the one place main
---   withholds what this release serves: the record skips the gap it holds (ci_lane_gap_to). There a
---   lost copy that no receipt names can be this row's, whose receipt naming it the receipt intake
---   has not applied yet, and this row is then the only receipt of it that the range's receipt
---   coverage proves, so it holds its context. A lost sequence that another receipt names is not its
---   copy's, and a range that is not covered leaves its gap to main's status_before_lane_gap;
--- - a need-12 read answered it (answered_without_copy);
--- - its copy stream is older than the one the copy intake reads (the dispatch-ci-copies position
---   names a later epoch; an epoch is its stream's creation time): no stream can accept that copy
---   now. A row of a later stream than the intake still reads stays: the receipt intake can pass a
---   replacement before the copy intake does.
+-- it holds are as 20261224000932_ci_receipt_copy_stream made them. A row with no copy_seq names its
+-- copy's own sequence, as every row of main's release does. A row with no accepted copy (copy_seq 0)
+-- is a receipt that the listener stored before it published the copy; it holds its context as main's
+-- one receipt, which main stores after the broker accepts the copy, holds it, so at the same position
+-- of the receipt stream the two hold the same contexts. Once the copy is accepted, the listener's
+-- receipt of it names the copy, and the row holds its context as main's receipt does.
+-- Where the broker never accepts the copy, main stores no receipt and holds nothing. This is a named
+-- limit of the release: the row leaves the view at the first of these.
+-- - The receipt intake (dispatch-ci-receipts) has applied a receipt published more than 1 minute after
+--   this one (received_at). The listener publishes the receipt of an accepted copy within 10 seconds
+--   of the first receipt (internal/webhook/github.go: the store deadline is githubHandleDeadline, 15
+--   seconds, less githubRecordReserve, 5 seconds), so a receipt published later stands after it in the
+--   stream; the rest of the minute covers the network and the clocks of two stream leaders. While the
+--   stream carries receipts (other deliveries, and the redelivery sweep's retry of this one every 2
+--   minutes), a hold lasts about a minute and the intake's lag.
+-- - 72 hours (contracts.GitHubCIReceiptTTL) after received_at, for a stream that carries no later
+--   receipt. GitHub redelivers a delivery only within 72 hours of the first (redeliver's retention). A
+--   receipt that a redelivery stores after prune removed this row (PruneAppliedDeliveries, 72 hours)
+--   holds from its own publish, so no delivery holds its context past 144 hours after the first.
+-- - Its copy stream is older than the one the copy intake reads (the dispatch-ci-copies position names
+--   a later epoch; an epoch is its stream's creation time): no stream can accept that copy now. A row
+--   of a later stream than the intake still reads stays: the receipt intake can pass a replacement
+--   before the copy intake does.
+-- While such a row holds, it is in no loss range (its exact copy sequence is null), so the loss
+-- recovery reads nothing for it, and need 12 leaves its context out as it leaves out main's receipt
+-- (20261230123000). A held row of another kind than status leaves its head's checks not whole, so the
+-- merge bot lists the head's workflow runs and the GitHub proxy reads its check runs and workflow runs
+-- from GitHub with the App's installation token, as main does for every head whose record is not
+-- whole; ci-repair.md gives those counts. A receipt of the accepted copy that the intake applies after
+-- a later receipt (one handed back and delivered again) lets the context serve until it is applied.
 -- A star would also take the columns that ci_receipt_debts got since, and then none of those could
 -- be dropped while the view stands.
 create or replace view ci_receipt_uncovered with (security_invoker = on) as
@@ -50,17 +58,14 @@ select d.repo, d.repository_id, d.head_sha, d.kind, d.object_id, d.context, d.at
     d.recovery_checked, d.raw_stream, d.copy_seq
 from ci_receipt_debts d
 where d.raw_seq > d.answered_through
-    and (coalesce(d.copy_seq, 1) <> 0 or not (d.answered_without_copy
-        or not exists (
-            select 1 from ci_loss_recovery l
-            where l.stream_epoch = d.stream_epoch and l.last_seq >= d.raw_seq and ci_loss_range_covered(l)
-                and (select count(distinct ci_receipt_exact_copy_seq(e.copy_seq, e.raw_seq)) from ci_receipt_debts e
-                    where e.stream_epoch = l.stream_epoch and e.raw_stream = d.raw_stream
-                        and ci_receipt_exact_copy_seq(e.copy_seq, e.raw_seq) between greatest(l.first_seq, d.raw_seq) and l.last_seq)
-                    <= l.last_seq - greatest(l.first_seq, d.raw_seq))
-        or d.stream_epoch < coalesce(
+    and (coalesce(d.copy_seq, 1) <> 0 or (d.received_at > now() - interval '72 hours'
+        and d.stream_epoch >= coalesce(
             (select p.stream_epoch from ci_event_positions p where p.durable = 'dispatch-ci-copies' and p.worker = 0),
-            d.stream_epoch)))
+            d.stream_epoch)
+        and not exists (
+            select 1 from ci_event_positions r
+            where r.durable = 'dispatch-ci-receipts' and r.worker = 0
+                and r.last_applied_published_at > d.received_at + interval '1 minute')))
     and not exists (
         select 1 from applied_deliveries a
         where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind
@@ -79,7 +84,7 @@ begin
     if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
         return;
     end if;
-    grant select (answered_status_created_at, answered_status_id, answered_without_copy, copy_seq, copy_wait_through)
+    grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through)
         on public.ci_receipt_debts to dispatch_reader;
     grant select (copy_seq) on public.ci_receipt_uncovered to dispatch_reader;
 end

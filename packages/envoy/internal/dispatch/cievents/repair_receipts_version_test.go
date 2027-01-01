@@ -1215,144 +1215,61 @@ func TestTwoReceiptsOfADeliveryAppliedAtOnceLeaveOneRowWithBoth(t *testing.T) {
 	}
 }
 
-// A status receipt stored before its copy, whose copy the stream never accepted (copy_seq 0), is in no loss
-// range's reads, and a copy-first listener stores no receipt for such a copy. A covered loss range whose lost
-// sequence 3 no receipt names can hold its copy, so the receipt holds its context. The status that a recorded gap holds is
-// read once after the gap, by need 12, as it is read where no receipt stands, and the reads end. An answer that
-// holds the receipt's status version settles the receipt, so the status is whole, also one of the receipt's own
-// second with no status id (a GraphQL answer names none); an answer older than that version, which only a stale
-// read gives, leaves the context at ci_copy_not_applied, with no second read. The answer covers no copy, so a
-// redelivery's receipt in a replaced copy stream is stored. When a redelivery's copy is then accepted, the row takes that copy's sequence
-// and owes the copy, as a copy-first listener's receipt would, and the next gap reads nothing while the copy is
-// owed. Mutants: need 12 leaves out the context of every uncovered receipt (no read; fails); need 12's answer
-// settles no receipt ("the answer holds the receipt's version" fails); the need-12 answer still counts once a
-// copy is accepted ("the answer holds the receipt's version" reads again after the second gap; fails); need 12's
-// answer settles the row through its bound, answered_through (the earlier listener's receipt of copy 2 takes
-// it; "the answer holds the receipt's version" fails).
-func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		version time.Time
-		settled bool
-	}{
-		{"the answer holds the receipt's version", time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC), true},
-		{"the answer is older than the receipt's version", time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC), false},
-		{"the answer is of the receipt's own second, with no id", time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC), true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			s := newLossSeed(t)
-			s.gap(s.epoch, s.after(-30), true)
-			s.coverRange(2, 3)
-			s.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
-					stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
-				values ($1, $2, $3, $4, 0, 'ci/lost', 0, 'never-accepted', $5, 3, $6, 1, $7, 0, $8, 900)`,
-				testRepo, testRepoID, s.sha, contracts.GithubStatusKind, s.epoch, s.after(-35), cievidence.CopiesStream, row.version)
-			s.set(s.read, githubFailure("ci/lost"))
-			started := []string{"INFO started 1"}
-			s.wantPass("the first pass", s.after(0), []string{s.read}, started)
-			s.applyWithReceipts()
-			s.wantPass("after the answer is applied", s.after(5), nil, append(started, "INFO ended 0"))
-			notApplied := slices.ContainsFunc(readHead(t, s.pool, testRepo, s.sha).Touching("ci/lost"),
-				func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied })
-			if held := s.heldByGap(s.sha, "ci/lost"); notApplied == row.settled || held {
-				t.Errorf("after the answer the status reads ci_copy_not_applied %t and status_before_lane_gap %t, want %t and false",
-					notApplied, held, !row.settled)
-			}
-			var receiptEpoch int64
-			if err := s.pool.QueryRow(t.Context(), `select stream_epoch from ci_event_positions where durable = $1 and worker = 0`,
-				cievidence.ReceiptsDurable).Scan(&receiptEpoch); err != nil {
-				t.Fatal(err)
-			}
-			receipt := func(rawEpoch int64, rawSeq int, marks string, seq uint64) {
-				t.Helper()
-				raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "never-accepted",
-					Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure",
-					Payload: fmt.Sprintf(`{"repository":{"full_name":%q,"id":%d},"head_sha":%q,"kind":"status","context":"ci/lost",`+
-						`"raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true%s,`+
-						`"status_created_at":%q,"status_id":900}`, testRepo, testRepoID, s.sha, cievidence.CopiesStream, rawSeq, rawEpoch,
-						marks, row.version.Format(time.RFC3339)),
-					DedupeKey: contracts.GitHubCIReceiptDedupeKey("never-accepted")}, receiptEpoch, seq)
-				raw.Stream = cievidence.ReceiptsStream
-				if r := applyCommitted(t, s.pool, NewRegistry(), raw)[0]; r.Refused != "" || r.Parked != "" {
-					t.Fatalf("apply the receipt at %d of epoch %d: %+v", rawSeq, rawEpoch, r)
-				}
-			}
-			// The delivery comes again after the copy stream is replaced. The need-12 answer covers no copy, so it
-			// refuses no receipt of the delivery in the new stream, where main stores the receipt once the copy is
-			// accepted.
-			receipt(s.epoch+1, 1, "", 2)
-			var replaced int
-			if err := s.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where delivery_guid = 'never-accepted' and stream_epoch = $1`,
-				s.epoch+1).Scan(&replaced); err != nil {
-				t.Fatal(err)
-			}
-			if replaced != 1 {
-				t.Errorf("the redelivery's receipt in the replaced copy stream has %d rows, want 1", replaced)
-			}
-			// A receipt of an earlier listener, which names no status version, of another delivery of the context
-			// whose copy 2 is below the row's lower bound takes no answer from the need-12 answer, which covers no
-			// copy: main's need 12 settles no receipt.
-			earlier := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "earlier-listener",
-				Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure",
-				Payload: fmt.Sprintf(`{"repository":{"full_name":%q,"id":%d},"head_sha":%q,"kind":"status","context":"ci/lost",`+
-					`"raw_stream":%q,"raw_sequence":2,"raw_epoch":%d,"receipt_first":true,"copy_accepted":true}`,
-					testRepo, testRepoID, s.sha, cievidence.CopiesStream, s.epoch),
-				DedupeKey: contracts.GitHubCIReceiptDedupeKey("earlier-listener")}, receiptEpoch, 3)
-			earlier.Stream = cievidence.ReceiptsStream
-			if r := applyCommitted(t, s.pool, NewRegistry(), earlier)[0]; r.Refused != "" || r.Parked != "" {
-				t.Fatalf("apply the earlier listener's receipt: %+v", r)
-			}
-			var owed bool
-			if err := s.pool.QueryRow(t.Context(), `select exists (select from ci_receipt_uncovered where delivery_guid = 'earlier-listener')`).
-				Scan(&owed); err != nil {
-				t.Fatal(err)
-			}
-			if !owed {
-				t.Errorf("the earlier listener's receipt of copy 2 took the need-12 answer; want it owed")
-			}
-			s.exec(`delete from ci_receipt_debts where delivery_guid = 'earlier-listener'`)
-			// The delivery comes again and the stream accepts its copy. The row then takes the copy's sequence and
-			// owes the copy, as a copy-first listener's receipt of that copy would, so the next gap reads nothing.
-			receipt(s.epoch, 5, `,"copy_accepted":true`, 4)
-			s.gap(s.epoch, s.after(10), true)
-			s.wantPass("after a second gap, with the copy owed", s.after(12), nil,
-				append(started, "INFO ended 0", "INFO started 1"))
-		})
-	}
-}
-
-// A status receipt whose copy the stream never accepted owes nothing to the reads after a gap, as no
-// receipt stands for such a copy where a copy-first listener stores it, also where a covered loss range
-// can hold its copy and the receipt holds its context. GitHub answers the held status with
-// a server error for a day, and the reads end 24 hours after they started, with the ERROR that counts the
-// held head, though the receipt's lower bound is above the intake's position. Mutant: the reads owe a
-// receipt by its lower bound (raw_seq; they never end; fails).
-func TestTheReadsAfterAGapOweNothingToAReceiptWithNoAcceptedCopy(t *testing.T) {
+// A status receipt stored before its copy, whose copy the broker never accepts (copy_seq 0), holds its context
+// as main's one receipt at the same position of the receipt stream holds it, until the receipt intake has
+// applied a receipt published more than a minute after it (or 72 hours pass on a stream that carries no later
+// receipt); main stores no receipt for a copy that the broker never accepted, so this is a named limit. While
+// it holds, need 12 leaves the context out, as it leaves out main's receipt, and the loss recovery reads
+// nothing for it (it is in no loss range), so the reads after the gap read nothing and end with the ERROR that
+// counts the held head. Once a later receipt is applied, the receipt holds nothing, need 12 reads the status
+// that the gap holds once, as main reads it with no receipt, the answer serves it and the reads end. The hold
+// adds no read of this context and repeats none: one read in all, after the hold.
+// Mutants: the receipt holds whatever the intake applies (no read after the later receipt; fails); need 12
+// reads the context of a receipt with no accepted copy (a read while the receipt holds; fails); the reads owe
+// such a receipt by its lower bound (the reads do not end while it holds; fails).
+func TestAStatusReceiptWhoseCopyIsNeverAcceptedIsReadOnceItsHoldEnds(t *testing.T) {
 	t.Parallel()
 	s := newLossSeed(t)
 	s.gap(s.epoch, s.after(-30), true)
-	s.coverRange(2, 3)
+	s.exec(`update ci_loss_recovery set phase = 'finished'`)
 	s.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
 			stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
 		values ($1, $2, $3, $4, 0, 'ci/lost', 0, 'never-accepted', $5, 3, $6, 1, $7, 0, $8, 900)`,
 		testRepo, testRepoID, s.sha, contracts.GithubStatusKind, s.epoch, s.after(-35), cievidence.CopiesStream,
 		time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC))
-	failures := make([]needAnswer, 60)
-	for i := range failures {
-		failures[i] = needAnswer{status: http.StatusBadGateway, body: `{"message":"Server Error"}`}
+	receiptsApplied(t, s.pool, "never-accepted", 0)
+	s.set(s.read, githubFailure("ci/lost"))
+	notApplied := func() bool {
+		t.Helper()
+		return slices.ContainsFunc(readHead(t, s.pool, testRepo, s.sha).Touching("ci/lost"),
+			func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied })
 	}
-	s.set(s.read, failures...)
-	const day = 24 * 60
-	for minute := 0; minute < day; minute += 30 {
-		s.passAt(s.after(minute), time.Minute)
-		s.apply()
+	held := []string{"INFO started 1", "ERROR ended 1"}
+	s.wantPass("the first pass", s.after(0), nil, held[:1])
+	s.wantPass("the next pass", s.after(5), nil, held)
+	if !notApplied() {
+		t.Fatalf("control: while B's first receipt holds, ci/lost does not read %s", GapCICopyNotApplied)
 	}
-	if n := len(s.reads()); n < 5 {
-		t.Fatalf("a day of passes read the status %d times, want it asked again and again", n)
+	receiptsApplied(t, s.pool, "never-accepted", 2*time.Minute)
+	s.wantPass("once the intake applied a receipt published 2 minutes after it", s.after(10), []string{s.read}, append(slices.Clone(held), "INFO started 1"))
+	s.applyWithReceipts()
+	s.wantPass("after the answer is applied", s.after(15), nil, append(slices.Clone(held), "INFO started 1", "INFO ended 0"))
+	if notApplied() || s.heldByGap(s.sha, "ci/lost") {
+		t.Errorf("after the answer ci/lost reads ci_copy_not_applied %t and status_before_lane_gap %t, want both false",
+			notApplied(), s.heldByGap(s.sha, "ci/lost"))
 	}
-	s.wantPass("24 hours after the start", s.after(day), nil, []string{"INFO started 1", "ERROR ended 1"})
+}
+
+// receiptsApplied records that the receipt intake (cievidence.ReceiptsDurable) has applied a receipt
+// published after the first receipt of delivery's row.
+func receiptsApplied(t *testing.T, pool *store.Pool, delivery string, after time.Duration) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, 900, 1, (select min(received_at) from ci_receipt_debts where delivery_guid = $2) + $3::interval, now())
+		on conflict (durable, worker) do update set last_applied_published_at = excluded.last_applied_published_at`,
+		cievidence.ReceiptsDurable, delivery, after); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // statusReceiptRaw is a receipt of the status delivery on context ci/x of readerSHA in the copy stream of
@@ -1371,6 +1288,8 @@ func statusReceiptRaw(t *testing.T, delivery string, epoch int64, rawSeq, receip
 		Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure", Payload: payload,
 		DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, 900, receiptSeq)
 	raw.Stream = cievidence.ReceiptsStream
+	// A receipt with no accepted copy holds its context for 72 hours after it was published.
+	raw.PublishedAt = time.Now().UTC()
 	return raw
 }
 
@@ -1424,9 +1343,9 @@ func TestAStatusReceiptTakesTheAnswerThatHoldsItsStatus(t *testing.T) {
 // insert of that receipt takes every answer of its context: the receipt of the accepted copy, or the one
 // receipt of a copy-first listener that a redelivery reaches while listeners of both releases run. Status
 // A's copy 3 is lost; B's first receipt, naming the lower bound 5, waits uncommitted while a read's answer
-// through 10 that holds B's status commits. B's first receipt then holds no answer and, with no covered loss
-// range that can hold its copy, no context, as main holds no receipt before the copy is accepted; B's receipt of
-// copy 5 then leaves B answered through 10. The same order with an answer older than B's status leaves B owed.
+// through 10 that holds B's status commits. B's first receipt then holds no answer and holds its context,
+// as main's one receipt at that position of the receipt stream holds it; B's receipt of copy 5 then leaves B
+// answered through 10. The same order with an answer older than B's status leaves B owed.
 // Mutants: no answer taken at the exact receipt (B stays owed; fails); every answer taken (the older
 // answer settles B; fails); the answer taken only at a receipt marked copy_accepted (B stays owed after
 // the copy-first listener's receipt; fails).
@@ -1521,8 +1440,8 @@ func TestTheAcceptedReceiptTakesTheAnswerItsFirstReceiptMissed(t *testing.T) {
 				if err := pool.QueryRow(ctx, `select answered_through from ci_receipt_debts where delivery_guid = 'status-a'`).Scan(&a); err != nil || a != 10 {
 					t.Fatalf("control: the read answered A through %d, %v; want 10", a, err)
 				}
-				if through, owed := answered(); through != 0 || owed {
-					t.Fatalf("control: B's first receipt holds answered through %d, owed %t; want no answer, as the read could not see it, and nothing owed, as main holds no receipt before the copy is accepted", through, owed)
+				if through, owed := answered(); through != 0 || !owed {
+					t.Fatalf("control: B's first receipt holds answered through %d, owed %t; want no answer, as the read could not see it, and owed, as main's receipt at that position holds the context", through, owed)
 				}
 				if r := applyCommitted(t, pool, NewRegistry(), exact.raw(t))[0]; r.Refused != "" || r.Parked != "" {
 					t.Fatalf("apply B's receipt of copy 5: %+v", r)
@@ -1557,9 +1476,7 @@ func copyFirstStatusReceiptRaw(t *testing.T, delivery string, epoch int64, rawSe
 // from serving, so a status that a later read repairs serves before the redelivery comes. A row of the
 // stream that the intake reads still does, and so does one where the intake has no position, and one of a
 // later stream than the intake still reads (the receipt intake passed the replacement first; main's
-// receipt of the new copy holds the context while the copy is not applied). The test plants a covered loss
-// range with a lost sequence at or past B's bound that no receipt names, where the row holds its context
-// (TestAnUnacceptedReceiptHoldsItsContextOnlyWhereALossRangeCanHoldItsCopy).
+// receipt of the new copy holds the context while the copy is not applied).
 // A receipt of main's release, or of a copy-first listener, names its copy's own sequence (no copy_seq) and
 // holds its context at any epoch, as on main.
 // Mutants: a row with no accepted copy held whatever its epoch (ci/x still reads ci_copy_not_applied once
@@ -1573,7 +1490,6 @@ func TestAnIntentOfAReplacedCopyStreamHoldsNoContext(t *testing.T) {
 	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 1, stamp(40), 102, false))[0]; r.Refused != "" || r.Parked != "" {
 		t.Fatalf("apply B's first receipt: %+v", r)
 	}
-	insertLossRange(t, pool, testEpoch, 2, 6, "ready", testEpoch+1)
 	notApplied := func() bool {
 		t.Helper()
 		gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x")
@@ -1618,46 +1534,18 @@ func TestAnIntentOfAReplacedCopyStreamHoldsNoContext(t *testing.T) {
 	}
 }
 
-// insertLossRange plants a loss range of epoch from first through last in phase, whose receipt coverage,
-// proved after the range was observed, names the receipt stream coveredEpoch (0: none). Under the lane that
-// testPool activated long ago, a ready or finished range with a receipt stream is covered
-// (ci_loss_range_covered).
-func insertLossRange(t *testing.T, pool *store.Pool, epoch, first, last int64, phase string, coveredEpoch int64) {
-	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at,
-			observed_at, phase, receipt_covered_at, receipt_covered_epoch, receipt_ledger_covered_at)
-		values ($1, $2, $3, $3, now(), now(), $4, now(), $5, now())`, epoch, first, last, phase, coveredEpoch); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A receipt stored before its copy names only a lower bound of its copy's sequence until the broker
-// accepts the copy. Main writes its one receipt after that, so until then main holds no receipt, and the
-// context serves the status the record holds: a need-12 answer that GitHub gave before a newer status was
-// created, and that proved the stored status after a gap, serves as it does on main. The row holds its
-// context only where a covered loss range of its stream has a lost sequence at or past its bound that no
-// receipt names: main's status_before_lane_gap holds no gap that such a range holds, and that sequence can
-// be the row's copy, whose only receipt the range's receipt coverage proves applied is then the row. A
-// range whose receipt coverage is not proved leaves the gap to main's rule, and a lost sequence that another
-// receipt names is that receipt's copy. A receipt that names the accepted copy holds the context as main's
-// one receipt does, range or none.
-// Mutants: a row with no accepted copy held with no range that can hold its copy (ci/x reads
-// ci_copy_not_applied with no loss range; fails); held under a range that is not covered (ci/x reads it
-// under the unproved and unknown ranges; fails); held where other receipts name every lost sequence from
-// its bound (ci/x reads it while receipts name 5 and 6; fails).
-func TestAnUnacceptedReceiptHoldsItsContextOnlyWhereALossRangeCanHoldItsCopy(t *testing.T) {
+// On a receipt stream that carries no later receipt (no receipt intake position here), a status receipt stored
+// before its copy, whose copy the broker never accepts (copy_seq 0), holds its context for 72 hours
+// (contracts.GitHubCIReceiptTTL) after it was published, as main's one receipt at the same position of the
+// receipt stream holds it, and then holds nothing, as main, which stores no receipt for that copy, holds
+// nothing. A receipt of the copy that a redelivery gets accepted later names that copy, and the row then
+// holds its context as main's receipt does, at any age.
+// Mutants: the receipt holds at any age (ci/x still reads ci_copy_not_applied past the 72 hours; fails);
+// the hold ends earlier (ci/x serves a minute before the 72 hours end; fails).
+func TestAReceiptWhoseCopyIsNeverAcceptedHoldsItsContextFor72Hours(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
-	exec := func(sql string, args ...any) {
-		t.Helper()
-		if _, err := pool.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("%v\n%s", err, sql)
-		}
-	}
 	applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
-	exec(`delete from ci_event_positions where durable = $1 and worker = 0`, copyPositionKey(cievidence.CopiesStream))
-	exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, 1, now(), now())`, copyPositionKey(cievidence.CopiesStream), testEpoch)
 	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 1, stamp(40), 102, false))[0]; r.Refused != "" || r.Parked != "" {
 		t.Fatalf("apply B's first receipt: %+v", r)
 	}
@@ -1666,40 +1554,170 @@ func TestAnUnacceptedReceiptHoldsItsContextOnlyWhereALossRangeCanHoldItsCopy(t *
 		gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x")
 		return ok && gap.Reason == GapCICopyNotApplied
 	}
-	if notApplied() {
-		t.Errorf("with no loss range, ci/x with B's first receipt alone reads %s; want it served, as main, which holds no receipt before the copy is accepted, serves it", GapCICopyNotApplied)
+	age := func(by time.Duration) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update ci_receipt_debts set received_at = $1 where delivery_guid = 'status-b'`, time.Now().Add(-by)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	insertLossRange(t, pool, testEpoch, 2, 4, "ready", testEpoch+1)
-	insertLossRange(t, pool, testEpoch-1, 2, 9, "ready", testEpoch+1)
-	if notApplied() {
-		t.Errorf("with covered loss ranges that end before B's bound or lie in another stream, ci/x reads %s; want it served", GapCICopyNotApplied)
-	}
-	insertLossRange(t, pool, testEpoch, 5, 6, "ready", 0)
-	insertLossRange(t, pool, testEpoch, 5, 7, "unknown", testEpoch+1)
-	if notApplied() {
-		t.Errorf("with loss ranges past B's bound whose receipt coverage is not proved, or that are unknown, ci/x reads %s; want it served", GapCICopyNotApplied)
-	}
-	exec(`delete from ci_loss_recovery where stream_epoch = $1 and first_seq = 5`, testEpoch)
-	other := strings.Repeat("e", 40)
-	for _, seq := range []int64{5, 6} {
-		exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
-			stream_epoch, raw_seq, received_at, raw_stream) values ('octo-org/octo-repo', 1, $1, 'status', 0, 'ci/other', 0, 'other-' || $2::bigint, $3, $2::bigint, now(), $4)`,
-			other, seq, testEpoch, cievidence.CopiesStream)
-	}
-	insertLossRange(t, pool, testEpoch, 5, 6, "ready", testEpoch+1)
-	if notApplied() {
-		t.Errorf("with a covered loss range whose lost sequences from B's bound, 5 and 6, other receipts name, ci/x reads %s; want it served", GapCICopyNotApplied)
-	}
-	exec(`delete from ci_receipt_debts where delivery_guid = 'other-6'`)
 	if !notApplied() {
-		t.Fatalf("control: with a covered loss range whose lost sequence 6 no receipt names, ci/x does not read %s", GapCICopyNotApplied)
+		t.Errorf("with B's first receipt just published, ci/x does not read %s; want it held, as main's receipt at that position holds it", GapCICopyNotApplied)
 	}
-	exec(`delete from ci_loss_recovery`)
+	age(contracts.GitHubCIReceiptTTL - time.Minute)
+	if !notApplied() {
+		t.Errorf("a minute before B's first receipt is 72 hours old, ci/x does not read %s; want it held", GapCICopyNotApplied)
+	}
+	age(contracts.GitHubCIReceiptTTL + time.Minute)
+	if notApplied() {
+		t.Errorf("a minute after B's first receipt is 72 hours old, ci/x reads %s; want it served, as main, which stores no receipt for a copy the broker never accepted, serves it", GapCICopyNotApplied)
+	}
 	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 7, 2, stamp(40), 102, true))[0]; r.Refused != "" || r.Parked != "" {
 		t.Fatalf("apply B's accepted receipt: %+v", r)
 	}
+	age(contracts.GitHubCIReceiptTTL + time.Minute)
 	if !notApplied() {
-		t.Errorf("once B's receipt names its accepted copy, ci/x does not read %s; want it held until the copy applies, as main's receipt holds it", GapCICopyNotApplied)
+		t.Errorf("once B's receipt names the copy that a redelivery got accepted, ci/x does not read %s; want it held until the copy applies, as main's receipt holds it", GapCICopyNotApplied)
+	}
+}
+
+// A status receipt stored before its copy, whose copy the broker never accepts, holds its context until the
+// receipt intake has applied a receipt published more than a minute after it. The listener publishes the
+// receipt of an accepted copy within 10 seconds of its first receipt (internal/webhook/github.go:92, 97,
+// 263), so once a receipt published later is applied, a copy that the broker accepted has its receipt applied
+// too, and a row with no accepted copy then has none: main stores no receipt for it and holds nothing. During
+// a copies-stream outage, receipts of other deliveries and the redelivery sweep's retries keep arriving, so a
+// held head holds about a minute. A receipt that names the accepted copy holds the context whatever the
+// intake applied, as main's receipt does.
+// Mutants: the hold ignores the receipt intake (ci/x still reads ci_copy_not_applied once a receipt 61 seconds
+// later is applied; fails); the hold ends at any later receipt (ci/x serves once a receipt 59 seconds later
+// is applied; fails); the intake's progress also ends a receipt that names its accepted copy (ci/x serves
+// after B's accepted receipt; fails).
+func TestAReceiptWhoseCopyIsNeverAcceptedHoldsItsContextUntilAReceiptAMinuteLaterIsApplied(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
+	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 5, 1, stamp(40), 102, false))[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply B's first receipt: %+v", r)
+	}
+	notApplied := func() bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x")
+		return ok && gap.Reason == GapCICopyNotApplied
+	}
+	receiptsApplied(t, pool, "status-b", 0)
+	if !notApplied() {
+		t.Errorf("with the receipt intake at B's first receipt, ci/x does not read %s; want it held, as main's receipt at that position holds it", GapCICopyNotApplied)
+	}
+	receiptsApplied(t, pool, "status-b", 59*time.Second)
+	if !notApplied() {
+		t.Errorf("once the intake applied a receipt published 59 seconds after B's first, ci/x does not read %s; want it held, as B's receipt of an accepted copy can still come", GapCICopyNotApplied)
+	}
+	receiptsApplied(t, pool, "status-b", 61*time.Second)
+	if notApplied() {
+		t.Errorf("once the intake applied a receipt published 61 seconds after B's first, ci/x reads %s; want it served, as main, which stores no receipt for a copy the broker never accepted, serves it", GapCICopyNotApplied)
+	}
+	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "status-b", testEpoch, 7, 2, stamp(40), 102, true))[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply B's accepted receipt: %+v", r)
+	}
+	receiptsApplied(t, pool, "status-b", time.Hour)
+	if !notApplied() {
+		t.Errorf("once B's receipt names its accepted copy, ci/x does not read %s with the intake an hour on; want it held until the copy applies, as main's receipt holds it", GapCICopyNotApplied)
+	}
+}
+
+// The intake can apply a later receipt before B's receipt of its accepted copy: the receipt of the accepted
+// copy was handed back and is delivered again. Main's one receipt, which takes the position of B's first, is
+// applied and holds ci/x; this release's first receipt holds nothing once the later receipt is applied, so
+// ci/x serves until the intake applies B's receipt of the accepted copy, which then holds it as main's does,
+// and both serve once the copy is applied. That moment is a failure path of the named limit: it lasts from the
+// later receipt until the handed-back receipt is applied.
+// Mutant: the hold ignores the receipt intake (ci/x stays held while the receipt is handed back; fails).
+func TestAReceiptOfTheAcceptedCopyHandedBackHoldsItsContextOnceApplied(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
+	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "delivery-7", testEpoch, 5, 1, stamp(40), 102, false))[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply B's first receipt: %+v", r)
+	}
+	notApplied := func() bool {
+		t.Helper()
+		gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x")
+		return ok && gap.Reason == GapCICopyNotApplied
+	}
+	if !notApplied() {
+		t.Fatalf("control: B's first receipt does not hold ci/x")
+	}
+	receiptsApplied(t, pool, "delivery-7", 2*time.Minute)
+	if notApplied() {
+		t.Errorf("while B's receipt of the accepted copy is handed back and a receipt 2 minutes later is applied, ci/x reads %s; want it served (the named failure path)", GapCICopyNotApplied)
+	}
+	if r := applyCommitted(t, pool, NewRegistry(), statusReceiptRaw(t, "delivery-7", testEpoch, 7, 2, stamp(40), 102, true))[0]; r.Refused != "" || r.Parked != "" {
+		t.Fatalf("apply B's handed-back receipt of the accepted copy: %+v", r)
+	}
+	if !notApplied() {
+		t.Errorf("once the intake applies B's handed-back receipt of the accepted copy, ci/x does not read %s; want it held, as main's receipt holds it", GapCICopyNotApplied)
+	}
+	applyEach(t, pool, testStatus{readerSHA, "ci/x", "failure", 102, stamp(40), botA}.delivery(t, 7))
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('delivery-7', $1)`, statusEffect); err != nil {
+		t.Fatal(err)
+	}
+	if notApplied() {
+		t.Errorf("once B's copy is applied, ci/x reads %s; want it served", GapCICopyNotApplied)
+	}
+}
+
+// Where the broker accepts the copy, this release's receipts and main's one receipt hold the same context at
+// each position of the receipt stream, and the context serves when the copy is applied on both: B's first
+// receipt at position 1 holds ci/x as main's receipt of the accepted copy does there; B's receipt of the
+// accepted copy at position 2 holds it, also once 72 hours pass and the receipt intake applies later receipts
+// with the copy not applied, as main's receipt does; and both serve B once the copy is applied. The 72 hours
+// and the intake's progress end only a receipt whose copy the broker never accepted.
+// Mutants: the 72 hours also end a receipt that names its accepted copy (this release serves ci/x while main
+// holds it; fails); the intake's progress also ends it (the same; fails).
+func TestAnAcceptedCopyHoldsItsContextExactlyWhereMainsReceiptDoes(t *testing.T) {
+	t.Parallel()
+	for _, build := range []string{"receipt first", "main"} {
+		t.Run(build, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := testPool(t)
+			applyEach(t, pool, testStatus{readerSHA, "ci/x", "success", 900, stamp(5), botA}.delivery(t, 2))
+			held := func(step string, want bool) {
+				t.Helper()
+				gap, ok := readHead(t, pool, testRepo, readerSHA).Touched("ci/x")
+				if got := ok && gap.Reason == GapCICopyNotApplied; got != want {
+					t.Errorf("%s: ci/x reads %s %t, want %t", step, GapCICopyNotApplied, got, want)
+				}
+			}
+			apply := func(raw Raw) {
+				t.Helper()
+				if r := applyCommitted(t, pool, NewRegistry(), raw)[0]; r.Refused != "" || r.Parked != "" {
+					t.Fatalf("apply the receipt: %+v", r)
+				}
+			}
+			held("before any receipt of B", false)
+			if build == "main" {
+				apply(copyFirstStatusReceiptRaw(t, "delivery-7", testEpoch, 7, 1, stamp(40), 102))
+			} else {
+				apply(statusReceiptRaw(t, "delivery-7", testEpoch, 5, 1, stamp(40), 102, false))
+			}
+			held("at receipt position 1", true)
+			if build != "main" {
+				apply(statusReceiptRaw(t, "delivery-7", testEpoch, 7, 2, stamp(40), 102, true))
+			}
+			held("at receipt position 2", true)
+			if _, err := pool.Exec(ctx, `update ci_receipt_debts set received_at = $1 where delivery_guid = 'delivery-7'`,
+				time.Now().Add(-contracts.GitHubCIReceiptTTL-time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			held("72 hours on, with the copy not applied", true)
+			receiptsApplied(t, pool, "delivery-7", contracts.GitHubCIReceiptTTL+2*time.Hour)
+			held("with the receipt intake past later receipts and the copy not applied", true)
+			applyEach(t, pool, testStatus{readerSHA, "ci/x", "failure", 102, stamp(40), botA}.delivery(t, 7))
+			if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect) values ('delivery-7', $1)`, statusEffect); err != nil {
+				t.Fatal(err)
+			}
+			held("once the copy is applied", false)
+		})
 	}
 }
 
