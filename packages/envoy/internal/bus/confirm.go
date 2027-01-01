@@ -17,9 +17,10 @@ import (
 // ErrPublishDenied is the server's denial of a publish under the connection's own grant. A
 // connection keeps only its last error, so a request that finds another subject's refusal there,
 // while it waits for its answer, takes its own from the order in which the connection read them
-// (refusalOrder): one that names its subject and that the connection read after the request's
-// read of the connection's state just before its publish, and after that state's last error,
-// never an older one. A refusal of the subject read between that read and the publish counts too.
+// (refusalOrder): one that names its subject, that the connection read no earlier than the start
+// of the request's read of the connection's state just before its publish, and that is newer than
+// that read's last error, never an older one. So a refusal of the subject that the connection read
+// during that read, or between it and the publish, can count too.
 var ErrPublishDenied = errors.New("NATS denied the publish")
 
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
