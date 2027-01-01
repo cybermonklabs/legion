@@ -149,7 +149,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 		t.Fatalf("suggest a change to design.md: status=%d body=%s", suggestion.Code, suggestion.Body.String())
 	}
 	f.issueDoc.suggestion = apitest.DecodeBody[apitest.WrittenRecord](t, suggestion).ID
-	lens := apitest.DispatchRequest(t, handler, http.MethodPost, issueOwner+"/lenses",
+	lens := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+f.issue+"/lenses",
 		map[string]any{"on": f.issueDoc.ref, "kind": graphstore.LensKindPreMortem}, "alice")
 	if lens.Code != http.StatusCreated {
 		t.Fatalf("invoke a pre-mortem on design.md: status=%d body=%s", lens.Code, lens.Body.String())
@@ -505,9 +505,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"GET /api/v2/lenses": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/lenses?on=" + url.QueryEscape(s.ref)
 	}, nil),
-	"POST /api/v1/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v1", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"on": s.ref, "kind": "trade-off"}
-	}),
 	"POST /api/v2/issues/{key}/lenses": sentAt(issueDocument, issueTarget("v2", "/lenses"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"on": s.ref, "kind": "trade-off"}
 	}),

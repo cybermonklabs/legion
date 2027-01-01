@@ -185,7 +185,7 @@ func (r *StoreWriterRig) LensedDocumentRemoval() apitest.StoreWriter {
 		Ready: func(t *testing.T, _ context.Context) apitest.StoreWriterRun {
 			document := apitest.EmptyDocument(t, r.Handler, r.Issue, r.fresh("Lock steps lensed removal")+".md")
 			invoked := apitest.DecodeBody[issues.LensInvokedForTest](t, apitest.Created(t, "invoke a lens with a finding on "+document.RefKey,
-				apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v1/issues/"+r.Issue+"/lenses", map[string]any{
+				apitest.DispatchRequest(t, r.Handler, http.MethodPost, "/api/v2/issues/"+r.Issue+"/lenses", map[string]any{
 					"on": "dispatch://" + r.Issue + "/artifact/" + document.Slug, "kind": "trade-off",
 					"findings": []string{"A finding the removal takes gone with its lens."},
 				}, "alice")))

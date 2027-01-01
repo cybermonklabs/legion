@@ -953,8 +953,6 @@ func issueKeyBodyRows() []issueKeyRow {
 			valid(refused(patch, "folded_into", http.StatusBadRequest, "INVALID_ISSUE", foldTargetBase, setting(map[string]any{"folded_into": "$"}))),
 			refused("POST /api/"+version+"/issues/{key}/results", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
 			refused("POST /api/"+version+"/issues/{key}/results/dry-run", "check", http.StatusBadRequest, "UNKNOWN_CHECK", fromStep("", pathIssueProject), setting(map[string]any{"check": check})),
-			answered("POST /api/"+version+"/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
-			answered("POST /api/"+version+"/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
 			answered("POST /api/"+version+"/issues/{key}/risks", "lens", http.StatusNotFound, "NOT_FOUND", issueBase, setting(map[string]any{
 				"lens": "dispatch://$", "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
 			})),
@@ -1067,6 +1065,8 @@ func issueKeyBodyRows() []issueKeyRow {
 		rows = append(rows, answered(route, "issue", http.StatusOK, "", inboxBase, setting(fields)))
 	}
 	rows = append(rows,
+		answered("POST /api/v2/issues/{key}/lenses", "on", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"on": "dispatch://$/spec"})),
+		answered("POST /api/v2/issues/{key}/lenses", "triggered_by", http.StatusNotFound, "NOT_FOUND", fromStep("", pathIssueProject), setting(map[string]any{"triggered_by": "dispatch://$"})),
 		issueKeyRow{route: "PUT /api/v2/issues/{key}/role-holder-session-set", field: "holders[].claim", status: http.StatusBadRequest, code: "INVALID_ROLE_HOLDER", base: fromStep("", pathIssueProject), mutate: func(body map[string]any, unborn string) {
 			holders, _ := body["holders"].([]any)
 			if len(holders) > 0 {
@@ -1338,7 +1338,7 @@ func lensBase(body func(lens string) map[string]any) func(*testing.T, *testserve
 		t.Helper()
 		project, request := issueBase(t, tour, route)
 		key := request.Path["key"]
-		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+key+"/lenses",
+		invoked := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues/"+key+"/lenses",
 			map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}, "alice")
 		if invoked.Code != http.StatusCreated {
 			t.Fatalf("invoke a pre-mortem on %s: %d %s", key, invoked.Code, invoked.Body.String())
@@ -1439,9 +1439,6 @@ func issueKeyPathRows() []issueKeyRow {
 		node("POST /api/v2/issues/{key}/nodes/{id}/pointers", map[string]any{"kind": graphstore.TuplePreventedBy, "action": issuekit.PointerAppendForTest, "to": check}),
 		node("PUT /api/v2/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateOvertaken}),
 		node("PUT /api/v2/issues/{key}/nodes/{id}/state", map[string]any{"state": graphstore.StateSettled}),
-		row("POST /api/v1/issues/{key}/lenses", http.StatusNotFound, "NOT_FOUND", on(person, key, func(unborn string) any {
-			return map[string]any{"on": "dispatch://" + unborn + "/spec", "kind": "trade-off"}
-		})),
 		row("POST /api/v1/issues/{key}/artifacts", http.StatusNotFound, "NOT_FOUND", on(person, key,
 			fixed(map[string]any{"name": "notes.md", "content": "A note on an issue not yet created."}))),
 		row("POST /api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusNotFound, "ARTIFACT_NOT_FOUND", on(person, keyAnd("slug", "spec"),

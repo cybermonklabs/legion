@@ -10,7 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// NodeRoutes addresses the routes of an issue's nodes on one version of the API.
+// NodeRoutes addresses the routes of an issue's nodes on one version of the API. It addresses a
+// lens at /api/v2 whichever version it names, since /api/v1 has no route that invokes one.
 type NodeRoutes struct{ Version string }
 
 func OnEachNodeRoutes(t *testing.T, test func(t *testing.T, routes NodeRoutes)) {
@@ -21,7 +22,11 @@ func OnEachNodeRoutes(t *testing.T, test func(t *testing.T, routes NodeRoutes)) 
 }
 
 func (r NodeRoutes) Under(issue, path string) string {
-	return "/api/" + r.Version + "/issues/" + issue + path
+	version := r.Version
+	if path == "/lenses" {
+		version = "v2"
+	}
+	return "/api/" + version + "/issues/" + issue + path
 }
 
 func (r NodeRoutes) Constraints(issue string) string { return r.Under(issue, "/constraints") }

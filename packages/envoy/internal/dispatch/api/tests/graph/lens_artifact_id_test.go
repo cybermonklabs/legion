@@ -152,7 +152,7 @@ func TestALensWriteThatWaitsBehindARemovalIsRefused(t *testing.T) {
 	}, store.IssueOwner(issue))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.DispatchRequest(t, writeHandler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+		answered <- apitest.DispatchRequest(t, writeHandler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses",
 			map[string]any{"on": dAddress, "kind": "trade-off"}, "alice")
 	}()
 	if early, answeredEarly := storetest.WaitForQueuedBehind(t, owner.Tx, writePID, answered); answeredEarly {

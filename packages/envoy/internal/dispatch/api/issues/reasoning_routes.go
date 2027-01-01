@@ -136,15 +136,6 @@ func findingWritten(node graphstore.Node, text string) lensFinding {
 	}
 }
 
-func (s *Server) invokeLens(w http.ResponseWriter, r *http.Request) {
-	var input LensInvocationInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.invokeLensFrom(w, r, input)
-}
-
 func (s *Server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input LensInvocationInput) {
 	caller, ok := issuekit.Of(s.Server).ReasoningCallerOf(w, r, input.Actor)
 	if !ok {

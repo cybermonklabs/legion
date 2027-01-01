@@ -509,7 +509,7 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 	pointer := map[string]any{"kind": graphstore.TupleHasKind, "action": "retarget", "from": "trade-off", "to": "botec"}
 	constraint := map[string]any{"standard": "A standard of the other project", "reference": "Its notes"}
 	return map[string]reasoningProbe{
-		"POST /api/v1/issues/{key}/lenses": {target: under + "/lenses", refused: "NOT_FOUND",
+		"POST /api/v2/issues/{key}/lenses": {target: underV2 + "/lenses", refused: "NOT_FOUND",
 			body: map[string]any{"on": "dispatch://" + owned.issue + "/spec", "kind": "trade-off"}},
 		"POST /api/v1/issues/{key}/risks":               {target: under + "/risks", refused: "NOT_FOUND", body: risk},
 		"POST /api/v2/issues/{key}/risks":               {target: underV2 + "/risks", refused: "NOT_FOUND", body: risk},

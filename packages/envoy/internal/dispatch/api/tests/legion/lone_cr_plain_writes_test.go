@@ -211,7 +211,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	}
 	riskTexts := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
-			premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v1/issues/"+rig.Issue+"/lenses", map[string]any{
+			premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, post(t, "/api/v2/issues/"+rig.Issue+"/lenses", map[string]any{
 				"kind": graphstore.LensKindPreMortem, "on": rig.Spec,
 			}, "invoke the pre-mortem"))
 			risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, post(t, prefix+"/issues/"+rig.Issue+"/risks", map[string]any{
