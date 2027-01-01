@@ -15,7 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -250,7 +250,7 @@ func TestSubscriptionCallerRuleKeepsIssueVisibilityBeforeSessionRefusal(t *testi
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
 	answer.Person, answer.Session = "bob", "session-reader"
-	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+	answer.ProjectScope, answer.Projects = cipheroauth.ProjectScopePerson, nil
 	rig.Broker.Says("hidden-subscription-reader", answer)
 	body := map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}
 	for _, version := range []string{"v1", "v2"} {

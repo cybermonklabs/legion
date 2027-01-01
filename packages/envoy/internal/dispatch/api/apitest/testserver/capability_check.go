@@ -18,7 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -104,9 +105,9 @@ func capabilityRequestCaller(t *testing.T, rig *BrokerTokenRig, database *store.
 			t.Fatalf("read the actual capability credential's broker identity: %d %s", response.Code, response.Body)
 		}
 		caller.person, caller.session, caller.pod = answer.Person, answer.Session, answer.PersonPod
-		caller.tieSession = answer.Person != "" && answer.ProjectScope != ciphertoken.ProjectScopeResults
-		if answer.ProjectScope == ciphertoken.ProjectScopeDelegated && answer.Act != nil {
-			if project, daemon := strings.CutPrefix(answer.Act.Subject, ciphertoken.LegionDaemonSessionPrefix); daemon {
+		caller.tieSession = answer.Person != "" && answer.ProjectScope != cipheroauth.ProjectScopeResults
+		if answer.ProjectScope == cipheroauth.ProjectScopeDelegated && answer.Act != nil {
+			if project, daemon := strings.CutPrefix(answer.Act.Subject, cipheroauth.LegionDaemonSessionPrefix); daemon {
 				caller.borrowingProject = project
 			}
 		}

@@ -29,10 +29,10 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/ciphertest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/going",
-        "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
