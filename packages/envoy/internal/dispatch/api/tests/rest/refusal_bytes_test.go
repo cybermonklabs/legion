@@ -140,6 +140,7 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 			running.Go(func() {
 				// Not parallel: the databases run together in this test's own slot, since a parallel subtest waits for a slot behind every parallel test of the binary.
 				t.Run(database.name, func(t *testing.T) {
+					defer restCleanupPhase(t)()
 					database.rows(t, found[index])
 					ended[index] = true
 				})
@@ -193,11 +194,28 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 
 func onOneRefusalDatabase(groups ...func(*testing.T, apiRefusalRows, *store.Store)) func(*testing.T, apiRefusalRows) {
 	return func(t *testing.T, rows apiRefusalRows) {
+		at := time.Now()
 		database := storetest.Open(t)
-		for _, group := range groups {
+		restPhase(t, "database", &at)
+		for index, group := range groups {
 			group(t, rows, database)
+			restPhase(t, fmt.Sprintf("golden-fixture-%d", index+1), &at)
 		}
 	}
+}
+
+func restPhase(t *testing.T, name string, previous *time.Time) {
+	t.Helper()
+	now := time.Now()
+	t.Logf("rest-shard-1 phase=%s ns=%d", name, now.Sub(*previous).Nanoseconds())
+	*previous = now
+}
+
+func restCleanupPhase(t *testing.T) func() {
+	t.Helper()
+	var start time.Time
+	testcleanup.Add(t, func() { restPhase(t, "cleanup", &start) })
+	return func() { testcleanup.Add(t, func() { start = time.Now() }) }
 }
 
 func apiOneServerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {

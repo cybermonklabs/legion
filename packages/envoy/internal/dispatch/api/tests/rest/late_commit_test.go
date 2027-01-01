@@ -169,11 +169,17 @@ func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 	for _, row := range rows {
 		t.Run(fmt.Sprintf("%s behind %s, %s", row.write.name, row.place, row.end.name), func(t *testing.T) {
 			t.Parallel()
+			defer restCleanupPhase(t)()
+			at := time.Now()
 			pair := testserver.NewCheckPair(t, 0)
+			restPhase(t, "credential-processes-and-cookie", &at)
 			write := row.write
 			write.path = strings.ReplaceAll(write.path, "{document}", pair.CreateSpec(t))
+			restPhase(t, "project-and-spec", &at)
 			claimed := apitest.CountRows(t, pair.Database, keysClaimed)
+			restPhase(t, "initial-key-read", &at)
 			late := row.answered(t, pair, write.request(pair.Cookie), func(t *testing.T) { row.end.end(t, pair) })
+			restPhase(t, "lock-sign-in-and-response", &at)
 			var want int64
 			switch {
 			case row.end.refused:
@@ -196,6 +202,7 @@ func TestAWriteWhoseSignInEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 			if stored := apitest.CountRows(t, pair.Database, write.stored); stored != want {
 				t.Errorf("the write is stored %d times, want %d", stored, want)
 			}
+			restPhase(t, "repeat-and-storage-assertions", &at)
 		})
 	}
 }

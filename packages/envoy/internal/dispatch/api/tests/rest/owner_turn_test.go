@@ -192,10 +192,14 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 		{"the rebuilds of an issue's documents", func(t *testing.T, process *turnProcess) turnScene {
 			busy := turnIssue(t, process.handler, "TEST", "Busy", "alpha\n")
 			broken := make([]string, 12)
+			var corrupt time.Duration
 			for index := range broken {
 				broken[index] = turnIssueDocument(t, process.handler, busy.Key, fmt.Sprintf("broken-%d.md", index), "alpha\n")
+				start := time.Now()
 				breakTurnDocument(t, process.seen, broken[index])
+				corrupt += time.Since(start)
 			}
+			t.Logf("rest-shard-1 phase=rebuild-corruption-fixture ns=%d", corrupt.Nanoseconds())
 			return turnScene{
 				holds: turnComment(busy.Key, "the comment that holds the issue"),
 				wait: turnRequests(len(broken), func(i int) turnRequest {
@@ -210,15 +214,21 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			defer restCleanupPhase(t)()
+			at := time.Now()
 			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+			restPhase(t, "process-and-pools", &at)
 			turnProject(t, process.handler, "TEST")
 			turnProject(t, process.handler, "FREE")
 			scene := test.scene(t, process)
+			restPhase(t, "busy-fixture", &at)
 			free := turnIssue(t, process.handler, "FREE", "Free", "alpha\n").Key
 			requireTurnsSucceed(t, process.send(t, turnComment(free, "alice's first comment, which stores her node of the graph")))
 			scene.free = turnComment(free, "the comment on a free issue")
+			restPhase(t, "free-fixture", &at)
 
 			holder := process.sendHeld(t, scene.holds)
+			restPhase(t, "start-held-request", &at)
 			waiting := process.sendAll(t, scene.wait)
 			count := process.awaitPlaces(t, "each writer of the busy owner to wait somewhere", waiting...)
 			if count.AtLock != 0 || count.ForConnection != 0 || count.InMemory != len(waiting) {
@@ -227,9 +237,12 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 			if used := process.store.Pool.Stat().AcquiredConns(); used != 1 {
 				t.Errorf("%d of the pool's %d connections are in use while one writer works, want 1", used, turnPoolSize)
 			}
+			restPhase(t, "busy-requests-and-queue-assertions", &at)
 			process.requireAnswered(t, process.send(t, scene.free), "while another owner is busy")
+			restPhase(t, "free-request", &at)
 			holder.holds.release()
 			requireTurnsSucceed(t, append(waiting, holder)...)
+			restPhase(t, "release-and-assert-all-responses", &at)
 		})
 	}
 }
