@@ -10,6 +10,7 @@ go_library(
         "requests.go",
         "role_send_ids.go",
         "rooms.go",
+        "rooms_hooks.go",
         "session_access.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",

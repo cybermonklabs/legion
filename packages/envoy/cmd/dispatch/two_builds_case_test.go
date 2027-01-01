@@ -37,7 +37,7 @@ func connectRoomBus(t *testing.T, endpoint, role string, keys auth.SigningKeys) 
 		t.Fatalf("connect %s to the room bus: %v", role, err)
 	}
 	t.Cleanup(func() { _ = rooms.Close() })
-	testwait.Eventually(t, role+"'s connection to the room bus", rooms.Connected)
+	testwait.Eventually(t, role+"'s connection to the room bus", func() bool { return rooms.Connection() == envoybus.RoomConnected })
 	return rooms
 }
 
