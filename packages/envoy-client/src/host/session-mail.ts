@@ -29,10 +29,9 @@ export type SessionWord =
   | LibraryWord
   | { readonly kind: "project-lost"; readonly project: string; readonly since: number };
 
-export interface SessionNews extends Omit<LibraryNews, "notices"> {
+export interface SessionNews extends Omit<LibraryNews, "notices" | "replaced"> {
   readonly notices?: readonly SessionWord[];
   readonly replaced?: readonly ReplacedAnswer[];
-  readonly leftOut?: { readonly count: number; readonly since: number };
 }
 
 export interface SessionMailHost extends Pick<MailHost, "tell"> {
