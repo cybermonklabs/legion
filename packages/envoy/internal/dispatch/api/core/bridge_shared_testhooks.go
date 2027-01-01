@@ -307,8 +307,6 @@ const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
-var CollectDeclaredMembersForTest = collectDeclaredMembers
-
 type CommentInputForTest = CommentInput
 
 type CommentReadForTest = CommentRead
@@ -1070,6 +1068,8 @@ const ProjectPrivacyAckPatternForTest = ProjectPrivacyAckPattern
 
 const ProjectPrivacyStatePatternForTest = ProjectPrivacyStatePattern
 
+const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
+
 type QueryerForTest = Queryer
 
 type QueuedLiveEventForTest = QueuedLiveEvent
@@ -1375,7 +1375,9 @@ func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (r
 
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
-var SearchParametersCountScanForTest = SearchParameters.countScan
+func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
+	return parameters.countScan("")
+}
 
 type SearchParametersFieldsForTest struct {
 	Author         string

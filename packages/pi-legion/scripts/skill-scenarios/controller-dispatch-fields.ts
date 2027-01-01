@@ -614,6 +614,14 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([
+      ["PATCH", "/api/v1/comments/{id}"],
+      ["PATCH", "/api/v2/comments/{id}"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["words_revision", "write precondition, not the replacement"]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],

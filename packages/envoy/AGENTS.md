@@ -13,6 +13,41 @@ Run each command from `packages/envoy`, unless it names another directory.
 - A changed Go package: `go test -tags testhooks -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
   Run it again without `-tags testhooks` when the change touches a `//go:build !testhooks` file, the `testhooks` file it stands in for, or a test whose checks differ by build: the tagged run leaves the production side out and still prints `ok`.
 
+- The tests of `packages/envoy/internal/dispatch/api` are in 17 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
+  `access`, `asks`, `checks`, `conversations`, `delivery`, `documents`, `github`, `going`, `graph`, `inbox`, `issues`, `legion`, `plain`, `rest`, `roundtrips`, `routes` and `search`.
+  `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
+  The deadline is each package's own, and the time that its test binary waits for slots of the test connection budget counts against it.
+  A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
+  Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
+
+  ```sh
+  cd packages/envoy
+  go test -tags testhooks -timeout 20m ./internal/dispatch/api/...
+  ```
+
+  Every test file of these packages has the `testhooks` build tag.
+  Without `-tags testhooks`, `go test` fails such a package that it is given by name (`build constraints exclude all Go files`), and in a pattern it passes over the package and prints nothing about it.
+  On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
+  together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default.
+
+- To run a named Dispatch API test on the build service, send one Bazel label to the launcher:
+
+  ```sh
+  "$LEGION_REMOTE_TEST" --ref "$sha" --owner "$owner" --project "$project" \
+    --bazel //packages/envoy/internal/dispatch/api/tests/issues:issues_test \
+    --test-arg '-test.run=^TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader$'
+  ```
+
+  Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
+  Name the package that holds the test's file.
+  On `<subject>_test`, the name filter selects tests from the whole package, not just the first shard.
+  The target still applies its configured exclusions and starts its own PostgreSQL.
+  It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
+  send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
+  The write matrices of `rest` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `rest_test`'s limit.
+  A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
+  `write_matrix` for `write_matrix_*_test.go`, and `write_rows` for every other `write_*_test.go` and each other file that has a test in `test_membership/write_rows/`.
+
 - An added, moved, deleted or edited Go file: `bazel run //:gazelle` from the repository root, then commit the `BUILD.bazel` files it writes.
 
 - A changed contract source in `packages/contracts`: `bun run gen:go` in `packages/contracts`, then commit the `*generated.go` files it writes.

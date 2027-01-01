@@ -501,7 +501,21 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 	}
 	closeIdle(r.pool)
-	for _, open := range []func() (*pgxpool.Pool, error){r.pool.Rooms, r.pool.RoomAppends, r.pool.Compaction, r.pool.Horizon, r.pool.DocumentChecks} {
+	for _, open := range []func() (store.SeparatePool, error){r.pool.Rooms, r.pool.DocumentChecks, r.pool.Compaction} {
+		separate, err := open()
+		if err != nil {
+			t.Fatalf("open a separate pool of the counted store: %v", err)
+		}
+		for separate.Stat().IdleConns() > 0 {
+			conn, err := separate.Acquire(ctx)
+			if err != nil {
+				t.Fatalf("take an idle connection of a separate pool: %v", err)
+			}
+			_ = conn.Conn().Close(ctx)
+			conn.Release()
+		}
+	}
+	for _, open := range []func() (*pgxpool.Pool, error){r.pool.RoomAppends, r.pool.Horizon} {
 		separate, err := open()
 		if err != nil {
 			t.Fatalf("open a separate pool of the counted store: %v", err)
@@ -515,7 +529,7 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 		closeIdle(separate)
 	}
-	conn, err := r.pool.Acquire(ctx)
+	conn, err := r.pool.AcquireJudged(ctx)
 	if err != nil {
 		t.Fatalf("dial the counted connection: %v", err)
 	}

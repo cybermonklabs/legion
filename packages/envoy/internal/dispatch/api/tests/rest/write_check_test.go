@@ -85,7 +85,7 @@ func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T)
 					}
 					defer tx.Rollback(ctx)
 					fake.Advance(api.SignInCommitAgeForTest - row.beforeOpen)
-					if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+					if _, err := tx.Exec(ctx, `update people set email = email where email = $1`, apitest.CheckPerson); err != nil {
 						t.Fatalf("use the admitted transaction: %v", err)
 					}
 					if nested, err := api.ServerBeginForTest(served, ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -98,7 +98,7 @@ func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T)
 						t.Fatalf("commit the first storing transaction: %v", err)
 					}
 					if row.wantReads == 1 && (statements.Load() != 3 || fake.Arms() != arms) {
-						t.Errorf("the fast write sent %d statements and armed %d timers, want BEGIN, its own read and COMMIT, and no timer", statements.Load(), fake.Arms()-arms)
+						t.Errorf("the fast write sent %d statements and armed %d timers, want BEGIN, its own write and COMMIT, and no timer", statements.Load(), fake.Arms()-arms)
 					}
 					later, err := api.ServerBeginForTest(served, ctx)
 					if err != nil {
@@ -157,7 +157,7 @@ func TestACommentResolvesAnOldCredentialAgain(t *testing.T) {
 }
 
 // TestAWriteThatStoresNothingLeavesItsCredentialCheckDue catches a check spent by a transaction
-// that rolled back, never opened, or whose commit failed: the credential can end before the retry.
+// that rolled back, never opened, only read, or whose commit failed: the credential can end before the retry.
 func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -181,6 +181,19 @@ func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
 					_ = tx.Rollback(ctx)
 				}
 				t.Fatalf("begin under an ended context answered %v, want its cancellation", err)
+			}
+		}},
+		{name: "a commit of a transaction that only read", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
+			tx, err := api.ServerBeginForTest(served, ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the transaction that only read: %v", err)
 			}
 		}},
 		{name: "a commit that fails", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
