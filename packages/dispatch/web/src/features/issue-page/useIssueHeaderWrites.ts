@@ -136,7 +136,7 @@ export function useIssueHeaderWrites(
   const labels = useKeyedWrite({
     label: ({ issueKey }: IssueLabelsSave) => `Labels of ${issueKey}`,
     target: ({ issueKey }) => `issue:${issueKey}`,
-    request: ({ issueKey, labels: next }) => issuePatchRequest(issueKey, { labels: next }),
+    request: ({ issueKey, labels: next }) => issuePatchRequest(issueKey, { labels: next.slice(1) }),
     onSuccess: (next, { issueKey }) => {
       landIssueWrite(queryClient, issueKey, next);
     },
