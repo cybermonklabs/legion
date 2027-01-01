@@ -41,17 +41,15 @@ const ReasonOwnerApprovesLaunch = "this secret is human tier, and another person
 var ErrLaunchUnapproved = fmt.Errorf("%w: the grant holds a human-tier name, another person launched this Pod, and its request carries no launch binding the owner approved", podperson.ErrManagedPodImageChanged)
 
 // launchBindingFor is the binding a request of names by enr carries (LaunchBinding): nil unless enr
-// is a personal Pod another person launched and names holds a human-tier name, or, for a
-// github_app request (narrowed), the first name or one of its profiles is human tier. It reads the
-// enrollment's verified recipient and the Pod's image digests, and answers the refusal of a Pod
-// that is not Running with a digest for each container (podperson.ErrManagedPodNotRunning).
+// is a personal Pod another person launched and launchNeedsOwner holds for names, the request's own
+// names, and narrowed, whether it is a github_app request. It reads the enrollment's verified
+// recipient and the Pod's image digests, and answers the refusal of a Pod that is not Running with a
+// digest for each container (podperson.ErrManagedPodNotRunning).
 func (m *Machine) launchBindingFor(ctx context.Context, enr enrollmentRow, names []string, narrowed bool) (*LaunchBinding, error) {
 	if !enr.managedRecipient || enr.engineeringRole() || len(names) == 0 {
 		return nil, nil
 	}
-	set := m.Policy.Get()
-	human := func(name string) bool { return set.Secrets[name].Tier == policy.TierHuman }
-	if !slices.ContainsFunc(names, human) && (!narrowed || !slices.ContainsFunc(set.ProfilesOf(names[0]), human)) {
+	if !launchNeedsOwner(m.Policy.Get(), names, narrowed) {
 		return nil, nil
 	}
 	var recipient *podperson.Recipient
@@ -109,8 +107,8 @@ func holdForOwner(set *policy.Set, e *evaluation, launch *LaunchBinding) bool {
 // carries a LaunchBinding unless the grant's enrollment still holds that Pod, Sandbox and owner, and
 // the live Pod still runs the image digests the owner approved (podperson.ErrManagedPodImageChanged).
 // A grant whose request carries no binding passes unless the enrollment's Pod is one another person
-// launched and the grant holds a human-tier name (ErrLaunchUnapproved), so an agent-tier grant never
-// reads the Pod's images.
+// launched and launchNeedsOwner holds for the names the grant was requested as (requestedAs), so an
+// agent-tier grant never reads the Pod's images.
 func (m *Machine) checkLaunchBinding(ctx context.Context, grantID string, checked grantRelease) error {
 	var launch *LaunchBinding
 	var recipient *podperson.Recipient
@@ -122,18 +120,16 @@ func (m *Machine) checkLaunchBinding(ctx context.Context, grantID string, checke
 	if err != nil {
 		return err
 	}
-	names := make([]string, len(checked.granted))
-	for i, g := range checked.granted {
-		names[i] = g.name
-	}
-	return m.checkLaunch(ctx, checked.set, launch, recipient, names)
+	names, narrowed := requestedAs(checked.set, checked.granted)
+	return m.checkLaunch(ctx, checked.set, launch, recipient, names, narrowed)
 }
 
 // checkLaunch is checkLaunchBinding's decision for a request's launch binding (nil for none), the
-// recipient the grant's enrollment holds now and the grant's names, read under set.
-func (m *Machine) checkLaunch(ctx context.Context, set *policy.Set, launch *LaunchBinding, recipient *podperson.Recipient, names []string) error {
+// recipient the grant's enrollment holds now, and the names the grant was requested as and whether
+// that was a github_app request (narrowed), read under set.
+func (m *Machine) checkLaunch(ctx context.Context, set *policy.Set, launch *LaunchBinding, recipient *podperson.Recipient, names []string, narrowed bool) error {
 	if launch == nil {
-		if recipient.Delegated() && anyHumanTier(set, names) {
+		if recipient.Delegated() && launchNeedsOwner(set, names, narrowed) {
 			return ErrLaunchUnapproved
 		}
 		return nil
@@ -155,15 +151,35 @@ func (m *Machine) checkLaunch(ctx context.Context, set *policy.Set, launch *Laun
 	return nil
 }
 
-// anyHumanTier reports whether a name, or a profile of one (policy.Set.ProfilesOf), is human tier
-// under set. It counts each profile, as launchBindingFor does for a narrowed request, so a grant a
-// later release may narrow to a human-tier profile is never passed without its owner's binding.
-func anyHumanTier(set *policy.Set, names []string) bool {
+// launchNeedsOwner is the one rule for whether a request of names, by a Pod another person
+// launched, needs its owner's approval of the launch (LaunchBinding): a name is human tier under
+// set, or, for a github_app request (narrowed), a profile of its one name is (policy.Set.ProfilesOf),
+// since the profile that request is served as is chosen after the binding is read
+// (gitHubAppProfile). launchBindingFor applies it to a request, and checkLaunch to each release of
+// its grant, on the names the grant was requested as (requestedAs), so a release passes without a
+// binding exactly where its request would have carried none. A profile of a name a request asked
+// for by its own name counts for nothing: the release hands over that name alone.
+func launchNeedsOwner(set *policy.Set, names []string, narrowed bool) bool {
 	human := func(name string) bool { return set.Secrets[name].Tier == policy.TierHuman }
-	for _, name := range names {
-		if human(name) || slices.ContainsFunc(set.ProfilesOf(name), human) {
-			return true
+	return slices.ContainsFunc(names, human) || (narrowed && len(names) > 0 && slices.ContainsFunc(set.ProfilesOf(names[0]), human))
+}
+
+// requestedAs is the names a grant holding granted was requested as, and whether that request was
+// a github_app one (narrowed), for launchNeedsOwner. A name a github_app field granted
+// (requestedSecret.gitHubAppField) is the profile gitHubAppProfile chose for the request's one name,
+// so it reads as that profile's source (policy.Secret.Profile), as narrowedRelease reads it.
+func requestedAs(set *policy.Set, granted []requestedSecret) ([]string, bool) {
+	names := make([]string, len(granted))
+	narrowed := false
+	for i, g := range granted {
+		names[i] = g.name
+		if !g.gitHubAppField {
+			continue
+		}
+		narrowed = true
+		if profile := set.Secrets[g.name].Profile; profile != nil {
+			names[i] = profile.Source
 		}
 	}
-	return false
+	return names, narrowed
 }

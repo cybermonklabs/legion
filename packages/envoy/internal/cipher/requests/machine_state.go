@@ -3879,6 +3879,19 @@ func (m *Machine) verifyRecipientPod(ctx context.Context, e enrollmentRow, token
 	return true, time.Time{}, proved, err
 }
 
+// deliveryNeedsProof reports whether delivery to e needs its Pod's projected token on each Airlock
+// connection, given what verifyRecipientPod read of it: always for a managed recipient (managed),
+// and for a legacy Pod enrollment held until legacyUntil whose worker protects Pods
+// (enroll.Service.LegacyDeliveryNeedsProof), where LegacyEnrollmentDeadline refuses a delivery with
+// no token. The release sets AirlockRelease.RequirePodProof by it, so the stock client starts its
+// proof relay, and airlockConnection sets AirlockConnection.RequirePodProof by it.
+func (m *Machine) deliveryNeedsProof(e enrollmentRow, managed bool, legacyUntil time.Time) bool {
+	if managed {
+		return true
+	}
+	return !legacyUntil.IsZero() && m.Persons != nil && m.Persons.LegacyDeliveryNeedsProof(e.Issuer, e.Subject)
+}
+
 func (m *Machine) legacyOwnerEnded(until time.Time) bool {
 	if until.IsZero() {
 		return false

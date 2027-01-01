@@ -693,7 +693,7 @@ func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enr
 			m.giveBack(ctx, read)
 			return Release{}, err
 		}
-		release.Airlock.RequirePodProof = managed
+		release.Airlock.RequirePodProof = m.deliveryNeedsProof(checked.enr, managed, legacyUntil)
 	}
 	// A release with no command, every release from a client from before the field among them,
 	// collects and parses nothing for a redaction it would not make.

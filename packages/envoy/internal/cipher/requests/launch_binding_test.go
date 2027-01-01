@@ -103,12 +103,73 @@ func TestCheckLaunchRefusesAnUnboundHumanTierGrantOfALaunchedPod(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := (&Machine{}).checkLaunch(t.Context(), set, row.launch, row.recipient, row.names)
+			err := (&Machine{}).checkLaunch(t.Context(), set, row.launch, row.recipient, row.names, false)
 			if row.want == nil && err != nil || row.want != nil && !errors.Is(err, row.want) {
 				t.Fatalf("checkLaunch = %v; want %v", err, row.want)
 			}
 			if row.want != nil && !errors.Is(err, podperson.ErrManagedPodImageChanged) {
 				t.Fatalf("checkLaunch = %v; want a refusal callers answer as podperson.ErrManagedPodImageChanged", err)
+			}
+		})
+	}
+}
+
+// TestLaunchNeedsOwnerIsOneRuleForARequestAndItsRelease: AGENT_PAT is agent tier and has a
+// human-tier profile, AGENT_PAT_ADMIN. A Pod bob launched for ada that asks for AGENT_PAT, or for its
+// agent-tier profile AGENT_PAT_READ, by its own name carries no launch binding, and each release of
+// that grant passes without one: the human-tier profile nobody asked for counts for nothing. The same
+// profile asked for through a github_app field (narrowed), which chooses among every profile of
+// AGENT_PAT after the binding is read, carries one, and a release of its grant with none is refused
+// ErrLaunchUnapproved, as is a grant of the human-tier profile by its own name. The release reads the
+// names the grant was requested as (requestedAs), so launchNeedsOwner answers a release as it
+// answered its request.
+func TestLaunchNeedsOwnerIsOneRuleForARequestAndItsRelease(t *testing.T) {
+	t.Parallel()
+	const ada, bob = "ada@example.com", "bob@example.com"
+	set := policytest.ProfiledCurrent(t, memory.New(
+		policytest.Secret("AGENT_PAT", fixtureOperator, policy.TierAgent, "agent-v1"),
+	), policytest.KindsFile(
+		`{"name": "AGENT_PAT_READ", "source": "AGENT_PAT", "proxy": "github"}`,
+		`{"name": "AGENT_PAT_ADMIN", "source": "AGENT_PAT", "proxy": "github", "tier": "human"}`,
+	)).Get()
+	for _, name := range []string{"AGENT_PAT", "AGENT_PAT_READ", "AGENT_PAT_ADMIN"} {
+		if _, served := set.Secrets[name]; !served {
+			t.Fatalf("%s was not served: %+v", name, set.Refused)
+		}
+	}
+	if set.Secrets["AGENT_PAT"].Tier != policy.TierAgent || set.Secrets["AGENT_PAT_READ"].Tier != policy.TierAgent ||
+		set.Secrets["AGENT_PAT_ADMIN"].Tier != policy.TierHuman || !slices.Contains(set.ProfilesOf("AGENT_PAT"), "AGENT_PAT_ADMIN") {
+		t.Fatalf("the fixture needs an agent-tier AGENT_PAT and AGENT_PAT_READ beside a human-tier profile AGENT_PAT_ADMIN of AGENT_PAT; profiles %v", set.ProfilesOf("AGENT_PAT"))
+	}
+	launched := &podperson.Recipient{Owner: ada, Launcher: bob, PodUID: "pod-2"}
+	for _, row := range []struct {
+		name     string
+		request  []string
+		narrowed bool
+		granted  []requestedSecret
+		want     error
+	}{
+		{name: "agent-tier name with a human-tier profile, asked for by its own name", request: []string{"AGENT_PAT"},
+			granted: []requestedSecret{{name: "AGENT_PAT"}}},
+		{name: "agent-tier profile, asked for by its own name", request: []string{"AGENT_PAT_READ"},
+			granted: []requestedSecret{{name: "AGENT_PAT_READ"}}},
+		{name: "agent-tier profile a github_app field chose", request: []string{"AGENT_PAT"}, narrowed: true,
+			granted: []requestedSecret{{name: "AGENT_PAT_READ", gitHubAppField: true}}, want: ErrLaunchUnapproved},
+		{name: "human-tier profile, asked for by its own name", request: []string{"AGENT_PAT_ADMIN"},
+			granted: []requestedSecret{{name: "AGENT_PAT_ADMIN"}}, want: ErrLaunchUnapproved},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if bound := launchNeedsOwner(set, row.request, row.narrowed); bound != (row.want != nil) {
+				t.Fatalf("launchNeedsOwner(%v, narrowed=%t) = %t; want a request bound exactly where a release of its grant without a binding is refused", row.request, row.narrowed, bound)
+			}
+			names, narrowed := requestedAs(set, row.granted)
+			if !slices.Equal(names, row.request) || narrowed != row.narrowed {
+				t.Fatalf("requestedAs = %v, narrowed=%t; want the request's %v, narrowed=%t", names, narrowed, row.request, row.narrowed)
+			}
+			err := (&Machine{}).checkLaunch(t.Context(), set, nil, launched, names, narrowed)
+			if row.want == nil && err != nil || row.want != nil && !errors.Is(err, row.want) {
+				t.Fatalf("checkLaunch = %v; want %v", err, row.want)
 			}
 		})
 	}

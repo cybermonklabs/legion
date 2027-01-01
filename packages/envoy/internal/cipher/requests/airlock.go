@@ -255,9 +255,12 @@ type AirlockRelease struct {
 	// CACertificate is every root the session trusts the proxy by, PEM blocks one after the
 	// other: a client writes the whole string into its trust bundle, so a release that carries
 	// two roots during a rollout is trusted under either by a client of any release.
-	CACertificate   string
-	ProxyPassword   string
-	Names           map[string]AirlockName
+	CACertificate string
+	ProxyPassword string
+	Names         map[string]AirlockName
+	// RequirePodProof tells the session to prove its Pod on each connection to the proxy (the
+	// client's proof relay carries the Pod's projected token): set where delivery to the grant's
+	// enrollment needs the token (Machine.deliveryNeedsProof).
 	RequirePodProof bool
 }
 
@@ -623,7 +626,9 @@ type AirlockConnection struct {
 	// proxy asks about (proxy's holdRefusal), and "" for an enrollment that names none: a
 	// pod's own, or a machine's own session. It costs nothing either: the read below joins the
 	// enrollment row already.
-	Operator         string
+	Operator string
+	// RequirePodProof is whether delivery to the grant's enrollment needs its Pod's token on each
+	// connection (Machine.deliveryNeedsProof), the rule the release set AirlockRelease's by.
 	RequirePodProof  bool
 	LegacyOwnerUntil time.Time
 	ProvedPod        podperson.ProvedPod
@@ -847,7 +852,8 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}
 	enr.ID = conn.EnrollmentID
-	conn.RequirePodProof, conn.LegacyOwnerUntil, conn.ProvedPod, err = m.verifyRecipientPod(ctx, enr, AirlockPodToken(ctx))
+	var managed bool
+	managed, conn.LegacyOwnerUntil, conn.ProvedPod, err = m.verifyRecipientPod(ctx, enr, AirlockPodToken(ctx))
 	if err != nil {
 		return AirlockConnection{}, err
 	}
@@ -889,18 +895,23 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if len(conn.Names) == 0 {
 		return AirlockConnection{}, ErrAirlockNoNames
 	}
-	if conn.RequirePodProof || !conn.LegacyOwnerUntil.IsZero() {
-		conn.RequirePodProof, conn.LegacyOwnerUntil, err = m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
+	if managed || !conn.LegacyOwnerUntil.IsZero() {
+		managed, conn.LegacyOwnerUntil, err = m.verifyReleaseRecipient(ctx, enr, AirlockPodToken(ctx))
 		if err != nil {
 			return AirlockConnection{}, err
 		}
 	}
+	// The same rule as the release's (valuesUnder), so the proxy's first read of the grant and
+	// each later one (proxy's checkRecipient) agree on whether the Pod must prove itself.
+	conn.RequirePodProof = m.deliveryNeedsProof(enr, managed, conn.LegacyOwnerUntil)
 	// The proxy reads this for each request it handles for a grant (proxy's readConnection), before
 	// it answers from its value cache (valuesFor), so a Pod another person launched is held to its
 	// owner's launch binding on every request, a cache hit too, not only on the release that
 	// filled the cache.
+	// A name a github_app field granted is handed over outside the Airlock (gitHubAppFieldSecret),
+	// so the names the proxy holds were each requested by their own name: not narrowed.
 	if enr.managedRecipient {
-		if err := m.checkLaunch(ctx, set, launch, recipient, slices.Collect(maps.Keys(conn.Names))); err != nil {
+		if err := m.checkLaunch(ctx, set, launch, recipient, slices.Collect(maps.Keys(conn.Names)), false); err != nil {
 			return AirlockConnection{}, err
 		}
 	}

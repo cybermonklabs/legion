@@ -1066,9 +1066,19 @@ type managedFixture struct {
 	// for its one container, agent, none when empty.
 	phase string
 	image string
+	// name is the Pod's and its Sandbox's name, managedFixturePod when empty. unmarked leaves out
+	// the owner label and the owner, class and launcher annotations: an ordinary Pod, which the
+	// worker's settings do not protect (podperson.ManagedSettings).
+	name     string
+	unmarked bool
 }
 
+func (f managedFixture) podName() string { return cmp.Or(f.name, managedFixturePod) }
+
 func (f managedFixture) launchMetadata() map[string]any {
+	if f.unmarked {
+		return map[string]any{"labels": map[string]string{}, "annotations": map[string]string{}}
+	}
 	return map[string]any{
 		"labels": map[string]string{podperson.OwnerLabel: f.owner, "example.com/session": "16f8b7b4-20a0-40e1-a729-41cda63bfd44"},
 		"annotations": map[string]string{
@@ -1086,8 +1096,8 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 		}
 		snapshot := current.Load()
 		metadata := snapshot.launchMetadata()
-		metadata["name"], metadata["namespace"] = managedFixturePod, "engineering"
-		parent := podperson.OwnerReference{APIVersion: podperson.SandboxAPIVersion, Kind: "Sandbox", Name: managedFixturePod, UID: snapshot.parentUID, Controller: true}
+		metadata["name"], metadata["namespace"] = snapshot.podName(), "engineering"
+		parent := podperson.OwnerReference{APIVersion: podperson.SandboxAPIVersion, Kind: "Sandbox", Name: snapshot.podName(), UID: snapshot.parentUID, Controller: true}
 		encode := func(body any) { _ = json.NewEncoder(w).Encode(body) }
 		switch r.URL.Path {
 		case "/apis/authentication.k8s.io/v1/tokenreviews":
@@ -1107,11 +1117,11 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 			encode(map[string]any{"kind": "TokenReview", "status": map[string]any{
 				"authenticated": ok, "audiences": []string{personPodAudience}, "user": map[string]any{
 					"username": podPersonAccount, "extra": map[string][]string{
-						"authentication.kubernetes.io/pod-name": {managedFixturePod}, "authentication.kubernetes.io/pod-uid": {uid},
+						"authentication.kubernetes.io/pod-name": {snapshot.podName()}, "authentication.kubernetes.io/pod-uid": {uid},
 					},
 				},
 			}})
-		case "/api/v1/namespaces/engineering/pods/" + managedFixturePod:
+		case "/api/v1/namespaces/engineering/pods/" + snapshot.podName():
 			metadata["uid"] = snapshot.podUID
 			metadata["ownerReferences"] = []podperson.OwnerReference{parent}
 			if snapshot.recorded != "" {
@@ -1126,7 +1136,7 @@ func managedFixtureAPI(t *testing.T, current *atomic.Pointer[managedFixture], to
 				status["containerStatuses"] = []map[string]string{{"name": "agent", "imageID": snapshot.image}}
 			}
 			encode(map[string]any{"kind": "Pod", "metadata": metadata, "spec": map[string]any{"containers": []map[string]string{{"name": "agent"}}}, "status": status})
-		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + managedFixturePod:
+		case "/apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + snapshot.podName():
 			metadata["uid"] = snapshot.parentUID
 			if snapshot.placementOrigin != "" {
 				metadata["labels"].(map[string]string)["example.com/origin"] = snapshot.placementOrigin
@@ -1329,8 +1339,14 @@ func startManagedPersonPodBrokerWithCutover(t *testing.T, legacyCutover *time.Ti
 
 func (b managedPersonPodBroker) expiringToken(uid string, expires time.Time) string {
 	b.t.Helper()
+	return b.namedToken(managedFixturePod, uid, expires)
+}
+
+// namedToken is the projected token of the Pod name with uid, until expires.
+func (b managedPersonPodBroker) namedToken(name, uid string, expires time.Time) string {
+	b.t.Helper()
 	claims := b.issuer.Claims(podPersonAccount, personPodAudience)
-	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": managedFixturePod, "uid": uid}}
+	claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"name": name, "uid": uid}}
 	claims["exp"] = expires.Unix()
 	token := b.issuer.Mint(b.t, b.key, claims)
 	b.tokens.Store(token, uid)
@@ -2369,6 +2385,45 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 		t.Errorf("the stream of the proved CONNECT that joined after a dev-box CONNECT's stream answered %d, forwarded %q, body %q, error %v; want it kept past its Pod token's expiry",
 			got.status, got.forwarded, got.body, got.err)
 	}
+
+	// The legacy enrollment's Pod is now an ordinary one, which the worker does not protect. Its
+	// delivery needs the Pod's token all the same (Persons.LegacyDeliveryNeedsProof), so the release
+	// asks the client for it (require_pod_proof): the stock client starts its proof relay only then.
+	// The proxy refuses the CONNECT without the token, and forwards it with the token.
+	unmarkedPod := replacement
+	unmarkedPod.name, unmarkedPod.podUID, unmarkedPod.recorded, unmarkedPod.unmarked = "ordinary-legacy-pod", "unmarked-legacy-pod-uid", "", true
+	b.state.Store(&unmarkedPod)
+	unmarkedToken := b.namedToken(unmarkedPod.name, unmarkedPod.podUID, time.Now().Add(time.Hour))
+	if _, err := reread.db.Exec(t.Context(), `update enrollments set runtime_id=$2 where id=$1`, ordinary.enrollmentID, unmarkedPod.podUID); err != nil {
+		t.Fatal(err)
+	}
+	legacyStatus, legacyBody := b.release(ordinary.key, ordinary.enrollmentID, ordinaryGrant.id, unmarkedToken)
+	if legacyStatus != http.StatusOK {
+		t.Fatalf("the legacy grant's release with its ordinary Pod's token got %d %s; want 200", legacyStatus, legacyBody)
+	}
+	var legacyRelease struct {
+		Airlock *struct {
+			ProxyPassword   string `json:"proxy_password"`
+			RequirePodProof bool   `json:"require_pod_proof"`
+			Names           map[string]struct {
+				Slots map[string]string `json:"slots"`
+			} `json:"names"`
+		} `json:"airlock"`
+	}
+	b.decode(legacyBody, &legacyRelease)
+	if legacyRelease.Airlock == nil || legacyRelease.Airlock.ProxyPassword == "" || legacyRelease.Airlock.Names[readProfile].Slots["value"] == "" {
+		t.Fatalf("the legacy grant's release issued no Airlock credential: %s", legacyBody)
+	}
+	if !legacyRelease.Airlock.RequirePodProof {
+		t.Fatal("the legacy grant's release does not ask for the Pod's token, which its delivery needs: the stock client would start no proof relay, and the proxy refuses each CONNECT MANAGED_POD_PROOF_REQUIRED")
+	}
+	legacyGrant := managedAirlockGrant{ordinaryGrant.id, legacyRelease.Airlock.ProxyPassword, legacyRelease.Airlock.Names[readProfile].Slots["value"]}
+	beforeMints, beforeOrigin = mints(), len(upstream.Requests())
+	refusedCONNECT(legacyGrant, "", http.StatusForbidden, "MANAGED_POD_PROOF_REQUIRED")
+	if mints() != beforeMints || len(upstream.Requests()) != beforeOrigin {
+		t.Fatal("the tokenless CONNECT of the legacy grant minted or reached the origin")
+	}
+	forwarded(proxyClient(legacyGrant, unmarkedToken), "/v1/unmarked-legacy-pod", false)
 }
 
 // TestManagedPersonPodAirlockVerifiesThePodAfterAGrantRowWait: a managed Pod's call through the

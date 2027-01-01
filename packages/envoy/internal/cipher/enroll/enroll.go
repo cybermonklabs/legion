@@ -1554,9 +1554,7 @@ func (s *Service) LegacyEnrollmentDeadline(ctx context.Context, id, token string
 		return until, err
 	}
 	if token == "" {
-		// A worker that protects Pods needs the Pod's token, so the broker can read that this
-		// enrollment's Pod is not one only a managed enrollment receives for (VerifyHeldLegacyPod).
-		if s.Persons.LegacyDeliveryNeedsProof(s.issuerName(issuer), loginOperator(subject)) {
+		if s.LegacyDeliveryNeedsProof(issuer, subject) {
 			return time.Time{}, podperson.ErrManagedPodProofRequired
 		}
 		return until, nil
@@ -1575,6 +1573,16 @@ func (s *Service) LegacyEnrollmentDeadline(ctx context.Context, id, token string
 		return time.Time{}, err
 	}
 	return s.legacyOwnerDeadline(issuer, service, subject, existed)
+}
+
+// LegacyDeliveryNeedsProof reports whether a delivery under the legacy Pod enrollment of issuer and
+// subject needs the Pod's projected token: the worker of the Pod's namespace protects Pods
+// (podperson.Persons.LegacyDeliveryNeedsProof), so without the token the broker cannot read that the
+// enrollment's Pod is not one only a managed enrollment receives for (VerifyHeldLegacyPod).
+// LegacyEnrollmentDeadline refuses a delivery with no token by it, and the release and the Airlock
+// read it to ask the client for the token (requests.Machine.deliveryNeedsProof).
+func (s *Service) LegacyDeliveryNeedsProof(issuer, subject *string) bool {
+	return s.Persons != nil && subject != nil && s.Persons.LegacyDeliveryNeedsProof(s.issuerName(issuer), *subject)
 }
 
 func (s *Service) PersonOf(issuer, service, subject, operator string) string {
