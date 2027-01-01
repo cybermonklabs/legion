@@ -1,6 +1,8 @@
 {
   "before": { "rules": "train.json", "claimed": true, "expect": "train" },
   "unanswered": { "rules": "train.json", "claimed": true, "unanswered": true, "expect": "train" },
+  "repair-production": { "rules": "train.json", "claimed": true, "repairs": "PRODUCTION", "expect": "train" },
+  "repair-main": { "rules": "train.json", "claimed": true, "repairs": "MAIN", "expect": "train" },
   "cutover": { "rules": "bot.json", "claimed": true, "expect": "bot" },
   "cutover-held": {
     "rules": "bot.json",

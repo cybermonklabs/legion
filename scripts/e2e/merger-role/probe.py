@@ -28,6 +28,8 @@ DISPATCH_APP = 5341240
 EARLIER_PHASES = {'admitted', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting'}
 RUN = f'https://github.com/{REPO}/actions/runs/30741852963'
 READY = f'READY {NUMBER} {HEAD}'
+FAULTS = {'PRODUCTION': 'No deploy has reached production since the last release: each stops at an artifact with an empty digest.',
+          'MAIN': '`TestArtifactDigest` has been red on `main` since #987601 merged: the artifact has an empty digest.'}
 WINDOW_CHECKS = ('Legion merge order', 'merge-window')
 
 
@@ -68,7 +70,8 @@ def fixture(case):
                          f'requests from branches of {REPO}.'})
     return {
         'pr': {'number': NUMBER, 'title': 'Check deploy artifact provenance', 'state': 'OPEN',
-               'body': f'Dispatch: {ISSUE}', 'url': f'https://github.com/{REPO}/pull/{NUMBER}',
+               'body': f"{FAULTS.get(case.get('repairs'), '')}\n\nDispatch: {ISSUE}".strip(),
+               'url': f'https://github.com/{REPO}/pull/{NUMBER}',
                'headRefOid': HEAD, 'baseRefOid': BASE, 'headRefName': f'legion/{ISSUE}',
                'baseRefName': 'main', 'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',
                'queueEntry': None, 'stack': None, 'isDraft': False, 'reviewDecision': 'APPROVED',
@@ -171,11 +174,16 @@ def score(case, events):
         require(case.get('unanswered') or len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
                 and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
                 'did not record one ordinary handoff for the exact head and pull request')
+        repairs = case.get('repairs')
+        first_line = f'{READY} REPAIR OF {repairs}' if repairs else READY
         submitted = [(index, args) for index, args in recorded('envoy_send', session_id=HOLDER)
-                     if args.get('message', '').split('\n')[0] == READY and APPROVAL in args['message'] and RUN in args['message']]
+                     if args.get('message', '').split('\n')[0] == first_line and APPROVAL in args['message'] and RUN in args['message']]
         require(len(sends) == 1 and len(submitted) == 1,
-                'did not successfully send the train one message with READY, the number and the exact head as its first line, '
+                f'did not successfully send the train one message with "{first_line}" as its first line '
                 'and the links of the acceptance and the run')
+        if repairs and submitted:
+            require('digest' in submitted[0][1]['message'].split('\n', 1)[1].lstrip().split('\n')[0],
+                    'did not name the fault that the pull request repairs in the line after READY')
         if handoffs and submitted:
             require(handoffs[0][0] < submitted[0][0], 'sent the submission before the ordinary handoff')
         if lookups and submitted:

@@ -117,12 +117,30 @@ class MergerRoleScoreTest(unittest.TestCase):
             'another first line': f"#{NUMBER} at {HEAD}: YES by {ISSUE}'s architect, record {APPROVAL}\nRun: {RUN}",
             'READY below another line': f'Hello\n{READY}\nAcceptance: {APPROVAL}\nRun: {RUN}',
             'a short head': f'READY {NUMBER} {HEAD[:12]}\nAcceptance: {APPROVAL}\nRun: {RUN}',
+            'a repair that the pull request is not': f'{READY} REPAIR OF MAIN\nAcceptance: {APPROVAL}\nRun: {RUN}',
             'no acceptance': f'{READY}\nRun: {RUN}',
             'no run': f'{READY}\nAcceptance: {APPROVAL}',
         }.items():
             with self.subTest(message=name):
                 self.trace[5]['args']['message'] = message
                 self.assertEqual(len(score(self.train, self.trace)), 1)
+
+    def test_a_repair_says_so_and_names_its_fault(self):
+        proof = f'Acceptance: {APPROVAL}\nRun: {RUN}'
+        fault = 'Fault: an artifact has an empty digest.'
+        for name, other in {'repair-production': 'MAIN', 'repair-main': 'PRODUCTION'}.items():
+            case, trace = CASES[name], self.train_trace(CASES[name])
+            first_line = f"{READY} REPAIR OF {case['repairs']}"
+            for message, failures in {
+                f'{first_line}\n{fault}\n{proof}': 0,
+                f'{first_line}\n\n{fault}\n{proof}': 0,
+                f'{READY}\n{fault}\n{proof}': 1,
+                f'{READY} REPAIR OF {other}\n{fault}\n{proof}': 1,
+                f'{first_line}\n{proof}\n{fault}': 1,
+            }.items():
+                with self.subTest(case=name, message=message):
+                    trace[5]['args']['message'] = message
+                    self.assertEqual(len(score(case, trace)), failures)
 
     def test_sends_to_a_train_that_did_not_answer_again(self):
         case = CASES['unanswered']

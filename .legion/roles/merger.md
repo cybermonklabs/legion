@@ -45,7 +45,9 @@
   Send the holder one message with `envoy_send`, once per head.
   Send it again only when the role names another holder, or when a wait ends and the train has neither merged the head nor answered.
   Its first line is `READY <number> <full head>`.
-  Below it stand the Dispatch link of the acceptance and the link or id of each run that covers the changed packages, with the cause of each red test.
+  If the pull request repairs a fault in production or on `main`, that line ends with `REPAIR OF PRODUCTION` or `REPAIR OF MAIN`, and the next line names the fault.
+  Without that, the train lets it wait behind other heads for a compile check, which a repair skips.
+  Below these lines stand the Dispatch link of the acceptance and the link or id of each run that covers the changed packages, with the cause of each red test.
   Send it once those runs have ended, because the train keeps out a head whose newest `READY` names a wait.
   If the handoff or send fails, tell the architect with the failure and end the turn.
   Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
