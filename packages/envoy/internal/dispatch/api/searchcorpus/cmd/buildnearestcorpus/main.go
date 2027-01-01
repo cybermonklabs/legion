@@ -66,11 +66,11 @@ func run(argument string) error {
 		return err
 	}
 	fmt.Printf("buildnearestcorpus: built %s in %s\n", open, time.Since(began).Round(time.Millisecond))
-	return os.WriteFile(filepath.Join(argument, "nearest-migrated-template"), []byte(open), 0o600)
+	return os.WriteFile(filepath.Join(argument, "snapshot-fill-source"), []byte(open), 0o600)
 }
 
 func fillCopy(socket string) error {
-	source, err := os.ReadFile(filepath.Join(socket, "nearest-migrated-template"))
+	source, err := os.ReadFile(filepath.Join(socket, "snapshot-fill-source"))
 	if err != nil {
 		return err
 	}

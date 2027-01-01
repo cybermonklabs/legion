@@ -291,8 +291,7 @@ postgres_snapshot(
     name = "search_nearest_corpus_snapshot",
     testonly = True,
     builder = "//packages/envoy/internal/dispatch/api/searchcorpus/cmd/buildnearestcorpus",
-    # Fill both reader templates twice from copies of the same migrated cluster and compare their dumps.
-    check_fill = True,
+    check_fill = ":pg_snapshot_fill_check.sh",
     stepped_clock = True,
 )
 
