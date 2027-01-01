@@ -1,11 +1,13 @@
 package agentrun_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -311,6 +313,7 @@ type liveRun struct {
 	prepare func() (agentrun.Program, error)
 	seen    *recorder
 	host    *liveHost
+	said    *timeline
 }
 
 func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
@@ -345,7 +348,10 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	return r.live(t, func() (agentrun.Program, error) { return codex.Prepare(settings) })
 }
 
-func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
+// liveClaude starts the launcher's runner with Claude Code behind its adapter. With a timeline, the run writes into it
+// each message of the program and what the gate said before it, and the adapter passes on more of Claude Code's own
+// messages for that record.
+func liveClaude(t *testing.T, install, gateway, token, model string, said ...*timeline) *liveRun {
 	t.Helper()
 	environment := []string{"ANTHROPIC_BASE_URL=" + gateway, "ANTHROPIC_API_KEY=" + token, "DISABLE_TELEMETRY=1", "DISABLE_ERROR_REPORTING=1",
 		"DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1"}
@@ -365,7 +371,7 @@ func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
 		RoleText:    filepath.Join(r.dir, "role.md"),
 		Model:       model,
 	}
-	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) })
+	return r.live(t, func() (agentrun.Program, error) { return claudecode.Prepare(settings) }, said...)
 }
 
 func liveRig(t *testing.T, files map[string]string, environment ...string) *rig {
@@ -398,9 +404,12 @@ func liveRig(t *testing.T, files map[string]string, environment ...string) *rig 
 	}}
 }
 
-func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error)) *liveRun {
+func (r *rig) live(t *testing.T, prepare func() (agentrun.Program, error), said ...*timeline) *liveRun {
 	t.Helper()
 	run := &liveRun{rig: r, prepare: prepare}
+	if len(said) > 0 {
+		run.said = said[0]
+	}
 	run.open(t)
 	t.Cleanup(func() {
 		run.close(t)
@@ -421,8 +430,12 @@ func (r *liveRun) open(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool)}
+	r.seen = &recorder{Program: program, updates: updates, commands: make(map[acp.ToolCallId]string), subagents: make(map[acp.SessionId]bool),
+		said: r.said, orders: r.daemon.orders}
 	r.host = &liveHost{errors: r.settings.Log}
+	if r.said != nil {
+		r.host.rewrite = r.said.rewrite
+	}
 	r.settings.Conversation = r.opened
 	ctx, stop := context.WithCancel(context.Background())
 	listener, clients := &pipes{open: make(chan net.Conn), closed: make(chan struct{})}, &pipes{open: make(chan net.Conn), closed: make(chan struct{})}
@@ -499,13 +512,25 @@ func (r *rig) liveTurn(t *testing.T, text string) string {
 type recorder struct {
 	agentrun.Program
 	updates *os.File
+	said    *timeline
+	orders  func() agentrun.Orders
 
 	mu        sync.Mutex
 	commands  map[acp.ToolCallId]string
 	subagents map[acp.SessionId]bool
 }
 
+func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Signal {
+	if p.said != nil {
+		p.said.heard(p.orders(), method, params)
+	}
+	return p.Program.Extension(method, params)
+}
+
 func (p *recorder) Update(update acpclient.Update) agentrun.Signal {
+	if p.said != nil {
+		p.said.updated(p.orders(), update)
+	}
 	signal := p.Program.Update(update)
 	var ended []string
 	for _, job := range signal.Ended {
@@ -571,6 +596,7 @@ func (p *recorder) threads() []string {
 type liveHost struct {
 	errors    *slog.Logger
 	processes []*liveProcess
+	rewrite   func(line []byte) []byte
 }
 
 func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.Process, error) {
@@ -591,7 +617,10 @@ func (h *liveHost) Start(_ context.Context, command agentrun.Command) (agentrun.
 		return nil, err
 	}
 	_, _ = inRead.Close(), outWrite.Close()
-	p := &liveProcess{cmd: cmd, in: inWrite, out: outRead, exited: make(chan struct{})}
+	p := &liveProcess{cmd: cmd, in: inWrite, to: inWrite, out: outRead, exited: make(chan struct{})}
+	if h.rewrite != nil {
+		p.to = &lineWriter{to: inWrite, rewrite: h.rewrite}
+	}
 	go func() {
 		p.err = cmd.Wait()
 		close(p.exited)
@@ -611,12 +640,13 @@ func (h *liveHost) end() {
 type liveProcess struct {
 	cmd     *exec.Cmd
 	in, out *os.File
+	to      io.Writer
 	exited  chan struct{}
 	err     error
 }
 
 func (p *liveProcess) Read(b []byte) (int, error)  { return p.out.Read(b) }
-func (p *liveProcess) Write(b []byte) (int, error) { return p.in.Write(b) }
+func (p *liveProcess) Write(b []byte) (int, error) { return p.to.Write(b) }
 func (p *liveProcess) Close() error                { return errors.Join(p.in.Close(), p.out.Close()) }
 
 func (p *liveProcess) Wait() error {
@@ -631,6 +661,30 @@ func (p *liveProcess) End(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// lineWriter gives the program each line that the runner writes after rewrite changed it.
+type lineWriter struct {
+	mu      sync.Mutex
+	to      io.Writer
+	rewrite func(line []byte) []byte
+	held    []byte
+}
+
+func (w *lineWriter) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.held = append(w.held, b...)
+	for {
+		end := bytes.IndexByte(w.held, '\n')
+		if end < 0 {
+			return len(b), nil
+		}
+		if _, err := w.to.Write(w.rewrite(w.held[:end+1])); err != nil {
+			return 0, err
+		}
+		w.held = w.held[end+1:]
 	}
 }
 
