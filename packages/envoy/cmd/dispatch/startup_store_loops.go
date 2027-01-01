@@ -109,7 +109,7 @@ func (startup *startupState) startStoreLoops() {
 			api.RunOwedIndexBuild(ctx, database, cmp.Or(boot.IndexBuildRetry, api.OwedIndexBuildRetry), startup.serving)
 		})
 	}
-	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database) })
+	runner.startJob(jobSearchIndexCompaction, func() { api.RunSearchIndexCompaction(ctx, database, boot.SearchOneKeywordList) })
 	if boot.SearchOneKeywordList {
 		runner.startJob(jobSearchPagesWarm, func() { api.RunSearchPagesWarm(ctx, database) })
 	}

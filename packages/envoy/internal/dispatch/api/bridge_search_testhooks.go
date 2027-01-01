@@ -39,7 +39,13 @@ const SearchIndexVacuumLongForTest = searchIndexVacuumLong
 
 const SearchIndexVacuumLongLineForTest = searchIndexVacuumLongLine
 
-var NewSearchIndexCompactionForTest = newSearchIndexCompaction
+func NewSearchIndexCompactionForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, true)
+}
+
+func NewSearchIndexCompactionOfKindsForTest(c clock.Clock, compactor searchIndexCompactor) *searchIndexCompaction {
+	return newSearchIndexCompaction(c, compactor, false)
+}
 
 var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
