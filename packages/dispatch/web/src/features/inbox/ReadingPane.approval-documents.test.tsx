@@ -1824,6 +1824,34 @@ test("a request for changes refused because the request moved, whose reads after
   }
 });
 
+test("a request for changes refused because the request moved, whose question read fails while the list draws version 5, frees Send request for changes after the second, and the send names version 5", async () => {
+  const user = userEvent.setup();
+  const { answerAsk, getAsk, moved, row } = refusedChanges();
+  const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue(inboxHolding(moved));
+  const { view } = renderApproval(row, undefined, PaneOfTheList);
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    getAsk.mockRejectedValue(new Error("the question is unread"));
+    const send = await sendChanges(user);
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    answerAsk.mockReturnValue(new Promise<never>(() => {}));
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await waitOutTheSecondOfANewVersion();
+    await user.click(send);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls.map(([, input]) => input.expected_edited_at)).toEqual([
+      row.edited_at,
+      MOVED_AT,
+    ]);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getMyInbox.mockRestore();
+  }
+});
+
 test("a request for changes refused because the request moved on is held, until the version the moved request names is drawn, though the list still names the old one", async () => {
   const user = userEvent.setup();
   const row = decided(specApproval());

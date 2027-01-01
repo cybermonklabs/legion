@@ -32,6 +32,7 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { useFocusGrant } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
+import { compareTimestamps } from "../../lib/timestamps";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { mayChangeAnswer } from "../ask-body/answer-change";
@@ -341,10 +342,18 @@ export function useAskAnswerForm({
   });
   const threadAsk = threadQuery.data?.ask;
   const readsThread = askChanged && !drawsRequest;
+  const threadBehind =
+    threadAsk !== undefined &&
+    ask.edited_at !== null &&
+    (threadAsk.edited_at === null || compareTimestamps(ask.edited_at, threadAsk.edited_at) > 0);
   const displayedAsk =
-    threadAsk !== undefined && (readsThread || threadAsk.state !== "open") ? threadAsk : ask;
+    threadAsk !== undefined && ((readsThread && !threadBehind) || threadAsk.state !== "open")
+      ? threadAsk
+      : ask;
   const askedNow =
-    askChanged && movedRead !== "missed" ? (threadAsk ?? displayedAsk) : displayedAsk;
+    askChanged && movedRead !== "missed" && !threadBehind
+      ? (threadAsk ?? displayedAsk)
+      : displayedAsk;
   const versionHold =
     movedRead === "reading"
       ? QUESTION_CHANGED
