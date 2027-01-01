@@ -686,7 +686,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 			workerPath = "/usr/bin:/bin"
 		}
 		worker.Env = append([]string{
-			"HOME=" + root, "PATH=" + workerPath, "TMPDIR=" + filepath.Join(root, "tmp"),
+			"HOME=" + root, "PATH=" + workerPath, "TMPDIR=/tmp",
 			testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
 			"LEGION_ROLE=implementer", "LEGION_ISSUE=" + strings.ToUpper(name) + "-1",
 			"LEGION_GENERATION=1", "LEGION_WORKSPACE=" + workspace,
@@ -697,10 +697,6 @@ func TestMultiLeadDelivery(t *testing.T) {
 			"ENVOY_URL=" + listener, "ENVOY_NATS_URL=" + natsURL,
 			"XDG_RUNTIME_DIR=" + root,
 		}, install.Environment(home, prompt, spec)...)
-
-		if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
-			t.Fatal(err)
-		}
 
 		rig := startCodexFixtureWorker(t, ctx, worker)
 		defer func() { stopCodexFixtureWorker(t, rig) }()

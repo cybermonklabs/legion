@@ -781,7 +781,7 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		workerPath = "/usr/bin:/bin"
 	}
 	worker.Env = append([]string{
-		"HOME=" + root, "PATH=" + workerPath, "TMPDIR=" + filepath.Join(root, "tmp"),
+		"HOME=" + root, "PATH=" + workerPath, "TMPDIR=/tmp",
 		testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot,
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=GUARD-1", "LEGION_GENERATION=1", "LEGION_WORKSPACE=" + workspace,
 		"LEGION_DAEMON_URL=" + listener, "AGENT_SECRETS_URL=" + listener,
@@ -791,10 +791,6 @@ func testGuardRouting(t *testing.T, pluginDir string, expectHelperSees bool) {
 		"ENVOY_URL=" + listener, "ENVOY_NATS_URL=nats://127.0.0.1:1",
 		"XDG_RUNTIME_DIR=" + root,
 	}, install.Environment(home, prompt, spec)...)
-
-	if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 
 	rig := startCodexFixtureWorker(t, ctx, worker)
 	defer func() { stopCodexFixtureWorker(t, rig) }()
