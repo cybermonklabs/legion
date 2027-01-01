@@ -620,7 +620,8 @@ func TestAGoogleConfirmationStandsNoLongerThanTheAddresssPasskey(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			checks := 0
-			membership := &Membership{People: onePersonPeople{membership: row.membership}, Clock: clocktest.New(time.Now()), Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
+			frozen := clocktest.New(time.Now())
+			membership := &Membership{People: onePersonPeople{membership: row.membership}, Clock: frozen, Passkeys: passkeyConfirmerFunc(func(context.Context, string) error {
 				checks++
 				return row.recheck
 			})}
@@ -628,8 +629,8 @@ func TestAGoogleConfirmationStandsNoLongerThanTheAddresssPasskey(t *testing.T) {
 			if row.refused != nil && (!errors.Is(err, row.refused) || stands != 0) || row.refused == nil && (err != nil || stands != row.stands) || checks != row.checks {
 				t.Fatalf("Confirm: stands %s, error %v, passkey checks %d; want %s, %v and %d", stands, err, checks, row.stands, row.refused, row.checks)
 			}
-			if stands, err := membership.ConfirmUntilCanceled(t.Context(), memberEmail); !errors.Is(err, row.refused) || row.refused == nil && stands != row.stands || checks != 2*row.checks {
-				t.Fatalf("ConfirmUntilCanceled: stands %s, error %v, passkey checks %d; want %s, %v and %d", stands, err, checks, row.stands, row.refused, 2*row.checks)
+			if until, err := membership.ConfirmUntilCanceled(t.Context(), memberEmail); !errors.Is(err, row.refused) || row.refused == nil && until.Sub(frozen.Now()) != row.stands || checks != 2*row.checks {
+				t.Fatalf("ConfirmUntilCanceled: until %s, error %v, passkey checks %d; want %s after %s, %v and %d", until, err, checks, row.stands, frozen.Now(), row.refused, 2*row.checks)
 			}
 			read := func(context.Context, string) (auth.PersonMembership, bool, error) { return row.membership, true, nil }
 			if err := membership.ConfirmCurrent(t.Context(), memberEmail, read); !errors.Is(err, row.current) || checks != 2*row.checks {
@@ -698,10 +699,20 @@ func TestNoSlowRecheckCarriesTheOtherConfirmationPastItsEnd(t *testing.T) {
 	} {
 		for _, method := range []struct {
 			name    string
-			confirm func(*Membership) (time.Duration, error)
+			confirm func(*Membership, *clocktest.Fake) (time.Duration, error)
 		}{
-			{"Confirm", func(m *Membership) (time.Duration, error) { return m.Confirm(t.Context(), memberEmail) }},
-			{"ConfirmUntilCanceled", func(m *Membership) (time.Duration, error) { return m.ConfirmUntilCanceled(t.Context(), memberEmail) }},
+			{"Confirm", func(m *Membership, _ *clocktest.Fake) (time.Duration, error) {
+				return m.Confirm(t.Context(), memberEmail)
+			}},
+			// ConfirmUntilCanceled answers the moment the confirmation ends; what is left of it is
+			// read on the same clock when it answers.
+			{"ConfirmUntilCanceled", func(m *Membership, fake *clocktest.Fake) (time.Duration, error) {
+				until, err := m.ConfirmUntilCanceled(t.Context(), memberEmail)
+				if err != nil {
+					return 0, err
+				}
+				return until.Sub(fake.Now()), nil
+			}},
 		} {
 			t.Run(row.name+"/"+method.name, func(t *testing.T) {
 				t.Parallel()
@@ -725,7 +736,7 @@ func TestNoSlowRecheckCarriesTheOtherConfirmationPastItsEnd(t *testing.T) {
 						return row.recheck
 					}),
 				}
-				stands, err := method.confirm(membership)
+				stands, err := method.confirm(membership, fake)
 				if row.refused != nil && (!errors.Is(err, row.refused) || stands != 0) || row.refused == nil && (err != nil || stands != row.stands) ||
 					refreshes != row.refreshes || checks != row.checks {
 					t.Fatalf("stands %s, error %v, Google refreshes %d, passkey checks %d; want %s, %v, %d and %d", stands, err, refreshes, checks, row.stands, row.refused, row.refreshes, row.checks)

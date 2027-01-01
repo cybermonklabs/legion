@@ -43,38 +43,42 @@ type Membership struct {
 // address also holds a passkey account, the membership stands no longer than that passkey's own
 // confirmation (confirm).
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
-	return m.confirm(ctx, email, false, false)
+	_, left, err := m.confirm(ctx, email, false, false)
+	return left, err
 }
 
 // ConfirmPasskey answers for a session that a passkey signed in. It reads the passkey's own
 // confirmation alone: a Google confirmation of the same address says nothing of the passkey's
 // invitation.
 func (m *Membership) ConfirmPasskey(ctx context.Context, email string) (time.Duration, error) {
-	return m.confirm(ctx, email, false, true)
+	_, left, err := m.confirm(ctx, email, false, true)
+	return left, err
 }
 
 // ConfirmUntilCanceled stops waiting at the caller's deadline without canceling the shared refresh,
-// and answers as Confirm does.
-func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) (time.Duration, error) {
-	return m.confirm(ctx, email, true, false)
+// and confirms as Confirm does. It answers the moment the membership's confirmation ends, on the
+// Membership's Clock, so that a caller who waited on it counts none of the wait twice.
+func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) (time.Time, error) {
+	until, _, err := m.confirm(ctx, email, true, false)
+	return until, err
 }
 
-// confirm answers how much longer email's membership stands from the moment it answers. Each read
-// and recheck dates the end of its confirmation from before it began, so that a slow recheck of one
-// of an address's methods cannot carry another method's earlier answer past that answer's end:
-// where the earliest end has come by the time the last recheck answers, confirm reads and rechecks
-// once more, and refuses where that answer has ended too.
-func (m *Membership) confirm(ctx context.Context, email string, cancelWait, passkeySession bool) (time.Duration, error) {
+// confirm answers when email's membership's confirmation ends, and how much of it is left at the
+// moment it answers. Each read and recheck dates the end of its confirmation from before it began,
+// so that a slow recheck of one of an address's methods cannot carry another method's earlier answer
+// past that answer's end: where the earliest end has come by the time the last recheck answers,
+// confirm reads and rechecks once more, and refuses where that answer has ended too.
+func (m *Membership) confirm(ctx context.Context, email string, cancelWait, passkeySession bool) (time.Time, time.Duration, error) {
 	for range 2 {
 		until, err := m.confirmUntil(ctx, email, cancelWait, passkeySession)
 		if err != nil {
-			return 0, err
+			return time.Time{}, 0, err
 		}
 		if left := until.Sub(m.now()); left > 0 {
-			return left, nil
+			return until, left, nil
 		}
 	}
-	return 0, fmt.Errorf("%w: the membership's confirmation ended before its recheck answered", ErrSignInUnavailable)
+	return time.Time{}, 0, fmt.Errorf("%w: the membership's confirmation ended before its recheck answered", ErrSignInUnavailable)
 }
 
 func (m *Membership) confirmUntil(ctx context.Context, email string, cancelWait, passkeySession bool) (time.Time, error) {

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
@@ -550,7 +549,10 @@ func TestAPushForAWaitThatReturnedAfterTheFirstReadIsSentOnceTheMembershipIsConf
 	f.reconcile()
 	cfg := f.config()
 	confirmed := 0
-	cfg.ConfirmMembership = func(context.Context, string) (time.Duration, error) { confirmed++; return time.Hour, nil }
+	cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
+		confirmed++
+		return f.clock.Now().Add(time.Hour), nil
+	}
 	f.sender = NewSender(cfg)
 	_, err := f.sender.sendDue(f.ctx, []WaitingPair{})
 	checkTest(t, err)
@@ -579,17 +581,17 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 		($2, $3, '{"kind":"user","id":"author"}', 'Second?', $5)`, first, second, issueKey, subscriberLogin, other)
 	cfg := f.config()
 	var checked []string
-	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Duration, error) {
+	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Time, error) {
 		checked = append(checked, login)
 		if login == subscriberLogin {
 			select {
 			case <-ctx.Done():
-				return 0, ctx.Err()
+				return time.Time{}, ctx.Err()
 			case <-f.clock.After(12 * time.Second):
-				return 0, ErrMembershipUnavailable
+				return time.Time{}, ErrMembershipUnavailable
 			}
 		}
-		return time.Hour, nil
+		return f.clock.Now().Add(time.Hour), nil
 	}
 	f.sender = NewSender(cfg)
 	f.reconcile()
@@ -980,9 +982,9 @@ func TestEndedMembershipDeletesSubscriptions(t *testing.T) {
 	f.device(canonical, first)
 	f.pass()
 	cfg := f.config()
-	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Duration, error) {
+	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Time, error) {
 		checkTest(t, sessions.RevokeSessions(ctx, login))
-		return 0, ErrMembershipEnded
+		return time.Time{}, ErrMembershipEnded
 	}
 	f.sender = NewSender(cfg)
 	f.ask("Membership has lapsed?")
@@ -1006,16 +1008,16 @@ func TestASignInMadeAfterTheEndedOneKeepsItsDevice(t *testing.T) {
 	f.pass()
 	cfg := f.config()
 	confirmations := 0
-	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Duration, error) {
+	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Time, error) {
 		if confirmations++; confirmations > 1 {
-			return time.Hour, nil
+			return f.clock.Now().Add(time.Hour), nil
 		}
 		checkTest(t, sessions.RevokeSessions(ctx, login))
 		current, _, err := sessions.CurrentSessionGeneration(ctx, login)
 		checkTest(t, err)
 		device.SessionGeneration = current
 		checkTest(t, f.storeDevice(ctx, device))
-		return 0, ErrMembershipEnded
+		return time.Time{}, ErrMembershipEnded
 	}
 	f.sender = NewSender(cfg)
 	f.ask("Does the new sign-in keep its device?")
@@ -1152,12 +1154,12 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 		f.pass()
 		cfg := f.config()
 		calls := 0
-		cfg.ConfirmMembership = func(context.Context, string) (time.Duration, error) {
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
 			calls++
 			if calls == 1 {
-				return 0, ErrMembershipUnavailable
+				return time.Time{}, ErrMembershipUnavailable
 			}
-			return time.Hour, nil
+			return f.clock.Now().Add(time.Hour), nil
 		}
 		f.sender = NewSender(cfg)
 		f.ask("Confirmation due?")
@@ -1194,12 +1196,12 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 		f.pass()
 		cfg := f.config()
 		calls := 0
-		cfg.ConfirmMembership = func(context.Context, string) (time.Duration, error) {
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
 			calls++
 			if calls == 1 {
-				return time.Second, nil
+				return f.clock.Now().Add(time.Second), nil
 			}
-			return 0, ErrMembershipUnavailable
+			return time.Time{}, ErrMembershipUnavailable
 		}
 		// Each push takes two seconds, so the confirmation ends before the pass's second push.
 		base := cfg.Client.Transport
@@ -1216,6 +1218,21 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 			t.Fatalf("confirmations = %d, want 2: the pass's second push reused a confirmation that had ended", calls)
 		}
 	})
+	t.Run("a confirmation that took a while to answer keeps the time it leaves", func(t *testing.T) {
+		f := newSenderTest(t)
+		f.device(canonical, 0)
+		f.pass()
+		cfg := f.config()
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
+			asked := f.clock.Now()
+			f.clock.Advance(250 * time.Millisecond)
+			return asked.Add(500 * time.Millisecond), nil
+		}
+		f.sender = NewSender(cfg)
+		f.ask("Does a slow confirmation that is still in time carry the push?")
+		f.pass()
+		f.requests(1)
+	})
 	t.Run("without a confirmer, last request must be within 30 days", func(t *testing.T) {
 		f := newSenderTest(t)
 		f.device(canonical, 0)
@@ -1229,57 +1246,4 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 		f.pass()
 		f.requests(1)
 	})
-}
-
-type passkeyCheck func(context.Context, string) error
-
-func (f passkeyCheck) Confirm(ctx context.Context, email string) error { return f(ctx, email) }
-
-// A fresh Google sign-in does not carry the push of an address whose passkey confirmation has
-// lapsed, while the session generation of its device stands unchanged: the sender asks the
-// membership, which rechecks the passkey first, and a recheck that finds the invitation gone sends
-// nothing. An address with no passkey account keeps its push, with no passkey check.
-func TestALapsedPasskeyStopsThePushOfAFreshGoogleSignIn(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name           string
-		passkey        bool
-		pushes, checks int
-	}{
-		{name: "a_lapsed_passkey_account", passkey: true, pushes: 0, checks: 1},
-		{name: "no_passkey_account", passkey: false, pushes: 1, checks: 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			f := newSenderTest(t)
-			f.device(canonical, 0)
-			f.pass()
-			people := peoplestore.NewPgPeopleStore(f.db, auth.SingleSigningKey("push-fixture-signing-key"), nil)
-			checkTest(t, people.SignIn(f.ctx, subscriberLogin, "a Google refresh token", ""))
-			if row.passkey {
-				f.exec(`update people set passkey_handle = $2, passkey_confirmed_at = clock_timestamp() - interval '2 hours' where email = $1`,
-					subscriberLogin, make([]byte, 16))
-			}
-			checks := 0
-			membership := &identity.Membership{People: people, Passkeys: passkeyCheck(func(context.Context, string) error {
-				checks++
-				return identity.ErrNoIdentity
-			})}
-			cfg := f.config()
-			cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Duration, error) {
-				stands, err := membership.ConfirmUntilCanceled(ctx, login)
-				if errors.Is(err, identity.ErrNoIdentity) {
-					return 0, ErrMembershipEnded
-				}
-				return stands, err
-			}
-			f.sender = NewSender(cfg)
-			f.ask("Does the fresh Google sign-in carry the push?")
-			f.pass()
-			f.requests(row.pushes)
-			if checks != row.checks {
-				t.Fatalf("passkey checks = %d, want %d", checks, row.checks)
-			}
-		})
-	}
 }

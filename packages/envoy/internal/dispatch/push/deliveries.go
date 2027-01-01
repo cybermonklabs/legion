@@ -156,24 +156,24 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 	return *next, nil
 }
 
-// confirm asks ConfirmMembership how much longer login's membership stands, every time: a recent
+// confirm asks ConfirmMembership when login's membership's confirmation ends, every time: a recent
 // sign-in says nothing of the address's other confirmations, such as its passkey's, which
-// ConfirmMembership also holds the membership to. It answers when that confirmation ends, dated
-// from before the question; a pass asks again before a later push to login once that time has come.
+// ConfirmMembership also holds the membership to. It keeps that moment as the membership answered
+// it, so the time the question took is not counted twice; a pass asks again before a later push to
+// login once that moment has come.
 func (s *Sender) confirm(ctx context.Context, login string) (time.Time, error) {
-	asked := s.cfg.Clock.Now()
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	stands, err := s.cfg.ConfirmMembership(bounded, login)
+	until, err := s.cfg.ConfirmMembership(bounded, login)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return time.Time{}, ErrMembershipUnavailable
 	case err != nil:
 		return time.Time{}, err
-	case stands <= 0:
+	case !until.After(s.cfg.Clock.Now()):
 		return time.Time{}, ErrMembershipUnavailable
 	}
-	return asked.Add(stands), nil
+	return until, nil
 }
 
 func (s *Sender) sendOne(ctx context.Context, d delivery, person *recipient) error {

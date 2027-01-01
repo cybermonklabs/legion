@@ -54,7 +54,7 @@ type Config struct {
 	}
 	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)
-	ConfirmMembership                             func(context.Context, string) (time.Duration, error)
+	ConfirmMembership                             func(context.Context, string) (time.Time, error)
 	Key                                           *ecdsa.PrivateKey
 	CanonicalOrigin                               string
 	ServedOrigins, FormerOrigins, EndpointOrigins []string
