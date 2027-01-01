@@ -1592,7 +1592,7 @@ Codex's home is in the role's state directory in the pod, and it goes with the p
 The launcher saves the conversation in the session database (`session_dsn_secret`) every two seconds, and the next pod gets it back before Codex starts, so this way needs no kept volume and no microVM.
 A conversation that an implementer had before `acp_roles` named it goes on in the new way where its file is still on the issue's disk.
 Until the implementer has started once in the new way, that file is its only copy.
-That first start saves the conversation in the session database before Codex runs; a start that cannot save it does not run Codex, and the file stays the claim's copy.
+That first start saves the conversation in the session database before Codex runs; a start that cannot save it does not run Codex, and the file stays the claim's copy. What the earlier way adds to the file after such a start goes with the next one.
 Change `keep_volume`, the microVM or the volume's class and size only after that start.
 When you change one of them before it, each start in that issue that would replace the volume is refused, the implementer's and every other role's.
 The refusal names the claim: put the setting back and start the implementer once, or give the conversation up with a fresh session.

@@ -589,13 +589,20 @@ func TestAnotherRolesStartKeepsTheVolumeOfACodexConversation(t *testing.T) {
 	inDatabase.SessionFile = ""
 	ofClaude.SessionRun.Backend = runtime.BackendClaude
 	ofAnother.Issue = "LEGION-210"
+	reviewer, err := claim.NewToken("legion", issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside := ofClaude
+	beside.Token, beside.Role = reviewer, claim.RoleReviewer
 	for name, tc := range map[string]struct {
-		dropped, reset, unread bool
-		claim                  supervise.Claim
-		refused, stays         bool
+		dropped, class, reset, unread bool
+		claim                         supervise.Claim
+		refused, stays                bool
 	}{
 		"the volume can be used":                          {claim: onVolume, stays: true},
 		"keep_volume goes":                                {claim: onVolume, dropped: true, refused: true, stays: true},
+		"storage_class changes":                           {claim: onVolume, class: true, refused: true, stays: true},
 		"an init container failed on the volume":          {claim: onVolume, reset: true, refused: true, stays: true},
 		"the claims of the issue cannot be read":          {claim: onVolume, dropped: true, unread: true, refused: true, stays: true},
 		"the launcher saved the conversation":             {claim: inDatabase, dropped: true},
@@ -624,8 +631,11 @@ func TestAnotherRolesStartKeepsTheVolumeOfACodexConversation(t *testing.T) {
 			r := secondRuntime(t, g, func(o *Options) {
 				codexSandboxOptions(o)
 				o.Sandbox.MicroVM.KeepVolume = !tc.dropped
+				if tc.class {
+					o.Sandbox.MicroVM.StorageClass = "another-microvm-class"
+				}
 			})()
-			g.store.claims = append(g.store.claims, tc.claim)
+			g.store.claims = append(g.store.claims, beside, tc.claim)
 			if tc.unread {
 				g.store.failIssueClaims(errors.New("the database is away"))
 			}

@@ -881,10 +881,11 @@ func (k *claudeKeeper) saveBrought(parent context.Context) error {
 	case k.transcript.path == "":
 		return errors.New("the keeper finds no file of the conversation")
 	}
-	info, err := rolefile.StatFile(k.transcript.path)
+	file, err := rolefile.OpenFile(k.transcript.path, os.O_RDONLY, 0)
 	if err != nil {
 		return err
 	}
+	defer func() { _ = file.Close() }()
 	if err := k.connect(ctx); err != nil {
 		return err
 	}
@@ -892,8 +893,10 @@ func (k *claudeKeeper) saveBrought(parent context.Context) error {
 	if err != nil {
 		return err
 	}
-	if int64(len(saved)) < info.Size() {
-		return fmt.Errorf("the session database holds %d of the %d bytes of %s", len(saved), info.Size(), k.transcript.path)
+	if whole, err := codex.HasLinesOf(bytes.NewReader(saved), file); err != nil {
+		return err
+	} else if !whole {
+		return fmt.Errorf("the session database holds %d bytes, and not each line of %s", len(saved), k.transcript.path)
 	}
 	return nil
 }

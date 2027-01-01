@@ -194,6 +194,9 @@ func TestAHeldMessageThatGoesOverEnvoyTellsItsNewsOnce(t *testing.T) {
 	runner := &outbox{pool: st.Pool(), records: record.NewStore(), now: time.Now, log: quietLogger()}
 	news := []byte(`{"task": "Keep these exact words.", "items": [{"issue": "` + custodyTestIssue + `", "audience": "holder", "step": "spec", "from": null, "to": 5, "generation": 1, "tree_generation": 1}]}`)
 	c := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Role: claim.RoleImplementer}
+	if err := runner.tellHeld(ctx, c, supervise.Delivery{ID: "held-with-news", News: []byte("{")}, "Keep these exact words."); err == nil {
+		t.Fatal("a held message whose news nobody can read was stored")
+	}
 	if err := runner.tellHeld(ctx, c, supervise.Delivery{ID: "held-with-news", News: news}, "Keep these exact words."); err != nil {
 		t.Fatal(err)
 	}
@@ -232,6 +235,20 @@ func TestAHeldMessageThatGoesOverEnvoyIsStoredOnceWhenItsRetirementWasLost(t *te
 		if queued := agentMessages(t, st.Pool()); len(queued) != tc.want {
 			t.Fatalf("after pass %d (%s, %s) the messages to the agents are %v, want %d", i+1, tc.claim.Role, tc.delivery, queued, tc.want)
 		}
+	}
+}
+
+func TestAHeldTaskThatDispatchDoesNotHaveGoesOverEnvoy(t *testing.T) {
+	t.Parallel()
+	st := taskCustodyTestStore(t)
+	runner := &outbox{pool: st.Pool(), records: record.NewStore(), now: time.Now, log: quietLogger()}
+	c := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Issue: custodyTestIssue, Role: claim.RoleImplementer}
+	held := supervise.Delivery{ID: "task-of-the-phase", PhaseAssignment: true, Phase: phase.Implementing}
+	if err := runner.tellHeld(t.Context(), c, held, "Keep these exact words."); err != nil {
+		t.Fatal(err)
+	}
+	if queued := agentMessages(t, st.Pool()); len(queued) != 1 {
+		t.Fatalf("the messages to the agent are %v, want one: no task of Dispatch says these words", queued)
 	}
 }
 

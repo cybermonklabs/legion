@@ -1712,12 +1712,15 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 	brought := "{\"n\":1}\n{\"n\":2}\n"
 	write(t, rollout, brought, time.Now())
 	appendRow, replaceRow := k.appendRow, k.replaceRow
-	refuse := func(context.Context, *ompsessions.Conn, string, int64, []byte, time.Time) error {
+	refuse := func(ctx context.Context, _ *ompsessions.Conn, _ string, _ int64, _ []byte, _ time.Time) error {
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Error("a database that never answers holds the start for ever")
+		}
 		return errors.New("the database refuses the write")
 	}
 	k.appendRow, k.replaceRow = refuse, refuse
 	// The claim of the generation put one byte, a newline, in the row.
-	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "the session database holds 1 of the 16 bytes") {
+	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "the session database holds 1 bytes, and not each line of "+rollout) {
 		t.Errorf("the save of a conversation that the database does not take: %v, want a refusal that says what it holds", err)
 	}
 	k.appendRow, k.replaceRow = appendRow, replaceRow
@@ -1725,6 +1728,14 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 		t.Fatalf("the save of the conversation that the start brought: %v; the keeper logged %q", err, r.log.String())
 	}
 	r.wantRow(rollout, brought, "before the agent runs")
+	// What an earlier start saved can be longer, and not be this conversation.
+	k.appendRow, k.replaceRow = refuse, refuse
+	write(t, rollout, "{\"n\":3}\n", time.Now())
+	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "the session database holds 16 bytes, and not each line of "+rollout) {
+		t.Errorf("the save of a conversation while the database keeps another: %v, want a refusal", err)
+	}
+	k.appendRow, k.replaceRow = appendRow, replaceRow
+	write(t, rollout, brought, time.Now())
 
 	// The next generation claims the row, which adds a newline, and saves the same conversation, so the row holds
 	// the whole file: only the claim that the first keeper lost can refuse its save.
@@ -1734,6 +1745,57 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 	r.wantRow(rollout, brought+"\n", "after the next generation claimed and saved")
 	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "no longer holds its claim") {
 		t.Errorf("a keeper whose claim a later generation holds: %v, want a refusal that says so", err)
+	}
+}
+
+// After a start that failed here, Codex goes on in its old home until the role moves here again.
+func TestAStartBringsWhatTheOldHomeGotSinceAStartThatFailed(t *testing.T) {
+	t.Parallel()
+	const name = "sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl"
+	for failed, tc := range map[string]struct {
+		refuses bool
+		added   string
+	}{
+		"before the save": {true, "{\"n\":2}\n"},
+		"after the save":  {false, "{\"n\":2}\n"},
+		"after the save, and a kill ended the last line": {false, "{\"n\":2}\n{\"n\":"},
+	} {
+		t.Run(failed, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			home := filepath.Join(r.state, codexHomeDir)
+			old, held := filepath.Join(home, "claim", "1", name), filepath.Join(home, name)
+			// In the order of startAgentRun.
+			start := func(generation uint64, refuses bool) error {
+				k := r.codexKeeper(codexThread, generation)
+				defer k.close()
+				if _, err := codex.Prepare(codex.Settings{Home: home, Conversation: codexThread, ConversationFile: old, Environment: r.env}); err != nil {
+					t.Fatal(err)
+				}
+				if refuses {
+					refuse := func(context.Context, *ompsessions.Conn, string, int64, []byte, time.Time) error {
+						return errors.New("the database refuses the write")
+					}
+					k.appendRow, k.replaceRow = refuse, refuse
+				}
+				return k.saveBrought(t.Context())
+			}
+			write(t, old, "{\"n\":1}\n", time.Now())
+			if err := start(1, tc.refuses); (err != nil) != tc.refuses {
+				t.Fatalf("the first start: %v", err)
+			}
+			write(t, old, "{\"n\":1}\n"+tc.added, time.Now())
+			if err := start(2, false); err != nil {
+				t.Fatalf("the second start: %v; the keeper logged %q", err, r.log.String())
+			}
+			want := []string{`{"n":1}`, `{"n":2}`}
+			if got, err := os.ReadFile(held); err != nil || !slices.Equal(strings.Fields(string(got)), want) {
+				t.Errorf("the home that Codex opens holds %q (%v), want the lines %q", got, err, want)
+			}
+			if got := r.row(held); !slices.Equal(strings.Fields(got), want) {
+				t.Errorf("the session database holds %q, want the lines %q", got, want)
+			}
+		})
 	}
 }
 

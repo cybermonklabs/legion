@@ -222,6 +222,19 @@ func TestACodexConversationOfTheOldWayIsKeptUntilSomeoneAsksForAFreshSession(t *
 	}
 }
 
+// A claim that kept the file would hold the issue's volume for a conversation that the session database has.
+func TestACodexThatRegistersWithoutAFileLeavesNoneInItsClaim(t *testing.T) {
+	t.Parallel()
+	r := newCodexRig(t, "codex", codexClaim("/claim/2/sessions/rollout-"+idSession+".jsonl"))
+	r.must(RequestSpawn{Claim: testToken})
+	if err := r.registerAs(idSession, "", r.deps.PluginContract); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.claim(); c.Session != idSession || c.SessionFile != "" {
+		t.Errorf("the claim records the session %q and the file %q, want %s and no file", c.Session, c.SessionFile, idSession)
+	}
+}
+
 func TestASavedCodexConversationThatIsGoneGivesWayToANewOne(t *testing.T) {
 	t.Parallel()
 	r := newCodexRig(t, "codex", codexClaim(""))

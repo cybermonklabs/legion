@@ -1,12 +1,15 @@
 package codex
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -153,16 +156,24 @@ func isFileOf(path, id string) bool {
 	return strings.HasPrefix(name, "rollout-") && strings.Contains(name, "-"+id) && strings.HasSuffix(name, ".jsonl")
 }
 
+// bringConversation copies the conversation from the file that the claim names, up to its last whole line: a Codex
+// that was killed while it wrote can leave a part of one. A copy in this home that has all of that stays. One that
+// lacks a line is from a start that failed, after which Codex went on in the other home.
 func bringConversation(settings Settings) error {
 	if settings.ConversationFile == "" {
 		return nil
 	}
-	if held, err := Files(settings.Home, settings.Conversation); err != nil || len(held) != 0 {
+	held, err := Files(settings.Home, settings.Conversation)
+	if err != nil {
 		return err
 	}
 	_, name, inside := strings.Cut(settings.ConversationFile, "/"+sessionsDir+"/")
 	if !inside || !filepath.IsLocal(name) || !isFileOf(name, settings.Conversation) {
 		return errors.New("it is no file of this conversation in the sessions of a home of Codex")
+	}
+	path := filepath.Join(settings.Home, sessionsDir, name)
+	if len(held) != 0 && !slices.Equal(held, []string{path}) {
+		return nil
 	}
 	old, err := rolefile.OpenFile(settings.ConversationFile, unix.O_RDONLY, 0)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -172,7 +183,20 @@ func bringConversation(settings Settings) error {
 		return err
 	}
 	defer func() { _ = old.Close() }()
-	path := filepath.Join(settings.Home, sessionsDir, name)
+	size, err := wholeLines(old)
+	if err != nil {
+		return err
+	}
+	if len(held) != 0 {
+		copied, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = copied.Close() }()
+		if whole, err := HasLinesOf(copied, io.NewSectionReader(old, 0, size)); err != nil || whole {
+			return err
+		}
+	}
 	if err := rolefile.MakeDirectories(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -190,14 +214,66 @@ func bringConversation(settings Settings) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(file, old)
+	_, err = io.Copy(file, io.NewSectionReader(old, 0, size))
 	if err = errors.Join(err, file.Sync(), file.Close()); err == nil {
-		err = rolefile.RenameNoReplace(dirfd, part, name)
+		err = unix.Renameat(dirfd, part, dirfd, name)
 	}
 	if err != nil {
 		return errors.Join(err, rolefile.Unlinkat(dirfd, part, 0))
 	}
 	return nil
+}
+
+// wholeLines gives the size of the file without what follows its last newline.
+func wholeLines(file *os.File) (int64, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	block := make([]byte, 64<<10)
+	for end := info.Size(); end > 0; {
+		from := max(0, end-int64(len(block)))
+		read := block[:end-from]
+		if _, err := file.ReadAt(read, from); err != nil {
+			return 0, err
+		}
+		if at := bytes.LastIndexByte(read, '\n'); at >= 0 {
+			return from + int64(at) + 1, nil
+		}
+		end = from
+	}
+	return 0, nil
+}
+
+// HasLinesOf says whether a copy of a conversation begins with the whole lines of another one. Empty lines do not
+// count: the keeper of the conversation adds some.
+func HasLinesOf(copied, other io.Reader) (bool, error) {
+	held, wanted := bufio.NewReader(copied), bufio.NewReader(other)
+	for {
+		want, err := nextLine(wanted)
+		if errors.Is(err, io.EOF) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		line, err := nextLine(held)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return false, err
+		}
+		if !bytes.Equal(line, want) {
+			return false, nil
+		}
+	}
+}
+
+func nextLine(lines *bufio.Reader) ([]byte, error) {
+	for {
+		line, err := lines.ReadBytes('\n')
+		if err != nil || len(bytes.TrimSpace(line)) > 0 {
+			return line, err
+		}
+	}
 }
 
 func (r row) isMessage() bool {

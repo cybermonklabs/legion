@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -37,6 +38,38 @@ func TestATurnOfAnAgentWithoutAShimConnectionSendsNothingAndHoldsNoDelivery(t *t
 		t.Fatalf("the claim holds the delivery %+v, want none: the new way gives the agent no task over this connection", p)
 	}
 	h.wantPrompts(0)
+}
+
+// Envoy carries the message, so it needs no shim, and no plugin of this process.
+func TestAHeldMessageOfAnAgentByCommandWaitsForNoShimAndNoPlugin(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		floor        int
+		relaunchable bool
+	}{
+		"no shim":                                    {},
+		"the message asks for a newer plugin":        {floor: floorContract},
+		"the process speaks another plugin contract": {relaunchable: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := updateHarness(t, olderContract)
+			h.launch()
+			h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: tc.floor})
+			h.register()
+			var told []string
+			h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = floorContract, tc.relaunchable
+			h.m.deps.TaskByCommand = func(Claim) bool { return true }
+			h.m.deps.TellHeld = func(_ context.Context, _ Claim, _ Delivery, words string) error {
+				told = append(told, words)
+				return nil
+			}
+			h.ready()
+			if p := h.claim().Pending; len(told) != 1 || p != nil {
+				t.Errorf("Envoy got %q, and the claim still holds %+v; want the message once, and nothing held", told, p)
+			}
+		})
+	}
 }
 
 func TestOnlyAnAgentRunReportsIdleWithoutATaskAndOnlyWhenItsTurnEnds(t *testing.T) {

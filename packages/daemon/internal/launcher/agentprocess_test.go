@@ -196,6 +196,31 @@ func TestACodexStartThatCannotSaveTheConversationItBroughtRunsNoAgent(t *testing
 	}
 }
 
+func TestACodexStartSavesTheConversationItBroughtBeforeItsAgentRuns(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	const name = "sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + codexThread + ".jsonl"
+	home := filepath.Join(r.state, codexHomeDir)
+	old := filepath.Join(home, "claim", "1", name)
+	write(t, old, "{\"n\":1}\n", time.Now())
+	m, command, env, dir, active := agentOrder(t)
+	active.keeper = r.codexKeeper(codexThread, 1)
+	order := command.Agent
+	order.Program, order.Conversation, order.ConversationFile = shimwire.AgentProgramCodex, codexThread, old
+	order.ModelGateway = &shimwire.LauncherModelGateway{URL: "https://models.example/v1", TokenFile: "/run/token"}
+	saved := make(chan string, 1)
+	m.cfg.runAgent = func(context.Context, agentrun.Settings, agentrun.Program, agentrun.Host, agentrun.Daemon) error {
+		saved <- r.row(filepath.Join(home, name))
+		return nil
+	}
+	if err := m.startAgentRun(t.Context(), command, append(env, "XDG_STATE_HOME="+r.state), dir, active, startMark{stopped: make(chan struct{})}); err != nil && len(saved) == 0 {
+		t.Fatalf("the start: %v; the keeper logged %q", err, r.log.String())
+	}
+	if got := <-saved; strings.TrimSpace(got) != `{"n":1}` {
+		t.Errorf("when the agent runs, the session database holds %q, want the conversation that the start brought", got)
+	}
+}
+
 // The file that the role reads names the session database as the role sees it. The launcher reaches it by
 // its own URL of the generation's proxy.
 func TestLauncherReadsOhMyPisDatabase(t *testing.T) {

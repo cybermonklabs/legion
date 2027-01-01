@@ -37,8 +37,8 @@ import (
 // of config.toml. Codex gives such a server only the environment that the request names, so the package
 // adds the role's.
 //
-// ConversationFile is the file of Conversation in another home of Codex. Prepare copies it when Home holds
-// no file of the conversation.
+// ConversationFile is the file of Conversation in another home of Codex. Prepare copies it unless the
+// conversation in Home has all of it.
 type Settings struct {
 	Adapter          []string
 	Codex            string

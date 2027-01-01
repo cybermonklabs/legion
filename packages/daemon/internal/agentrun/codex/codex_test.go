@@ -151,14 +151,19 @@ func TestEachToolServerGetsTheEnvironmentOfTheRole(t *testing.T) {
 	}
 }
 
-func TestAConversationOfAnotherHomeIsCopiedWhenThisHomeHoldsNone(t *testing.T) {
+func TestAConversationOfAnotherHomeIsCopiedUnlessThisHomeHasAllOfIt(t *testing.T) {
 	t.Parallel()
 	const name = "sessions/2026/12/31/rollout-2026-12-31T00-41-25-" + conversation + ".jsonl"
 	for what, tc := range map[string]struct{ old, held, part, want string }{
-		"a home without the conversation": {old: "old\n", want: "old\n"},
-		"a home that went on with it":     {old: "old\n", held: "old\nnew\n", want: "old\nnew\n"},
-		"a file that went with its pod":   {},
-		"a copy that was interrupted":     {old: "old\n", part: "ol", want: "old\n"},
+		"a home without the conversation":                    {old: "old\n", want: "old\n"},
+		"a home that went on with it":                        {old: "old\n", held: "old\nnew\n", want: "old\nnew\n"},
+		"a file that went with its pod":                      {},
+		"a copy that was interrupted":                        {old: "old\n", part: "ol", want: "old\n"},
+		"a copy from before the other home went on":          {old: "old\nlater\n", held: "old\n", want: "old\nlater\n"},
+		"a copy without the beginning":                       {old: "old\nlater\n", held: "later\n", want: "old\nlater\n"},
+		"a home that went on, with the keeper's empty lines": {old: "old\n", held: "\n\nold\n\nnew\n", want: "\n\nold\n\nnew\n"},
+		"a file that ends within a line":                     {old: "old\nla", want: "old\n"},
+		"a copy of a file that ended within a line":          {old: "old\nla", held: "old\n", want: "old\n"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			t.Parallel()
