@@ -244,16 +244,13 @@ export async function pan(page: Page, offsetTop: number): Promise<void> {
   }, offsetTop);
 }
 
-export async function pinchOpen(page: Page, scaleFactor: number): Promise<number> {
+export async function magnified(page: Page, pageScaleFactor: number): Promise<number> {
   const session = await page.context().newCDPSession(page);
-  await session.send("Input.synthesizePinchGesture", {
-    gestureSourceType: "touch",
-    scaleFactor,
-    x: WIDTH / 2,
-    y: HEIGHT / 2,
-  });
+  await session.send("Emulation.setPageScaleFactor", { pageScaleFactor });
+  const scale = await page.evaluate(() => window.visualViewport?.scale ?? Number.NaN);
+  await page.waitForTimeout(600);
   await session.detach();
-  return page.evaluate(() => window.visualViewport?.scale ?? Number.NaN);
+  return scale;
 }
 
 export async function keyboardGone(page: Page, kind: Kind): Promise<void> {

@@ -16,11 +16,11 @@ import {
   type Kind,
   keyboard,
   keyboardGone,
+  magnified,
   newIssue,
   openLow,
   PHONE,
   pan,
-  pinchOpen,
   posts,
   readyThePhone,
   rowOf,
@@ -249,8 +249,8 @@ test("tree-keyboard-end-next: with the keyboard up at the end of the page, Enter
 });
 
 for (const where of ["in the middle", "at the end"] as const) {
-  // SLOW(>=2s): a seeded conversation, one page load, a field opened, two fingers that magnify the page, and 600 ms of rest.
-  test(`tree-keyboard-pinch: ${where} of the page, two fingers that magnify the page while a field has the focus and no keyboard is up scroll nothing and add no room`, async ({
+  // SLOW(>=2s): a seeded conversation, one page load, a field opened, the page magnified, and 1.2 s of rest.
+  test(`tree-keyboard-pinch: ${where} of the page, a page magnified while a field has the focus and no keyboard is up scrolls nothing and adds no room`, async ({
     page,
   }) => {
     if (where === "at the end") {
@@ -262,7 +262,7 @@ for (const where of ["in the middle", "at the end"] as const) {
     }
     const at = await scrollY(page);
     const high = await page.evaluate(() => document.documentElement.scrollHeight);
-    expect(await pinchOpen(page, 1.6), "the page is magnified").toBeGreaterThan(1.4);
+    expect(await magnified(page, 1.6), "the page is magnified").toBeGreaterThan(1.4);
     await scrollStays(page, at, "a magnified page is no keyboard");
     expect(
       await page.evaluate(() => document.documentElement.scrollHeight),
