@@ -33,11 +33,11 @@ export const LIST_MIN_WIDTH = 320;
 export const PANE_MIN_WIDTH = 480;
 
 /** The room the divider between the list and the pane takes, with its grip. */
-export const DIVIDER_ROOM = 32;
+const DIVIDER_ROOM = 32;
 
 /** The narrowest box that holds the list beside the reading pane: each at its minimum, and the
  *  divider between them. */
-export const SPLIT_WIDTH = LIST_MIN_WIDTH + PANE_MIN_WIDTH + DIVIDER_ROOM;
+const SPLIT_WIDTH = LIST_MIN_WIDTH + PANE_MIN_WIDTH + DIVIDER_ROOM;
 
 export const BAR_STEPS_LIST_WIDTH = 420;
 
