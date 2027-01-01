@@ -65,14 +65,14 @@ func TestDeliveryWarningReportsTheDatabaseCodeWithoutCredentials(t *testing.T) {
 	cfg := f.config()
 	var output bytes.Buffer
 	cfg.Logger = slog.New(slog.NewTextHandler(&output, nil))
-	cfg.AskWaitsOn = func(context.Context, store.Queryer, string, string, time.Time) (bool, error) {
-		return false, &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "unexpected device " + d.Endpoint}
-	}
+	cfg.atWaitsRead(1, func(context.Context, store.Queryer, func() ([]WaitingPair, error)) ([]WaitingPair, error) {
+		return nil, &pgconn.PgError{Code: pgerrcode.InsufficientPrivilege, Message: "unexpected device " + d.Endpoint}
+	})
 	f.start(cfg)
 	f.clock.AwaitArmedAt(t, "retry after a failed wait check", f.clock.Now().Add(2*time.Second))
 	lines := output.String()
 	if !strings.Contains(lines, "could not process the push sender's deliveries") ||
-		!strings.Contains(lines, pgerrcode.InsufficientPrivilege) || strings.Contains(lines, d.Endpoint) {
+		!strings.Contains(lines, `error="PostgreSQL SQLSTATE `+pgerrcode.InsufficientPrivilege+`"`) || strings.Contains(lines, d.Endpoint) {
 		t.Fatal("delivery warning should give the PostgreSQL code without a credential")
 	}
 	f.requests(0)
