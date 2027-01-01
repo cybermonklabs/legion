@@ -124,6 +124,9 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     answer as a whole tells, below: it holds no word and no id. Open is what a team still repairs,
 //     so each part prints it as OPEN and counts it. Source passes in the limited world alone.
 //
+// A route with cases is walked by its entries, each under its own name and asked at the address of
+// the route. An entry that its old address serves too is walked once, at that address.
+//
 // A 429 or a 5xx is no answer, and near the time limit of the test binary the server's own checks
 // give up: the part stops there. Whatever ends a part early, it fails as NOT COMPLETE with the number
 // of its rows that it walked, names each row and write that it did NOT REACH, and prints what it
@@ -299,7 +302,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	if len(routes) != mounted {
 		t.Fatalf("the server lists %d rows and mounts %d, want a list of every row it mounts", len(routes), mounted)
 	}
-	routes = slices.DeleteFunc(routes, core.ApiRouteForTest.AtSecondAddress)
+	routes = core.RoutesAndEntries(slices.DeleteFunc(routes, core.ApiRouteForTest.AtSecondAddress))
 	names := make([]string, len(routes))
 	for at, route := range routes {
 		names[at] = sightRouteName(route)
@@ -334,7 +337,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.admit()
 	w.listSessions()
 	logRowSecurity(t, tour)
-	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
+	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
 		return !route.AtSecondAddress() && (mine[name] || !slices.Contains(names, name)) &&
 			(route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||

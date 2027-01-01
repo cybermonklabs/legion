@@ -38,6 +38,7 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 	personTodo.payload["labels"] = []string{"LEGION"}
 	controllerTodo := move(controller, "controller", "todo", "")
 	daemonTodo := move(daemon, "", "todo", "")
+	linkedDaemonTodo := move(daemon, "", "todo", parent)
 	childTodo := move(controller, "controller", "todo", parent)
 	managerPark := move(session, "managing_parent", "backlog", parent)
 	explicit := event{"issue.updated", person, map[string]any{"status": "backlog", "status_rights": true, "parent": parent}}
@@ -46,6 +47,10 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 	remove := event{"issue.updated", person, map[string]any{"status": "in_progress", "legion_label_change": "removed"}}
 	add := event{"issue.updated", person, map[string]any{"status": "in_progress", "legion_label_change": "added", "labels": []string{"legion"}}}
 	cancel := event{"issue.closed", person, map[string]any{"status": "done", "close": map[string]any{"disposition": "cancelled"}}}
+	verified := event{"issue.closed", person, map[string]any{"status": "done", "parent": parent, "closed_at": "2026-01-01T00:00:00Z",
+		"close": map[string]any{"disposition": "verified", "request_id": "34cfec54-94f1-4e10-b0f3-1b4407ecdaf9"}}}
+	linkedTodo := move(person, "", "todo", parent)
+	linkedTodo.payload["changed"] = []string{"status", "closed_at"}
 	for _, tc := range []struct {
 		name                                string
 		events                              []event
@@ -54,17 +59,25 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		by, cause, holder                   string
 		sourceSeq                           int64
 		hidden, explicit, unowned           bool
+		bound                               bool
+		close, todo                         int64
 	}{
 		{name: "no stop", events: []event{personTodo}},
 		{name: "standing stop", events: []event{stop}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "person resumes a root", events: []event{stop, personTodo}, last: 1, resumed: 2, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "controller Todo leaves a root stopped", events: []event{stop, controllerTodo}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "the daemon's Todo leaves a reference without clearing the root's hold", events: []event{stop, daemonTodo}, last: 1, held: 1, holdSeq: 1, unattributed: 2, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "the daemon's Todo of a plain-linked issue leaves the ancestor hold", events: []event{ancestor, linkedDaemonTodo},
+			last: 1, held: 1, holdSeq: 1, by: parent, sourceSeq: 14, cause: "backlog"},
+		{name: "verified close and Todo of a plain-linked root", events: []event{verified, linkedTodo}, close: 1, todo: 2},
 		{name: "only the newest unattributed Todo is kept", events: []event{stop, daemonTodo, move(session, "", "in_progress", ""), daemonTodo}, last: 1, held: 1, holdSeq: 1, unattributed: 4, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "a later controller Todo supersedes a daemon Todo without lifting the hold",
+			events: []event{stop, daemonTodo, move(session, "", "in_progress", ""), controllerTodo},
+			last:   1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "later stop discards the unattributed Todo", events: []event{stop, daemonTodo, stop}, last: 3, held: 1, holdSeq: 3, by: issue, sourceSeq: 3, cause: "backlog"},
 		{name: "person's Todo clears the unattributed Todo and the hold", events: []event{stop, daemonTodo, personTodo}, last: 1, resumed: 3, by: issue, sourceSeq: 1, cause: "backlog"},
 		{name: "another session's Todo leaves no reference", events: []event{stop, move(session, "", "todo", "")}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "backlog"},
-		{name: "controller resumes a child", events: []event{ancestor, childTodo}, last: 1, resumed: 2, by: parent, sourceSeq: 14, cause: "backlog"},
+		{name: "controller resumes a child", events: []event{ancestor, childTodo}, bound: true, last: 1, resumed: 2, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "person hold survives a later parent stop", events: []event{stop, ancestor}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "person hold survives a later session stop", events: []event{stop, sessionStop}, last: 2, held: 1, holdSeq: 2, holder: person.ID, by: issue, sourceSeq: 2, cause: "backlog"},
 		{name: "person resumes beneath hidden parent", events: []event{ancestor, personTodo}, last: 1, resumed: 2, cause: "backlog", hidden: true},
@@ -80,9 +93,9 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 		{name: "cancelled close", events: []event{cancel}, last: 1, held: 1, holdSeq: 1, by: issue, sourceSeq: 1, cause: "cancelled"},
 		{name: "ancestor stop after a Todo", events: []event{stop, personTodo, ancestor}, last: 3, held: 3, holdSeq: 3, resumed: 2, by: parent, sourceSeq: 14, cause: "backlog"},
 		{name: "person takes over a session's hold", events: []event{sessionStop, remove, ancestor}, last: 3, held: 2, holdSeq: 3, holder: person.ID, by: parent, sourceSeq: 14, cause: "backlog"},
-		{name: "ancestor ends the session's ability to resume", events: []event{sessionStop, ancestor, sessionStop, sessionTodo}, last: 3, held: 1, holdSeq: 3, by: issue, sourceSeq: 3, unowned: true, cause: "backlog"},
-		{name: "managing parent parks a child without a hold", events: []event{managerPark}, last: 1, by: issue, sourceSeq: 1, cause: "backlog"},
-		{name: "explicit stop while parked", events: []event{managerPark, explicit}, last: 2, held: 2, holdSeq: 2, by: issue, sourceSeq: 2, cause: "backlog", explicit: true},
+		{name: "ancestor ends the session's ability to resume", events: []event{sessionStop, ancestor, sessionStop, sessionTodo}, bound: true, last: 3, held: 1, holdSeq: 3, by: issue, sourceSeq: 3, unowned: true, cause: "backlog"},
+		{name: "managing parent parks a child without a hold", events: []event{managerPark}, bound: true, last: 1, by: issue, sourceSeq: 1, cause: "backlog"},
+		{name: "explicit stop while parked", events: []event{managerPark, explicit}, bound: true, last: 2, held: 2, holdSeq: 2, by: issue, sourceSeq: 2, cause: "backlog", explicit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -100,7 +113,7 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 				}
 				ids = append(ids, id)
 			}
-			got, err := ReadTaskLifecycle(ctx, tx, issue, func(key string) bool { return key != parent || !tc.hidden })
+			got, err := ReadTaskLifecycle(ctx, tx, issue, tc.bound, func(key string) bool { return key != parent || !tc.hidden })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,6 +129,13 @@ func TestTaskLifecycleSnapshot(t *testing.T) {
 			if todo := got.UnattributedTodo; tc.unattributed == 0 && todo != nil ||
 				tc.unattributed != 0 && (todo == nil || todo.Seq != tc.unattributed || todo.ID != ids[tc.unattributed]) {
 				t.Fatalf("unattributed Todo = %+v, want sequence %d and ID %d", todo, tc.unattributed, ids[tc.unattributed])
+			}
+			if tc.close > 0 {
+				fact := got.Readmission
+				if fact == nil || !fact.CloseWasRoot || fact.Close == nil || fact.Close.ID != ids[tc.close] ||
+					fact.CloseClear == nil || fact.CloseClear.ID != ids[tc.todo] || fact.Todo == nil || fact.Todo.ID != ids[tc.todo] {
+					t.Fatalf("want root close %d and Todo %d, got %+v", ids[tc.close], ids[tc.todo], fact)
+				}
 			}
 			if got.HoldSeq != tc.holdSeq || got.Last != nil && (got.Last.By != tc.by || got.Last.BySeq != tc.sourceSeq || got.Last.Cause != tc.cause) ||
 				got.Resumed != nil && (got.Resumed.StopProof != tc.proof || got.Resumed.ClearsSeq != 1) ||
