@@ -189,12 +189,13 @@ To see how far the index's mean has grown away, read both means and their ratio 
 select round(index_mean) as index_mean, round(live_mean) as live_mean,
        round((index_mean / live_mean)::numeric, 2) as ratio, counted_at
   from (select 0.9 * (40 / alone - 1 / padded) / (1.3 * (1 / padded - 1 / alone)) as index_mean
-          from (select abs(bm25_text_bm25query_score('search', to_bm25query('search', 'search_items_bm25'))) as alone,
-                       abs(bm25_text_bm25query_score('search' || repeat(' zzqxzz', 39), to_bm25query('search', 'search_items_bm25'))) as padded) scores) of_index,
+          from (select nullif(abs(bm25_text_bm25query_score('search', to_bm25query('search', 'search_items_bm25'))), 0) as alone,
+                       nullif(abs(bm25_text_bm25query_score('search' || repeat(' zzqxzz', 39), to_bm25query('search', 'search_items_bm25'))), 0) as padded) scores) of_index,
        (select sum(words) / sum(items) as live_mean, min(counted_at) as counted_at from search_item_lengths) of_texts;
 ```
 
 The index's own scores of the same word in a text of one word and in one of 40 give its mean, which pg_textsearch has no function for.
+The word must stand in the index: where `index_mean` is empty, put another common word in the place of `search`.
 For one kind, name its index, such as `search_items_bm25_document`, in both scores, and add `where kind = 'document'` to the last line's `select`.
 The table has counts only while a `worker` runs with `live`, so set that role alone to watch the ratio before any search uses it.
 
