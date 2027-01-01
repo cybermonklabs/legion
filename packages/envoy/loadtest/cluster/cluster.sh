@@ -1013,7 +1013,7 @@
 #                  --title-check-accept]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
-#                  [--multiply-end-by TIME] [--index-allowance D]
+#                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
 #                  --copy-check-percent N] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
@@ -1177,6 +1177,8 @@
 #       it is read back at 1 s before anything else runs there.
 #       --multiply-end-by and --index-allowance are the instance's multiply's -end-by and -index-allowance:
 #       after each replica it posts when it will end, and stops where that is later. Without them it only posts.
+#       --index-builds (default 1) is its -index-builds, how many indexes it builds at once. Above 1 the instance
+#       has max_worker_processes 32 while it multiplies, set and read back with deadlock_timeout.
 #       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
 #       the counts nor the scrub run, both second runs take the copy id that the database holds, and
 #       prepare stops where the record names no scrubbed copy. The migrations that the migrate Job applied
@@ -5586,7 +5588,7 @@ COPY_DEFER_READY=""
 COPY_ID="" COPY_SOURCE_RANKING=""
 # COPY_DEADLOCK_INSTANCE is the scratch instance whose deadlock_timeout copy_run raises while it multiplies.
 COPY_DEADLOCK_INSTANCE=""
-COPY_MULTIPLY_FLAGS=""
+COPY_MULTIPLY_FLAGS="" PREPARE_INDEX_BUILDS=1
 
 # shellcheck disable=SC2016 # expanded by the runner's sh
 read -r -d '' COPY_DSN_ENV_PREFIX <<'PREFIX' || true
