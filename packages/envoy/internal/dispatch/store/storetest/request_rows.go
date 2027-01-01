@@ -284,7 +284,8 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 var wholeNumber = regexp.MustCompile(`\b\d+\b`)
 
 var seedColumnValues = map[string]string{
-	"route_roster.sessions": "'[]'",
+	"artifact_versions.search": "''",
+	"route_roster.sessions":    "'[]'",
 }
 
 func (c seedColumn) choices(checks []seedCheck) []string {

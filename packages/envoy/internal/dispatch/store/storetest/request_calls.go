@@ -814,8 +814,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"document_version_words_may_wait": {
-		Rows: []string{`update public.artifact_versions set search = ''
-			where mime is null and id <> (select id from public.artifact_versions where mime is null order by id limit 1)`},
+		Rows: []string{`update public.artifact_versions set search = null
+			where id = (select id from public.artifact_versions where mime is null order by id limit 1)`},
 		Calls: ownerCalls(`select public.document_version_words_may_wait()`),
 	},
 	"embedding_windows_dequeue": {
