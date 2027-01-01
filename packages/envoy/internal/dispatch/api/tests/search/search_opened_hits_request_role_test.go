@@ -73,8 +73,8 @@ func requireRequestRole(t *testing.T, roles *atomic.Pointer[storetest.RequestRol
 // searches of SEEN, and alice one of HIDDEN and one of every project. With every project public, the maker of
 // each search stores a hit of it and everybody else is refused as another caller, on the owner's pool and on
 // the request pool alike. Once HIDDEN is private to alice and dave is a restricted member of SEEN, a sender
-// who may not read a search's record gets on the request pool the answer to a search that nobody made and
-// stores no hit; the owner's pool, which reads every project, still answers as before.
+// who may not read a search's record gets the answer to a search that nobody made and stores no hit, on the
+// request pool as on the owner's pool, whose handler reads the record only where its sender may read it.
 func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -110,7 +110,7 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 		return openedHitAnswerOf(t, response, id)
 	}
 	stored := make([]int, len(records))
-	answers := func(phase string, on http.Handler) map[asked]openedHitAnswer {
+	answers := func(phase string, on http.Handler, afterVersion func(version string)) map[asked]openedHitAnswer {
 		got := map[asked]openedHitAnswer{}
 		for _, version := range versions {
 			for _, reader := range readers {
@@ -126,6 +126,9 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 					got[asked{version, reader, search.name}] = openedHitAnswerOf(t, response, records[record])
 				}
 			}
+			if afterVersion != nil {
+				afterVersion(version)
+			}
 		}
 		return got
 	}
@@ -140,7 +143,7 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 	}
 
 	const off = "every project public, the policies off, on the owner's pool"
-	policiesOff := answers(off, handler)
+	policiesOff := answers(off, handler, nil)
 	makerOf := map[string]string{}
 	for _, search := range searches {
 		makerOf[search.name] = search.maker
@@ -153,9 +156,12 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 		}
 	}
 	requests, roles := openedHitsOnRequests(t, database, served)
-	requireAnswers("every project public, the policies on, on the owner's pool", answers("the policies on, on the owner's pool", handler), policiesOff)
-	requireAnswers("every project public, the policies on, on the request pool", answers("the policies on, on the request pool", requests), policiesOff)
-	requireRequestRole(t, roles, "every project public")
+	asRequests := func(phase string) func(version string) {
+		return func(version string) { requireRequestRole(t, roles, phase+", "+version) }
+	}
+	requireAnswers("every project public, the policies on, on the owner's pool", answers("the policies on, on the owner's pool", handler, nil), policiesOff)
+	requireAnswers("every project public, the policies on, on the request pool",
+		answers("the policies on, on the request pool", requests, asRequests("every project public")), policiesOff)
 
 	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
 	testserver.SeedMember(t, database, deps, dave, "restricted", "SEEN")
@@ -164,10 +170,14 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 		"bob":   {false, false, true, true, true},
 		dave:    {false, false, false, false, true},
 	}
-	private := answers("HIDDEN private, on the request pool", requests)
-	requireRequestRole(t, roles, "HIDDEN private")
-	owned := answers("HIDDEN private, on the owner's pool", handler)
-	requireAnswers("HIDDEN private, on the owner's pool, which reads every project", owned, policiesOff)
+	private := answers("HIDDEN private, on the request pool", requests, asRequests("HIDDEN private"))
+	owned := answers("HIDDEN private, on the owner's pool", handler, nil)
+	for key, answer := range owned {
+		if answer != private[key] {
+			t.Errorf("HIDDEN private: %s %s opens a hit of %s and gets %+v on the owner's pool and %+v as %s, want one answer",
+				key.version, key.reader, key.search, answer, private[key], store.RequestRole)
+		}
+	}
 	for _, version := range versions {
 		for _, reader := range readers {
 			none := missing(requests, version, reader)
@@ -179,8 +189,8 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 						t.Errorf("HIDDEN private, as %s: %s %s opens a hit of %s, which they may not read, and gets %+v, want the answer to a search that nobody made, %+v",
 							store.RequestRole, version, reader, search.name, got, none)
 					}
-					if owned[key] == none {
-						t.Errorf("control: %s %s gets for %s on the owner's pool the answer to a search that nobody made, so the check could not tell a hidden record from a shown one", version, reader, search.name)
+					if policiesOff[key] == none {
+						t.Errorf("control: %s %s got for %s while every project was public the answer to a search that nobody made, so the check could not tell a hidden record from a missing one", version, reader, search.name)
 					}
 					continue
 				}
@@ -197,9 +207,10 @@ func TestASearchRecordHiddenFromItsSenderTakesNoOpenedHitAndAnswersAsAMissingOne
 }
 
 // TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker: bob's search answered a first SEEN issue, a HIDDEN
-// issue and a second SEEN issue. bob opens hits of it on the owner's pool and on the request pool, before and
-// after HIDDEN is private to alice. Each hit is stored at the rank that bob sent, a hit at another item's rank
-// and alice's hit are refused, and bob reads his search's results and opened hits at their numbers each time.
+// issue and a second SEEN issue. bob opens hits of it through each version of the route, on the owner's pool
+// and on the request pool, before and after HIDDEN is private to alice. Each hit is stored at the rank that bob
+// sent, a hit at another item's rank and alice's hit are refused, and bob reads his search's results and opened
+// hits at their numbers each time.
 func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -229,28 +240,25 @@ func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 		return found
 	}
 	var opened []storedOpenedHit
-	version := 0
-	open := func(phase string, on http.Handler, rank int, id string) {
+	open := func(phase string, on http.Handler, path string, rank int, id string) {
 		t.Helper()
-		path := []string{"/api/v1", "/api/v2"}[version%2]
-		version++
 		response := openHit(t, on, path, search, "bob", uuid.NewString(), map[string]any{"kind": "issue", "id": id, "rank": rank})
 		if response.Code != http.StatusCreated {
-			t.Fatalf("%s: bob opens %s at rank %d: %d %s, want 201", phase, id, rank, response.Code, response.Body.String())
+			t.Fatalf("%s: %s bob opens %s at rank %d: %d %s, want 201", phase, path, id, rank, response.Code, response.Body.String())
 		}
 		if answer := apitest.DecodeBody[storedOpenedHit](t, response); answer.Rank != rank {
-			t.Errorf("%s: bob's hit of %s is answered at rank %d, want %d, its place in the search", phase, id, answer.Rank, rank)
+			t.Errorf("%s: %s bob's hit of %s is answered at rank %d, want %d, its place in the search", phase, path, id, answer.Rank, rank)
 		}
 		opened = append(opened, storedOpenedHit{Rank: rank, Kind: "issue", ItemID: id})
-		requireOpenedHits(t, database, fmt.Sprintf("%s: bob's hit of %s at rank %d", phase, id, rank), search, opened...)
+		requireOpenedHits(t, database, fmt.Sprintf("%s: %s bob's hit of %s at rank %d", phase, path, id, rank), search, opened...)
 	}
-	refuse := func(phase string, on http.Handler) {
+	refuse := func(phase string, on http.Handler, path string) {
 		t.Helper()
-		requireOpenedHitRefused(t, phase+": bob's second seen issue at the rank of the hidden one",
-			openHit(t, on, "/api/v2", search, "bob", uuid.NewString(), map[string]any{"kind": "issue", "id": second, "rank": 2}), apicode.OpenedHitNotAtRank)
-		requireOpenedHitRefused(t, phase+": alice's hit of bob's search",
-			openHit(t, on, "/api/v2", search, "alice", uuid.NewString(), map[string]any{"kind": "issue", "id": first, "rank": 1}), apicode.SearchRecordNotYours)
-		requireOpenedHits(t, database, phase+": after the refused hits", search, opened...)
+		requireOpenedHitRefused(t, phase+": "+path+" bob's second seen issue at the rank of the hidden one",
+			openHit(t, on, path, search, "bob", uuid.NewString(), map[string]any{"kind": "issue", "id": second, "rank": 2}), apicode.OpenedHitNotAtRank)
+		requireOpenedHitRefused(t, phase+": "+path+" alice's hit of bob's search",
+			openHit(t, on, path, search, "alice", uuid.NewString(), map[string]any{"kind": "issue", "id": first, "rank": 1}), apicode.SearchRecordNotYours)
+		requireOpenedHits(t, database, phase+": "+path+" after the refused hits", search, opened...)
 	}
 	read := func(phase string, wholeIDs bool) {
 		t.Helper()
@@ -285,30 +293,38 @@ func TestAnOpenedHitKeepsTheNumberOfItsHitForItsMaker(t *testing.T) {
 	}
 
 	const off = "the policies off, on the owner's pool"
-	open(off, handler, 2, hidden)
-	open(off, handler, 3, second)
-	refuse(off, handler)
+	open(off, handler, "/api/v1", 2, hidden)
+	open(off, handler, "/api/v2", 3, second)
+	refuse(off, handler, "/api/v2")
 	read(off, true)
 	requests, roles := openedHitsOnRequests(t, database, served)
 	read("the policies on", true)
-	open("every project public, the policies on, on the request pool", requests, 1, first)
-	refuse("every project public, the policies on, on the request pool", requests)
-	requireRequestRole(t, roles, "every project public")
-	open("every project public, the policies on, on the owner's pool", handler, 2, hidden)
-	refuse("every project public, the policies on, on the owner's pool", handler)
-	read("the policies on", true)
-	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
-	open("HIDDEN private, on the request pool", requests, 3, second)
-	refuse("HIDDEN private, on the request pool", requests)
-	requireRequestRole(t, roles, "HIDDEN private")
-	open("HIDDEN private, on the owner's pool", handler, 1, first)
-	refuse("HIDDEN private, on the owner's pool", handler)
-	read("HIDDEN private", false)
+	for _, step := range []struct {
+		phase         string
+		rank, ownRank int
+		id, ownID     string
+		wholeIDs      bool
+		before        func()
+	}{
+		{"every project public", 1, 2, first, hidden, true, func() {}},
+		{"HIDDEN private", 3, 1, second, first, false, func() { testserver.MakeProjectPrivate(t, database, deps, "HIDDEN") }},
+	} {
+		step.before()
+		for _, path := range []string{"/api/v1", "/api/v2"} {
+			onRequests := step.phase + ", on the request pool"
+			open(onRequests, requests, path, step.rank, step.id)
+			refuse(onRequests, requests, path)
+			requireRequestRole(t, roles, onRequests+", "+path)
+		}
+		open(step.phase+", on the owner's pool", handler, "/api/v2", step.ownRank, step.ownID)
+		refuse(step.phase+", on the owner's pool", handler, "/api/v1")
+		read(step.phase, step.wholeIDs)
+	}
 }
 
 // TestEachFullCallerOpensAHitOfItsOwnSearch: with every project public, a caller whose credential names no
-// person stores its hit as a person does, and so does each caller of a search that was stored before its record
-// had keys. Every other caller is refused as another caller and stores nothing.
+// person stores its hit on the request pool as a person does, and so does each caller of a search that was stored
+// before its record had keys. Every other caller is refused as another caller and stores nothing.
 func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -316,28 +332,31 @@ func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
 	const jobToken, accountToken = "a-job-token-held-to-one-project", "an-account-token-without-a-project"
 	rig.Broker.Says(jobToken, apitest.LiveJobNamedToken(rig.Caller.Jkt))
 	rig.Broker.Says(accountToken, apitest.PersonlessAccountToken(rig.Caller.Jkt))
-	type send func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
+	requests, roles := openedHitsOnRequests(t, rig.Database, rig.Served)
+	type send func(t *testing.T, on http.Handler, method, path string, body map[string]any) *httptest.ResponseRecorder
 	under := func(token string) send {
-		return func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-			return rig.Send(t, token, method, path, body)
+		return func(t *testing.T, on http.Handler, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			response := httptest.NewRecorder()
+			on.ServeHTTP(response, rig.Caller.Presenting(t, method, path, token, body))
+			return response
 		}
 	}
 	callers := []struct {
 		name, maker string
 		send        send
 	}{
-		{"alice", "alice", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")
+		{"alice", "alice", func(t *testing.T, on http.Handler, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, on, method, path, body, "alice")
 		}},
-		{"the shared token", "the shared token", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, method, path, body)
+		{"the shared token", "the shared token", func(t *testing.T, on http.Handler, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, on, method, path, body)
 		}},
-		{"the shared token naming a session", "the shared token", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+		{"the shared token naming a session", "the shared token", func(t *testing.T, on http.Handler, method, path string, body map[string]any) *httptest.ResponseRecorder {
 			named := maps.Clone(body)
 			if named != nil {
 				named["actor"] = map[string]any{"kind": "session", "id": "session-that-a-shared-token-names"}
 			}
-			return apitest.BearerRequest(t, rig.Handler, method, path, named)
+			return apitest.BearerRequest(t, on, method, path, named)
 		}},
 		{"a job's token held to one project", "the job", under(jobToken)},
 		{"the token of a service's account", "the account", under(accountToken)},
@@ -346,7 +365,7 @@ func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			for _, keys := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s %s keys=%t", caller.name, version, keys), func(t *testing.T) {
-					found := caller.send(t, http.MethodGet, "/api/v1/search?q=lanternwick", nil)
+					found := caller.send(t, rig.Handler, http.MethodGet, "/api/v1/search?q=lanternwick", nil)
 					search := apitest.SearchIDOf(t, "the search of "+caller.name, found)
 					hits := apitest.DecodeBody[displaymodel.SearchResponse](t, found).Results
 					if len(hits) == 0 {
@@ -359,12 +378,13 @@ func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
 					path, body := version+"/search-records/"+search+"/opened-hits", openedHitOf(hits[0], 1)
 					for _, other := range callers {
 						if other.maker != caller.maker {
-							requireOpenedHitRefused(t, other.name+" opens a hit of "+caller.name, other.send(t, http.MethodPost, path, body), apicode.SearchRecordNotYours)
+							requireOpenedHitRefused(t, other.name+" opens a hit of "+caller.name, other.send(t, requests, http.MethodPost, path, body), apicode.SearchRecordNotYours)
 						}
 					}
 					requireOpenedHits(t, rig.Database, "after the refused hits", search)
-					apitest.RequireTaken(t, caller.name+" opens a hit of its own search", caller.send(t, http.MethodPost, path, body), http.StatusCreated)
+					apitest.RequireTaken(t, caller.name+" opens a hit of its own search", caller.send(t, requests, http.MethodPost, path, body), http.StatusCreated)
 					requireOpenedHits(t, rig.Database, caller.name+"'s own hit", search, storedOpenedHit{Rank: 1, Kind: hits[0].Kind, ItemID: hits[0].ID})
+					requireRequestRole(t, roles, caller.name+" "+version)
 				})
 			}
 		}
