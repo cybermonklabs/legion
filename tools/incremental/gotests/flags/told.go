@@ -23,13 +23,26 @@ import (
 //go:embed told.go.txt
 var toldGo []byte
 
-// asksGo goes into syscall and into internal/testlog, and logGo into the second alone.
+// asksGo goes into syscall and into internal/testlog, standsGo into the first alone, and logGo into the second.
 const (
 	asksGo = `
 import _ "unsafe" // for go:linkname
 
 //go:linkname legionHears runtime.legionHears
 func legionHears(kind, name string)
+`
+	// A child of a test that is the same program can begin in another directory, and then its names mean other files. No package opens a file
+	// before syscall is ready.
+	standsGo = `
+var _ = legionStands()
+
+func legionStands() bool {
+	var dir [PathMax]byte
+	if n, err := Getcwd(dir[:]); err == nil && n > 1 && dir[0] == '/' {
+		legionHears("D", string(dir[:n-1]))
+	}
+	return true
+}
 `
 	// Package os tells a logger of each file that it opens or looks at, once there is one. With this there always is one, and the one of
 	// package testing hears of everything that it would hear of otherwise. Most of it comes from syscall as well, which has callers beside
@@ -193,7 +206,7 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 	if err := os.MkdirAll(out, 0o755); err != nil {
 		return nil, "", err
 	}
-	for path, text := range map[string][]byte{"runtime": toldGo, "syscall": []byte(generated + "package syscall\n" + asksGo),
+	for path, text := range map[string][]byte{"runtime": toldGo, "syscall": []byte(generated + "package syscall\n" + asksGo + standsGo),
 		"internal/testlog": []byte(generated + "package testlog\n" + asksGo + logGo)} {
 		at := slices.IndexFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == path })
 		if at < 0 {
@@ -355,6 +368,8 @@ func hear(dir string) (*heard, error) {
 		return nil, err
 	}
 	first := 0
+	// stands are the directories in which the children are.
+	stands := map[int]string{}
 	for line := range strings.Lines(string(text)) {
 		kind, rest := line[0], strings.TrimSuffix(line[1:], "\n")
 		switch verb := verbs[kind]; {
@@ -374,19 +389,35 @@ func hear(dir string) (*heard, error) {
 			switch {
 			case colon < 0 || err != nil:
 				h.anything = fmt.Sprintf("nobody can read a line of what it was told and asked for: %q", line)
-				if verb != "" || kind == 'B' {
+				if verb != "" || kind == 'B' || kind == 'D' {
 					h.lost = h.anything
 				}
 			case kind == 'B' && first == 0:
 				first = n
 			case kind == 'B':
+				delete(stands, n)
+			case kind == 'D':
+				stands[n] = rest[:colon]
 			case kind == 'L' || kind == 'N':
 				h.places = append(h.places, At{File: rest[:colon], Line: n, Name: kind == 'N'})
 			case verb == "":
 				h.anything = fmt.Sprintf("it was told a place that nobody can read: %q", line)
-			case n == first || kind != 'C' && filepath.IsAbs(rest):
-				// Nobody knows in which directory a child began, and so what its other names mean.
+			case n == first:
 				h.asked = append(h.asked, Ask{verb, rest[:colon]})
+			default:
+				name := rest[:colon]
+				if !filepath.IsAbs(name) {
+					if stands[n] == "" {
+						h.lost = fmt.Sprintf("its child asked for %q, and nobody knows in which directory", name)
+					}
+					// Where the directory is a link, a name with two dots means another file than it seems to, so nothing is made shorter here.
+					name = stands[n] + "/" + name
+				}
+				if kind == 'C' {
+					stands[n] = name
+				} else {
+					h.asked = append(h.asked, Ask{verb, name})
+				}
 			}
 		}
 	}

@@ -12,7 +12,8 @@
 //
 // Nobody here hears these, and go test does not either:
 //   - which files a program uses that a test started. Such a process is kept only while the built test program is the same file, which is all
-//     that go test asks for, and a change of a file that only the started program reads goes unnoticed;
+//     that go test asks for, and a change of a file that only the started program reads goes unnoticed. Only where a test starts its own
+//     program again is that one heard too, unless it gets an empty environment;
 //   - code that looks through all variables with os.Environ;
 //   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
 //   - what a server answers.

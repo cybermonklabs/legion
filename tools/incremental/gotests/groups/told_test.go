@@ -242,19 +242,22 @@ func TestWhatAProcessLeftIsReadOrCountsAsAnything(t *testing.T) {
 		asked string
 		lost  bool
 	}{
-		"nobody began":             {"", 0, nil, "", true},
-		"one began":                {"B:7\n", 0, &flags.Said{}, "", false},
-		"two, and two places":      {"B:7\nL/c.go:7\nB:8\nN/c.go:3\n", 0, &flags.Said{Told: []flags.At{{File: "/c.go", Line: 7}, {File: "/c.go", Line: 3, Name: true}}}, "", false},
-		"what nobody can read":     {"B:7\n?x:1:0\n", 0, &flags.Said{Anything: "?"}, "", false},
-		"a place without a line":   {"B:7\nL/c.g\n", 0, &flags.Said{Anything: "?"}, "", false},
-		"a process was killed":     {"B:7\nL/c.\x00\x00\x00\x00\x00", 0, &flags.Said{Anything: "?"}, "", true},
-		"a line with a hole":       {"B:7\nO/a\x00\x00\x00O/b:7\n", 0, &flags.Said{Anything: "?"}, "", true},
-		"more than the file holds": {"B:7\n", much, &flags.Said{Anything: "?"}, "", true},
-		"files and variables":      {"B:7\nEHOME\nO/a:7\nSb:c:7\nC/d:7\nOe:7\n", 0, &flags.Said{}, "getenv HOME, open /a, stat b:c, chdir /d, open e", false},
-		"a file without a process": {"B:7\nO/a\n", 0, &flags.Said{Anything: "?"}, "", true},
-		"a name with a line's end": {"B:7\nX\n", 0, &flags.Said{}, "", true},
-		"a child stands elsewhere": {"B:7\nC/d:7\nP/bin/x\nB:8\nC/e:8\nOf:8\nO/g:8\nOh:7\n", 0, &flags.Said{Started: "/bin/x"}, "chdir /d, open /g, open h", false},
-		"it became another one":    {"B:7\nPx\nB:7\nOh:7\n", 0, &flags.Said{Started: "x"}, "open h", false},
+		"nobody began":                  {"", 0, nil, "", true},
+		"one began":                     {"B:7\n", 0, &flags.Said{}, "", false},
+		"two, and two places":           {"B:7\nL/c.go:7\nB:8\nN/c.go:3\n", 0, &flags.Said{Told: []flags.At{{File: "/c.go", Line: 7}, {File: "/c.go", Line: 3, Name: true}}}, "", false},
+		"what nobody can read":          {"B:7\n?x:1:0\n", 0, &flags.Said{Anything: "?"}, "", false},
+		"a place without a line":        {"B:7\nL/c.g\n", 0, &flags.Said{Anything: "?"}, "", false},
+		"a process was killed":          {"B:7\nL/c.\x00\x00\x00\x00\x00", 0, &flags.Said{Anything: "?"}, "", true},
+		"a line with a hole":            {"B:7\nO/a\x00\x00\x00O/b:7\n", 0, &flags.Said{Anything: "?"}, "", true},
+		"more than the file holds":      {"B:7\n", much, &flags.Said{Anything: "?"}, "", true},
+		"files and variables":           {"B:7\nEHOME\nO/a:7\nSb:c:7\nC/d:7\nOe:7\n", 0, &flags.Said{}, "getenv HOME, open /a, stat b:c, chdir /d, open e", false},
+		"a file without a process":      {"B:7\nO/a\n", 0, &flags.Said{Anything: "?"}, "", true},
+		"a name with a line's end":      {"B:7\nX\n", 0, &flags.Said{}, "", true},
+		"a child stands elsewhere":      {"B:7\nC/d:7\nP/bin/x\nB:8\nC/e:8\nOf:8\nO/g:8\nOh:7\n", 0, &flags.Said{Started: "/bin/x"}, "chdir /d, open /e/f, open /g, open h", false},
+		"a child began elsewhere":       {"B:7\nD/d:7\nB:8\nD/e:8\nOf:8\nCg/..:8\nSh:8\nOh:7\n", 0, &flags.Said{}, "open /e/f, stat /e/g/../h, open h", false},
+		"a child is nobody knows where": {"B:7\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
+		"a child's number comes again":  {"B:7\nB:8\nD/e:8\nB:8\nOf:8\n", 0, &flags.Said{}, "", true},
+		"it became another one":         {"B:7\nPx\nB:7\nOh:7\n", 0, &flags.Said{Started: "x"}, "open h", false},
 	} {
 		dir := t.TempDir()
 		f := filepath.Join(dir, "told")
