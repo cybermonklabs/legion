@@ -703,6 +703,22 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	landsOnBoard(t, rig, snapshot.Body, delta)
 }
 
+// TestACloseThatRetitlesReachesAnOpenLegionBoard: one write that closes an issue and changes its title
+// logs issue.closed and no issue.updated, and the open board is sent the new title.
+func TestACloseThatRetitlesReachesAnOpenLegionBoard(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, rig.Clock.Now(), "HUB")
+	conn, snapshot := openBoard(t, rig)
+	rig.SettlePastQuiet(t)
+
+	patchHubIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "Closed under a new title", "status": "done"})
+	rig.PassQuiet(t)
+	delta := conn.EventDelta(t, rig.Database, "b")
+	testserver.RequireBoardTitles(t, "the delta after the close", delta.Set["columns"], map[string]string{"HUB-4": "Closed under a new title"})
+	landsOnBoard(t, rig, snapshot.Body, delta)
+}
+
 // TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the moment
 // a changed view is due inside the worker's arm of its timer, after the worker has read the clock and
 // before the arm reads it, where a test's move can land when the race detector slows the worker. A
