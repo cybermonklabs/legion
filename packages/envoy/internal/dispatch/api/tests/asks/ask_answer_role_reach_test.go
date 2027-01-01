@@ -30,9 +30,9 @@ func TestAnAnswerNamesNoRoleOfAProjectItsAnswererMayNotReach(t *testing.T) {
 	if answered.Code != http.StatusOK {
 		t.Fatalf("carol's answer: status=%d body=%s, want 200", answered.Code, answered.Body.String())
 	}
-	recorded := answeredParties(t, database, ask.ID)
+	recorded := apitest.AnsweredParties(t, database, ask.ID)
 	want := []string{"role:legion-test-test-1-reviewer"}
-	if len(recorded) != 1 || !slices.Equal(slices.Sorted(slices.Values(recorded[0].targets)), want) {
+	if len(recorded) != 1 || !slices.Equal(slices.Sorted(slices.Values(recorded[0].Targets)), want) {
 		t.Fatalf("carol's answer records named_targets %+v, want %v: the role of TEST she sees, and none of PRIV", recorded, want)
 	}
 }
