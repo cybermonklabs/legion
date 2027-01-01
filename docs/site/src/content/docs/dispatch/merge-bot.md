@@ -686,7 +686,9 @@ read listing on its ref after that grace takes the same path, retaining its sele
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
 While a landing is open the bot takes a step each 30 seconds (`mergebot.LandingInterval`), and a new
-judgment of the merge window wakes it for one after 15 seconds.
+judgment of the merge window wakes it for one after 15 seconds. The bot keeps that pace while the
+start sweep of a repository in land or drain mode finds the window's lease held (see "Before the
+cutover, and stagings another mode started").
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
@@ -945,6 +947,10 @@ waits for the window's next judgment. A step that starts and lands nothing reads
 The passed staging stays in flight, and the group the bot records says `ruleset_not_cut_over`
 (`waits` in `GET /api/v2/merge-bot/groups`). In land mode the bot also starts no staging while those
 rules stand, or before its start sweep of standing successes is done, since it could not land one.
+The start sweep takes the merge window's lease, which a pass of the window holds while its judgment
+wakes the bot. Where the sweep finds the lease held, the bot keeps the landing's pace (a step each
+30 seconds, a staging step after 15) until the sweep takes the lease; a sweep that took the lease and
+could not read GitHub waits the 2 minutes of a staging step.
 A successful `required-set --profile cutover-rollback` check, whose ruleset requires only `ci`,
 does not meet this landing guard. Drain is not held, so it still clears standing successes.
 

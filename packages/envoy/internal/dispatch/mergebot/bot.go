@@ -174,6 +174,7 @@ type Bot struct {
 	landingClocks map[string]*landingClock
 	stagingClaims map[string]time.Time
 	startHolds    map[string]*startHold
+	sweepMissed   map[string]bool
 	compareAfter  map[string]time.Time
 	comparedLast  map[string]map[string]bool
 	inactiveAt    time.Time
@@ -299,7 +300,8 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 }
 
 // Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, or at each
-// Intervals.Landing while a landing is open, until ctx ends.
+// Intervals.Landing while a landing is open or a start sweep found the window's lease held, until
+// ctx ends.
 func (b *Bot) Run(ctx context.Context) {
 	b.init()
 	pace := b.stepPace()

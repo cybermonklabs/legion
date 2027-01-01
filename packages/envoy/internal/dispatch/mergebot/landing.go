@@ -1659,7 +1659,7 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 	if err != nil {
 		return
 	}
-	if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+	ran, err := b.WindowLease(ctx, func(ctx context.Context) error {
 		merges, err := store.UnsettledMerges(ctx, repo)
 		if err != nil {
 			return err
@@ -1683,9 +1683,29 @@ func (b *Bot) sweepUnmergedChecks(ctx context.Context, repo string) {
 			return b.drain(ctx, store, reads, writes, repo)
 		}
 		return nil
-	}); err != nil {
+	})
+	if err != nil {
 		b.log().Warn("dispatch: merge bot: reset merge-bot on unmerged heads", "repo", repo, "error", err)
 	}
+	b.noteSweepLease(repo, ran)
+}
+
+// noteSweepLease keeps repo in sweepMissed while its start sweep is not done and its last try found
+// the window's lease held: LeasedPass then runs nothing and answers false. A pass of the window holds
+// the lease while its judgment wakes the bot (OnEvaluation), so the step that a judgment wakes is the
+// one most likely to find it held, and a land-mode staging starts only after the sweep. The bot then
+// tries again at the landing's pace (stagingPace, stepPace), not a whole staging interval later. A
+// sweep that took the lease and failed keeps the staging interval, so a GitHub that does not answer is
+// not asked more often.
+func (b *Bot) noteSweepLease(repo string, ran bool) {
+	if ran || b.swept[repo] {
+		delete(b.sweepMissed, repo)
+		return
+	}
+	if b.sweepMissed == nil {
+		b.sweepMissed = map[string]bool{}
+	}
+	b.sweepMissed[repo] = true
 }
 
 func (b *Bot) sweepAtStart(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, landing []MergeAction) (bool, error) {
