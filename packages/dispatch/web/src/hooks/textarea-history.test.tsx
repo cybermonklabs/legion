@@ -3,13 +3,7 @@ import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { writeTriggerPick } from "../agent-view/ReferenceTriggers";
-import {
-  appendToDraft,
-  HOST_WRITES_ATTRIBUTE,
-  replaceInTextarea,
-  takeNormalized,
-} from "./textarea-edit";
+import { writeTriggerPick } from "../features/agent-view/ReferenceTriggers";
 import {
   announce,
   box,
@@ -28,7 +22,13 @@ import {
   selection,
   typeLate,
   withInsertText,
-} from "./textarea-history-fixture";
+} from "../features/conversation/textarea-history-fixture";
+import {
+  appendToDraft,
+  HOST_WRITES_ATTRIBUTE,
+  replaceInTextarea,
+  takeNormalized,
+} from "../lib/textarea-edit";
 
 const START = Math.ceil(performance.timeOrigin) + 1000;
 
