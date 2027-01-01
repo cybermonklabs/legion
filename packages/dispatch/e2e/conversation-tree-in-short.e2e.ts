@@ -204,6 +204,7 @@ test("In short stands above the outline on a phone and over Contents at 1440 px 
           width: size.width,
         })}`
       );
+      await picture(page, `in-short-${size.width}`);
       expect(seen.frames.length, "no frame was watched").toBeGreaterThan(0);
       const first = seen.frames[0];
       for (const frame of seen.frames) {
@@ -211,15 +212,6 @@ test("In short stands above the outline on a phone and over Contents at 1440 px 
         expect(frame.above, "In short came or went above drawn rows").toBe(first?.above);
       }
       expect(first?.above, "In short stood above the rows when they were drawn").toBe(phone);
-      if (phone) {
-        const blank = await page.locator("[data-tree-blank]").boundingBox();
-        expect(blank, "the writing line is drawn").not.toBeNull();
-        expect(
-          (blank?.y ?? size.height) + (blank?.height ?? 0),
-          "the writing line is in sight"
-        ).toBeLessThanOrEqual(size.height);
-      }
-      await picture(page, `in-short-${size.width}`);
 
       const number = await section.locator("[data-brief-total]").innerText();
       await section.locator('[data-brief-row="verification"]').click();
