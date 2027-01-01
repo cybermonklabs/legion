@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -418,5 +419,50 @@ func TestATaskWaitsForWhatAnActorsFormerAgentLeft(t *testing.T) {
 	}
 	if err := w.formerPodScopeEnded(ctx, &scopeEnds{err: runtime.ErrPodGone}, actor); err != nil {
 		t.Fatalf("formerPodScopeEnded of a gone actor = %v, want nil", err)
+	}
+}
+
+type actorScopeRuntime struct {
+	runtime.Runtime
+	*scopeEnds
+}
+
+// A closed task grant waits for the native task scope of a task that ran in an issue's actor, as
+// for one in its pod: the check asks the actor runtime whether the generation drained and names the
+// claim while it has not, and passes once it has. The control is the check as it was, which read
+// Sandbox locators alone: it asks nothing for the actor's launch and the test fails there.
+func TestAClosedTaskGrantWaitsForAnActorsNativeTaskScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	token := claim.Token("legion-legion-legion-208-implementer")
+	issue, ok := token.Issue()
+	if !ok {
+		t.Fatalf("the claim %s names no issue", token)
+	}
+	actor := runtime.Locator{Runtime: runtime.RuntimeActors, Claim: token, Incarnation: runtime.ActorIncarnation("uid-a", 3),
+		Actor: &runtime.ActorLocator{Atespace: "legion-legion", Name: "legion-208-abcdefgh", UID: "uid-a", Role: claim.RoleImplementer, RoleGeneration: 3}}
+	launches := []store.SavedTaskLaunch{{Claim: token, Issue: issue, ProcessGeneration: 3, ProcessLocator: &actor}}
+	check := func(scopes *scopeEnds) (string, error) {
+		w := &workflowRuntime{bootStore: st, projectID: "legion",
+			outbox: &outbox{supervisor: &supervisor{deps: supervise.Deps{Runtime: actorScopeRuntime{scopeEnds: scopes}}}}}
+		return w.nativeTaskScopeWait(ctx, issue, launches)
+	}
+
+	running := &scopeEnds{}
+	waiting, err := check(running)
+	if err != nil || !strings.Contains(waiting, "the native task scope of claim "+string(token)+" generation 3 has not drained") {
+		t.Fatalf("the check while the actor's launcher has not said = %q, %v; want a wait naming the claim and generation", waiting, err)
+	}
+	if !slices.Equal(running.asked, []uint64{3}) {
+		t.Fatalf("the check asked for generations %v, want the actor role's generation 3", running.asked)
+	}
+	if waiting, err := check(&scopeEnds{end: true}); waiting != "" || err != nil {
+		t.Fatalf("the check once the launcher says the scope drained = %q, %v; want no wait", waiting, err)
 	}
 }

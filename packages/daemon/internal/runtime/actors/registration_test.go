@@ -319,6 +319,79 @@ func TestTheActorRuntimeRefusesToReadPodDriftOrReplaceAPod(t *testing.T) {
 	}
 }
 
+// A task's start in an issue's actor keeps the actor the daemon selected. The runtime places a task
+// in the issue's live actor and reports each slot or role that actor's launcher does not serve. A
+// start that names that actor runs the daemon's preparation hook with its locator before the start
+// frame goes out. A start that names another actor is refused with runtime.ErrTaskPodHeld, a hook
+// that refuses stops the start with runtime.ErrTaskPreparation, and neither sends a start. The
+// control is a runtime that places every slot and skips the hook: the test fails at the lacking slot.
+func TestATaskStartInAnActorKeepsItsSelectedActorAndCustody(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, func(o *Options) {
+		o.IssueRoles = []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester}
+	})
+	if uid, _, err := g.r.TaskPodPlacement(g.ctx, testIssue, claim.Agent(claim.RoleTester), claim.RoleTester); uid != "" || err != nil {
+		t.Fatalf("the placement before the issue has an actor = %q, %v; want none", uid, err)
+	}
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleArchitect, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	for _, tc := range []struct {
+		slot claim.Agent
+		role claim.Role
+		want runtime.PodLack
+	}{
+		{claim.Agent(claim.RoleTester), claim.RoleTester, runtime.PodLack{}},
+		{"implementer-2", claim.RoleImplementer, runtime.PodLack{Slot: true}},
+		{claim.Agent(claim.RoleReviewer), claim.RoleReviewer, runtime.PodLack{Slot: true, Role: true}},
+	} {
+		uid, lack, err := g.r.TaskPodPlacement(g.ctx, testIssue, tc.slot, tc.role)
+		if err != nil || uid != owner.UID || lack != tc.want {
+			t.Errorf("the placement of slot %s, role %s = %q, %+v, %v; want the actor %s lacking %+v", tc.slot, tc.role, uid, lack, err, owner.UID, tc.want)
+		}
+	}
+
+	task := g.spec(testIssue, claim.RoleTester, 1)
+	task.TaskPodUID = owner.UID
+	var prepared []runtime.Locator
+	task.PrepareTaskPodStart = func(_ context.Context, loc runtime.Locator) error {
+		if _, started := g.launcherStart(task.Claim, task.Generation); started {
+			t.Error("the start frame went out before the preparation hook ran")
+		}
+		prepared = append(prepared, loc)
+		return nil
+	}
+	if _, err := g.r.Spawn(g.ctx, task); err != nil {
+		t.Fatalf("a task start that names the issue's actor = %v, want it started", err)
+	}
+	if len(prepared) != 1 || prepared[0].Claim != task.Claim || prepared[0].Actor == nil || prepared[0].Actor.UID != owner.UID {
+		t.Fatalf("the preparation hook ran with %+v, want once with the task's locator in actor %s", prepared, owner.UID)
+	}
+	testwait.Until(t, "the task's start frame", func() (shimwire.LauncherStart, bool) { return g.launcherStart(task.Claim, task.Generation) })
+
+	other := g.spec(testIssue, claim.RoleImplementer, 1)
+	other.TaskPodUID = "uid-of-another-actor"
+	called := false
+	other.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { called = true; return nil }
+	if _, err := g.r.Spawn(g.ctx, other); !errors.Is(err, runtime.ErrTaskPodHeld) || called {
+		t.Errorf("a task start that names another actor = %v with the hook called %t; want runtime.ErrTaskPodHeld and no hook", err, called)
+	}
+	if _, started := g.launcherStart(other.Claim, other.Generation); started {
+		t.Error("a task start that names another actor sent a start frame")
+	}
+
+	refused := g.spec(testIssue, claim.RoleImplementer, 2)
+	refused.TaskPodUID = owner.UID
+	refused.PrepareTaskPodStart = func(context.Context, runtime.Locator) error { return errors.New("the task's custody changed") }
+	if _, err := g.r.Spawn(g.ctx, refused); !errors.Is(err, runtime.ErrTaskPreparation) || !strings.Contains(err.Error(), "custody changed") {
+		t.Errorf("a task start whose hook refuses = %v, want runtime.ErrTaskPreparation naming the refusal", err)
+	}
+	if _, started := g.launcherStart(refused.Claim, refused.Generation); started {
+		t.Error("a task start whose hook refused sent a start frame")
+	}
+}
+
 // LaunchSession answers the session a start gave its agent, the one the launcher's start frame
 // names: a fresh Claude Code start's new session ID, which the frame puts in the agent's
 // environment, and an Oh My Pi resume's session, which the frame's argv resumes. The later

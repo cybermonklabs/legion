@@ -55,8 +55,8 @@ type Codex struct {
 // for each start; nothing in it is read from Kubernetes.
 //
 //   - Spec is the role's spawn spec. It must pass runtime.ValidateSpawnSpec, and its Env may set no
-//     variable that the start sets itself. A task pod's start (Spec.TaskPodUID) is refused: an actor
-//     runs no task pod. A task's own worktree (Spec.TaskWorktree) is opened by the actor's launcher,
+//     variable that the start sets itself. A task's start in a selected pod (Spec.TaskPodUID) must
+//     name the actor the role runs in (ActorUID). A task's own worktree (Spec.TaskWorktree) is opened by the actor's launcher,
 //     as a pod's launcher opens it.
 //   - Project is the project key, LEGION_PROJECT. A spec that names its project must name this one.
 //   - ActorUID is the UID of the actor the role runs in, the role's POD_UID.
@@ -355,8 +355,8 @@ func (in Input) checked() (runtime.SpawnSpec, error) {
 		return spec, fmt.Errorf("the gh executable %q is not an absolute path", in.GH)
 	case spec.Role != claim.RoleController && in.Workspace == "":
 		return spec, fmt.Errorf("the %s of %s has no workspace", spec.Role, spec.Issue)
-	case spec.TaskPodUID != "":
-		return spec, fmt.Errorf("its spec starts it in the task pod %s, and an actor runs no task pod", spec.TaskPodUID)
+	case spec.TaskPodUID != "" && spec.TaskPodUID != in.ActorUID:
+		return spec, fmt.Errorf("its spec starts it in the selected pod %s, and it runs in actor %s", spec.TaskPodUID, in.ActorUID)
 	case runtime.Of(spec.Backend) != runtime.BackendCodex && !filepath.IsAbs(in.SessionDSNFile):
 		return spec, fmt.Errorf("the session store's DSN file %q is not an absolute path: Oh My Pi and Claude Code keep their sessions in the store, and the actor's launcher resumes a session only from there",
 			in.SessionDSNFile)

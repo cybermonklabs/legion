@@ -361,7 +361,7 @@ func TestAnActorStartRefusesAnInputNoActorCanRun(t *testing.T) {
 			in.Connect = "tcp://legion-daemon.legion.svc:13371"
 		}, "is not one the worker shim dials"},
 		{"no worker stream CA file", runtime.BackendCodex, func(in *actorstart.Input) { in.StreamCAFile = "" }, `worker stream's CA file "" is not an absolute path`},
-		{"a task pod's start", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "an actor runs no task pod"},
+		{"a task start in a pod other than its actor", runtime.BackendOmp, func(in *actorstart.Input) { in.Spec.TaskPodUID = "team-pod-uid" }, "its spec starts it in the selected pod team-pod-uid, and it runs in actor"},
 		{"an Oh My Pi start with no session store", runtime.BackendOmp, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
 		{"a Claude Code start with no session store", runtime.BackendClaude, func(in *actorstart.Input) { in.SessionDSNFile = "" }, "session store's DSN file"},
 		{"a Responses gateway over http", runtime.BackendCodex, func(in *actorstart.Input) { in.Codex.BaseURL = "http://models.legion.example/v1" }, "is not an https URL"},

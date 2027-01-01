@@ -2413,8 +2413,8 @@ func (w *workflowRuntime) nativeTaskScopeWait(ctx context.Context, issue string,
 	var native []store.SavedTaskLaunch
 	for _, launch := range local {
 		loc := launch.ProcessLocator
-		if !isOutsideTaskLaunch(launch) && launch.ProcessGeneration != 0 && loc != nil && loc.Sandbox != nil &&
-			loc.Sandbox.Container == runtime.IssuePodContainer {
+		if !isOutsideTaskLaunch(launch) && launch.ProcessGeneration != 0 && loc != nil &&
+			(loc.Sandbox != nil && loc.Sandbox.Container == runtime.IssuePodContainer || loc.Actor != nil) {
 			native = append(native, launch)
 		}
 	}

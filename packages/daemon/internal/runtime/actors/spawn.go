@@ -95,9 +95,21 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 
 	provisioning, cancel := context.WithTimeout(ctx, r.provisionBound)
 	defer cancel()
+	if spec.TaskPodUID != "" {
+		live, ok, err := r.owners.Live(provisioning, kind, key)
+		if err != nil {
+			return fail("find its selected actor", err)
+		}
+		if !ok || live.Deleting() || live.UID != spec.TaskPodUID {
+			return fail("keep the selected team actor", runtime.ErrTaskPodHeld)
+		}
+	}
 	owner, err := r.ensureActor(provisioning, kind, key)
 	if err != nil {
 		return fail("create its actor", err)
+	}
+	if spec.TaskPodUID != "" && owner.UID != spec.TaskPodUID {
+		return fail("keep the selected team actor", runtime.ErrTaskPodHeld)
 	}
 	link, err := r.ensureRunning(provisioning, owner)
 	if err != nil {
@@ -133,6 +145,11 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("compose its start", err)
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
+	if spec.PrepareTaskPodStart != nil {
+		if err := spec.PrepareTaskPodStart(starting, loc); err != nil {
+			return fail("confirm the task in its selected role slot", errors.Join(runtime.ErrTaskPreparation, err))
+		}
+	}
 	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, frame); err != nil {
 		var refused launcherconn.StartRefusal
