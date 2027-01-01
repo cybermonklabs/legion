@@ -16,4 +16,5 @@ type ServerHooks struct {
 	readWorkersTestHooks
 	resultsTestHooks
 	searchTestHooks
+	writeAttemptsTestHooks
 }

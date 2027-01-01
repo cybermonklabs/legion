@@ -52,9 +52,10 @@ type TestHooks struct {
 }
 
 type serverTestHooks struct {
-	Fanout           *TestHookFanout `json:"-" dispatch:"private"`
-	SlowWrites       sync.Map        `json:"-" dispatch:"private"`
-	SlowWritesArming sync.Mutex      `json:"-" dispatch:"private"`
+	Fanout           *TestHookFanout    `json:"-" dispatch:"private"`
+	SlowWrites       sync.Map           `json:"-" dispatch:"private"`
+	SlowWritesArming sync.Mutex         `json:"-" dispatch:"private"`
+	ConflictHook     *WriteConflictHook `json:"-" dispatch:"private"`
 
 	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
 	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
