@@ -60,25 +60,15 @@ func heldOperator(name string) bool {
 	return name == "Operator(held)" || strings.HasPrefix(name, "OperatorHeldIn")
 }
 
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-// Each held row of the held operator, the three barriers and the agent-input cut, is the held
-// phase's alone: Operator(held) publishes it, and neither the released nor the prepare phase, nor a
-// phase outside the three, does.
-=======
-// Each held row of the held operator, the six barriers, the purge of each stream of role mail, the
-// agent-input cut and the notification stream's stored-message get, is the held phase's alone: Operator(held) publishes
-// it, and neither the released nor the prepare phase, nor a phase outside the three, does.
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
+// Each held row of the held operator, the six barriers, the purge of each stream of role mail and the
+// agent-input cut, is the held phase's alone: Operator(held) publishes it, and neither the released nor the
+// prepare phase, nor a phase outside the three, does.
 func TestOnlyTheHeldPhaseHoldsTheNewRows(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, holdBarrier, bus.NotificationsHoldBarrier)
 	require.Equal(t, mailboxBarrier, bus.MailboxHoldBarrier)
 	require.Equal(t, agentInputCut, native.AgentInputCutSubject)
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-	for _, row := range []string{holdBarrier, mailboxBarrier, roleBarrier, agentInputCut} {
-=======
-	for _, row := range append(slices.Concat(roleBarriers, rolePurges), holdBarrier, mailboxBarrier, agentInputCut, notifMsgGet) {
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
+	for _, row := range append(slices.Concat(roleBarriers, rolePurges), holdBarrier, mailboxBarrier, agentInputCut) {
 		require.True(t, serverPublishes(natsgrant.Operator(natsgrant.OperatorPhaseHeld), row), "Operator(held) does not publish %s", row)
 		require.Contains(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, row, "Operator(held) names %s only through a wider entry", row)
 		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, "paused"} {

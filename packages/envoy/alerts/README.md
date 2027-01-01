@@ -1,12 +1,7 @@
 # Alert rules
 
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on fan-out's.
-`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's and `cmd/fanout/README.md` fan-out's.
-=======
-`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, and on the role service's.
-`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's, and `cmd/role-service/README.md` the role service's.
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
+`delivery.rules.yaml` holds the rule expression of each alert on the listener's registration and consumer series, on the delivery probe's series, on the read service's, on fan-out's, and on the role service's.
+`docs/architecture.md` ("Delivery and traffic series", "Registration refusals") describes the listener's and probe's series; `cmd/catchup/README.md` describes the read service's, `cmd/fanout/README.md` fan-out's, and `cmd/role-service/README.md` the role service's.
 Each rule names its threshold as a parameter, with its production value and the reason for that value, so a test sets a threshold while the expression stays one.
 The cluster deployment builds its alert policies from this file, and a load harness's rule evaluator reads the same file at a named commit: both can import `github.com/sjawhar/envoy/alertrules`, which loads and renders it.
 
@@ -649,12 +644,8 @@ Where no build is listed with it, or the roll has to wait, set `quietCopies` of 
 ## The rule tests
 
 `delivery.rules.test.yaml` names `delivery.rules.rendered.yaml` in its `rule_files` and runs under `promtool test rules`, from this directory.
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's, fan-out's and a Deployment's every 30 s and the listener's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
+Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's, fan-out's and a Deployment's every 30 s, and the listener's and the role service's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
 `fanout-day.rules.test.yaml` plays the whole day after a slice's last report with an `evaluation_interval` of 30 minutes, since promtool evaluates every rule at each step and has one step for a whole file.
-=======
-Its `evaluation_interval` is 30 s, and it gives the probe's input samples every 10 s, the read service's every 30 s, and the listener's and the role service's every 60 s, in groups of their own; each input series carries the scrape's target labels, `pod` and `instance`.
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
 For each rule it gives an input past the production threshold, whose alert fires, and an input at the threshold, whose alert list is empty.
 A group shows where its input stands with a `promql_expr_test` of the expression the rule compares with its threshold, at the evaluation its `alert_rule_test` names: refusals of one cause at 110 and at 100, a session without its consumer at 1 and at 0, a list that could not be compared at 1 for 10 minutes and three of them that go back to 0 after nine and a half, `lost` and `repair` restarts that sum to 6 and to 5 beside far more `redeliver` restarts, overdue messages at 2 and at 0, a last send 150 s and 120 s old, and a heartbeat with no answer 110 s and 80 s old.
 Each alert that fires is listed at the evaluation it fires at, and an empty alert list at each evaluation before it.
@@ -684,17 +675,10 @@ The expression test parses with the PromQL parser of the same release (below), a
 
 `check/` is a Go module of its own, `github.com/sjawhar/envoy/alerts/check`, with its own `go.mod` and `go.sum`.
 Its tests read the rules file and render it afresh with `alertrules`, so they hold the source and not only the committed render, and parse each rendered expression with `github.com/prometheus/prometheus/promql/parser` at `v0.316.0`.
-<<<<<<< 616ba38d3b96766bd8a7cc5d02dbac222d4d765f
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and fan-out serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `cmd/fanout`.
-`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheProgramCopiesOnTwoSetsOfServers` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
+They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service, fan-out and the role service serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup`, `cmd/fanout` and `internal/roleservice/server`.
+`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops`, `TestTheProgramCopiesOnTwoSetsOfServers` and `TestTheRoleServiceServesEverySeriesOfItsList` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
 
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe, the read service or fan-out, or is `kube_deployment_spec_replicas` or `kube_deployment_status_replicas_available`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
-=======
-They read the rule tests, the promtool row of `.github/ci-tools.yaml`, and the series that the listener, the probe, the read service and the role service serve, by their paths in the tree: `testdata/served-series.txt` of `cmd/listener`, `cmd/envoy-probe`, `cmd/catchup` and `internal/roleservice/server`.
-`TestTheListenerServesEverySeriesOfItsList`, `TestTheProbeServesEverySeriesOfItsList`, `TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops` and `TestTheRoleServiceServesEverySeriesOfItsList` write them under `-update` from the program's own `/metrics`: each `# TYPE` line, and the name and labels of each sample that carries labels.
-
-- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe, the read service or the role service, or is `kube_deployment_spec_replicas`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
->>>>>>> 482b7d13d1daee8dc0b627815267e551cb4dc0b3
+- `TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter`: each selector names its series by exactly one `__name__` matcher, an equality, each sample name an expression selects is served by the listener, the probe, the read service, fan-out or the role service, or is `kube_deployment_spec_replicas` or `kube_deployment_status_replicas_available`, and the test names each one it misses; a histogram's `# TYPE` family contributes only its `_bucket`, `_sum` and `_count` sample names, never the bare family name.
   Each value a label matcher of a selector selects or excludes is that label's value on a listed sample of the series, a sample without the label reading as empty: an equality or inequality matcher names its one value, and a regular expression the values `labels.Matcher.SetMatches` lists for it, `lost` and `repair` for `reason=~"lost|repair"`.
   A matcher on a label the scrape adds rather than the process (`project_id`, `location`, `cluster`, `namespace`, `job`, `instance` and `pod`, Managed Prometheus's target labels) is not read against the lists, which hold the process's own labels only.
   No list holds the labels of these two, which kube-state-metrics serves: a matcher of them may name `deployment` or a label that the scrape adds, whose values the test does not read, and the test refuses every other label.
