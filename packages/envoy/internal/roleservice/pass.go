@@ -41,14 +41,19 @@ func (e *Engine) Run(ctx context.Context) {
 // the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
 // at the end: the pass was not whole then. An engine runs one pass at a time.
 //
-// It makes the groups' records whole first, whoever serves the roles.
+// It makes the groups' records whole too, whoever serves the roles, and also if nobody can say who does. With a
+// clock that is too far from the store's it does nothing at all: a record's new number comes from that clock.
 func (e *Engine) Pass(ctx context.Context) error {
+	groupsErr := e.passGroups(ctx)
+	if errors.Is(groupsErr, errClock) {
+		return groupsErr
+	}
 	wholeErr := e.stores.Groups.MakeWhole(ctx)
 	if wholeErr != nil {
 		wholeErr = fmt.Errorf("make the groups' records whole: %w", wholeErr)
 	}
-	if err := e.passGroups(ctx); err != nil {
-		return errors.Join(wholeErr, err)
+	if groupsErr != nil {
+		return errors.Join(groupsErr, wholeErr)
 	}
 	mailErr := e.passMail(ctx)
 	standing, marksErr := e.standingMarks(ctx)

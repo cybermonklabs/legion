@@ -155,7 +155,11 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		relay.Arm(1000)
 		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
 		defer cancel()
+		before := time.Now()
 		got, err := s.reader.ReadGroup(ctx, bus.RoleGroupRest)
+		if asked := got.AskedAt.Sub(before); asked < 0 || asked > time.Second {
+			t.Errorf("the stores were asked %s after the call, want before they answered", asked)
+		}
 		if err != nil || !got.Equal(onService(1)) || got.Stores[0].Said != roles.GroupUnread || got.Stores[1].Said != roles.GroupGood || ctx.Err() == nil {
 			t.Errorf("the reader finds %+v (%v) after its time is up (%v), want %+v by the second store", got, err, ctx.Err(), onService(1))
 		}
@@ -277,8 +281,42 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		r.lose(t, groupsStream)
 	})
 
+	t.Run("in a process that has read the record of one group alone", func(t *testing.T) {
+		s := newReaderScene(t, r, onService(1))
+		if got, err := s.reader.ReadGroup(testwait.Context(t), bus.RoleGroupSmall); err != nil || !got.Equal(onService(1)) {
+			t.Fatalf("the reader finds %+v (%v), want %+v", got, err, onService(1))
+		}
+		for _, stream := range []string{groupsStream, copyStream} {
+			rolestoretest.Delete(t, r.conn, stream)
+		}
+		s.findsNothing("without both stores", nil)
+		for _, stream := range []string{groupsStream, copyStream} {
+			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[stream])
+		}
+	})
+
+	for i, silent := range []string{groupsStream, copyStream} {
+		away := []string{copyStream, groupsStream}[i]
+		t.Run("in a process that has read no record, while "+silent+" is silent and "+away+" is missing", func(t *testing.T) {
+			s := newReaderScene(t, r)
+			rolestoretest.Delete(t, r.conn, away)
+			relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+silent)
+			s.connectsAs(r.reader, relay.URL())
+			relay.Arm(1000)
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+			defer cancel()
+			got, err := s.reader.ReadGroup(ctx, bus.RoleGroupRest)
+			if err == nil || errors.Is(err, rolestore.ErrNoRoleService) || errors.Is(err, rolestore.ErrGroupsDenied) || got.Side != roles.GroupMoving {
+				t.Errorf("the reader finds %+v (%v), want an error that says neither that there is no role service nor that the hub refuses the right", got, err)
+			}
+			rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[away])
+		})
+	}
+
 	t.Run("in a process that has read no record", func(t *testing.T) {
 		s := newReaderScene(t, r, onService(1))
+		s.conn.Close()
+		s.findsNothing("on a closed connection", nil)
 		s.connectsAs(r.none, r.cluster.URL())
 		s.findsNothing("without the right to either store", rolestore.ErrGroupsDenied)
 		for _, stream := range []string{groupsStream, copyStream} {

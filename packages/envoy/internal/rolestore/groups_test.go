@@ -2,8 +2,10 @@ package rolestore_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -308,6 +311,8 @@ func passMakesBothAlike(t *testing.T, r *rig) {
 		"each store notes something of its own":                 {first: loses(onService(0)), second: restores(onService(0)), want: loses(restores(onService(0))), renumbered: true},
 		"the lower number notes a loss":                         {first: onService(5), second: loses(onListener(4)), want: loses(onService(0)), renumbered: true},
 		"the copy alone has a number":                           {first: onService(0), second: onService(3), want: onService(3)},
+		"the copy alone has a number, and another side":         {first: onListener(0), second: onService(3), want: onService(3)},
+		"the copy alone has a number, and the other a loss":     {first: loses(onService(0)), second: onService(3), want: loses(onService(0)), renumbered: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newGroupScene(t, r)
@@ -341,6 +346,41 @@ func passMakesBothAlike(t *testing.T, r *rig) {
 			}
 		})
 	}
+	for ahead, writes := range map[time.Duration]bool{11 * time.Second: false, -11 * time.Second: false, 10 * time.Second: true, -10 * time.Second: true} {
+		t.Run(fmt.Sprintf("with a clock that is %s ahead", ahead), func(t *testing.T) {
+			s := newGroupScene(t, r)
+			s.writesBoth(onListener(1))
+			s.writes(firstBucket, key, onService(5))
+			s.writes(copyBucket, key, loses(onService(4)))
+			s.opens()
+			now := time.Now()
+			clock := func() time.Time { return now }
+			stores := storetest.NewWorldOn(clock).Stores()
+			stores.Groups = groupsAt{s.stores.Groups, now.Add(-ahead)}
+			before := s.lastOfBoth()
+			err := roleservice.New(stores, roleservice.Options{Now: clock, Logger: slog.New(slog.DiscardHandler), Signals: s.signals}).Pass(testwait.Context(t))
+			after := s.lastOfBoth()
+			if (err == nil) != writes || (after[0] != before[0]) != writes || (after[1] != before[1]) != writes {
+				t.Errorf("Pass = %v, and the streams went from %v to %v, want a write in each: %t", err, before, after, writes)
+			}
+			s.says("after the pass", !writes)
+		})
+	}
+	t.Run("while nobody can read the other group", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(onService(1))
+		s.writes(firstBucket, key, onService(2))
+		for _, bucket := range bothBuckets {
+			for range rolestore.KeptValues {
+				s.spoil(t, "KV_"+bucket, bus.RoleGroupSmall, "an error")
+			}
+		}
+		s.opens()
+		if err := s.engine.Pass(testwait.Context(t)); err == nil {
+			t.Error("a pass is whole although nobody can say who serves the small group")
+		}
+		s.holdBoth("after the pass", key, text(t, key, onService(2)))
+	})
 	t.Run("the last number is above the time", func(t *testing.T) {
 		s := newGroupScene(t, r)
 		const high = 1 << 40
@@ -387,6 +427,17 @@ func passMakesBothAlike(t *testing.T, r *rig) {
 	})
 }
 
+type groupsAt struct {
+	roleservice.GroupRecords
+	at time.Time
+}
+
+func (g groupsAt) Read(ctx context.Context) (roleservice.Groups, error) {
+	answer, err := g.GroupRecords.Read(ctx)
+	answer.StoreTime = g.at
+	return answer, err
+}
+
 func passLeavesWhatNobodyServes(t *testing.T, r *rig) {
 	started := time.Now().Truncate(time.Millisecond)
 	const key = bus.RoleGroupRest
@@ -395,7 +446,7 @@ func passLeavesWhatNobodyServes(t *testing.T, r *rig) {
 		"two sides under one number":                   {record(onService(3)), record(onListener(3))},
 		"two sides without a number":                   {record(onService(0)), record(onListener(0))},
 		"a move began under one number":                {record(roles.Group{Side: roles.GroupService, StartedAt: started, Number: 3}), record(onService(3))},
-		"the copy alone has a number, and they differ": {record(onListener(0)), record(onService(3))},
+		"the copy alone has a number and the listener": {record(onService(0)), record(onListener(3))},
 		"a later release wrote the first store":        {`{"v":2,"side":"service"}`, record(onService(3))},
 		"a later release wrote the copy":               {record(onService(3)), `{"v":2,"side":"listener","what":"else"}`},
 	} {

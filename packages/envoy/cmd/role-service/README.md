@@ -194,13 +194,15 @@ Each group's record lies under one key in two buckets, `envoy_role_groups` (the 
 The service reads both, and `roles.JoinGroup` says what counts:
 
 - The record with the higher `number` counts, and a record without a number is older than each one with a number.
+  So where only the copy has a number, the copy counts, except for the case below.
   `leases_lost_at` and `restored_at` count from whichever bucket has the later time.
 
 - Where one bucket is missing, does not answer, or has no good record or an older one, the other bucket counts.
   No role stops.
 
 - Nobody serves the group where nobody can know which record is the later one.
-  That is so where both have one number and name different sides or `started_at` in one of them, and where only the copy has a number and the two differ.
+  That is so where both have one number and name different sides or `started_at` in one of them.
+  It is also so where only the copy has a number and names the listener, and the first bucket names another side or has a `started_at`.
   Write the right record into the first bucket with the next number.
 
 - Nobody serves the group while one bucket has a record of a later version than this release knows.
@@ -449,7 +451,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record, or deleted from a mailbox. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |
 | `envoy_role_service_messages_ended_total` | Messages that ended, by `how`: `receipt`, `refusal` or `age`. |
-| `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
+| `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, ends nothing by its age, and brings neither bucket of the groups' records up to the other. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
 | `envoy_role_service_group_stores_differ` | 1 while the two buckets of the groups' records do not agree, or one of them is missing or cannot be read. The roles go on with the other one, and the next minute pass puts it right. If it stays 1 for some minutes, the log says which bucket and why ("The two buckets of the groups' records"). |
 

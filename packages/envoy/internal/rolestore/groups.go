@@ -245,26 +245,33 @@ func (s storedGroup) differs(counts roles.Group) string {
 // A record without a number goes by its revision (roles.GroupMemory), and in a store that was made again that
 // one starts anew: no process that has read the former store follows it. So after such a write MakeWhole looks
 // again, and gives the record a number.
+//
+// After a write it reads both stores once more, so that the signal and the log say what they hold now.
 func (g groups) MakeWhole(ctx context.Context) error {
-	err := g.repair(ctx)
+	wrote, err := g.repair(ctx)
 	if errors.Is(err, roles.ErrOlderGroup) {
-		err = g.repair(ctx)
+		wrote, err = g.repair(ctx)
+	}
+	if wrote {
+		_, readErr := g.Read(ctx)
+		err = errors.Join(err, readErr)
 	}
 	return err
 }
 
-func (g groups) repair(ctx context.Context) error {
+func (g groups) repair(ctx context.Context) (wrote bool, err error) {
 	read, joined := g.both(ctx, groupKeys)
 	var failed []error
 	for _, key := range groupKeys {
 		if counts := joined[key]; counts.Group.Side != "" && !counts.Whole {
-			failed = append(failed, g.write(ctx, key, counts.Group, read[0].records[key], read[1].records[key]))
+			landed, err := g.write(ctx, key, counts.Group, read[0].records[key], read[1].records[key])
+			wrote, failed = wrote || landed, append(failed, err)
 		}
 	}
-	return errors.Join(failed...)
+	return wrote, errors.Join(failed...)
 }
 
-func (g groups) write(ctx context.Context, key string, counts roles.Group, stored ...storedGroup) error {
+func (g groups) write(ctx context.Context, key string, counts roles.Group, stored ...storedGroup) (wrote bool, err error) {
 	var text []byte
 	for _, s := range stored {
 		if text == nil && s.Said == roles.GroupGood && s.Group.Equal(counts) {
@@ -278,9 +285,8 @@ func (g groups) write(ctx context.Context, key string, counts roles.Group, store
 	}
 	if text == nil {
 		counts.Number = max(uint64(g.seen.now().Unix()), counts.Number+1)
-		var err error
 		if text, err = roles.EncodeGroup(key, counts); err != nil {
-			return err
+			return false, err
 		}
 	}
 	for i, s := range stored {
@@ -289,11 +295,12 @@ func (g groups) write(ctx context.Context, key string, counts roles.Group, store
 		}
 		landed, err := g.stores[i].bucket.Load().Write(ctx, key, text, s.revision)
 		if err != nil {
-			return fmt.Errorf("write %s in bucket %s: %w", key, g.stores[i].name, err)
+			return wrote, fmt.Errorf("write %s in bucket %s: %w", key, g.stores[i].name, err)
 		}
 		if !landed {
-			return nil
+			return wrote, nil
 		}
+		wrote = true
 	}
-	return nil
+	return wrote, nil
 }

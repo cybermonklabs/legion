@@ -75,8 +75,12 @@ func TestWhatCountsOfBothStores(t *testing.T) {
 		{"one number and one side, and the copy began a move", on(service, 5), on(service, 5, started(noon)), nobody},
 		{"one number in two moves", on(service, 5, moves(listener)), on(service, 5, moves(service)), nobody},
 
-		{"the copy alone has a number, and another side", on(listener, 0), on(service, 5), nobody},
-		{"the copy alone has a number, and another time", on(service, 0, lost(noon)), on(service, 5), nobody},
+		{"the copy alone has a number, and another side", on(listener, 0), on(service, 5), counts(on(service, 5))},
+		{"the copy alone has a number, and another time", on(service, 0, lost(noon)), on(service, 5), counts(on(service, 5, lost(noon)))},
+		{"the copy alone has a number, and the first began a move", on(listener, 0, moves(listener)), on(service, 5), counts(on(service, 5))},
+		{"the copy alone has a number and the listener, and the first another time", on(listener, 0, lost(noon)), on(listener, 5), counts(on(listener, 5, lost(noon)))},
+		{"the copy alone has a number and the listener, and the first another side", on(service, 0), on(listener, 5), nobody},
+		{"the copy alone has a number and the listener, and the first a start", on(listener, 0, started(noon)), on(listener, 5), nobody},
 		{"the copy alone has a number, and says the same", on(service, 0), on(service, 5), counts(on(service, 5))},
 
 		{"neither has one", absent, absent, JoinedGroup{Whole: true}},
