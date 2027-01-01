@@ -359,13 +359,6 @@ func miscTourSteps() []TourStep {
 			Setup: asAlice(nil),
 		},
 		{
-			Method: http.MethodGet, Pattern: "/source-maps/{file}", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
-				return TourRequest{Path: map[string]string{"file": apitest.TourSourceMap}, As: alice}
-			},
-			Missing: []TourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := apitest.ReceivingRequestKey(t, tour.Set, "tour-")
