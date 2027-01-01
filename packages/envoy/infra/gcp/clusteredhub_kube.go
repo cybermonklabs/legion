@@ -42,6 +42,7 @@ const (
 	clusteredHubWebsocketAnnotation    = "envoy-infra.sjawhar.dev/websocket"
 	clusteredHubAuthConf               = "auth.conf"
 	statefulSetType                    = "kubernetes:apps/v1:StatefulSet"
+	configMapType                      = "kubernetes:core/v1:ConfigMap"
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
@@ -169,9 +170,13 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if err != nil {
 		return err
 	}
+	keepForm, err := keepFormOfFirstStart(ctx, name, s)
+	if err != nil {
+		return err
+	}
 	child := []pulumi.ResourceOption{pulumi.Parent(comp), pulumi.Provider(provider)}
 	chartOpts := []pulumi.ResourceOption{
-		pulumi.Parent(comp), pulumi.Providers(provider),
+		pulumi.Parent(comp), pulumi.Providers(provider), pulumi.Transforms([]pulumi.ResourceTransform{keepForm}),
 	}
 	var classRead []pulumi.Resource
 	if s.priorityClassName != "" {
@@ -370,7 +375,7 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 func clusteredHubChartTransform(s clusteredHubSettings) pulumi.ResourceTransform {
 	configMapName := hubfile.SharedConfigMapName(s.name)
 	return func(ctx context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
-		if args.Type != "kubernetes:core/v1:ConfigMap" {
+		if args.Type != configMapType {
 			return protectClusteredHubStatefulSet(ctx, args)
 		}
 		if meta, ok := args.Props["metadata"].(pulumi.Map); ok {

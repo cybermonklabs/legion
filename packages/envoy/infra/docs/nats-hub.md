@@ -2880,9 +2880,7 @@ So before a set of servers starts with accounts, its Job runs a release that doe
 A server that nothing holds and that the StatefulSet does not give the template, such as one below a `partition` that `rollPartition` does not name, fails the update.
 Once each server has the template, the next update compares.
 
-**On a hub whose file declares no accounts,** with a login level or without one, `AccountGate` asks the cluster nothing, and the component has no hook.
-Neither touches `envoy-deny-proofs`, so a key `layout` from before the hub went back to such a file stays there.
-It serves no later file: the deploy that brings accounts again takes it away and compares.
+**On a hub whose file declares no accounts,** with a login level or without one, `AccountGate` asks the cluster nothing and touches no proof.
 `envoy-infra accounts-compare` itself still compares such a hub, for a repair.
 
 |Who|Needs|
@@ -2917,43 +2915,25 @@ So on a hub with a layout step (`accountLayout`) no server reloads a changed fil
 - Each pod mounts both in its volume `hub-file`, so a server never starts with one file of a deploy and the other file of another.
 - The config reloader stays beside each server and acts on a renewed WebSocket certificate alone.
 - A change that this page describes as a reload, such as a user or a stage of `routeAuthorization`, restarts the servers too.
-  So `envoy-infra routes record` and `routes check` refuse this hub: bring the routes' password up to a clean `routes check` before the first layout step ([Route authorization](#route-authorization)).
+  So `envoy-infra routes record` and `routes check` refuse this hub, and it takes the routes' password in its first deploy ([Route authorization](#route-authorization)).
 
 Find the file with `infra/hubfile`, or by hand in the StatefulSet's volume `hub-file`, which is `config` on a hub with no layout step.
-`<name>-config` does not hold it.
+On a hub with a layout step, `<name>-config` never holds `auth.conf`.
 
-**The first roll.** The servers that still have the old pod template read `auth.conf` in `<name>-config`, and reload it when it changes.
-So the component leaves the data of `<name>-config` as it was, in the deploy that brings the first step and in each deploy after it.
+**A hub has its accounts from its first start, or never.**
+No deploy gives `accountLayout` to a hub that runs without it, and none takes it from a hub that runs with it.
+To have accounts, make a new hub with a layout step.
+The component refuses both changes in the preview and in the update, and the error names the one that it found.
+A running server without accounts reads `auth.conf` in `<name>-config`, and could not start again once the deploy had taken the text away.
+The component reads which of the two a hub is in Pulumi's record of `<name>-config` and of the StatefulSet, so this needs no right in the cluster.
+It needs version 3.183.0 or later of the Pulumi CLI, the first that runs a hook which a transform sets.
 
-1. Apply one deploy with this release while the hub has no step.
-   From it on, Pulumi never deletes `<name>-config`.
-2. Set `accountLayout` and apply.
-   The servers restart one after another.
-3. After the last server has restarted, compare the servers' accounts with the file ([The file that each server runs](#the-file-that-each-server-runs)).
-   A comparison that passes writes the key `layout` into `envoy-deny-proofs`.
-   In a stack that has [`AccountGate`](#the-comparison-in-a-deploy), the deploy of step 2 does this.
-4. Set `dropSharedAuthConf: true` and apply.
-   `<name>-config` then has no `auth.conf`, and a program that still reads it there fails and does not judge an old text.
+An update that no preview came before can write the new `<name>-config-<hash>` before it is refused.
+No server reads that object.
 
-Before the last server has restarted, a server without the new pod template could not start again if the text were gone.
-So `dropSharedAuthConf` is refused, in the preview too:
-
-- on a hub without a layout step;
-- while `<name>-config` holds `auth.conf` and the StatefulSet still tells the servers to read it there;
-- while `<name>-config` holds `auth.conf` and the key `layout` is missing, or is not the digest of the file that the StatefulSet names;
-- while `<name>-config` holds `auth.conf` and the StatefulSet's status does not show that every server has its pod template of now.
-  The key alone does not show that: the component takes it away before it writes the StatefulSet, and a change from outside the deploy leaves it.
-
-For this the component reads `<name>-config` in each preview and each update while the setting is on.
-While `auth.conf` is still there, it reads the StatefulSet and `envoy-deny-proofs` too.
-So the account that runs the preview needs `get` on `<name>-config` for as long as the setting is on, and on the other two until the text is gone.
-A preview that does not know the `kubeconfig`, or a value of `gkeCluster`, yet reads none of them, and then only the update refuses for what they show.
-A `kubeconfig` has to hold the text of the file, as on every hub with accounts: Pulumi's Kubernetes provider also takes a path, and this read does not.
-With `gkeCluster`, this read runs `gke-gcloud-auth-plugin` on the machine that runs Pulumi, as Pulumi's Kubernetes provider does.
-Change the file in another deploy: otherwise the account also needs `get` on the ConfigMap of the file before, whose name nobody knows in advance.
-
-Once the text is gone, no later deploy asks for the key, so leave the setting on.
-A hub that begins with a layout step has no `auth.conf` in `<name>-config` from the start.
+Where the record itself is wrong, the error names the object in it that decides.
+Somebody can have deleted `auth.conf` from `<name>-config` by hand, for example, and a refresh then recorded that.
+Put the text back, refresh that object and deploy again.
 
 **A slow roll.** Pulumi waits 100 minutes for all servers together, and each server alone may take 90 minutes to load its stores.
 So a roll can go on after its deploy has failed: wait for the end of `kubectl -n <namespace> rollout status statefulset/<name>`, then deploy the same configuration again for the rest of the stack.
@@ -2989,15 +2969,11 @@ Where every server is ready, or no other server has the new file or level, the S
 Where a server is not ready, first read "Taking a roll back while a server is not ready", above.
 The earlier text has the earlier name, and the component takes over the ConfigMap that still has it, or makes it again.
 A server that still runs that file does not restart.
-To go back to a file without a step, unset `accountLayout` and `dropSharedAuthConf` in one deploy.
-`<name>-config` gets the file before the first server restarts.
-[`AccountGate`](#the-comparison-in-a-deploy) asks nothing in that deploy.
 
 **After a deploy that was cancelled or killed** while the servers restarted, Pulumi's record still holds the earlier file.
 Without [`AccountGate`](#the-comparison-in-a-deploy), a deploy of the earlier file then passes and leaves the servers on the later one.
 With it, that deploy fails and names the refresh.
 It does not see a cut-off deploy that changed only `nats.conf` or an image, since the servers' `auth.conf` is then the same.
-It does not see one either where the earlier file has no step, since it asks nothing there.
 So always go back in three steps:
 
 1. Run `pulumi cancel` if the stack is still locked.
@@ -3022,9 +2998,8 @@ A deploy alone does not bring it back, and a server that restarts before that ca
 The two bring back only the file of the configuration that you deploy.
 In a held roll, a server below the partition still needs the earlier file, and only a deploy of the earlier configuration brings that one back.
 
-**After a destroy,** `<name>-config` stays too, also for a hub that never had a layout step.
-The component takes over a `<name>-config-<hash>` that is there, and not `<name>-config`.
-So delete `<name>-config` by hand before you make a new hub of the same name in that namespace.
+**After a destroy,** each `<name>-config-<hash>` stays too.
+A new hub of the same name in that namespace takes over the one that holds its text.
 
 **A file by hand,** in a repair: use `kubectl apply --server-side`.
 Without `--server-side`, `kubectl` writes the whole text into an annotation too, and Kubernetes refuses more than 256 KiB of annotations.
@@ -3311,9 +3286,10 @@ finished:
 another, which drops each server's clients
 ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)). Each server's
 log then begins after `env`, so `routes record` and `routes check`, below, refuse such a hub, and no
-other command judges a password there. So bring the routes' password through the three stages, up to
-a clean `routes check`, before the first layout step. What this section says of a reload holds on a
-hub without one.
+other command judges a password there. So give such a hub the stage `authorization` in its first
+deploy: each server then starts with the password and refuses a route without it from its first
+start, so no earlier stage has to come before it. What this section says of a reload holds on a hub
+without a layout step.
 
 The component renders no TLS for the cluster, so NATS sends each route URL's password unencrypted,
 on every route a server opens. The route URLs name the pods by their headless Service, by the

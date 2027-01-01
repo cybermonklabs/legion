@@ -31,13 +31,9 @@ func withdrawProofsFirst(ctx *pulumi.Context, name, namespace string, kubeconfig
 		if args.Type != statefulSetType {
 			return nil
 		}
-		opts, hooks := args.Opts, pulumi.ResourceHookBinding{}
-		if opts.Hooks != nil {
-			hooks = *opts.Hooks
-		}
-		hooks.BeforeCreate = append(slices.Clone(hooks.BeforeCreate), hook)
-		hooks.BeforeUpdate = append(slices.Clone(hooks.BeforeUpdate), hook)
-		opts.Hooks = &hooks
-		return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
+		return bindHooks(args, func(hooks *pulumi.ResourceHookBinding) {
+			hooks.BeforeCreate = append(slices.Clone(hooks.BeforeCreate), hook)
+			hooks.BeforeUpdate = append(slices.Clone(hooks.BeforeUpdate), hook)
+		})
 	}, nil
 }
