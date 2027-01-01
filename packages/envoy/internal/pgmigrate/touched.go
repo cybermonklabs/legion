@@ -336,7 +336,7 @@ type Querier interface {
 
 func indexTable(ctx context.Context, q Querier, index string) (string, error) {
 	var table string
-	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", index).Scan(&table)
+	err := q.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", pgx.QueryExecModeExec, index).Scan(&table)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
@@ -358,7 +358,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	rows, err := q.Query(ctx, `
 		select conrelid::regclass::text, confrelid::regclass::text
 		from pg_constraint where contype = 'f'
-		order by 1, 2, conname`)
+		order by 1, 2, conname`, pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("read foreign keys: %w", err)
 	}
@@ -494,7 +494,7 @@ func firstLockTables(ctx context.Context, q Querier, sql string) ([]FirstLockTab
 			join pg_class c on c.oid = to_regclass(t.name)
 			join pg_namespace n on n.oid = c.relnamespace
 		where c.relkind in ('r', 'p') and has_table_privilege(c.oid, 'UPDATE, DELETE, TRUNCATE')
-		order by t.ord`, names)
+		order by t.ord`, pgx.QueryExecModeExec, names)
 	if err != nil {
 		return nil, fmt.Errorf("resolve first-lock tables %s: %w", strings.Join(names, ", "), err)
 	}

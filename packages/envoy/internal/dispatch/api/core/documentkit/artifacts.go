@@ -266,7 +266,8 @@ func (s *Server) WithDocumentWriter(w http.ResponseWriter, r *http.Request) (*ht
 	if !ok {
 		return r, false
 	}
-	return r.WithContext(docs.WithPointerCaller(r.Context(), caller)), true
+	reader := func(ctx context.Context) (model.Actor, error) { return s.GraphReader(ctx, caller) }
+	return r.WithContext(docs.WithPointerCaller(r.Context(), caller, reader)), true
 }
 
 type UploadDestination struct {
