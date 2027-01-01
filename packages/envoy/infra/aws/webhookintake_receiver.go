@@ -90,7 +90,7 @@ func newIntakeReceiver(ctx *pulumi.Context, name string, args *WebhookIntakeArgs
 
 	service, err := ecs.NewService(ctx, name+"-receiver", &ecs.ServiceArgs{
 		Cluster: args.ClusterArn, TaskDefinition: task.Arn, LaunchType: pulumi.String("FARGATE"),
-		DesiredCount: pulumi.Int(2), WaitForSteadyState: pulumi.Bool(true),
+		DesiredCount: pulumi.Int(4), WaitForSteadyState: pulumi.Bool(true),
 		DeploymentMinimumHealthyPercent: pulumi.Int(100), DeploymentMaximumPercent: pulumi.Int(200),
 		HealthCheckGracePeriodSeconds: pulumi.Int(60),
 		DeploymentCircuitBreaker:      ecs.ServiceDeploymentCircuitBreakerArgs{Enable: pulumi.Bool(true), Rollback: pulumi.Bool(true)},
