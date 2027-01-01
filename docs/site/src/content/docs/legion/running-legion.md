@@ -1419,6 +1419,7 @@ What each part is for:
   or does not verify fails that launch, and the pod needs to reach the npm registry.
   Give the role its model route through `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
   Use `model_key_command` for a rotating credential or `provider_keys` for `ANTHROPIC_API_KEY`.
+  Legion does not check the version of the `claude` that `LEGION_CLAUDE_PATH` or `PATH` names: it must be 2.1.257 or later, because an earlier one refuses `--system-prompt-snapshot` and exits with `error: unknown option`.
   A role in `acp_roles` has only the pane of its launcher on the daemon's tmux server.
   When its agent runs plain `tmux`, a server of the agent's own starts below the launcher, and it ends with the agent.
   To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/tmux-*/default`, and attach with `tmux -S <socket> attach`.
