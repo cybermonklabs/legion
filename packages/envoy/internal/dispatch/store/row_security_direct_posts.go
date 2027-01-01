@@ -21,14 +21,12 @@ var tablesOfOneComment = []string{
 
 var directPostEventTypes = []string{"comment.answered", "comment.created", "comment.deleted", "comment.delivery", "comment.edited"}
 
-var entriesBeforeDirectPosts = map[string]RowSecurityTable{}
-
 // placeDirectPosts gives comments, and the tables that take their keys from one, the rule of a post without an issue or a
 // document. The files before 20270101140000_direct_post_columns_other render beforeDirectPosts.
 func placeDirectPosts(classes RowSecurityList) {
 	change := func(name string, change func(table *RowSecurityTable)) {
 		table := classes[name]
-		entriesBeforeDirectPosts[name] = table
+		keepEntryBeforeDirectPosts(name, table)
 		table.Targets, table.Changes = slices.Clone(table.Targets), slices.Clone(table.Changes)
 		change(&table)
 		classes[name] = table

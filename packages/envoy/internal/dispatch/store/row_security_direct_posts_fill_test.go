@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"regexp"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -78,7 +80,7 @@ var tableReadByStamp = regexp.MustCompile(`(?:from|join) public\.(\w+)`)
 // TestAStepPutAsideHoldsEachTableWhoseStampReadsIt: such a stamp gives a row no keys while the table that it reads has none.
 func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 	t.Parallel()
-	read := 0
+	asked := map[[2]string]bool{}
 	for _, fill := range rowSecurityKeyFills() {
 		if !fill.walksItsTable() || len(RowSecurityClasses[fill.table].CustomKeyColumns) != 0 {
 			continue
@@ -94,15 +96,17 @@ func TestAStepPutAsideHoldsEachTableWhoseStampReadsIt(t *testing.T) {
 			}
 		}
 		for _, source := range slices.Sorted(maps.Keys(sources)) {
-			read++
+			asked[[2]string{fill.table, source}] = true
 			held := map[string]bool{source: true}
 			if RowSecurityClasses.holdDependents(held); !held[fill.table] {
 				t.Errorf("%s is filled although the step of %s, which its stamp reads, was put aside", fill.table, source)
 			}
 		}
 	}
-	if read == 0 {
-		t.Error("no stamp reads another table, so nothing was asked")
+	for _, twin := range [][2]string{{"comments", "messages"}, {"comment_deliveries", "message_deliveries"}} {
+		if !asked[twin] {
+			t.Errorf("the stamp of %s was not found to read %s, so the test does not see what it reads", twin[0], twin[1])
+		}
 	}
 }
 
@@ -125,6 +129,9 @@ func setKeyFillSteps(t *testing.T, database *Store, begun []string, next int, en
 // release of the direct posts can arrive after the one walk and before the other. Its file runs here on each state of both,
 // and the messages become comments after that. Each has a failed attempt whose author nobody knows: its text is for readers
 // of every project alone.
+//
+// A server of the release before is still there when the file has run. Past the comments it would end the steps for their
+// deliveries first, so the file has to pause the fill wherever it begins a step again.
 func TestNoUpgradeLeavesAPostMoreOpenThanItsMessage(t *testing.T) {
 	t.Parallel()
 	type progress struct {
@@ -165,6 +172,14 @@ func TestNoUpgradeLeavesAPostMoreOpenThanItsMessage(t *testing.T) {
 					setKeyFillSteps(t, database, messages.begun, 0, messages.ended)
 
 					changeRow(t, database, directPostMigration(t, "direct_posts_fill"))
+					again := len(comments.begun)+len(comments.ended) != 0 && (stored || len(messages.ended) != len(attempts)+1)
+					contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(again))
+					if again {
+						if err := database.FillKeysInBackground(t.Context(), discardLog, clock.Real(), func(float64, int64, time.Duration, int64) time.Duration { return 0 }); !errors.Is(err, ErrKeyFillPaused) {
+							t.Errorf("a server that goes on with the fill after the file gets %v, want the pause", err)
+						}
+						changeRow(t, database, unpauseKeyFill)
+					}
 					for _, statement := range copyAllMessagesForTest {
 						changeRow(t, database, statement)
 					}

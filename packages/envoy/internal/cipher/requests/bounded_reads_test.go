@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -131,46 +132,64 @@ func (a *answeredOnce) States(ctx context.Context, projects []string) (map[strin
 	return a.source(append([]string{"states"}, projects...)...).States(ctx, projects)
 }
 
-// TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang: a session of the fixture's operator
-// naming PRIV, private with the operator on its list, holds a grant of SLACK_TOKEN, whose
-// project-channels tag makes the airlock's release read PRIV's channels (channelLimit). Dispatch
-// answers the release's checks and then takes every call and answers none, so the channel limit's
-// read of PRIV, whose answer the checks read is gone from the cache, hangs. The release
-// (AirlockValues), under a deadline, answers SLACK_TOKEN limited to no channel, as while Dispatch
-// does not answer, and writes its grant.used row within the deadline: the channel limit's reads
-// end channelReadReserve before it, so the row's transaction (auditGrantUsed) has its time. The
-// reserve is measured from the deadline, so the test's 4 seconds stand for the airlock's 25.
+// TestAConnectionWhoseChannelsAreUnreadIsRefusedAndEndsNothing: a session of the fixture's operator
+// names PRIV, private with the operator on its list, and holds a grant of SLACK_TOKEN, whose
+// project-channels tag makes each connection read PRIV's channels (channelsOf). Dispatch answers the
+// connection's other questions and then takes every call and answers none. The connection is
+// ErrProjectAccessUnavailable at its bound, which the proxy answers 503, and no connection limited
+// to no channel, which would end the calls of a session that lost nothing. Once Dispatch answers,
+// the same password opens a connection limited to the owner's channels.
 //
-// Control: channelLimit's reads on the release's context, and the release fails at the deadline
-// with no grant.used row.
+// The second half: the same grant holds PRIV_KEY too, and the operator loses PRIV. The grant ends for
+// good at the connection, though the channels of TEAM, the other private project that the session
+// names, cannot be read.
+//
+// Control: a failed question answered as no channel, and the first half is handed a connection; the
+// channels read before the project rule decides, and the second is refused as unread.
 // If this test fails because it is brittle, delete it.
-func TestAnAirlockReleaseRecordsItsUseThoughItsChannelReadsHang(t *testing.T) {
+func TestAConnectionWhoseChannelsAreUnreadIsRefusedAndEndsNothing(t *testing.T) {
 	t.Parallel()
-	m, enr, key, _ := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
-	dispatch := answerFrom(t, m, slackRows(projectaccesstest.Row{SlackChannels: []string{"C0ALLOWED1"}}, publicTeam))
-	nameProjects(t, m, enr, privProject)
-	_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken)
-	front := newAnsweredOnce(t, projectaccess.New(dispatch.URL, dispatch.Account, nil))
-	m.Projects = front
+	open := func(t *testing.T, password string, m *Machine) (AirlockConnection, error) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		return m.AirlockConnection(ctx, password)
+	}
+	t.Run("the channels alone", func(t *testing.T) {
+		m, enr, key, _ := newProjectFixture(t, bound(rule(slackToken, "slack")), publicTeam)
+		dispatch := answerFrom(t, m, slackRows(projectaccesstest.Row{SlackChannels: []string{"C0ALLOWED1"}}, publicTeam))
+		nameProjects(t, m, enr, privProject)
+		_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken)
+		password := passwordOf(t, m, enr, grantID)
+		front := newAnsweredOnce(t, projectaccess.New(dispatch.URL, dispatch.Account, nil))
+		m.Projects = front
 
-	const deadline = 4 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), deadline)
-	defer cancel()
-	start := time.Now()
-	values, _, err := m.AirlockValues(ctx, grantID)
-	took := time.Since(start)
-	if err != nil || took >= deadline {
-		t.Fatalf("AirlockValues while the channel limit's reads hang = %v after %v; want the values within the %v deadline", err, took, deadline)
-	}
-	if got := values[slackToken]; !got.Limited || got.Channels == nil || len(got.Channels) != 0 {
-		t.Errorf("%s is released with Limited=%v Channels=%#v; want it limited to no channel, as while Dispatch does not answer", slackToken, got.Limited, got.Channels)
-	}
-	if used := grantUsedDetails(t, m, grantID); len(used) != 1 || used[0]["airlock"] != true {
-		t.Errorf("the release's grant.used rows = %v; want one, the airlock's", used)
-	}
-	if front.hungAsks.Load() == 0 {
-		t.Fatal("no read went to the Dispatch that hangs: the channel limit asked Dispatch nothing, and the test is blind")
-	}
+		if connection, err := open(t, password, m); !errors.Is(err, ErrProjectAccessUnavailable) {
+			t.Fatalf("AirlockConnection while the question for PRIV's channels hangs = %+v, %v; want ErrProjectAccessUnavailable", connection, err)
+		}
+		if front.hungAsks.Load() == 0 {
+			t.Fatal("no question went to the Dispatch that hangs: the test is blind")
+		}
+		m.Projects = front.answers
+		connection, err := open(t, password, m)
+		if got := connection.Names[slackToken]; err != nil || !got.Limited || !slices.Equal(got.Channels, []string{"C0ALLOWED1"}) {
+			t.Fatalf("AirlockConnection once Dispatch answers = %+v, %v; want the grant live and limited to C0ALLOWED1", connection, err)
+		}
+	})
+	t.Run("the channels of a grant that the project rule ends", func(t *testing.T) {
+		m, enr, key, _ := newProjectFixture(t, bound(rule(slackToken, "slack"), rule("PRIV_KEY", "example")), publicTeam)
+		answerFrom(t, m, slackRows(projectaccesstest.Row{}, privateTeam(fixtureOperator)))
+		nameProjects(t, m, enr, teamProject, privProject)
+		_, grantID := grantOf(t, m, enr, key, "post the release notes", slackToken, "PRIV_KEY")
+		password := passwordOf(t, m, enr, grantID)
+		lost := slackRows(projectaccesstest.Row{Listed: []string{insider}}, privateTeam(fixtureOperator))
+		dispatch := answerFrom(t, m, lost)
+		m.Projects = newAnsweredOnce(t, projectaccess.New(dispatch.URL, dispatch.Account, nil))
+
+		if connection, err := open(t, password, m); !errors.Is(err, errProjectNotNamed) {
+			t.Fatalf("AirlockConnection of a grant whose person lost PRIV, while the question for TEAM's channels hangs = %+v, %v; want errProjectNotNamed", connection, err)
+		}
+	})
 }
 
 // TestANonHoldersReleaseIsRefusedNotYoursWhileDispatchHangs: a session of the fixture's operator

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A side question that Dispatch asks a Codex session no longer offers the model `request_user_input`
+  and `request_user_input_async`. Its copy of the session runs without the plugin's hooks, so the
+  hook that turns these tools down cannot cover it. A question the model asked there became part of
+  the answer's text, and no ask in Dispatch. The session itself keeps the tools, and the plugin
+  turns them down while Dispatch is on.
+time: 2027-01-01T16:05:42Z
+custom:
+  Issue: LINUX-2501

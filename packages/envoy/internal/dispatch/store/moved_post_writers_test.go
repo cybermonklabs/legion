@@ -747,7 +747,7 @@ func TestTheStepOfDirectPostsWaitsForThePassOnlyWhereADirectPostStands(t *testin
 
 // TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished: a step passes by a direct post that is stored already, or
 // that is made later from a message without keys. Where neither can be, the steps that have ended stay so. The fill is
-// paused only where it had ended.
+// paused wherever a step begins again.
 func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.T) {
 	t.Parallel()
 	before := versionBeforeDirectPosts(t)
@@ -757,9 +757,8 @@ func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.
 		begun, ended []string
 		post         bool
 		again        []string
-		paused       bool
 	}{
-		{name: "the fill had ended beside a direct post", ended: whole, post: true, again: again, paused: true},
+		{name: "the fill had ended beside a direct post", ended: whole, post: true, again: again},
 		{name: "the fill had ended without a direct post", ended: whole},
 		{name: "the fill had ended the comments and not begun the messages", ended: []string{"artifact_versions", "artifacts", "asks", "comments"}, again: []string{"comments"}},
 		{name: "the fill was under way in the comments", begun: []string{"comments"}, ended: []string{"artifact_versions", "artifacts", "asks"}, post: true, again: []string{"comments"}},
@@ -777,7 +776,7 @@ func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.
 			if begun := readNames(t, database.Pool, `select table_name from key_fills where done_at is null and started_at is not null and next_block = 0 order by table_name`); !slices.Equal(begun, state.again) {
 				t.Errorf("the steps %v begin again, want %v", begun, state.again)
 			}
-			contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(state.paused))
+			contentWant(t, database, `select paused::text from key_fill_control`, strconv.FormatBool(len(state.again) != 0))
 			requireDirectPostsStep(t, database, "after the migration", false)
 		})
 	}

@@ -243,8 +243,9 @@ func rawObject(body json.RawMessage) json.RawMessage {
 // Republishing an answer keeps its ID; distinct objects in the same pass have distinct IDs.
 // The backfill's ID is
 // backfill:<kind>:<owner/repo>:<object>:<first 16 hex digits of the SHA-256 of the answer>:<the run's
-// start in nanoseconds>, its object the id, for a status <sha>:<context digest>, and for a
-// lane_start_cover the head's sha. A replay's is
+// start in nanoseconds>, its object the id, <id>/<attempt> where the answer was read at one, since a
+// suite's newest runs come again under it with the same body, for a status <sha>:<context digest>,
+// and for a lane_start_cover the head's sha. A replay's is
 // replay:<kind>:<stream_epoch>:<stream_seq>, the parked message's own pair.
 func RepairMessageID(in RepairInput) string {
 	object := fmt.Sprint(in.ObjectID)
@@ -261,6 +262,9 @@ func RepairMessageID(in RepairInput) string {
 		}
 		return fmt.Sprintf("replay:%s:%d:%d", in.Kind, in.ReplayOf.StreamEpoch, in.ReplayOf.StreamSeq)
 	case RepairColdStart:
+		if in.Attempt > 0 {
+			object = fmt.Sprintf("%d/%d", in.ObjectID, in.Attempt)
+		}
 		return fmt.Sprintf("backfill:%s:%s:%s:%s:%d", in.Kind, in.Repo, object, digest16(in.Body), in.BackfillStartedAt.UnixNano())
 	default:
 		if in.Kind == GithubWorkflowRun && in.Attempt > 0 {
