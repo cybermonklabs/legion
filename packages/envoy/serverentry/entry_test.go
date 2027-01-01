@@ -3,6 +3,7 @@ package serverentry_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"strings"
@@ -123,11 +124,50 @@ func TestEntryWords(t *testing.T) {
 			{[]string{"--port", "s3cr3t-value"}, "the value of -port is not valid"},
 			{[]string{"--port=s3cr3t-value"}, "the value of -port is not valid"},
 			{[]string{"--root", "/srv", "--port"}, "-port needs a value"},
+			{[]string{"--port=s3cr3t-value", "--s3cr3t-option"}, "the value of -port is not valid"},
 		} {
 			got := runEntry(t, fixture(), c.args...)
 			if got.code != 2 || strings.Contains(got.stdout+got.stderr, "s3cr3t") || !strings.Contains(got.stderr, c.want) {
 				t.Fatalf("%q: exit %d, stdout %q, stderr %q; want exit 2 naming %q and no caller token", c.args, got.code, got.stdout, got.stderr, c.want)
 			}
+		}
+	})
+	t.Run("help after options parses each option once", func(t *testing.T) {
+		for _, args := range [][]string{{"--root=/srv"}, {"--root=/srv", "--help"}, {"--root=/srv", "-h"}} {
+			serverentry.ResetParsing()
+			calls := 0
+			server := fixture()
+			server.Options = flag.NewFlagSet("ignored", flag.ContinueOnError)
+			server.Options.Func("root", "the directory it serves, given once", func(string) error {
+				calls++
+				if calls > 1 {
+					return errors.New("given twice")
+				}
+				return nil
+			})
+			var stdout, stderr bytes.Buffer
+			code := server.Run(args, &stdout, &stderr, func() int { return 7 })
+			want := 0
+			if len(args) == 1 {
+				want = 7
+			}
+			if code != want || calls != 1 || stderr.Len() != 0 {
+				t.Fatalf("%q: exit %d, %d parses of -root, stderr %q; want exit %d after one parse", args, code, calls, stderr.String(), want)
+			}
+		}
+		serverentry.ResetParsing()
+	})
+	t.Run("help shows each default that is not its type's zero", func(t *testing.T) {
+		serverentry.ResetParsing()
+		t.Cleanup(serverentry.ResetParsing)
+		server := fixture()
+		server.Options = flag.NewFlagSet("ignored", flag.ContinueOnError)
+		server.Options.String("mode", "false", "the mode it runs in")
+		server.Options.Int("port", 0, "the port it listens on")
+		var stdout, stderr bytes.Buffer
+		code := server.Run([]string{"--help"}, &stdout, &stderr, func() int { return 0 })
+		if code != 0 || !strings.Contains(stdout.String(), `(default "false")`) || strings.Contains(stdout.String(), "(default 0)") {
+			t.Fatalf("exit %d, stdout %q; want the string default \"false\" shown and the int zero hidden", code, stdout.String())
 		}
 	})
 	t.Run("help calls no option value", func(t *testing.T) {
