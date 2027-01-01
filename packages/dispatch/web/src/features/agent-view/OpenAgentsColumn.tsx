@@ -477,7 +477,7 @@ export function OpenAgentsColumn({
         <SortableContext items={opened.map(sortableRowId)} strategy={verticalListSortingStrategy}>
           <ul
             aria-label="Open agents"
-            className="relative min-h-0 flex-1 space-y-1 overflow-y-auto px-1 py-1 xl:any-pointer-coarse:py-2"
+            className="min-h-0 flex-1 space-y-1 overflow-y-auto px-1 py-1 xl:any-pointer-coarse:py-2"
             id={OPEN_AGENTS_ID}
           >
             {opened.map((sessionId) => (
