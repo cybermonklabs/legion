@@ -28,7 +28,7 @@ func TestARunWhoseSignInCannotBeConfirmedWaitsAsideAndAnotherPersonsRunIsTakenAt
 	t.Parallel()
 	w, issuer := newRenewableCommandWitness(t)
 	ctx := t.Context()
-	worker, err := api.ServerListenAgentAtItsDirectoryForTest(w.Server, "")
+	worker, err := api.ServerListenPlannerAtItsDirectoryForTest(w.Server, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestAnApprovedRunStartsItsWorkWithNoCrashOfItsPlanningCounted(t *testing.T)
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	ctx := t.Context()
-	worker, err := api.ServerListenAgentAtItsDirectoryForTest(w.Server, "")
+	worker, err := api.ServerListenPlannerAtItsDirectoryForTest(w.Server, "")
 	if err != nil {
 		t.Fatal(err)
 	}

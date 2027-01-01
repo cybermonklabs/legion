@@ -14,7 +14,7 @@ import (
 
 func E4Lease(t *testing.T, served *api.ServerForTest, id string) (agentwire.Client, agentwire.CallRequest) {
 	t.Helper()
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -37,7 +37,7 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 	testserver.SeedMember(t, rig.Database, rig.Deps, full, "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, unlisting, "full", apitest.PrivateTestProject)
 	rig.MakePrivate(t)
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
 		t.Fatal(err)
 	}

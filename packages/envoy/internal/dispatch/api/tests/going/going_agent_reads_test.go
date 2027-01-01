@@ -48,7 +48,7 @@ func newGoingReadsRig(t *testing.T, settle ...func(*core.AgentListener)) goingRe
 func newGoingReadsRigOn(t *testing.T, options testserver.TestServerOptions, settle ...func(*core.AgentListener)) goingReadsRig {
 	t.Helper()
 	mux, db, _, served := testserver.NewRegisteredTestServer(t, options)
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}

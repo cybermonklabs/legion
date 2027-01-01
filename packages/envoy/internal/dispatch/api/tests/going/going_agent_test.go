@@ -39,7 +39,7 @@ import (
 func TestAgentSocketHandsOffCreatedRun(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestAgentDecisionRefusesInvalidGrantAndLease(t *testing.T) {
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestAgentDecisionStopsInFlight(t *testing.T) {
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestAgentSocketRecoversRoutePanicAndLinksOnlyReadIssues(t *testing.T) {
 		}
 		under.ServeHTTP(w, r)
 	})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestAnAgentReadIsChargedToTheRunsPerson(t *testing.T) {
 	t.Parallel()
 	shares := accesslog.NewShares(metrics.New(), nil)
 	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Shares: shares})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestAnApprovedCommandWriteAndUndoAreChargedToTheRunsPerson(t *testing.T) {
 func TestAgentSocketFramesRenewEndAndBlock(t *testing.T) {
 	t.Parallel()
 	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +472,7 @@ func TestAgentDecisionChargesOneCallPerBatch(t *testing.T) {
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +531,7 @@ func TestAgentSocketDiscardsBufferedReadAfterAuthorityLoss(t *testing.T) {
 				<-released
 				_, _ = w.Write([]byte(`{"title":"undisclosed fixture"}`))
 			})
-			listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+			listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -625,7 +625,7 @@ func TestAgentDecisionRechecksAuthorityOnEveryProviderAttempt(t *testing.T) {
 					return "fixture", nil
 				},
 			}}})
-			listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+			listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -682,7 +682,7 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`[]`))
 	})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -830,7 +830,7 @@ func TestAgentSocketRechecksSavedEvidenceAndBoundsInlineBodies(t *testing.T) {
 func TestAgentSocketEndsClaimWithRevokedGrantAndFreesSlot(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -972,7 +972,7 @@ func TestAClaimLeftOpenEndsWithItsAgentAndWithItsServer(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-			listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+			listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 			if err != nil {
 				t.Fatal(err)
 			}

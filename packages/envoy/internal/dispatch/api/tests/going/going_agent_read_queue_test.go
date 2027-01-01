@@ -128,7 +128,7 @@ func TestTheServerServesAtMostTwoOfTheAgentsReadsAtOnce(t *testing.T) {
 		inside.Add(-1)
 		_, _ = w.Write([]byte(`[]`))
 	})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestAnAnsweredAgentReadsWriterHoldsNoneOfItsAnswer(t *testing.T) {
 			writers <- w
 		})
 	})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}

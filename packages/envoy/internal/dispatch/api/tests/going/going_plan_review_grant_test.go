@@ -233,7 +233,7 @@ func TestAPlanApprovedWhileThePlannerIsOffWaitsQueuedAndIsCarriedOutOnceThePlann
 	apitest.RequireCommandStatus(t, "start the run", started, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, started).ID
 	path := apitest.CommandBarRuns + "/" + id
-	worker, err := api.ServerListenAgentAtItsDirectoryForTest(w.Server, "")
+	worker, err := api.ServerListenPlannerAtItsDirectoryForTest(w.Server, "")
 	if err != nil {
 		t.Fatal(err)
 	}

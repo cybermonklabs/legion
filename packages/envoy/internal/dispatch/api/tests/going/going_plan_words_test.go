@@ -28,7 +28,7 @@ func hiddenProjectIssue(t *testing.T, w testserver.CommandWitness, project strin
 
 func plansChanges(t *testing.T, w testserver.CommandWitness) {
 	t.Helper()
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(w.Server, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(w.Server, "")
 	if err != nil {
 		t.Fatal(err)
 	}

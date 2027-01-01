@@ -437,7 +437,7 @@ func ServerLifetimeForTest(v *server) *context.Context { return &v.Lifetime }
 
 func ServerListAnswersForTest(v *server) **core.ListAnswerCache { return &v.ListAnswers }
 
-var ServerListenAgentAtItsDirectoryForTest = func(apiMoveServer *server, arg0 string) (*apiMoveCore.AgentListener, error) {
+var ServerListenPlannerAtItsDirectoryForTest = func(apiMoveServer *server, arg0 string) (*apiMoveCore.AgentListener, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).ListenPlannerAtItsDirectory(arg0)
 }
 

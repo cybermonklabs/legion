@@ -76,7 +76,7 @@ func TestStoredLinkWordsReadWhatTheRunsOwnerMaySeeAndNoMore(t *testing.T) {
 		sent[i] = c.sent
 	}
 
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
 		t.Fatal(err)
 	}

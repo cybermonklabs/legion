@@ -19,7 +19,7 @@ import (
 func TestARunThatThePersonsNextMessageStopsEndsAsReplaced(t *testing.T) {
 	t.Parallel()
 	mux, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -40,7 +40,7 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 			values ('`+apitest.PrivateTestProject+`', 'acme/arch', 'main', 1, '{"kind":"system","id":"test"}')`)
 	rig.MakePrivate(t)
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
 		t.Fatal(err)
 	}

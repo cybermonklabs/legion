@@ -126,7 +126,7 @@ func TestAgentSocketTakesOverARunWhoseSavedReadFoundNothing(t *testing.T) {
 	t.Parallel()
 	mux, db, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	testserver.CreateTestIssue(t, mux, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
-	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
+	listener, err := api.ServerListenPlannerAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
 	}
