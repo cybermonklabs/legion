@@ -225,6 +225,7 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 			wantRetry   string
 			wantBody    string
 			wantOutcome string
+			wantCode    string
 		}{
 			{
 				name:        "a publish the grant denies",
@@ -241,6 +242,7 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 				wantRetry:   "1",
 				wantBody:    busUnansweredPrefix + ": " + unreachable.Error(),
 				wantOutcome: "bus_unavailable",
+				wantCode:    listenerwire.CodeBusUnanswered,
 			},
 			{
 				name:        "a publish whose refusal another send could have drawn",
@@ -249,6 +251,7 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 				wantRetry:   "1",
 				wantBody:    busUnansweredPrefix + ": " + uncertain.Error(),
 				wantOutcome: "bus_unavailable",
+				wantCode:    listenerwire.CodeMaybeStored,
 			},
 			{
 				name:        "a stored send whose refusal another send could have drawn",
@@ -257,6 +260,7 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 				wantRetry:   "1",
 				wantBody:    busUnansweredPrefix + ": " + stored.Error(),
 				wantOutcome: "bus_unavailable",
+				wantCode:    listenerwire.CodeMaybeStored,
 			},
 		} {
 			t.Run(route.name+"/"+tc.name, func(t *testing.T) {
@@ -278,6 +282,9 @@ func TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable(t *tes
 				}
 				if refusal.Error != tc.wantBody {
 					t.Fatalf("the refusal reads %q, want %q", refusal.Error, tc.wantBody)
+				}
+				if refusal.Code != tc.wantCode {
+					t.Fatalf("the refusal's code = %q, want %q", refusal.Code, tc.wantCode)
 				}
 				assertRecordFields(t, record, map[string]any{
 					"msg":         route.line,

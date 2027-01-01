@@ -234,3 +234,36 @@ func TestAProbeOfASubjectTheGrantRefusesIsTheWritesDefiniteRefusal(t *testing.T)
 		})
 	}
 }
+
+func TestADefiniteCallReturnsWithinItsBudgetWhileItsCloseIsHeld(t *testing.T) {
+	t.Parallel()
+	const budget, slack = 2 * time.Second, 3 * time.Second
+	client := connectRefused(t, refusingGrant())
+	closing, release := make(chan struct{}, 1), make(chan struct{})
+	defer close(release)
+	hold := func(*nats.Conn) {
+		closing <- struct{}{}
+		<-release
+	}
+	client.definiteClose.Store(&hold)
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := client.definiteRequest(ctx, &nats.Msg{Subject: hiddenSubject}, nil)
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		if !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("the definite request to %s, which the grant refuses, = %v, want ErrPublishDenied", hiddenSubject, err)
+		}
+	case <-time.After(budget + slack):
+		t.Fatalf("the definite call has not returned %s after its %s budget began while its connection's close is held", budget+slack, budget)
+	}
+	select {
+	case <-closing:
+	default:
+		t.Fatal("the definite call never closed its connection, so the row held no close")
+	}
+}

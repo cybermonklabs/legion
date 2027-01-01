@@ -692,6 +692,8 @@ _CONTROLS = [(
     ("last-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_before_the_read", "the older refusal answered it"),
     ("older-refusal-answers-the-subjects-read", "TestAReadOfTheStreamsSubjectsIsNotRefusedByAnOlderRefusal/handled_during_the_read", "the older refusal answered it"),
     ("probe-carries-the-writes-body", "TestAnInertProbeChangesNoStreamAndNoConsumer", "changed what the server holds"),
+    ("probe-never-sent", "TestAProbeOfASubjectTheGrantRefusesIsTheWritesDefiniteRefusal/a_stream_create", "want ErrPublishDenied"),
+    ("definite-close-blocks-the-call", "TestADefiniteCallReturnsWithinItsBudgetWhileItsCloseIsHeld", "the definite call has not returned"),
 ]]
 
 # keep

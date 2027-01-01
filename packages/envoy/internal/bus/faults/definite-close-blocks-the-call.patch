@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -714,7 +714,7 @@
+ 	if err != nil {
+ 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
+ 	}
+-	defer closeDefiniteWithin(ctx, owner, nc)
++	defer owner.closeDefiniteForTest(nc)
+ 	type answer struct {
+ 		value T
+ 		err   error

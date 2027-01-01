@@ -694,8 +694,8 @@ func inertProbeBody(subject string) ([]byte, bool) {
 // publish (refusalOn), also where the error callback reported it first: the server answers one
 // connection's commands in order, writes a refusal's log line before it reads the connection's next
 // command, and nats.go keeps the refusal as the connection's last error before the flush returns. The
-// connection closes when call ends. A ctx with no deadline waits the client's request wait
-// (Client.confirmedWait); no wait runs past ctx.
+// connection closes when call ends, in the background once ctx ends. A ctx with no deadline waits the
+// client's request wait (Client.confirmedWait); no wait runs past ctx.
 func definiteCall[T any](ctx context.Context, owner *Client, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	var none T
 	if err := ctx.Err(); err != nil {
@@ -714,7 +714,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
-	defer nc.Close()
+	defer closeDefiniteWithin(ctx, owner, nc)
 	type answer struct {
 		value T
 		err   error
@@ -763,6 +763,18 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 			}
 		}
 		return none, fmt.Errorf("%w: the server refused the publish, and neither the call nor a flush after it gave a verdict within the caller's budget", errNoDefiniteAnswer)
+	}
+}
+
+func closeDefiniteWithin(ctx context.Context, owner *Client, nc *nats.Conn) {
+	closed := make(chan struct{})
+	go func() {
+		owner.closeDefiniteForTest(nc)
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-ctx.Done():
 	}
 }
 
