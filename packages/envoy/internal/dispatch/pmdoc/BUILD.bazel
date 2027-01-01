@@ -404,6 +404,7 @@ go_test(
         "task_form_test.go",
         "tasks_test.go",
         "title_lines_test.go",
+        "token_stream_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_hooks_test.go",
@@ -455,6 +456,7 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":pmdoc"],
+    shards = 4,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:1600"],  # keep
     visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep

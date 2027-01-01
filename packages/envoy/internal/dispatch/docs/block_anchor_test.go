@@ -443,7 +443,7 @@ func TestAMoveOfTheOnlyBlockOfAnItemBesideThatItemIsRefused(t *testing.T) {
 			if field == "before" {
 				op.After, op.Before = op.Before, op.After
 			}
-			_, err = applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, "", notInTransaction)
+			_, err = applyBatch(newBatchTree(tree), []model.EditOp{op}, nil, notInTransaction)
 			want := `operation 0: invalid document operation field "` + field + `": move anchor lies inside the moved block: ` +
 				`block "b4" is all that the list item "b3" holds, so the item moves with it`
 			if !isEditRefusal(err) || err.Error() != want {
@@ -487,5 +487,5 @@ func preconditionCoverage(tree *pmdoc.Node, ops []model.EditOp, ids ...string) (
 	for _, id := range ids {
 		blocks = append(blocks, model.EditBlockPrecondition{ID: id, Token: "token"})
 	}
-	return requirePreconditionCoverage(newBatchTree(tree), ops, model.EditPrecondition{Blocks: blocks}, "", notInTransaction)
+	return requirePreconditionCoverage(newBatchTree(tree), ops, model.EditPrecondition{Blocks: blocks}, notInTransaction)
 }
