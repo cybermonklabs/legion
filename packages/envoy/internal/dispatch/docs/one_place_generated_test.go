@@ -18,63 +18,89 @@ const (
 
 func TestOnePersonsEditsLeaveTheCommentOnItsOwnWords(t *testing.T) {
 	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace(onePlaceText, "blue sky"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentBesideWordsOfItsQuote(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace("Intro.\n\ntrueblue blue sky skyline.\n\nTail.\n", "blue sky"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentBesideWordsOfItsQuoteAndAHyphen(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace("Intro.\n\nsky-blue blue sky sky-high.\n\nTail.\n", "blue sky"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentBesideWordsOfItsQuoteInAPathAndAShortForm(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace("Intro.\n\ndocs/blue blue sky sky's.\n\nTail.\n", "blue sky"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentBesideWordsOfItsQuoteAndSigns(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace("Intro.\n\n+blue blue sky sky% sky++.\n\nTail.\n", "blue sky"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentBetweenLinesWithWordsOfItsQuote(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace("Intro.\n\nIt is blue\\\nblue sky\\\nsky is grey.\n\nTail.\n", "blue sky"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentBetweenParagraphsWithWordsOfItsQuote(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace("Intro.\n\nrisky blue\n\nblue sky\n\nskyline report.\n\nTail.\n", "blue sky"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentOnARuleUnderFrontMatter(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, quotedOnePlace("---\ntitle: Demo\n---\n\n--- up we go.\n\nTail.\n", "--- up"), onePersonFault)
+}
+
+func TestOnePersonsEditsLeaveTheCommentOnAColumn(t *testing.T) {
+	t.Parallel()
+	requireOnePersonsEdits(t, func(t *testing.T, service *Service) *onePlaceDocument {
+		d := newOnePlaceText(t, service, "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | blue sky |\n| a2 | red sea |\n\nOther.\n\nTail.\n")
+		d.anchorOnBlocks(t, onePlaceOpenComment, 4, 6)
+		d.settle(t)
+		return d
+	}, onePersonColumnFault)
+}
+
+func quotedOnePlace(text, quote string) func(*testing.T, *Service) *onePlaceDocument {
+	return func(t *testing.T, service *Service) *onePlaceDocument {
+		t.Helper()
+		return newOnePlaceDocument(t, service, text, quote, onePlaceOpenComment)
+	}
+}
+
+// requireOnePersonsEdits settles documents of one kind after random edits of one person. Each kind is a test of its
+// own, because the time limit of a test counts all its subtests.
+func requireOnePersonsEdits(
+	t *testing.T,
+	document func(t *testing.T, service *Service) *onePlaceDocument,
+	faultOf func(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string,
+) {
+	t.Helper()
 	service := newOnePlaceService(t)
-	for _, document := range []struct {
-		name  string
-		make  func(t *testing.T) *onePlaceDocument
-		fault func(comment onePlaceAnchor, before, after *pmdoc.Node, row onePlaceStoredRow) string
-	}{
-		{"seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, onePlaceText, "blue sky", onePlaceOpenComment)
-		}, onePersonFault},
-		{"words of the quote beside it, seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, "Intro.\n\ntrueblue blue sky skyline.\n\nTail.\n", "blue sky", onePlaceOpenComment)
-		}, onePersonFault},
-		{"words of the quote before and after a hyphen, seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, "Intro.\n\nsky-blue blue sky sky-high.\n\nTail.\n", "blue sky", onePlaceOpenComment)
-		}, onePersonFault},
-		{"words of the quote in a path and a short form, seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, "Intro.\n\ndocs/blue blue sky sky's.\n\nTail.\n", "blue sky", onePlaceOpenComment)
-		}, onePersonFault},
-		{"words of the quote beside signs, seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, "Intro.\n\n+blue blue sky sky% sky++.\n\nTail.\n", "blue sky", onePlaceOpenComment)
-		}, onePersonFault},
-		{"words of the quote on the lines beside it, seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, "Intro.\n\nIt is blue\\\nblue sky\\\nsky is grey.\n\nTail.\n", "blue sky", onePlaceOpenComment)
-		}, onePersonFault},
-		{"words of the quote in the paragraphs beside it, seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, "Intro.\n\nrisky blue\n\nblue sky\n\nskyline report.\n\nTail.\n", "blue sky", onePlaceOpenComment)
-		}, onePersonFault},
-		{"a rule under front matter, seed", func(t *testing.T) *onePlaceDocument {
-			return newOnePlaceDocument(t, service, "---\ntitle: Demo\n---\n\n--- up we go.\n\nTail.\n", "--- up", onePlaceOpenComment)
-		}, onePersonFault},
-		{"a column, seed", func(t *testing.T) *onePlaceDocument {
-			d := newOnePlaceText(t, service, "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | blue sky |\n| a2 | red sea |\n\nOther.\n\nTail.\n")
-			d.anchorOnBlocks(t, onePlaceOpenComment, 4, 6)
+	for seed := range uint64(onePersonSeeds) {
+		t.Run(fmt.Sprintf("seed %d", seed), func(t *testing.T) {
+			chosen := rand.New(rand.NewPCG(seed, 1))
+			d := document(t, service)
+			comment := d.anchors[0]
+			var steps []string
+			for range onePersonSteps {
+				d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+					steps = append(steps, onePersonStep(chosen, tree, comment))
+				})
+			}
+			before := liveTree(t, service, d.artifactID)
 			d.settle(t)
-			return d
-		}, onePersonColumnFault},
-	} {
-		for seed := range uint64(onePersonSeeds) {
-			t.Run(fmt.Sprintf("%s %d", document.name, seed), func(t *testing.T) {
-				chosen := rand.New(rand.NewPCG(seed, 1))
-				d := document.make(t)
-				comment := d.anchors[0]
-				var steps []string
-				for range onePersonSteps {
-					d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
-						steps = append(steps, onePersonStep(chosen, tree, comment))
-					})
-				}
-				before := liveTree(t, service, d.artifactID)
-				d.settle(t)
-				after, row := persistedProofTree(t, service.store, d.artifactID), d.row(t, comment)
-				if fault := document.fault(comment, before, after, row); fault != "" {
-					t.Errorf("%s %d: %s\nthe steps:\n\t%s\nbefore the settlement:\n\t%s\nafter it:\n\t%s\nthe row:\n\t%s", document.name, seed, fault,
-						strings.Join(steps, "\n\t"), drawPlaces(before, comment.mark, comment.id), drawPlaces(after, comment.mark, comment.id), row.raw)
-				}
-			})
-		}
+			after, row := persistedProofTree(t, service.store, d.artifactID), d.row(t, comment)
+			if fault := faultOf(comment, before, after, row); fault != "" {
+				t.Errorf("seed %d: %s\nthe steps:\n\t%s\nbefore the settlement:\n\t%s\nafter it:\n\t%s\nthe row:\n\t%s", seed, fault,
+					strings.Join(steps, "\n\t"), drawPlaces(before, comment.mark, comment.id), drawPlaces(after, comment.mark, comment.id), row.raw)
+			}
+		})
 	}
 }
 
