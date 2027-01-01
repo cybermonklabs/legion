@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `POST /api/v2/artifacts/{id}/block-edits` publishes the event of its version before the next write
+  of the document can publish its own, as an upload and an edit do. Before, a reader of the events
+  could see version 3 of a document before version 2.
+time: 2027-01-01T06:39:24Z
+custom:
+    Issue: INFRA-1588

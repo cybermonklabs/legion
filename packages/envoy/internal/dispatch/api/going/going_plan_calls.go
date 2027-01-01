@@ -56,10 +56,9 @@ const goingOwnVersionsStatement = `select coalesce((select max(v.number) from ar
 
 func (s *Server) goingUndoBody(ctx context.Context, run string, l goingplan.Landing) (map[string]any, error) {
 	undo := l.Effect.Undo
-	artifact, onArtifact := strings.CutPrefix(undo.Path, "/api/v2/artifacts/")
-	artifact, edits := strings.CutSuffix(artifact, "/block-edits")
+	artifact, edits := s.GoingAPI.EditedDocument(undo.Method, undo.Path)
 	read, numbered := undo.Body["version"].(float64)
-	if _, err := uuid.Parse(artifact); undo.Method != http.MethodPost || !onArtifact || !edits || err != nil || !numbered {
+	if _, err := uuid.Parse(artifact); !edits || err != nil || !numbered {
 		return undo.Body, nil
 	}
 	var stands int

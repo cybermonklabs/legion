@@ -141,6 +141,7 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 		return nil
 	}
 	also := ""
+	artifact, edited := b.server.GoingAPI.EditedDocument(call.Method, call.Path)
 	switch {
 	case call.Method == http.MethodPost && (strings.HasPrefix(call.Path, "/api/v2/issues/") || strings.HasPrefix(call.Path, "/api/v2/artifacts/")) && strings.HasSuffix(call.Path, "/comments"):
 		root, _ := call.Body["reply_to"].(string)
@@ -154,7 +155,7 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 		if reopens {
 			also = "opens the resolved thread again"
 		}
-	case call.Method == http.MethodPost && strings.HasPrefix(call.Path, "/api/v2/artifacts/") && strings.HasSuffix(call.Path, "/block-edits"):
+	case edited:
 		edits, _ := call.Body["edits"].([]any)
 		blocks := make([]string, 0, len(edits))
 		for _, edit := range edits {
@@ -165,7 +166,6 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 			}
 		}
 		var comments, questions int
-		artifact := strings.TrimSuffix(strings.TrimPrefix(call.Path, "/api/v2/artifacts/"), "/block-edits")
 		if err := b.Q.QueryRow(ctx, goingAnchoredStatement, artifact, blocks).Scan(&comments, &questions); err != nil {
 			return err
 		}
@@ -191,10 +191,9 @@ type goingBlockText struct {
 }
 
 func (b *PlanBackend) callWas(ctx context.Context, call goingapi.Call) json.RawMessage {
-	rest, document := strings.CutPrefix(call.Path, "/api/v2/artifacts/")
-	artifact, edited := strings.CutSuffix(rest, "/block-edits")
+	artifact, edited := b.server.GoingAPI.EditedDocument(call.Method, call.Path)
 	edits, _ := call.Body["edits"].([]any)
-	if call.Method != http.MethodPost || !document || !edited || artifact == "" || strings.Contains(artifact, "/") || len(edits) == 0 {
+	if !edited || len(edits) == 0 {
 		return nil
 	}
 	status, body, _, err := b.Get(ctx, "/api/v2/artifacts/"+url.PathEscape(artifact)+"?include=text,blocks")
