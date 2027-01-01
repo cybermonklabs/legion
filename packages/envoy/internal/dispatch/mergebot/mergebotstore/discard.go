@@ -50,8 +50,8 @@ func (s *Store) DiscardStaging(ctx context.Context, repo string, id uuid.UUID, r
 		return false, err
 	}
 	if _, err := tx.Exec(ctx, `update merge_bot_stagings s set ended_at=coalesce(ended_at,clock_timestamp()),
-		verdict=case when ended_at is null and cooldown_count>0 then 'stalled' else 'not_ready' end,
-		told_members=case when ended_at is null and cooldown_count>0 then array(
+		verdict=case when ended_at is null and unknown_reason<>'' then 'stalled' else 'not_ready' end,
+		told_members=case when ended_at is null and unknown_reason<>'' then array(
 			select l.number::int from merge_bot_staging_left l where (l.repo,l.staging)=(s.repo,s.id)
 			union select (l->>'number')::int from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 				where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null) else told_members end

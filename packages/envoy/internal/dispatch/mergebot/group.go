@@ -21,7 +21,7 @@ type Input struct {
 	Results      map[int]IssueResults
 	Size         int
 	Excluded     map[int][]string
-	CoolingDown  map[int][]string
+	CoolingDown  map[int]bool
 	Silent       map[int]SilentHead
 	StacksProven bool
 	EvidenceFor  []int
@@ -101,7 +101,7 @@ func Build(in Input) Group {
 			left(number, out)
 			return false
 		}
-		if slices.Contains(in.CoolingDown[number], pr.Head) {
+		if in.CoolingDown[number] {
 			left(number, LeftOut{Reason: LeftOutCoolingDown, NamesKnown: true})
 			return false
 		}

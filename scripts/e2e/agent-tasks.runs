@@ -2,4 +2,6 @@ agent-tasks.sh --program claude-code --case killed-before --spec-file agent-task
 agent-tasks.sh --program claude-code --case killed-after --spec-file agent-tasks-texts/message.md
 agent-tasks.sh --program claude-code --case launcher-killed --spec-file agent-tasks-texts/message.md
 agent-tasks.sh --program claude-code --case one-message --spec-file agent-tasks-texts/one-message.md
+agent-tasks.sh --program claude-code --case ten-pods --spec-file agent-tasks-texts/ten-pods.md
+agent-tasks.sh --program claude-code --case no-report --spec-file agent-tasks-texts/no-report.md
 alone agent-tasks.sh --program claude-code --case task-start --spec-file agent-tasks-texts/task-start.md

@@ -106,6 +106,7 @@ func (w *sightWalk) sound(name string) {
 }
 
 type sightWalk struct {
+	world                sightWorld
 	overseer             *sightOverseer
 	dealt                []string
 	walked               int
@@ -132,6 +133,22 @@ func (w *sightWalk) admit() {
 	w.t.Helper()
 	w.overseer = &sightOverseer{Handler: w.f.Rig.Handler}
 	w.f.Rig.Handler = w.overseer
+	if w.world == sightWhilePublic {
+		w.admitLimited()
+	} else {
+		w.admitUnlisted()
+	}
+	var admitted []string
+	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing) {
+		admitted = append(admitted, caller.who)
+	}
+	if want := w.world.readers(); !slices.Equal(admitted, want) {
+		w.t.Fatalf("the walk admits %q, want each reader of its world, %q", admitted, want)
+	}
+}
+
+func (w *sightWalk) admitUnlisted() {
+	w.t.Helper()
 	noList := testserver.NewBrokerCaller(w.t)
 	answer := apitest.PersonScopedTokenAnswer(noList.Jkt)
 	answer.Person, answer.Session = apitest.SightControl, "session-of-control-no-list"
@@ -161,6 +178,10 @@ func (w *sightWalk) admit() {
 		w.t.Errorf("seed the outsider's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
 	}
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
+}
+
+func (w *sightWalk) some(callers ...sightCaller) []sightCaller {
+	return slices.DeleteFunc(callers, func(caller sightCaller) bool { return caller.who == "" })
 }
 
 func (w *sightWalk) send(caller sightCaller, write sightWrite) *httptest.ResponseRecorder {
@@ -249,7 +270,7 @@ func (c sightCaller) atNobodys() sightCaller {
 
 func (w *sightWalk) read(reader sightCaller, route core.ApiRouteForTest, call apitest.SightCall, headers map[string]string) *httptest.ResponseRecorder {
 	w.t.Helper()
-	return w.send(reader, sightWrite{step: "a read", method: route.Method, path: call.Target, headers: headers})
+	return w.send(reader, sightWrite{step: "a read", method: route.Method, path: w.f.At(route, call.Target, nil).Target, headers: headers})
 }
 
 func (w *sightWalk) agentOf(session, person, project string) *testserver.TourCaller {

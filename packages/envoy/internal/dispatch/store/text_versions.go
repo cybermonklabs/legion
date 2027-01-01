@@ -280,7 +280,8 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 
 // WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
 // row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
-// asks for it. It leaves out three sessions of this server, none of which commits a row of a table:
+// asks for it. It leaves out three sessions of this server and, of any session, each VACUUM and each
+// concurrent index build, none of which commits a row of a table:
 //
 //   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
 //     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
@@ -289,6 +290,11 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 //     (CompactSearchIndex).
 //   - The write-out of one search index, with the same limit (WriteOutSearchIndexes). It rolls back the
 //     only row that it writes, the index's in pg_class.
+//   - A VACUUM or a concurrent index build, which runs in no transaction block and can run for long: a
+//     VACUUM of a partition of meaning_vectors (hnswfreeze), a build of an owed index. PostgreSQL reads
+//     their progress from the same copy of the sessions as pg_stat_activity, so no session ends one and
+//     begins to write between the two. An index build that is not concurrent counts, since its
+//     transaction can write too, and so does one whose command PostgreSQL hides from the reader.
 //
 // So passing over them misses no event below the keyword table's reach, no event that the recipients'
 // catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
@@ -315,7 +321,10 @@ var WritingClientBackend = ClientBackend + `
                      or a.application_name = '` + SearchIndexWriteOutApplicationName + `'
                         and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexWriteOutLease)) + `))
             else true
-       end`
+       end
+   and not exists (select from pg_catalog.pg_stat_progress_vacuum v where v.pid = a.pid)
+   and not exists (select from pg_catalog.pg_stat_progress_create_index i
+        where i.pid = a.pid and i.command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY'))`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and the virtual transaction ids

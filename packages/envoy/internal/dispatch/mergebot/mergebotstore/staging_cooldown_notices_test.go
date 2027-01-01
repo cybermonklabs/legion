@@ -2,6 +2,7 @@ package mergebotstore_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,6 +84,51 @@ func TestAHeadThatComesBackStartsANewRowOfWaits(t *testing.T) {
 			waits, err := s.StagingMemberCooldowns(t.Context(), "acme/widgets", []mergebot.Member{{Number: 1, Head: "one"}})
 			if w := waits[1]; err != nil || !w.Active || !w.Until.Equal(last.Add(c.want)) {
 				t.Fatalf("#1's wait at head one = %+v %v; want until %v, %v after its last ending", waits, err, last.Add(c.want), c.want)
+			}
+		})
+	}
+}
+
+// cooldown_count decides no wait of this build. The release before reads it while this release
+// rolls out, so this build still writes it: the number of such endings in a row of the staging's
+// exact members, at most 4. It counts the endings, whatever count each stored: a build that no
+// longer writes the column leaves 0 there.
+func TestTheCooldownCountWrittenForTheReleaseBeforeCountsTheEndings(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		stored []int
+		want   int
+	}{
+		{"control_counts_as_written", []int{1, 2}, 3},
+		{"counts_left_at_0", []int{0, 0}, 3},
+		{"counts_left_at_0_capped", []int{0, 0, 0, 0}, 4},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s, p, st := pushStaging(t)
+			keys := make([]string, len(st.Members))
+			for i, m := range st.Members {
+				keys[i] = fmt.Sprintf(`{"number":%d,"head":%q}`, m.Number, m.Head)
+			}
+			members := "[" + strings.Join(keys, ",") + "]"
+			for i, count := range c.stored {
+				verdict := []string{"stalled", "cancelled_three_times"}[i%2]
+				insertEnding(t, p, st.Repo, members, verdict, count, time.Duration(len(c.stored)-i)*time.Hour)
+			}
+			snapshot, _, active, err := s.InFlightStaging(t.Context(), st.Repo)
+			if err != nil || !active {
+				t.Fatal(active, err)
+			}
+			if ok, err := s.EndStalledStaging(t.Context(), st.Repo, st.ID, snapshot.Progress(), "worker unavailable", mergebot.ModeStage, nil); err != nil || !ok {
+				t.Fatal(ok, err)
+			}
+			var count int
+			if err := p.QueryRow(t.Context(), `select cooldown_count from merge_bot_stagings where repo=$1 and id=$2`, st.Repo, st.ID).Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != c.want {
+				t.Fatalf("after %d such endings of the same members that stored %v, the ending wrote cooldown_count %d; want %d", len(c.stored), c.stored, count, c.want)
 			}
 		})
 	}

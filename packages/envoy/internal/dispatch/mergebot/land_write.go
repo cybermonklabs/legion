@@ -80,7 +80,14 @@ const (
 	MergeDrained       = "drained"
 )
 
-var MergeActions = []string{MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained}
+// KnownMergeAction reports whether action is one that the merge journal writes.
+func KnownMergeAction(action string) bool {
+	switch action {
+	case MergeIntended, MergeSuccessPosted, MergeFailurePosted, MergeFoundDone, MergeDrained:
+		return true
+	}
+	return false
+}
 
 const (
 	RefusedByGitHub         = "github_refused"

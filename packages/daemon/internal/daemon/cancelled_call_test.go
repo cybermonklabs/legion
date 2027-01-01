@@ -36,8 +36,9 @@ func cancelledRuns(t *testing.T, st *store.Store, tokens ...claim.Token) *taskwa
 func TestTheArchitectHearsOnceOfEachCancelledCallOfAWorkerAndNobodyElseDoes(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
-	worker, architect := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)
-	controller := claim.ControllerToken("s1")
+	issue := noticeTree(t, st.Pool(), record.NewStore(), false).Key
+	worker, architect := mustClaimToken(t, issue, claim.RoleImplementer), mustClaimToken(t, issue, claim.RoleArchitect)
+	controller := claim.ControllerToken("legion")
 	since := time.Date(2027, 1, 1, 2, 0, 0, 0, time.UTC)
 	tool := shimwire.LauncherOverdueCall{Name: "Bash", Since: since, LimitSeconds: 3600}
 	model := shimwire.LauncherOverdueCall{Name: shimwire.LauncherModelCall, Since: since, LimitSeconds: 7200}
@@ -55,7 +56,7 @@ func TestTheArchitectHearsOnceOfEachCancelledCallOfAWorkerAndNobodyElseDoes(t *t
 			}
 		}
 	}
-	notices := noticesOfKind(t, st.Pool(), custodyTestIssue, record.MessageRefusedNotice)
+	notices := noticesOfKind(t, st.Pool(), issue, record.MessageRefusedNotice)
 	if len(notices) != 2 {
 		t.Fatalf("the architect has %d notices, want one for each of the two calls: %+v", len(notices), notices)
 	}
@@ -76,6 +77,31 @@ func TestTheArchitectHearsOnceOfEachCancelledCallOfAWorkerAndNobodyElseDoes(t *t
 	}
 	if rows != len(notices) {
 		t.Errorf("%d rows wait in the outbox, want the %d notices alone", rows, len(notices))
+	}
+
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, issue, supervise.StateWorking)
+	architectClaim(t, sup, "LEGION-2", supervise.StateWorking)
+	publisher := &everyTopicPublisher{holderPublisher: &holderPublisher{}}
+	const current = "ses-replacement-architect"
+	publisher.holdBy(func() string { return current })
+	runner := &outbox{log: quietLogger(), pool: st.Pool(), dispatchProject: "LEGION", records: record.NewStore(),
+		notices: publisher, supervisor: sup, project: "legion", now: time.Now,
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatalf("deliver the retained worker notices: %v", err)
+	}
+	_, delivered := publisher.snapshot()
+	if len(delivered) != 2 {
+		t.Fatalf("the replacement architect received %d notices, want exactly two", len(delivered))
+	}
+	for _, notice := range delivered {
+		if notice.holder != current || notice.topic != architectTopic(t, issue) {
+			t.Errorf("notice delivered to %q on %q, want %s on the team's architect role", notice.holder, notice.topic, current)
+		}
+	}
+	if other := publisher.triedOutside(t, issue); len(other) != 0 {
+		t.Errorf("the daemon also tried to send the notices to %v", other)
 	}
 }
 
