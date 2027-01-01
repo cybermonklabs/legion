@@ -27,6 +27,7 @@ on:
       - tools/go.sum
       - .github/scripts/release-push.sh
       - .github/scripts/ci-tools.sh
+      - .github/ci-tools.yaml
       - scripts/go-third-party-notices.sh
       - scripts/assemble-third-party-notices.sh
       - tools/pinned/go-licenses/**
