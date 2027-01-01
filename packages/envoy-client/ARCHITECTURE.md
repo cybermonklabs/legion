@@ -277,6 +277,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
   Another process of the same session can end a topic that this process still follows, so both hosts save a repeated follow.
   Claude Code saves it with the time of that ask, and only where the saved list no longer holds its topic (`takeChanges`).
+  In Claude Code and Codex the saved line of a leave carries the time at which that leave was asked for, and not the time of its writing (`save` in `createFollowWriter`).
+  A topic that the other process left stays where this process was itself asked for it at that time or later (`ownAskAt`).
   Oh My Pi reads only its own copy of the transcript and does not see that end, so it saves each repeat (`followAlways`): a topic that is still held stays as it is, and one that was left comes back with the time of its first follow.
   It saves that repeat after the list of the same call, so it leaves out each topic that was unfollowed since the follow was asked for.
 

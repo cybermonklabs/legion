@@ -3749,15 +3749,21 @@ function installRelay(
     if (vars.recorded?.hold.waiting()) return "this session's records do not answer yet"
     const began = topicTurns.newest()
     const askedAt = Date.now()
-    const take: TakeFollows = ({ added, left: gone, since, dated }) => {
+    const take: TakeFollows = ({ added, left: gone, leftAt, since, dated }) => {
       if (vars.stateWriter !== stateWriter || vars.ledgerBound !== identity.id)
         return { topics: [] }
       const relay = vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined
       const again = gone.filter(
-        (topic) => userTopics.has(topic) && topicTurns.isFollowedAgain(topic, began),
+        (topic) =>
+          userTopics.has(topic) &&
+          (topicTurns.isFollowedAgain(topic, began) ||
+            (topicTurns.ownAskAt(topic) ?? Number.NEGATIVE_INFINITY) >=
+              (leftAt.get(topic) ?? Number.POSITIVE_INFINITY)),
       )
       relay?.unfollow(again)
-      relay?.adoptFollows(again, askedAt)
+      for (const topic of again) {
+        relay?.adoptFollows([topic], Math.min(topicTurns.ownAskAt(topic) ?? askedAt, askedAt))
+      }
       endFollows(gone.filter((topic) => !again.includes(topic)))
       takeOverFollows(added.topics ?? [], since)
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined

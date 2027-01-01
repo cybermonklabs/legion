@@ -538,6 +538,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So where the other process has followed a topic that this one has not read yet, an unsubscribe of it here leaves it in both, and the answer names it only where this one was following it too.
   Where the other process was asked by name for a topic that this one holds only through its wide form, and this one has not read that yet, an unsubscribe of the wide form here ends the topic in both.
   Each of the two can happen for at most one heartbeat while the list can be read, and while it cannot, until it answers again.
+  A follow asked for after the other one's unsubscribe wins, whichever is saved first.
+  An unsubscribe that waits for an older save of its process counts from the end of that save.
   A start and a heartbeat read the list once more after the listener's row, so a topic that the other process followed in between is not taken off.
   A topic that is taken over has the follow time of the process that was asked for it first, or a message from between the two follows would be answered and not shown.
   That process saves the topic before the time, so until the time is there, the other one judges by the time of the topic's saved line, and leaves the topic out of each position that it saves.

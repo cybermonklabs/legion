@@ -680,6 +680,38 @@ describe("the time of a follow, where more than one process saves it", () => {
   });
 });
 
+test("a topic has the time of the line that left it last", () => {
+  const T = "notifications.team.deploys";
+  const follow = { operation: "change", added: { topics: [T] }, removed: {} };
+  const leave = { operation: "change", added: {}, removed: { topics: [T] } };
+  const replace = { operation: "replace", topics: [] };
+  const leftAt = (...payloads: readonly unknown[]) =>
+    savedFollows(
+      found(
+        projectRecords(
+          BINDING,
+          payloads.map((payload, index) =>
+            JSON.stringify({
+              format: 1,
+              required: true,
+              ...BINDING,
+              recordedAt: T0 + index,
+              id: `record-${index}`,
+              kind: "follow-change",
+              payload,
+            })
+          )
+        )
+      )
+    ).leftAt.get(T);
+  expect([
+    leftAt(follow),
+    leftAt(follow, leave, leave),
+    leftAt(follow, leave, follow, leave),
+    leftAt(follow, replace),
+  ]).toEqual([undefined, T0 + 1, T0 + 3, T0 + 1]);
+});
+
 describe("the names that the agent asked for", () => {
   const TOPIC = "notifications.team.deploys";
   const WIDE = `${TOPIC}.>`;

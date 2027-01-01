@@ -819,3 +819,168 @@ describe("a message on a topic that only the other live process of the session w
     })
   })
 })
+
+describe("a topic that one process leaves and the other one is asked for", () => {
+  type Saved = Parameters<WriteHold>[1]
+  const isUnfollow = (batch: Saved) =>
+    batch.some(
+      ({ kind, payload }) =>
+        kind === "follow-change" && JSON.stringify(payload).includes('"unfollowed"'),
+    )
+  const isPosition = (batch: Saved) => batch.some(({ kind }) => kind === "relay-position")
+
+  async function bothFollow() {
+    const world = await twoProcesses({ isFollowedFirst: true })
+    const { first, one, second, two, notifier, scheduler, pass, bring, isOnRow } = world
+    await pass(HEARTBEAT_MS, first, second)
+    return {
+      ...world,
+      async end(hasFirstEnded = false) {
+        if (hasFirstEnded) await scheduler.kill(first.process)
+        for (let beat = 0; beat < 2; beat += 1) {
+          await pass(HEARTBEAT_MS, second, ...(hasFirstEnded ? [] : [first]))
+        }
+        return {
+          row: isOnRow(TEAM),
+          followed: (hasFirstEnded ? [two] : [one, two]).map((session) =>
+            session.topics().includes(TEAM),
+          ),
+        }
+      },
+      async isShown(storedAt: number) {
+        await bring(second, storedAt)
+        return shownBy(notifier) > 0
+      },
+    }
+  }
+
+  test.each([
+    ["after its line has its time", isUnfollow, false],
+    ["after its line has its time, and its process then ends", isUnfollow, true],
+    ["before its line is made, behind an earlier save", isPosition, false],
+    [
+      "before its line is made, behind an earlier save, and its process then ends",
+      isPosition,
+      true,
+    ],
+  ] as const)(
+    "stays, with each message since that follow, where the save of the unsubscribe waits %s",
+    async (_where, isHeld, hasEnded) => {
+      const world = await bothFollow()
+      const { scheduler, first, one, second, two, begin, holdWrites, end, isShown, saved } = world
+      const landed = Promise.withResolvers<void>()
+      const held: string[] = []
+      holdWrites((process, batch) => {
+        if (process !== "p1" || !(isHeld(batch) || held.length > 0)) return undefined
+        held.push(...batch.map(({ kind }) => kind))
+        return landed.promise
+      })
+      const left = await begin(first, "unfollow", () => one.unfollow([TEAM]))
+      await scheduler.advance(5_000)
+      const answer = await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+      await scheduler.advance(5_000)
+      const storedAt = second.process.now()
+      await scheduler.advance(5_000)
+      const waiting = { held: [...held], saved: saved(SESSION).state?.topics }
+      landed.resolve()
+      await left()
+      await scheduler.settle()
+      expect({
+        waiting,
+        answer,
+        landed: saved(SESSION).state?.topics,
+        end: await end(hasEnded),
+        shown: await isShown(storedAt),
+      }).toEqual({
+        waiting: {
+          held: [isHeld === isPosition ? "relay-position" : "follow-change"],
+          saved: [TEAM],
+        },
+        answer: { added: [], already: [TEAM], refused: [], warnings: [] },
+        landed: [],
+        end: { row: true, followed: hasEnded ? [true] : [true, true] },
+        shown: true,
+      })
+    },
+  )
+
+  test.each([
+    ["lives on", false],
+    ["ends", true],
+  ])(
+    "stays where the follow came while its process could not read the saved list for a message that waited, and the one that left it %s",
+    async (_what, hasEnded) => {
+      const world = await bothFollow()
+      const { scheduler, first, one, second, two, pass, fail, bring, end, saved } = world
+      fail(async (_session, process) =>
+        process === second.process.name ? await unreadable(SESSION, process) : undefined,
+      )
+      await bring(second, undefined, "waits")
+      await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+      await scheduler.advance(5_000)
+      const { already, warnings } = await acted(scheduler, second, "follow", () =>
+        two.follow([TEAM]),
+      )
+      const left = saved(SESSION).state?.topics
+      fail(undefined)
+      await pass(1_000, second)
+      expect({ left, already, warnings, end: await end(hasEnded) }).toEqual({
+        left: [],
+        already: [TEAM],
+        warnings: [FOLLOW_NOT_SAVED],
+        end: { row: true, followed: hasEnded ? [true] : [true, true] },
+      })
+    },
+  )
+
+  test.each(["was asked for it before that", "has it from its start"] as const)(
+    "ends in both where the other one %s",
+    async (what) => {
+      const { scheduler, first, one, second, two, end } = await bothFollow()
+      if (what === "was asked for it before that") {
+        await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+      }
+      await scheduler.advance(5_000)
+      await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+      expect(await end()).toEqual({ row: false, followed: [false, false] })
+    },
+  )
+
+  test("ends in both where the line of the unsubscribe has the time of its writing, as an earlier plugin gives it", async () => {
+    const { scheduler, first, one, second, two, begin, holdWrites, end } = await bothFollow()
+    const landed = Promise.withResolvers<void>()
+    holdWrites((process, batch) =>
+      process !== "p1"
+        ? undefined
+        : landed.promise.then(() => {
+            for (const record of batch) Object.assign(record, { recordedAt: first.process.now() })
+          }),
+    )
+    const left = await begin(first, "unfollow", () => one.unfollow([TEAM]))
+    await scheduler.advance(5_000)
+    await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    await scheduler.advance(5_000)
+    landed.resolve()
+    await left()
+    expect(await end()).toEqual({ row: false, followed: [false, false] })
+  })
+
+  test("is not followed again by a process that was asked for it, moved away and comes back", async () => {
+    const world = await bothFollow()
+    const { scheduler, stateDirectory, first, one, second, two, pass, end } = world
+    await acted(scheduler, second, "follow", () => two.follow([TEAM]))
+    const move = async (session: string) => {
+      await acted(scheduler, second, `to ${session}`, () => second.handOff(stateDirectory, session))
+      for (let waited = 0; waited < 200 && second.session() !== session; waited += 1) {
+        await pass(1_000, second)
+      }
+    }
+    await move("ses_next")
+    await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
+    await move(SESSION)
+    expect({ session: second.session(), end: await end() }).toEqual({
+      session: SESSION,
+      end: { row: false, followed: [false, false] },
+    })
+  })
+})

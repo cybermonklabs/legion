@@ -1318,6 +1318,26 @@ describe("the save of a list beside another process of the session", () => {
     await writer.save({ topics: [TOPIC, OTHER_TOPIC] });
     expect(topics()).toEqual([TOPIC, TEAM, OTHER_TOPIC]);
   });
+
+  test("gives its line the time at which the save was asked for, where the save waits", async () => {
+    const times: unknown[] = [];
+    const turn = Promise.withResolvers<void>();
+    let now = T0;
+    const writer = createFollowWriter({
+      ...followRecords([followRecord([TOPIC])], () => undefined),
+      now: () => now,
+      inOrder: async (write) => {
+        await turn.promise;
+        return await write();
+      },
+      append: async (_change, askedAt) => times.push(askedAt),
+    });
+    const saved = writer.save({ topics: [] });
+    now += 5_000;
+    turn.resolve();
+    await saved;
+    expect(times).toEqual([T0]);
+  });
 });
 
 test.each([404, 503, 401])("the listener's %d to an unfollow confirms nothing", (status) => {

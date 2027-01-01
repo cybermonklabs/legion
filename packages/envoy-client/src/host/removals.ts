@@ -107,6 +107,7 @@ export interface TopicTurns {
   forgetFollowTimes(): void;
   isFollowedAgain(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  ownAskAt(topic: string): number | undefined;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
@@ -392,6 +393,10 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         ? askedAt <= followedAt + FOLLOW_CLOCK_ALLOWANCE_MS
         : askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
+    ownAskAt(topic) {
+      const { followedAt, isTakenOver } = wishFor(topic);
+      return isTakenOver === true ? undefined : followedAt;
+    },
     expectLateCall(sessionID, topics) {
       const { lateCallsUntil } = turnsOf(sessionID);
       for (const topic of topics) lateCallsUntil.set(interestOf(topic), now() + CALL_MAX_MS);
@@ -529,13 +534,14 @@ export interface FollowRecords {
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(known: LedgerState | undefined): Promise<LedgerState | undefined>;
   current(): Promise<SavedFollows>;
-  append(change: FollowPayload): Promise<unknown>;
+  append(change: FollowPayload, askedAt?: number): Promise<unknown>;
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<boolean>;
 }
 
 export interface SavedChanges {
   readonly added: FollowLists;
   readonly left: readonly string[];
+  readonly leftAt: ReadonlyMap<string, number>;
   readonly since: ReadonlyMap<string, number>;
   readonly dated: readonly string[];
 }
@@ -628,12 +634,13 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
   return {
     save(list) {
       const own = { list, known: unfollows.length };
+      const askedAt = records.now();
       asked = own;
       return records.inOrder(async () => {
         const next = withClaims(own);
         follows = await records.saved(follows);
         const change = followChange(follows, next);
-        if (change !== undefined) await records.append(change);
+        if (change !== undefined) await records.append(change, askedAt);
         follows = next;
         if (asked === own) asked = undefined;
         return next === list ? undefined : next;
@@ -641,7 +648,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
     },
     takeChanges: (take) =>
       records.inOrder(async () => {
-        const { state, position, addedAt } = await records.current();
+        const { state, position, addedAt, leftAt } = await records.current();
         follows = await records.saved(follows);
         const change = followChange(followsIn(follows), followsIn(state));
         const since = new Map(Object.entries(position?.follows ?? {}));
@@ -657,6 +664,7 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         const again = take({
           added,
           left: removed.topics ?? [],
+          leftAt,
           since: new Map([...undated, ...since]),
           dated,
         });
