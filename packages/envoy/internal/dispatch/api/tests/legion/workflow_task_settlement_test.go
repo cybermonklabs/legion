@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -419,7 +422,7 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 					t.Fatalf("the exact tester slot did not reopen: %+v", slot)
 				}
 				if !slot.Ready {
-					raw, err := workflowstore.ReadTaskWorkflow(core.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
+					raw, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContextForTest(ctx, reopened.Project), f.Database.Pool, f.Issue.Key)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -906,7 +909,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 	})
 	testserver.RelaySeededIntents(t, f.Served, f.Database, queued[1].PostID)
 	for _, intent := range queued {
-		delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
+		delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, 1)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("finding %s reached a repair after the round finished: %+v %v", intent.PostID, delivery, err)
 		}
@@ -930,7 +933,7 @@ func TestTaskCIActiveFixReceivesEachManualFinding(t *testing.T) {
 			t.Errorf("the mounted retry lost the automatic finding's source or identity: original %+v, retry %+v", intent, retried)
 		}
 		testserver.RelaySeededIntents(t, f.Served, f.Database, intent.PostID)
-		delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
+		delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, intent.PostID, retryAttempt.Attempt)
 		if err != nil || delivery.EnvelopeID != nil || delivery.State != model.DeliveryStateFailed {
 			t.Errorf("the mounted retry delivered a stale automatic finding: %+v (%v)", delivery, err)
 		}
@@ -1020,7 +1023,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			api.ServerDepsForTest(f.Served).AgentPublisher = nil
 			testserver.ExpireFindingTakeover(t, f, original.ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
-			delivery, err := core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
+			delivery, err := conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 1)
 			if err != nil || delivery.State != model.DeliveryStateFailed || delivery.EnvelopeID != nil ||
 				delivery.Error == nil || !strings.HasPrefix(*delivery.Error, contracts.NoLiveSession) {
 				t.Fatalf("UNKNOWN: the original attempt did not fail without a mailbox publisher: %+v (%v)", delivery, err)
@@ -1031,7 +1034,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 					t.Fatalf("UNKNOWN: the repair's active round did not finish: %+v", after.FailureRounds)
 				}
 			}
-			publisher := api.NewAgentPublishRecorder()
+			publisher := conversations.NewAgentPublishRecorder()
 			api.ServerDepsForTest(f.Served).AgentPublisher = publisher
 			retry := apitest.DecodeBody[model.MessageDelivery](t, apitest.WantStatus(t, "retry through the mounted route",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/messages/"+original.PostID+"/deliveries",
@@ -1047,7 +1050,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 			testserver.ExpireFindingTakeover(t, f, retries[0].ID)
 			testserver.RelaySeededIntents(t, f.Served, f.Database, original.PostID)
 			published := publisher.Published()
-			delivery, err = core.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
+			delivery, err = conversationkit.LoadMessageDeliveryAttemptForTest(t.Context(), f.Database.Pool, original.PostID, 2)
 			if err != nil {
 				t.Fatal(err)
 			}
