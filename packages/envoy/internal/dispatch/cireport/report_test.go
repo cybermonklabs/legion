@@ -1,6 +1,7 @@
 package cireport
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -15,6 +16,31 @@ const (
 	group   = "3333333333333333333333333333333333333333"
 	merge   = "4444444444444444444444444444444444444444"
 )
+
+// Decide answers checkID at revision from the reports of basis alone, with the list that they
+// declare (Evidence.Declarations), as the callers of Evidence.Decide do for a basis with no older
+// head.
+func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
+	evidence, err := ReadEvidence(ctx, q, issueKey, basis)
+	if err != nil {
+		return Answer{}, err
+	}
+	return evidence.Decide(checkID, revision, evidence.Declarations()[checkID]), nil
+}
+
+// SelectDeclarations reads each of candidates, newest first, and folds their lists
+// (FoldDeclarations).
+func SelectDeclarations(ctx context.Context, q Querier, issueKey string, candidates []Basis) (map[string][]string, error) {
+	read := make([]Evidence, 0, len(candidates))
+	for _, basis := range candidates {
+		evidence, err := ReadEvidence(ctx, q, issueKey, basis)
+		if err != nil {
+			return nil, err
+		}
+		read = append(read, evidence)
+	}
+	return FoldDeclarations(read), nil
+}
 
 // The bases below have no reader in production yet: t-test-report-gates reads a check at a merge
 // bot staging commit and at a landed main commit, in the check's branch scope and pinned to the

@@ -179,7 +179,7 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 		key := ciHeadKeyOf(head.repo, head.basis.Commit)
 		ci, read := compared.ci[key]
 		var subject model.PassStandsSubject
-		if evidence := compared.reports[key]; evidence != nil {
+		if evidence := compared.reports[testReportSubjectOf(head)]; evidence != nil {
 			subject = evidence.Subject(head.basis)
 		} else {
 			subject = SubjectState(check, head.basis, head.repo, read && ci == nil, conflicted, ci)

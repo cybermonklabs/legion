@@ -57,6 +57,8 @@ export type FactDrawing = "command" | "picture" | "text" | "word";
 
 export interface NodeFact {
   readonly draw: FactDrawing;
+  /** An outside address the value links to, drawn only where it is http or https. */
+  readonly href?: string;
   readonly name: string;
   readonly value: string;
 }

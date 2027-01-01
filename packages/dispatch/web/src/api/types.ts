@@ -63,6 +63,8 @@ export type {
   ChangedReference,
   CheckBasis,
   CheckBlock,
+  CheckReport,
+  CheckReportTest,
   CheckResult,
   ChildStatusEventPayload,
   ClaimHolderLiveness,

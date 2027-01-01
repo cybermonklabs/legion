@@ -5,6 +5,7 @@ package checks_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/cireport"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -667,6 +669,98 @@ func TestAnEvidenceChangeAtAnOpenHeadAppendsTheIssuesEvent(t *testing.T) {
 	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{first, newer}) {
 		t.Fatalf("after run 6, which decides nothing at the head, %s holds test_report.recorded of reports %v, want [%d %d]",
 			issue, events, first, newer)
+	}
+}
+
+// pullRequestReport sends the report of pull request 12's run 7 at head apitest.SpecResultsCommit,
+// whose list is declared and whose tree is tree, and answers the stored report's ID.
+func (r *testReportRig) pullRequestReport(t *testing.T, tree string, declared ...apitest.TestReportDeclared) int64 {
+	t.Helper()
+	token := r.token(testReportMerge, func(token *ciphertoken.Introspection) {
+		apitest.TestReportOn(token, "pull_request", "refs/pull/12/merge", apitest.TestReportProducer)
+	})
+	body := apitest.TestReportBody(testReportMerge, "pull_request", "pull_request", []string{testReportBase, apitest.SpecResultsCommit}, declared...)
+	body["inventory"].(map[string]any)["tree"] = tree
+	answer := r.send(t, token, body)
+	if answer.Code != http.StatusCreated {
+		t.Fatalf("the pull request's report answered %d %s, want 201", answer.Code, answer.Body.String())
+	}
+	return apitest.DecodeBody[testReportReceipt](t, answer).ReportID
+}
+
+// A pull request's report marks the issue of the pull request's row and each issue that holds the
+// pull request by a link alone, from another repository, as check_states_pull_request_issues names
+// them, and appends test_report.recorded on each of them whose evidence at the open head it
+// changed: the linking issue whose check it declares, and not the row's issue, whose list stays
+// empty, nor a linking issue whose checks it does not declare, which it only marks. (Review
+// 6582373853.)
+func TestAPullRequestsReportReachesAnIssueThatOnlyLinksIt(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	holder, _ := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Refunds reach the ledger")
+	linker, revision := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Rotate the signing keys nightly")
+	bystander, _ := rig.issueWithCheckIn(t, apitest.SpecResultsProject, "Document the key rotation")
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", holder)
+	for _, issue := range []string{linker, bystander} {
+		if _, err := rig.Database.Pool.Exec(context.Background(), `update issues set repo = 'acme/docs' where key = $1`, issue); err != nil {
+			t.Fatalf("move %s to acme/docs: %v", issue, err)
+		}
+		if _, err := rig.Database.Pool.Exec(context.Background(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			issue, fmt.Sprintf("https://github.com/%s/pull/%d", apitest.SpecResultsRepository, testReportPull)); err != nil {
+			t.Fatalf("link %s to pull request %d: %v", issue, testReportPull, err)
+		}
+	}
+	rig.clearMarks(t, holder, linker, bystander)
+	id := rig.pullRequestReport(t, apitest.TestReportTree,
+		apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: linker, Block: "k1", Revision: revision, Outcome: "pass"})
+	for _, issue := range []string{holder, linker, bystander} {
+		if marks := rig.marksOf(t, issue); marks == 0 {
+			t.Errorf("the pull request's report left no mark on %s", issue)
+		}
+	}
+	if events := rig.reportEvents(t, linker); !slices.Equal(events, []int64{id}) {
+		t.Errorf("%s, which links the pull request and whose check the report declares, holds test_report.recorded of reports %v, want [%d]", linker, events, id)
+	}
+	for _, issue := range []string{holder, bystander} {
+		if events := rig.reportEvents(t, issue); len(events) != 0 {
+			t.Errorf("%s, whose list at the head stays empty, holds test_report.recorded of reports %v, want none", issue, events)
+		}
+	}
+}
+
+// The first report at a new head whose list removes the last declaration that an older head's
+// list holds, since its declaring file changed, changes the declaration list at the head, which
+// folds the pull request's heads, and so appends test_report.recorded. (Review 6582373853.)
+func TestAFirstReportThatRemovesAnOlderHeadsDeclarationAppendsTheIssuesEvent(t *testing.T) {
+	t.Parallel()
+	rig := newTestReportRig(t)
+	issue, revision := rig.issueWithCheck(t)
+	older := strings.Repeat("c", 40)
+	payload, err := json.Marshal(map[string]any{"inventory": map[string]any{
+		"tree":         strings.Repeat("e", 40),
+		"files":        []map[string]string{{"path": "pkg/BUILD.bazel", "blob": apitest.TestReportBlob("pkg/BUILD.bazel")}},
+		"declarations": []map[string]string{{"test_id": "//pkg:proves_test", "file": "pkg/BUILD.bazel"}},
+	}})
+	if err != nil {
+		t.Fatalf("encode the older head's report: %v", err)
+	}
+	if _, _, err := cireport.Insert(context.Background(), rig.Database.Pool, cireport.Report{
+		Project: apitest.SpecResultsProject, Repository: apitest.SpecResultsRepository, RepositoryID: 1, RepositoryOwnerID: 2,
+		Commit: older, TestedCommit: testReportMerge, Workflow: ".github/workflows/ci.yaml", Publisher: ".github/workflows/test-report.yaml",
+		Event: "pull_request", Ref: "refs/pull/12/merge", CheckRunID: 5, RunID: 5, RunAttempt: 1, RunKind: "pull_request",
+		Branch: "legion/work", PullRequest: testReportPull, PayloadSHA256: strings.Repeat("5", 64), Payload: payload,
+	}, []cireport.Binding{{Issue: issue, Block: "k1", Revision: revision, TestID: "//pkg:proves_test", Outcome: "pass", Branch: "legion/work"}}); err != nil {
+		t.Fatalf("store the older head's report: %v", err)
+	}
+	apitest.WriteHead(t, rig.Database, apitest.SpecResultsRepository, testReportPull, apitest.SpecResultsCommit, "open", issue)
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, now())`,
+		apitest.SpecResultsRepository, testReportPull, older); err != nil {
+		t.Fatalf("record the older head: %v", err)
+	}
+	id := rig.pullRequestReport(t, strings.Repeat("d", 40))
+	if events := rig.reportEvents(t, issue); !slices.Equal(events, []int64{id}) {
+		t.Fatalf("after the new head's first report removed the older head's declaration, %s holds test_report.recorded of reports %v, want [%d]",
+			issue, events, id)
 	}
 }
 

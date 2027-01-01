@@ -1,16 +1,14 @@
 package cireport
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 )
 
-// SelectDeclarations answers the declaration list of issueKey's checks at candidates, which the
-// caller orders newest first and scopes by their attributed commits. It reads each candidate's
-// reports once (ReadEvidence) and folds their lists from the oldest candidate's oldest report to
+// FoldDeclarations answers the declaration list of the checks of the evidence's issue over
+// candidates, the evidence of the commits of one pull request or branch that the caller read
+// (ReadEvidence), newest first. It folds their lists from the oldest candidate's oldest report to
 // the newest: a check keeps each test that the newer list declares in the candidate's branch
 // scope, and each test that an earlier list declared unless the newer list shows that its
 // declaring file changed since the list that last held it. A list shows that only where both
@@ -18,27 +16,22 @@ import (
 // not at all; so a list that leaves a declaration out at a tree that kept its file, or that does
 // not say which files it read, does not remove it. An accepted empty inventory removes on those
 // terms; a candidate with no report changes nothing, and with no report at all the answer is nil.
-// A pull request's candidate reads only that pull request's reports. Keys are check block IDs of
-// issueKey, and values are sorted test IDs, regardless of outcome or freshness.
-func SelectDeclarations(ctx context.Context, q Querier, issueKey string, candidates []Basis) (map[string][]string, error) {
+// Keys are check block IDs, and values are sorted test IDs, regardless of outcome or freshness.
+func FoldDeclarations(candidates []Evidence) map[string][]string {
 	var declared held
 	var folded bool
 	for i := len(candidates) - 1; i >= 0; i-- {
-		evidence, err := ReadEvidence(ctx, q, issueKey, candidates[i])
-		if err != nil {
-			return nil, fmt.Errorf("read test declarations at %s: %w", candidates[i].commit, err)
-		}
 		var read bool
-		declared, read = evidence.follow(declared, "")
+		declared, read = candidates[i].follow(declared, "")
 		folded = folded || read
 	}
 	if !folded {
-		return nil, nil
+		return nil
 	}
-	return declared.lists(), nil
+	return declared.lists()
 }
 
-// Declarations answers SelectDeclarations of the evidence's basis alone.
+// Declarations answers FoldDeclarations of the evidence alone.
 func (e Evidence) Declarations() map[string][]string {
 	declared, folded := e.follow(nil, "")
 	if !folded {

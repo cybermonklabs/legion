@@ -500,14 +500,18 @@ func (s *server) replayedTestReport(ctx context.Context, source testReportSource
 }
 
 // testReportMarks marks each issue whose check states a new report can change: each issue it
-// binds, the issue of the pull request it was bound to, whose check states are kept at each of its
-// heads and not only its current one, and the issue of each member of the merge bot staging whose
+// binds; the issue of the pull request it was bound to, whose check states are kept at each of its
+// heads and not only its current one, and each issue that holds that pull request by a link alone
+// (check_states_pull_request_issues); and the issue of each member of the merge bot staging whose
 // push it tested.
 const testReportMarks = `select check_states_owe(issue_key) from (
 	select b.issue_key from test_report_bindings b where b.report_id = $1
 	union
 	select h.issue_key from pull_request_heads h
 	where $2 = 'pull_request' and lower(h.repo) = lower($3) and h.number = $4
+	union
+	select linked from check_states_pull_request_issues($3, $4::integer) linked
+	where $2 = 'pull_request'
 	union
 	select h.issue_key from merge_bot_staging_pushes p
 	join merge_bot_stagings s on s.repo = p.repo and s.id = p.staging

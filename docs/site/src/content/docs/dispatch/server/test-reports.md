@@ -8,7 +8,6 @@ The revision in the tag is the version that last changed the check, not the late
 Read it from the check's `version` field in `GET /api/v2/issues/{key}/checks`.
 
 Dispatch stores each report it takes.
-No check result is decided from a stored report yet.
 
 ## Repository settings
 

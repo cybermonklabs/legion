@@ -844,13 +844,24 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSu
 	return at
 }
 
+// stateFromTestReport is the state of a check that a test declares at the subject's head, as CI's
+// test report there decides it. Its CI case names the report's answer (TestReportEvidence.CICase),
+// so Dispatch's task workflow and the Legion daemon take a failed declaring test as they take a
+// failed CI job (cicase.Ended). A failure also names its run, as a failed job's state does, so a
+// second failing run at the head is a change of the state's result reference (spec R21), and the
+// task's fix attempt links the run that failed.
 func stateFromTestReport(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, evidence checkkit.TestReportEvidence) checkStateAt {
 	number := evidence.Head.Number
 	state := evidence.Subject(model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number})
-	return checkStateAt{
+	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
-		roles: checkkit.NonNilStrings(state.Roles), results: checkkit.NonNilStrings(nil),
+		roles: checkkit.NonNilStrings(state.Roles), results: checkkit.NonNilStrings(nil), ciCase: evidence.CICase(),
 	}
+	if evidence.Answer.State == "fail" && evidence.Answer.RunID != 0 {
+		at.failedCIRunIDs = []int64{evidence.Answer.RunID}
+		at.ciLogURL, at.ciJobName = evidence.RunURL(), evidence.Answer.Workflow
+	}
+	return at
 }
 
 func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {

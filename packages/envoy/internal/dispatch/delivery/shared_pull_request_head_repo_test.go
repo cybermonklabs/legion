@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 			attributor := NewAttributor()
 			for _, commits := range [][2]string{{sha("1"), sha("2")}, {sha("2"), sha("1")}} {
 				before := len(recorder.Statements())
-				repo, err := attributor.SharedPullRequestHeadRepo(ctx, traced, row.issue, commits[0], commits[1])
+				repo, err := sharedHeadRepo(ctx, attributor, traced, row.issue, commits[0], commits[1])
 				if err != nil || repo != row.want {
 					t.Errorf("shared head repository of %s at %s and %s = %q, %v; want %q, nil",
 						row.issue, commits[0], commits[1], repo, err, row.want)
@@ -137,7 +138,7 @@ func TestSharedPullRequestHeadRepoReturnsQueryErrors(t *testing.T) {
 	}
 	recorder := &storetest.StatementRecorder{}
 	traced := storetest.Traced(t, pool, recorder, nil)
-	repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, foldIssue, sha("1"), sha("2"))
+	repo, err := sharedHeadRepo(ctx, NewAttributor(), traced, foldIssue, sha("1"), sha("2"))
 	if repo != "" || !store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
 		t.Errorf("shared head repository with former heads unavailable = %q, %v; want empty repository and PostgreSQL undefined-table error", repo, err)
 	}
@@ -178,7 +179,7 @@ func TestSharedPullRequestHeadRepoDoesNotJoinHeadsAcrossSnapshots(t *testing.T) 
 		requireHeads("open", b)
 		rig.deliver(repo, number, pushed(b, c, formerHeadsAt(11)))
 	})
-	gotRepo, err := NewAttributor().SharedPullRequestHeadRepo(rig.ctx, traced, rig.issue, a, b)
+	gotRepo, err := sharedHeadRepo(rig.ctx, NewAttributor(), traced, rig.issue, a, b)
 	if !commits.Fired() {
 		t.Fatal("the close, reopen and push did not commit after the first read")
 	}
@@ -186,4 +187,15 @@ func TestSharedPullRequestHeadRepoDoesNotJoinHeadsAcrossSnapshots(t *testing.T) 
 	if err != nil || gotRepo != "" {
 		t.Fatalf("shared head repository for A and B = %q, %v; want empty, nil: A was current before B entered history", gotRepo, err)
 	}
+}
+
+// sharedHeadRepo is the repository of the first stored open or merged pull request of issue that
+// has held both commits as heads, as the carry reads it (HeadsAttributedTo with the pair), and
+// empty where none is stored.
+func sharedHeadRepo(ctx context.Context, a *Attributor, q store.Queryer, issue, from, to string) (string, error) {
+	heads, err := a.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, &[2]string{from, to})
+	if err != nil || len(heads) == 0 {
+		return "", err
+	}
+	return heads[0].Repo, nil
 }

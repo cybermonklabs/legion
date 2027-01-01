@@ -107,7 +107,6 @@ type ComparisonReader struct {
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
 	testReports       *TestReports
-	reportHeadsAt     map[string][]TestReportHead
 }
 
 type applyKey struct {
@@ -137,7 +136,7 @@ type comparison struct {
 	exactRefs    map[[3]string]bool
 	deployHolds  model.ResultCommitStands
 	deployReason string
-	reports      map[CiHeadKey]*TestReportEvidence
+	reports      map[testReportSubject]*TestReportEvidence
 	namedReport  *TestReportEvidence
 }
 

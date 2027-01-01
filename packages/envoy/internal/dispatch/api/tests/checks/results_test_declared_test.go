@@ -273,3 +273,160 @@ func TestTheCheckStateTakesTheReportsAnswer(t *testing.T) {
 	requirePublishedState(t, r.Database, "a passing report at B", apitest.FormerB, "k1", "yes", "", "ci")
 	requirePublishedState(t, r.Database, "a passing report at B", apitest.FormerA, "k1", "no", "fail")
 }
+
+// seedDeclarationList stores a test report of pull request 70 of acme/widgets at head, from run run,
+// whose list at tree declares check k1 of ACME-1 by each of tests, all in pkg/BUILD.bazel at one
+// blob, each passing at revision, and marks ACME-1's check states owed.
+func seedDeclarationList(t *testing.T, database *store.Store, head, tree string, run int64, revision int, tests ...string) {
+	t.Helper()
+	declarations := make([]map[string]string, 0, len(tests))
+	bindings := make([]cireport.Binding, 0, len(tests))
+	for _, test := range tests {
+		declarations = append(declarations, map[string]string{"test_id": test, "file": "pkg/BUILD.bazel"})
+		bindings = append(bindings, cireport.Binding{Issue: apitest.CarryIssue, Block: "k1", Revision: revision, TestID: test, Outcome: "pass", Branch: "legion/work"})
+	}
+	payload, err := json.Marshal(map[string]any{"inventory": map[string]any{
+		"tree": tree, "files": []map[string]string{{"path": "pkg/BUILD.bazel", "blob": strings.Repeat("f", 40)}}, "declarations": declarations,
+	}})
+	if err != nil {
+		t.Fatalf("encode the report payload: %v", err)
+	}
+	report := cireport.Report{
+		Project: apitest.MarksProject, Repository: apitest.MarksOwnRepo, RepositoryID: 7001, RepositoryOwnerID: 7002,
+		Commit: head, TestedCommit: testReportMerge, Workflow: declaringWorkflow, Publisher: declaringPublisher,
+		Event: "pull_request", Ref: "refs/pull/70/merge", CheckRunID: run, RunID: run, RunAttempt: 1, RunKind: "pull_request",
+		Branch: "legion/work", PullRequest: 70, PayloadSHA256: fmt.Sprintf("%064x", run), Payload: payload,
+	}
+	if _, _, err := cireport.Insert(t.Context(), database.Pool, report, bindings); err != nil {
+		t.Fatalf("store the report of run %d at %.7s: %v", run, head, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `select check_states_owe($1)`, apitest.CarryIssue); err != nil {
+		t.Fatalf("mark %s owed: %v", apitest.CarryIssue, err)
+	}
+}
+
+// At head A two tests declare k1. Head B's list leaves the second out, although B's tree kept its
+// declaring file at the same blob, and the first passes at B. The list that holds at B keeps both
+// tests (spec R11b), so B's report, which holds one of them, gives k1 no pass: not in the check
+// state that the settler publishes, and not in the results read. (Review 6582373853, finding 1.)
+func TestAHeadWhoseListLeavesOutATestOfAnUnchangedFileGetsNoPass(t *testing.T) {
+	t.Parallel()
+	r := newSettlingMarksRig(t, 1)
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	revision := revisionOfK1(t, r)
+	seedDeclarationList(t, r.Database, apitest.FormerA, strings.Repeat("e", 40), 801, revision, "//pkg:one_test", "//pkg:two_test")
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	seedDeclarationList(t, r.Database, apitest.FormerB, strings.Repeat("d", 40), 802, revision, "//pkg:one_test")
+	r.Settle(t)
+	row, held := apitest.PublishedRow(t, r.Database, apitest.CarryIssue, apitest.MarksOwnRepo, apitest.FormerB, "k1")
+	if !held || row.State == "yes" {
+		t.Errorf("k1 at B is published %+v (held %v), want no pass: B's list leaves //pkg:two_test out of a file that did not change", row, held)
+	}
+	for _, path := range []string{carryPath, "/api/v2/issues/" + apitest.CarryIssue + "/checks"} {
+		k1 := declaredCheckAt(t, r.Handler, path, "k1")
+		if k1.PassStands.Answer == "yes" {
+			t.Errorf("%s: k1 answers pass_stands %+v at B, want no pass", path, k1.PassStands)
+		}
+		if k1.Report == nil || k1.Report.Commit != apitest.FormerB || !slices.Contains(k1.Report.MissingTests, "//pkg:two_test") {
+			t.Errorf("%s: k1's report is %+v, want B's answer missing //pkg:two_test", path, k1.Report)
+		}
+	}
+}
+
+// requireDeclaredState fails unless k1 at head is published as state with reason and the CI case
+// ciCase, and names run as its failed run where run is not zero.
+func requireDeclaredState(t *testing.T, database *store.Store, step, head, state, reason, ciCase string, run int64) {
+	t.Helper()
+	var got struct {
+		state, reason, ciCase string
+		failed                []int64
+		logURL, jobName       *string
+	}
+	if err := database.Pool.QueryRow(t.Context(), `
+		select s.state, s.reason, s.ci_case, coalesce(array(select jsonb_array_elements_text(e.payload->'failed_ci_run_ids')::bigint), '{}'),
+		       s.ci_log_url, s.ci_job_name
+		from check_states s
+		left join events e on e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = 'check.state_changed'
+		where s.issue_key = $1 and s.repo = $2 and s.head_sha = $3 and s.check_block_id = 'k1'`,
+		apitest.CarryIssue, apitest.MarksOwnRepo, head).Scan(&got.state, &got.reason, &got.ciCase, &got.failed, &got.logURL, &got.jobName); err != nil {
+		t.Fatalf("after %s, read the state of k1 at %.7s: %v", step, head, err)
+	}
+	var failed []int64
+	var logURL, jobName string
+	if run != 0 {
+		failed = []int64{run}
+		logURL, jobName = fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/1", apitest.MarksOwnRepo, run), declaringWorkflow
+	}
+	if got.state != state || got.reason != reason || got.ciCase != ciCase || !slices.Equal(got.failed, failed) ||
+		deref(got.logURL) != logURL || deref(got.jobName) != jobName {
+		t.Fatalf("after %s, k1 at %.7s is published %s/%s/%s failed runs %v log %q job %q, want %s/%s/%s failed runs %v log %q job %q",
+			step, head, got.state, got.reason, got.ciCase, got.failed, deref(got.logURL), deref(got.jobName),
+			state, reason, ciCase, failed, logURL, jobName)
+	}
+}
+
+func deref(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// lastEventID answers the id of the newest event, so a step can read the events after it.
+func lastEventID(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&id); err != nil {
+		t.Fatalf("read the newest event: %v", err)
+	}
+	return id
+}
+
+// The state of a check that a test declares names the report's answer as its CI case, so the task
+// workflow and the Legion daemon take a failed declaring test as a failed CI job (cicase.Ended):
+// test_fail with the failing run, test_not_run at a head that no report reached, test_pass once a
+// report passes. A second failing run at the same head is one more check.state_changed, since the
+// run that decides changed (spec R21), and a settle with nothing new appends none. (Review
+// 6582373853, finding 2.)
+func TestADeclaredChecksStateNamesTheReportsAnswerAndItsRun(t *testing.T) {
+	t.Parallel()
+	r := newSettlingMarksRig(t, 1)
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PrEventOf("opened", apitest.FormerA, 0))
+	revision := revisionOfK1(t, r)
+	seedDeclaringReport(t, r.Database, apitest.FormerA, 601, revision, "fail")
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "a failing report at A", apitest.FormerA, "no", "fail", "test_fail", 601)
+
+	before := lastEventID(t, r.Database)
+	seedDeclaringReport(t, r.Database, apitest.FormerA, 602, revision, "fail")
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "a second failing run at A", apitest.FormerA, "no", "fail", "test_fail", 602)
+	events := apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, r.Database, before), "k1", apitest.FormerA)
+	if len(events) != 1 || events[0].Payload.CICase != "test_fail" || !slices.Equal(events[0].Payload.FailedCIRunIDs, []int64{602}) {
+		t.Fatalf("after a second failing run at A, the events of k1 at A are %v (failed runs %v), want one test_fail naming run 602",
+			apitest.EventLines(events), failedRunsOf(events))
+	}
+	before = lastEventID(t, r.Database)
+	if _, err := r.Database.Pool.Exec(t.Context(), `select check_states_owe($1)`, apitest.CarryIssue); err != nil {
+		t.Fatalf("mark %s owed: %v", apitest.CarryIssue, err)
+	}
+	r.Settle(t)
+	if events := apitest.EventsOfCheck(apitest.CheckStateEventsAfter(t, r.Database, before), "k1", apitest.FormerA); len(events) != 0 {
+		t.Fatalf("a settle with no new report appended %v for k1 at A, want none", apitest.EventLines(events))
+	}
+
+	r.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "a push to B with no report", apitest.FormerB, "no", "no_result", "test_not_run", 0)
+	seedDeclaringReport(t, r.Database, apitest.FormerB, 603, revision, "pass")
+	r.Settle(t)
+	requireDeclaredState(t, r.Database, "a passing report at B", apitest.FormerB, "yes", "", "test_pass", 0)
+}
+
+func failedRunsOf(events []apitest.CheckStatesEvent) [][]int64 {
+	runs := make([][]int64, 0, len(events))
+	for _, event := range events {
+		runs = append(runs, event.Payload.FailedCIRunIDs)
+	}
+	return runs
+}

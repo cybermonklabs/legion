@@ -9,14 +9,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/cireport"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // testReportOpenHeadIssues are the issues of the report's project of the open pull request whose
-// current head a pull_request report is bound to, for the reason testReportMergedIssues gives.
-const testReportOpenHeadIssues = `select distinct h.issue_key from pull_request_heads h join issues i on i.key = h.issue_key
-	where lower(h.repo) = lower($1) and h.number = $2 and h.head_sha = $3 and h.state = 'open' and i.project_key = $4
+// current head a pull_request report is bound to: the issue of its row and each issue that holds it
+// by a link alone (check_states_pull_request_issues), whose checks the settler decides at its heads
+// too. Only those of the report's project, for the reason testReportMergedIssues gives.
+const testReportOpenHeadIssues = `select distinct owed.issue_key from (
+		select h.issue_key from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.number = $2 and h.head_sha = $3 and h.state = 'open'
+		union
+		select linked from check_states_pull_request_issues($1, $2::integer) linked
+		where exists (select from pull_request_heads h
+			where lower(h.repo) = lower($1) and h.number = $2 and h.head_sha = $3 and h.state = 'open')
+	) owed(issue_key) join issues i on i.key = owed.issue_key
+	where i.project_key = $4
 	order by 1`
 
 // testReportMergedIssues are the issues of the report's project of each pull request whose
@@ -64,29 +74,40 @@ func testReportEventIssues(ctx context.Context, tx pgx.Tx, source testReportSour
 }
 
 // openHeadEvidence answers, for each of issues of the open pull request head that a pull_request
-// report is bound to (testReportEventIssues), the head's evidence as one comparable string, from
-// one read of the head's reports for each issue (cireport.ReadEvidence). No report and an
-// accepted list that declares nothing are the same evidence. Other reports have none.
+// report is bound to (testReportEventIssues), the head's evidence as one comparable string: the
+// declaration list that holds at the head, folded over its pull request's heads, and each declared
+// check's answer at it, as the settler and the results read decide them (checkkit.TestReports). So
+// a report that changes the list at a new head, an older head's list included, changes the
+// evidence. No report and an accepted list that declares nothing are the same evidence. Other
+// reports have none.
 func (s *server) openHeadEvidence(ctx context.Context, tx pgx.Tx, source testReportSource, issues []string) (map[string]string, error) {
 	if source.kind != testReportPullRequest {
 		return nil, nil
 	}
-	basis := cireport.PullRequestHead(source.run.Repository, source.pullRequest, source.commit).WithProject(source.project)
+	head := checkkit.TestReportHead{Repo: source.run.Repository, Number: int(source.pullRequest), Commit: source.commit, Current: true}
+	reports := checkkit.NewTestReports(tx)
 	evidence := make(map[string]string, len(issues))
 	for _, issue := range issues {
-		read, err := cireport.ReadEvidence(ctx, tx, issue, basis)
+		declared, err := reports.Declarations(ctx, issue, head)
 		if err != nil {
 			return nil, err
 		}
 		held := headEvidence{Deciding: map[string]decidingEvidence{}}
-		if declared := read.Declarations(); len(declared) != 0 {
+		if len(declared) != 0 {
 			checks, err := s.testReportChecksOf(ctx, tx, source.project, issue)
 			if err != nil {
 				return nil, err
 			}
 			held.Declared = declared
-			for block := range declared {
-				answer := read.Decide(block, checks[block].Version)
+			for block, tests := range declared {
+				if len(tests) == 0 {
+					continue
+				}
+				deciding, err := reports.Evidence(ctx, issue, block, checks[block].Version, head)
+				if err != nil {
+					return nil, err
+				}
+				answer := deciding.Answer
 				held.Deciding[block] = decidingEvidence{State: answer.State, Workflow: answer.Workflow, RunID: answer.RunID,
 					RunAttempt: answer.RunAttempt, Tests: answer.Tests}
 			}

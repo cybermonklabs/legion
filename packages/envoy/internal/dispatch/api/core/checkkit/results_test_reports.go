@@ -34,13 +34,18 @@ type TestReportHead struct {
 }
 
 // TestReports reads what CI's test reports say of an issue's checks at its pull request heads,
-// through one querier, and keeps each answer for the rest of the read: a head's declaration list,
-// a pull request's former heads, an issue's project and a check's answer at a head are each read
-// once.
+// through one querier, and keeps each read for the rest of the read: the checks of an issue that
+// any report binds, the reports of a pull request's commit (cireport.ReadEvidence), a head's
+// declaration list, a pull request's former heads, an issue's project and a check's answer at a
+// head are each read once. So a settle or a results read reads each commit's reports once, however
+// many heads and checks ask for them, and reads nothing more of an issue whose checks no report
+// binds.
 type TestReports struct {
 	q        cireport.Querier
+	bound    map[string]map[string]bool
 	projects map[string]string
 	former   map[testReportPull][]string
+	read     map[testReportCommit]cireport.Evidence
 	lists    map[testReportList]map[string][]string
 	answers  map[testReportAnswer]cireport.Answer
 }
@@ -50,96 +55,206 @@ type testReportPull struct {
 	number int
 }
 
+type testReportCommit struct {
+	issue  string
+	pull   testReportPull
+	commit string
+}
+
 type testReportList struct {
 	issue string
 	head  TestReportHead
 }
 
 type testReportAnswer struct {
-	issue, block string
-	revision     int
-	head         TestReportHead
+	block    string
+	revision int
+	at       testReportCommit
 }
 
 // NewTestReports reads test reports through q.
 func NewTestReports(q cireport.Querier) *TestReports {
 	return &TestReports{
-		q: q, projects: map[string]string{}, former: map[testReportPull][]string{},
+		q: q, bound: map[string]map[string]bool{}, projects: map[string]string{}, former: map[testReportPull][]string{},
+		read:  map[testReportCommit]cireport.Evidence{},
 		lists: map[testReportList]map[string][]string{}, answers: map[testReportAnswer]cireport.Answer{},
 	}
 }
 
-// Declarations answers the declaration list of issue's checks that holds at head: the list of the
-// newest head of its pull request that has a report of the issue's project, in push order, head
-// itself first and then each head a push replaced before it, newest first. A later head's list
-// never holds at an earlier head. Keys are check block IDs and values their declaring tests. Nil
-// means that none of those heads has a report, and an empty list a report that declares none of
-// the issue's checks.
+// Declares reports whether any stored report binds a test to check block of issue. Where none
+// does, no head's list declares the check, so a caller needs no other read to know that CI's test
+// reports do not decide it.
+func (r *TestReports) Declares(ctx context.Context, issue, block string) (bool, error) {
+	bound, err := r.boundChecks(ctx, issue)
+	return bound[block], err
+}
+
+func (r *TestReports) boundChecks(ctx context.Context, issue string) (map[string]bool, error) {
+	if bound, held := r.bound[issue]; held {
+		return bound, nil
+	}
+	rows, err := r.q.Query(ctx, `select distinct block_id from test_report_bindings where issue_key = $1`, issue)
+	var blocks []string
+	if err == nil {
+		blocks, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the checks of %s that test reports bind: %w", issue, err)
+	}
+	bound := make(map[string]bool, len(blocks))
+	for _, block := range blocks {
+		bound[block] = true
+	}
+	r.bound[issue] = bound
+	return bound, nil
+}
+
+// HeadsAt are the heads at commit of those of pulls, pull requests of one issue, that hold commit
+// as their head now (Current) or held it before a push, one for each pull request, in the order of
+// pulls.
+func (r *TestReports) HeadsAt(ctx context.Context, pulls []delivery.AttributedHead, commit string) ([]TestReportHead, error) {
+	var heads []TestReportHead
+	for _, pull := range pulls {
+		head := TestReportHead{Repo: strings.ToLower(pull.RowRepo()), Number: pull.Number, Commit: commit, Current: pull.HeadSHA == commit}
+		if slices.ContainsFunc(heads, func(held TestReportHead) bool { return held.Repo == head.Repo && held.Number == head.Number }) {
+			continue
+		}
+		if !head.Current {
+			former, err := r.formerHeads(ctx, testReportPull{repo: head.Repo, number: head.Number})
+			if err != nil {
+				return nil, err
+			}
+			if !slices.Contains(former, commit) {
+				continue
+			}
+		}
+		heads = append(heads, head)
+	}
+	return heads, nil
+}
+
+// Declarations answers the declaration list of issue's checks that holds at head: the lists of the
+// reports of its pull request at head and at each head a push replaced before it, folded from the
+// oldest to the newest (cireport.FoldDeclarations). A later head's list never holds at an earlier
+// head. Keys are check block IDs and values their declaring tests. Nil means that none of those
+// heads has a report that binds one of the issue's checks, and an empty list a report that declares
+// none of them.
 func (r *TestReports) Declarations(ctx context.Context, issue string, head TestReportHead) (map[string][]string, error) {
 	head.Repo = strings.ToLower(head.Repo)
 	key := testReportList{issue: issue, head: head}
 	if list, held := r.lists[key]; held {
 		return list, nil
 	}
-	project, err := r.project(ctx, issue)
-	if err != nil {
+	if bound, err := r.boundChecks(ctx, issue); err != nil || len(bound) == 0 {
 		return nil, err
 	}
 	older, err := r.olderHeads(ctx, head)
 	if err != nil {
 		return nil, err
 	}
-	candidates := make([]cireport.Basis, 0, 1+len(older))
+	candidates := make([]cireport.Evidence, 0, 1+len(older))
 	for _, commit := range append([]string{head.Commit}, older...) {
-		candidates = append(candidates, cireport.PullRequestHead(head.Repo, int64(head.Number), commit).WithProject(project))
+		evidence, err := r.at(ctx, issue, head, commit)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, evidence)
 	}
-	list, err := cireport.SelectDeclarations(ctx, r.q, issue, candidates)
-	if err != nil {
-		return nil, fmt.Errorf("read the test declarations of %s at %s#%d@%s: %w", issue, head.Repo, head.Number, head.Commit, err)
-	}
+	list := cireport.FoldDeclarations(candidates)
 	r.lists[key] = list
 	return list, nil
 }
 
 // Evidence answers what decides check block of issue, at revision, at head where a test declares
-// it there: the declaring tests of the list that holds at head (Declarations) and the answer of
-// the reports at head's commit alone. It answers nil where no test declares the check at head.
+// it there: the declaring tests of the list that holds at head (Declarations), and the answer of
+// the reports at head's commit, which must hold each of those tests (cireport.Evidence.Decide). So
+// a report whose list leaves out a test that an earlier head's list declared, at a file that did
+// not change, gives no pass (spec R11b). It answers nil where no test declares the check at head.
 func (r *TestReports) Evidence(ctx context.Context, issue, block string, revision int, head TestReportHead) (*TestReportEvidence, error) {
+	head.Repo = strings.ToLower(head.Repo)
 	list, err := r.Declarations(ctx, issue, head)
 	if err != nil || len(list[block]) == 0 {
 		return nil, err
 	}
-	head.Repo = strings.ToLower(head.Repo)
-	key := testReportAnswer{issue: issue, block: block, revision: revision, head: TestReportHead{Repo: head.Repo, Number: head.Number, Commit: head.Commit}}
+	key := testReportAnswer{block: block, revision: revision, at: testReportCommitOf(issue, head, head.Commit)}
 	answer, held := r.answers[key]
 	if !held {
-		project, err := r.project(ctx, issue)
+		evidence, err := r.at(ctx, issue, head, head.Commit)
 		if err != nil {
 			return nil, err
 		}
-		basis := cireport.PullRequestHead(head.Repo, int64(head.Number), head.Commit).WithProject(project)
-		if answer, err = cireport.Decide(ctx, r.q, issue, block, revision, basis); err != nil {
-			return nil, fmt.Errorf("decide check %s of %s at %s#%d@%s: %w", block, issue, head.Repo, head.Number, head.Commit, err)
-		}
+		answer = evidence.Decide(block, revision, list[block])
 		r.answers[key] = answer
 	}
 	return &TestReportEvidence{Head: head, Declared: list[block], Answer: answer}, nil
 }
 
-// HeldEvidence answers the evidence of check block of issue, at revision, at the first of heads,
-// all at one commit, whose pull request has a declaration list there, and nil where none of them
-// has one or that list does not declare the check.
+// HeldEvidence answers what decides check block of issue, at revision, at the one commit that each
+// of heads holds, a head of each pull request of the issue that holds it: each head's evidence
+// (Evidence), asked of every pull request, since each reads only its own reports. Where a pull
+// request's reports do not pass the check, the first such answers for the commit, so that one pull
+// request's pass hides no other's fail; otherwise the first that declares it does. Declared holds
+// each test that any of their lists gives the check. It answers nil where no head's list declares
+// the check.
 func (r *TestReports) HeldEvidence(ctx context.Context, issue, block string, revision int, heads []TestReportHead) (*TestReportEvidence, error) {
+	var held *TestReportEvidence
+	var declared []string
+	for _, head := range heads {
+		evidence, err := r.Evidence(ctx, issue, block, revision, head)
+		if err != nil {
+			return nil, err
+		}
+		if evidence == nil {
+			continue
+		}
+		declared = append(declared, evidence.Declared...)
+		if held == nil || held.Answer.State == "pass" && evidence.Answer.State != "pass" {
+			held = evidence
+		}
+	}
+	if held == nil {
+		return nil, nil
+	}
+	answer := *held
+	answer.Declared = slices.Compact(slices.Sorted(slices.Values(declared)))
+	return &answer, nil
+}
+
+// DeclaredAt answers the tests that declare check block of issue at the one commit that each of
+// heads holds, in any of their pull requests' lists (Declarations), sorted.
+func (r *TestReports) DeclaredAt(ctx context.Context, issue, block string, heads []TestReportHead) ([]string, error) {
+	var declared []string
 	for _, head := range heads {
 		list, err := r.Declarations(ctx, issue, head)
 		if err != nil {
 			return nil, err
 		}
-		if list != nil {
-			return r.Evidence(ctx, issue, block, revision, head)
-		}
+		declared = append(declared, list[block]...)
 	}
-	return nil, nil
+	return slices.Compact(slices.Sorted(slices.Values(declared))), nil
+}
+
+// at reads the reports of head's pull request at commit, with their bindings to issue's checks,
+// once for the TestReports.
+func (r *TestReports) at(ctx context.Context, issue string, head TestReportHead, commit string) (cireport.Evidence, error) {
+	key := testReportCommitOf(issue, head, commit)
+	if evidence, held := r.read[key]; held {
+		return evidence, nil
+	}
+	project, err := r.project(ctx, issue)
+	if err != nil {
+		return cireport.Evidence{}, err
+	}
+	evidence, err := cireport.ReadEvidence(ctx, r.q, issue, cireport.PullRequestHead(head.Repo, int64(head.Number), commit).WithProject(project))
+	if err != nil {
+		return cireport.Evidence{}, fmt.Errorf("read the test reports of %s at %s#%d@%s: %w", issue, head.Repo, head.Number, commit, err)
+	}
+	r.read[key] = evidence
+	return evidence, nil
+}
+
+func testReportCommitOf(issue string, head TestReportHead, commit string) testReportCommit {
+	return testReportCommit{issue: issue, pull: testReportPull{repo: strings.ToLower(head.Repo), number: head.Number}, commit: commit}
 }
 
 func (r *TestReports) project(ctx context.Context, issue string) (string, error) {
@@ -154,21 +269,30 @@ func (r *TestReports) project(ctx context.Context, issue string) (string, error)
 	return project, nil
 }
 
+// formerHeads are the heads that pushes replaced in pull, newest first, read once.
+func (r *TestReports) formerHeads(ctx context.Context, pull testReportPull) ([]string, error) {
+	if former, held := r.former[pull]; held {
+		return former, nil
+	}
+	rows, err := r.q.Query(ctx, `
+		select head_sha from pull_request_former_heads
+		where lower(repo) = $1 and number = $2
+		order by event_at desc nulls last, left_at desc, head_sha`, pull.repo, pull.number)
+	var former []string
+	if err == nil {
+		former, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the former heads of %s#%d: %w", pull.repo, pull.number, err)
+	}
+	r.former[pull] = former
+	return former, nil
+}
+
 func (r *TestReports) olderHeads(ctx context.Context, head TestReportHead) ([]string, error) {
-	pull := testReportPull{repo: head.Repo, number: head.Number}
-	former, held := r.former[pull]
-	if !held {
-		rows, err := r.q.Query(ctx, `
-			select head_sha from pull_request_former_heads
-			where lower(repo) = $1 and number = $2
-			order by event_at desc nulls last, left_at desc, head_sha`, pull.repo, pull.number)
-		if err == nil {
-			former, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read the former heads of %s#%d: %w", pull.repo, pull.number, err)
-		}
-		r.former[pull] = former
+	former, err := r.formerHeads(ctx, testReportPull{repo: head.Repo, number: head.Number})
+	if err != nil {
+		return nil, err
 	}
 	if head.Current {
 		return slices.DeleteFunc(slices.Clone(former), func(commit string) bool { return commit == head.Commit }), nil
@@ -204,6 +328,41 @@ func (e TestReportEvidence) Subject(basis model.CheckBasis) model.PassStandsSubj
 	return subject
 }
 
+// The CI cases of a check that a test declares, which name the report's answer
+// (contracts.CheckCICasesTestReportEnded, and test_not_run of contracts.CheckCICasesNotEnded).
+const (
+	ciCaseTestPass    = "test_pass"
+	ciCaseTestFail    = "test_fail"
+	ciCaseTestUnknown = "test_unknown"
+	ciCaseTestStale   = "test_stale"
+	ciCaseTestNotRun  = "test_not_run"
+)
+
+// CICase is the CI case of the check's state at the evidence's head, which names the report's
+// answer: test_pass, test_fail, test_unknown where reports disagree, test_stale where a declaring
+// test names another revision, and test_not_run where no report holds each declaring test run.
+func (e TestReportEvidence) CICase() string {
+	switch e.Answer.State {
+	case "pass":
+		return ciCaseTestPass
+	case "fail":
+		return ciCaseTestFail
+	case "unknown":
+		return ciCaseTestUnknown
+	case "stale":
+		return ciCaseTestStale
+	}
+	return ciCaseTestNotRun
+}
+
+// RunURL is the address of the run attempt that decides the check, and empty where no run does.
+func (e TestReportEvidence) RunURL() string {
+	if e.Answer.RunID == 0 || e.Answer.Repository == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", e.Answer.Repository, e.Answer.RunID, e.Answer.RunAttempt)
+}
+
 // NotCounted says why an agent's result of the check at the evidence's head does not count.
 func (e TestReportEvidence) NotCounted() string {
 	return "tests declare this check at this commit, so CI's test report decides it: " + strings.Join(e.Declared, ", ")
@@ -216,10 +375,7 @@ func (e TestReportEvidence) Report() *displaymodel.CheckReport {
 		Commit: e.Head.Commit, PullRequest: e.Head.Number, State: answer.State, Reason: answer.Reason,
 		RunID: answer.RunID, RunAttempt: answer.RunAttempt, RunKind: answer.RunKind,
 		Workflow: answer.Workflow, Publisher: answer.Publisher, TestedCommit: answer.TestedCommit,
-		Tests: make([]displaymodel.CheckReportTest, 0, len(answer.Tests)), MissingTests: answer.MissingTests,
-	}
-	if answer.RunID != 0 && answer.Repository != "" {
-		report.RunURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d/attempts/%d", answer.Repository, answer.RunID, answer.RunAttempt)
+		Tests: make([]displaymodel.CheckReportTest, 0, len(answer.Tests)), MissingTests: answer.MissingTests, RunURL: e.RunURL(),
 	}
 	for _, test := range answer.Tests {
 		report.Tests = append(report.Tests, displaymodel.CheckReportTest{
@@ -235,6 +391,9 @@ func (e TestReportEvidence) Report() *displaymodel.CheckReport {
 func (c *ComparisonReader) readTestReports(ctx context.Context, check *displaymodel.CheckBlock, compared *comparison) error {
 	if c.testReports == nil || compared.live || !TestReportsDecide(docs.CheckAttributesOfBlock(*check)) {
 		return nil
+	}
+	if declared, err := c.testReports.Declares(ctx, check.IssueKey, check.BlockID); err != nil || !declared {
+		return err
 	}
 	var held []*TestReportEvidence
 	if named, atCommit := compared.namedCommit(); atCommit {
@@ -258,9 +417,9 @@ func (c *ComparisonReader) readTestReports(ctx context.Context, check *displaymo
 			continue
 		}
 		if compared.reports == nil {
-			compared.reports = map[CiHeadKey]*TestReportEvidence{}
+			compared.reports = map[testReportSubject]*TestReportEvidence{}
 		}
-		compared.reports[ciHeadKeyOf(subject.repo, subject.basis.Commit)] = evidence
+		compared.reports[testReportSubjectOf(subject)] = evidence
 		held = append(held, evidence)
 	}
 	if len(held) == 0 {
@@ -276,30 +435,41 @@ func (c *ComparisonReader) readTestReports(ctx context.Context, check *displaymo
 		if result.NotCounted != "" {
 			continue
 		}
-		if at := slices.IndexFunc(held, func(evidence *TestReportEvidence) bool { return evidence.Head.Commit == result.CommitSHA }); at >= 0 {
-			result.NotCounted = held[at].NotCounted()
+		var declared []string
+		for _, evidence := range held {
+			if evidence.Head.Commit == result.CommitSHA {
+				declared = append(declared, evidence.Declared...)
+			}
+		}
+		if len(declared) > 0 {
+			result.NotCounted = TestReportEvidence{Declared: slices.Compact(slices.Sorted(slices.Values(declared)))}.NotCounted()
 		}
 	}
 	return nil
 }
 
+// testReportHeadsAt are the heads at commit of the pull requests of issue that hold it
+// (TestReports.HeadsAt), from the one read of the issue's heads that the results read makes.
 func (c *ComparisonReader) testReportHeadsAt(ctx context.Context, issue, commit string) ([]TestReportHead, error) {
-	if held, read := c.reportHeadsAt[issue]; read {
-		return held, nil
-	}
-	heads, err := c.server.Deps.Attributor.HeadsAttributedTo(ctx, c.server.Deps.Store.Pool, issue, delivery.HeadAnswers{}, nil, &[2]string{commit, commit})
+	heads, err := c.attributedHeads(ctx, issue)
 	if err != nil {
 		return nil, err
 	}
-	held := make([]TestReportHead, 0, len(heads))
-	for _, head := range heads {
-		held = append(held, TestReportHead{Repo: head.RowRepo(), Number: head.Number, Commit: commit, Current: head.HeadSHA == commit})
-	}
-	if c.reportHeadsAt == nil {
-		c.reportHeadsAt = map[string][]TestReportHead{}
-	}
-	c.reportHeadsAt[issue] = held
-	return held, nil
+	return c.testReports.HeadsAt(ctx, heads, commit)
+}
+
+// testReportSubject keys the evidence of a subject of the results read by its pull request as well
+// as its repository and commit: two pull requests of one issue can hold one commit, and each reads
+// only its own reports.
+type testReportSubject struct {
+	repo   string
+	number int
+	commit string
+}
+
+func testReportSubjectOf(subject headSubject) testReportSubject {
+	head := subjectTestReportHead(subject)
+	return testReportSubject{repo: strings.ToLower(head.Repo), number: head.Number, commit: head.Commit}
 }
 
 func subjectTestReportHead(subject headSubject) TestReportHead {

@@ -192,23 +192,16 @@ func readBindings(ctx context.Context, q Querier, issueKey string, reports []rep
 	return rows.Err()
 }
 
-// Decide answers checkID at revision from the reports of basis, reading them once (ReadEvidence).
-func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
-	evidence, err := ReadEvidence(ctx, q, issueKey, basis)
-	if err != nil {
-		return Answer{}, err
-	}
-	return evidence.Decide(checkID, revision), nil
-}
-
-// Decide answers from one report at a time. A report passes only where it holds every test that
-// the basis's declaration list gives the check (Declarations), and each of them passed at
-// revision. Stale declarations stay in the list, but their failures cannot veto another report.
-// Two reports at the commit whose lists of the check differ, where the two lists do not show that
-// the declaring file changed, conflict: neither gives the check a pass.
-func (e Evidence) Decide(checkID string, revision int) Answer {
-	declared, _ := e.follow(nil, checkID)
-	expected := slices.Sorted(maps.Keys(declared[checkID]))
+// Decide answers checkID at revision from one report at a time. declared are the tests that the
+// declaration list holding at the basis gives the check (FoldDeclarations over the basis's commit
+// and the older heads of its pull request), so a test that an earlier list declared and this
+// commit's list leaves out at a file that did not change is still expected here. A report passes
+// only where it holds every one of them, and each of them passed at revision. Stale declarations
+// stay in the list, but their failures cannot veto another report. Two reports at the commit whose
+// lists of the check differ, where the two lists do not show that the declaring file changed,
+// conflict: neither gives the check a pass.
+func (e Evidence) Decide(checkID string, revision int, declared []string) Answer {
+	expected := slices.Sorted(slices.Values(declared))
 	conflicted := e.listConflicts(checkID)
 
 	type view struct {

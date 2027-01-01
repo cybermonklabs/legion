@@ -2,8 +2,9 @@ import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { safeExternalHref } from "../../lib/external-href";
 import { pageFailedText, pageMarkBg, pageStateText } from "../../theme/classes";
-import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { focusVisibleRing, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DispatchPicture } from "../refs/DispatchPicture";
 import { parseNodeReference } from "../refs/routes";
 import type { NodeFact } from "./issue-tree";
@@ -62,6 +63,21 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
   }
   if (fact.draw === "picture") {
     return <Picture reference={fact.value} />;
+  }
+  const href = fact.href === undefined ? null : safeExternalHref(fact.href);
+  if (href !== null) {
+    return (
+      <a
+        className={`block min-w-0 break-words underline ${pageMutedText} ${focusVisibleRing}`}
+        href={href}
+        rel="noreferrer"
+        tabIndex={tabStops ? undefined : -1}
+        target="_blank"
+        {...(fact.draw === "word" ? pageChrome : authorText)}
+      >
+        {fact.value}
+      </a>
+    );
   }
   return (
     <span

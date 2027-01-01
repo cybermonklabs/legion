@@ -436,6 +436,10 @@ export const CHECK_CI_CASES_ENDED = [
   "skipped",
   "cancelled",
   "job_recorded",
+  "test_pass",
+  "test_fail",
+  "test_unknown",
+  "test_stale",
 ] as const;
 
 export const CHECK_CI_CASES_NOT_ENDED = [
@@ -446,6 +450,7 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "read_failed",
   "not_started",
   "ambiguous",
+  "test_not_run",
 ] as const;
 
 export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(

@@ -182,6 +182,32 @@ test("NodeFacts keeps its copy controls out of the tab order, and in it with tab
   }
 });
 
+const RUN: NodeFact = {
+  draw: "text",
+  href: "https://github.com/acme/widgets/actions/runs/9001/attempts/2",
+  name: "report_run",
+  value: "9001",
+};
+
+test("NodeFacts links a fact to its outside address, out of the tab order and in it with tabStops, and draws any other address as words", async () => {
+  const other: NodeFact = { ...RUN, href: "ftp://example.com/runs/9002", value: "9002" };
+  for (const tabStops of [false, true]) {
+    const view = draw(<NodeFacts facts={[RUN, other]} tabStops={tabStops} />);
+    try {
+      await waitFor(() => {
+        const links = [...view.container.querySelectorAll("a")];
+        expect(links.map((link) => [link.getAttribute("href"), link.textContent])).toEqual([
+          [RUN.href ?? "", RUN.value],
+        ]);
+        expect(links.map(outOfTabOrder)).toEqual([!tabStops]);
+      });
+      expect(view.container.querySelector("dl")?.textContent).toContain(other.value);
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 test("RowText keeps its links out of the tab order, and in it with tabStops, a late link included", async () => {
   const text = "Read [the notes](https://example.com/notes) before CORE-2.";
   const names = publishedNames(new Map([["dispatch://CORE-2", "Draw the children"]]));

@@ -1771,6 +1771,13 @@ The four share one module, which pins their dependency versions, and one image; 
   The one exception is a binding's row security keys (`project_key` and the target columns), which a later write may fill.
   So a report that is sent again finds the row that its first send stored, and nothing that reads a report or a binding has to handle one that changed.
 
+- CI's test reports decide a `before_merge` check that names no CI job and reads no live system, wherever a test declares it (`internal/dispatch/cireport`, read through `checkkit.TestReports` by the results read, the check states settler, a recorded result's `not_counted`, the carry refusal and the intake's `test_report.recorded`).
+  The declaration list that holds at a pull request head folds the lists of that pull request's reports at the head and at each former head, from the oldest report to the newest (`cireport.FoldDeclarations`): a newer list keeps each test an older one declared, unless it shows that the declaring file changed (both lists name their tree, the trees differ, and the newer list holds the file at another blob or not at all).
+  The reports at the head's commit then decide the check against that list (`cireport.Evidence.Decide`): a report passes only where it holds each declared test and each passed at the check's revision, so a list that leaves a test out at a file that did not change gives no pass.
+  Each pull request reads only its own reports, so where two pull requests of an issue hold one commit, each is asked, and one whose reports do not pass answers for the commit.
+  `checkkit.TestReports` reads each pull request commit's reports once for a settle or a read, however many heads and checks ask for them.
+  The check's state names the report's answer as its CI case (`test_pass`, `test_fail`, `test_unknown`, `test_stale`, `test_not_run`), and a failure names its run, so the task workflow and the Legion daemon take a failed declaring test as a failed CI job.
+
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.

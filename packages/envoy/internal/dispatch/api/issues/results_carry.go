@@ -93,7 +93,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 			"%s and %s are not known heads of the same open or merged pull request of %s; run the check and record a new result", from, input.Commit, check.IssueKey)
 	}
 	repo := shared[0].Repo
-	if err := refuseCarryOfTestDeclaredCheck(ctx, q, check, shared[0], from, input.Commit); err != nil {
+	if err := s.refuseCarryOfTestDeclaredCheck(ctx, q, check, from, input.Commit); err != nil {
 		return nil, err
 	}
 
@@ -165,13 +165,16 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	return nil, nil
 }
 
-func refuseCarryOfTestDeclaredCheck(ctx context.Context, q core.Queryer, check ResolvedCheck, pull delivery.AttributedHead, commits ...string) error {
+// refuseCarryOfTestDeclaredCheck refuses the carry of a check that a test declares at any of
+// commits, in the list of any pull request of the issue that holds the commit: each reads only its
+// own reports, so each is asked.
+func (s *Server) refuseCarryOfTestDeclaredCheck(ctx context.Context, q core.Queryer, check ResolvedCheck, commits ...string) error {
 	if !checkkit.TestReportsDecide(check.Attributes) {
 		return nil
 	}
 	reports := checkkit.NewTestReports(q)
 	for _, commit := range commits {
-		tests, err := declaringTests(ctx, reports, check, pull, commit)
+		tests, err := s.declaringTests(ctx, q, reports, check, commit)
 		if err != nil {
 			return err
 		}
@@ -189,24 +192,34 @@ func (s *Server) declaredNotCounted(ctx context.Context, check ResolvedCheck, co
 		return ""
 	}
 	pool := s.Deps.Store.Pool
-	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, pool, check.IssueKey, delivery.HeadAnswers{}, nil, &[2]string{commit, commit})
-	if err == nil && len(heads) > 0 {
-		var tests []string
-		if tests, err = declaringTests(ctx, checkkit.NewTestReports(pool), check, heads[0], commit); err == nil && len(tests) > 0 {
-			return checkkit.TestReportEvidence{Declared: tests}.NotCounted()
-		}
-	}
+	tests, err := s.declaringTests(ctx, pool, checkkit.NewTestReports(pool), check, commit)
 	if err != nil {
 		slog.Warn("dispatch: read the test declarations of a recorded result's check",
 			"issue", check.IssueKey, "check", check.BlockID, "commit", commit, "error", err)
+		return ""
 	}
-	return ""
+	if len(tests) == 0 {
+		return ""
+	}
+	return checkkit.TestReportEvidence{Declared: tests}.NotCounted()
 }
 
-func declaringTests(ctx context.Context, reports *checkkit.TestReports, check ResolvedCheck, pull delivery.AttributedHead, commit string) ([]string, error) {
-	head := checkkit.TestReportHead{Repo: pull.RowRepo(), Number: pull.Number, Commit: commit, Current: commit == pull.HeadSHA}
-	list, err := reports.Declarations(ctx, check.IssueKey, head)
-	return list[check.BlockID], err
+// declaringTests are the tests that declare check at commit in the list of any pull request of its
+// issue that holds commit as its head or held it before a push (checkkit.TestReports.DeclaredAt).
+// It reads the issue's pull requests only where some report binds the check at all.
+func (s *Server) declaringTests(ctx context.Context, q core.Queryer, reports *checkkit.TestReports, check ResolvedCheck, commit string) ([]string, error) {
+	if declared, err := reports.Declares(ctx, check.IssueKey, check.BlockID); err != nil || !declared {
+		return nil, err
+	}
+	pulls, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	heads, err := reports.HeadsAt(ctx, pulls, commit)
+	if err != nil {
+		return nil, err
+	}
+	return reports.DeclaredAt(ctx, check.IssueKey, check.BlockID, heads)
 }
 
 // refuseCarryByItsImplementer refuses a carry from from when the carrying session filed the accepted
