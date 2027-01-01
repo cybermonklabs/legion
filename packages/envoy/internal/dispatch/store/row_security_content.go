@@ -312,6 +312,9 @@ func init() {
 	}
 	contentInstalledRegistry = beforeInsertPass(beforeLeftToFill(beforeNodeChanged(beforeJoinedStage(RowSecurityClasses))))
 	markOnePlan(RowSecurityClasses, true)
+	addressed := RowSecurityClasses["messages"]
+	addressed.reachesUnseen = true
+	RowSecurityClasses["messages"] = addressed
 	markPrimaryKeyRead(RowSecurityClasses)
 	contentNewestInstalled = beforeJoinedStage(RowSecurityClasses)
 }
