@@ -183,7 +183,7 @@ func (w *anchorCommandWorld) run(t *testing.T) string {
 		t.Fatalf("quiesce the document service before the command: %v", err)
 	}
 	var out bytes.Buffer
-	if status := backfillAnchorBlocks(context.Background(), w.url, "", text.Origins{}, &out); status != 0 {
+	if status := backfillAnchorBlocks(context.Background(), w.url, "", text.Origins{}, events.NewBroker(), &out); status != 0 {
 		t.Fatalf("backfill-anchor-blocks exited %d, want 0:\n%s", status, out.String())
 	}
 	if !strings.Contains(out.String(), "backfill-anchor-blocks: comments=") {

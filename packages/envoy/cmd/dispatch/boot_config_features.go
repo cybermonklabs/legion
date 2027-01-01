@@ -49,8 +49,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	var err error
-	boot.RecipientsAtCommit, err = settingOn(env, "DISPATCH_RECIPIENTS_AT_COMMIT")
-	problems.invalid("DISPATCH_RECIPIENTS_AT_COMMIT", err)
+	boot.RecipientsByLookup, err = recipientsByLookup(env)
+	problems.invalid(recipientsAtCommitSetting, err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)

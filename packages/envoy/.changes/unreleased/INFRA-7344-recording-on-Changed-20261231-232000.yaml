@@ -1,0 +1,26 @@
+kind: Changed
+body: |-
+  Dispatch decides who receives an event when the write commits, also where
+  `DISPATCH_RECIPIENTS_AT_COMMIT` is not set. A copy that is sent after the issue's route or claim
+  changed hands goes to whoever had it when the event was written, and an agent's answers view lists
+  an item from its write's commit. With `DISPATCH_RECIPIENTS_AT_COMMIT=off` the outbox chooses
+  the recipients when it sends the event, as before. The server, `migrate` and each command that
+  writes events read the setting.
+
+  Before this release serves, no process of a release that does not know the setting may still run,
+  and none may be started after it: such a server sends a marked event to the recipients that its own
+  lookups name. Nothing in a running server refuses one, so the rollback floor rises to
+  legion-envoy-v81.0.0 (9ecc572bde92), the first release that knows the setting (#11527). To go back
+  to an earlier release, first set `DISPATCH_RECIPIENTS_AT_COMMIT=off` for every server and command,
+  and wait until the outbox has published every event of `event_recipients_written`.
+
+  A `controller.feed` records its project's controller role as its recipient where the write that
+  caused it recorded its own.
+
+  The database refuses an issue's route that is neither `role:<name>` nor `session:<id>` (the trigger
+  `issues_route_parses`), as the API does already. The migration fails, and names the count and the
+  first issue, where a stored issue holds such a route: set or clear the route on the release now
+  serving, then deploy again.
+time: 2026-12-31T23:20:00Z
+custom:
+  Issue: INFRA-7344
