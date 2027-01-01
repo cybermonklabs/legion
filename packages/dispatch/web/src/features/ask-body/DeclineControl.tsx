@@ -34,7 +34,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
-import { useReadWait } from "../inbox/ask-read-copy";
+import { ReadWaitLine, useCardReadHold, useReadWait } from "../inbox/ask-read-copy";
 import type { AskPress } from "../inbox/ask-writes";
 import {
   AskDeclineWritesContext,
@@ -176,11 +176,9 @@ function DeclineDialog({
   });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
   const refused = left < 0 ? NOTE_TOO_LONG : (readWait ?? undefined);
-  const [waitPressed, setWaitPressed] = useState(false);
+  const readHeld = useCardReadHold();
   const send = () => {
-    if (held) return;
-    if (refused === undefined) onSubmit(note.trim());
-    else if (refused === readWait) setWaitPressed(true);
+    if (!held && left >= 0 && !readHeld()) onSubmit(note.trim());
   };
 
   return (
@@ -252,11 +250,7 @@ function DeclineDialog({
               {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </DeclineAct>
           </div>
-          {waitPressed && readWait !== null ? (
-            <p aria-hidden="true" className={`text-xs ${tones.count}`} {...marks?.pageChrome}>
-              {readWait}
-            </p>
-          ) : null}
+          <ReadWaitLine mark={marks?.pageChrome} />
         </div>
       </div>
     </>

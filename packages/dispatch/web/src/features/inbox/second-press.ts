@@ -7,7 +7,7 @@ import {
   useSubmitGuard,
 } from "../../hooks/useSubmitGuard";
 import { MODIFIER_KEYS } from "../shell/keymap";
-import { askReadPending, useAskReadLanding } from "./ask-read-copy";
+import { askReadHeld, useAskReadLanding } from "./ask-read-copy";
 
 export const SECOND_PRESS_MS = 1_000;
 export const SAME_SPOT_PX = 24;
@@ -369,7 +369,7 @@ export function useAskSubmitGuard(
   const press = useItemPresses(askId, held, version, documents);
   return useMemo(() => {
     const guard = (action: PressAction, fn: () => void) =>
-      !askReadPending(queryClient, askId) &&
+      !askReadHeld(queryClient, askId) &&
       !press.isSecond(action) &&
       submitGuard.guard(() => press.send(action, fn));
     return {
@@ -380,7 +380,7 @@ export function useAskSubmitGuard(
         press.restart();
       },
       press: (action: PressAction, fn: () => void) => {
-        if (!askReadPending(queryClient, askId)) press.press(action, fn);
+        if (!askReadHeld(queryClient, askId)) press.press(action, fn);
       },
       cancelled: press.cancelled,
       retryLast: (action, { retry, variables }) => variables !== undefined && guard(action, retry),

@@ -25,7 +25,7 @@ import {
   useSubjectWrites,
 } from "../writes/useKeyedWrite";
 import { useWrites, type Write, type WriteOutcome, type Writes } from "../writes/write-store";
-import { askReadPending } from "./ask-read-copy";
+import { askReadHeld } from "./ask-read-copy";
 
 export interface AskPress {
   readonly ask: Ask;
@@ -148,14 +148,14 @@ export function useAskWrites<TData, P, TContext = unknown>(
       out,
       owns,
       press: (press: P) => {
-        if (askReadPending(queryClient, askIdOf(press))) return;
+        if (askReadHeld(queryClient, askIdOf(press))) return;
         holdOut(press);
         mutate(press);
       },
       retries,
       retry: (askId: string) => {
         const entry = newest.get(askId);
-        if (entry?.state !== "failed" || askReadPending(queryClient, askId)) return;
+        if (entry?.state !== "failed" || askReadHeld(queryClient, askId)) return;
         const { press } = entry;
         holdOut(press);
         const kept = stopped((variables) => variables === press);

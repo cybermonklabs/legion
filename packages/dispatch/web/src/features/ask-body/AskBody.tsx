@@ -67,7 +67,6 @@ import { useAnswerDraft } from "../inbox/answer-drafts";
 import { clarificationFailure } from "../inbox/answer-failure";
 import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
-import { useReadWait } from "../inbox/ask-read-copy";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
 import { useBlockQuestion } from "../inbox/block-question";
@@ -383,7 +382,6 @@ export function AskBody({
     documents: approvalDocuments(displayedAsk.approval),
     kind: isApproval ? "request" : "question",
   });
-  const readWait = useReadWait(displayedAsk.id);
   const inFoot = framed && holdsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
@@ -495,7 +493,6 @@ export function AskBody({
         running={rewriting.instructions.running}
         selectAll={rewriting.instructions.selectAll}
         text={rewriting.instructions.text}
-        waits={readWait}
       />
     );
   const ruleLine =

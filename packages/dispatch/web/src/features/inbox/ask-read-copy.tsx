@@ -3,11 +3,20 @@ import {
   type QueryClient,
   useQueryClient,
 } from "@tanstack/react-query";
-import { createContext, useCallback, useContext, useSyncExternalStore } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useSyncExternalStore,
+} from "react";
 
 import { isMissingOrForbidden } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import type { Ask, AskRead } from "../../api/types";
+import { useTooltips } from "../../components/tooltips";
+import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { useInHeldFoot } from "../ask-body/held-foot";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 
 interface ListedCopy {
@@ -19,6 +28,7 @@ interface Copies {
   readonly landings: Map<string, number>;
   readonly listeners: Set<() => void>;
   readonly pending: Map<string, ListedCopy>;
+  readonly pressed: Set<string>;
 }
 
 const ASK_READ = askThreadQuery("").queryKey[0];
@@ -48,6 +58,7 @@ function land(copies: Copies, id: string, read: AskRead | undefined): void {
   const copy = copies.pending.get(id);
   if (copy === undefined) return;
   copies.pending.delete(id);
+  copies.pressed.delete(id);
   if (read !== undefined && askVersion(read.ask) !== copy.version) {
     copies.landings.set(id, (copies.landings.get(id) ?? 0) + 1);
   }
@@ -57,7 +68,12 @@ function land(copies: Copies, id: string, read: AskRead | undefined): void {
 function copiesIn(client: QueryClient): Copies {
   const known = copiesOf.get(client);
   if (known !== undefined) return known;
-  const copies: Copies = { landings: new Map(), listeners: new Set(), pending: new Map() };
+  const copies: Copies = {
+    landings: new Map(),
+    listeners: new Set(),
+    pending: new Map(),
+    pressed: new Set(),
+  };
   copiesOf.set(client, copies);
   client.getQueryCache().subscribe((event: QueryCacheNotifyEvent) => {
     const [kind, id] = event.query.queryKey;
@@ -104,10 +120,20 @@ export function askReadPending(client: QueryClient, askId: string | undefined): 
   return askId !== undefined && copiesOf.get(client)?.pending.has(askId) === true;
 }
 
-export function useCardReadPending(): () => boolean {
+export function askReadHeld(client: QueryClient, askId: string | undefined): boolean {
+  const copies = copiesOf.get(client);
+  if (askId === undefined || copies?.pending.has(askId) !== true) return false;
+  if (!copies.pressed.has(askId)) {
+    copies.pressed.add(askId);
+    for (const listener of copies.listeners) listener();
+  }
+  return true;
+}
+
+export function useCardReadHold(): () => boolean {
   const client = useQueryClient();
   const askId = useContext(HeldAskContext);
-  return useCallback(() => askReadPending(client, askId), [askId, client]);
+  return useCallback(() => askReadHeld(client, askId), [askId, client]);
 }
 
 function useCopies<T>(client: QueryClient, read: (copies: Copies | undefined) => T): T {
@@ -129,9 +155,39 @@ export function useAskReadLanding(client: QueryClient, askId: string): number {
   return useCopies(client, (copies) => copies?.landings.get(askId) ?? 0);
 }
 
-export function useReadWait(askId: string): string | null {
+export function useReadWait(askId: string | undefined): string | null {
   const client = useQueryClient();
   return useCopies(client, (copies) =>
-    copies?.pending.has(askId) === true ? THREAD_UNREAD_REFUSAL : null
+    askId !== undefined && copies?.pending.has(askId) === true ? THREAD_UNREAD_REFUSAL : null
+  );
+}
+
+export function useReadWaitShown(askId: string | undefined): boolean {
+  const client = useQueryClient();
+  return useCopies(client, (copies) => askId !== undefined && copies?.pressed.has(askId) === true);
+}
+
+export function ReadWaitLine({
+  id,
+  mark,
+  place,
+}: {
+  readonly id?: string;
+  readonly mark?: Readonly<Record<string, string>>;
+  readonly place?: "below" | "notes";
+}): ReactNode {
+  const shown = useReadWaitShown(useContext(HeldAskContext));
+  const below = !useInHeldFoot();
+  const tooltips = useTooltips();
+  if (!shown || (place !== undefined && (place === "below") !== below)) return null;
+  return (
+    <p
+      className={`text-xs ${tooltips ? textMutedOnSurface : pageQuietText}`}
+      data-read-wait=""
+      id={id}
+      {...mark}
+    >
+      {THREAD_UNREAD_REFUSAL}
+    </p>
   );
 }

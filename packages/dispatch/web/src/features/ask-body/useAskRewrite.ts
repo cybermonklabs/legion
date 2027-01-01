@@ -7,7 +7,7 @@ import type { Ask, AskRewriteAnswer, TextRewrite, TextWording } from "../../api/
 import { armAcceptedPress, armHeldControl } from "../../components/focus-place";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { compareTimestamps } from "../../lib/timestamps";
-import { useCardReadPending } from "../inbox/ask-read-copy";
+import { useCardReadHold } from "../inbox/ask-read-copy";
 import { newerRewrite, originalWording } from "../inbox/ask-rewrite";
 import type { AskPress } from "../inbox/ask-writes";
 import { blockQuestionKey } from "../inbox/block-question";
@@ -77,7 +77,7 @@ export function useAskRewrite({
   root: Element | null;
 }): AskRewrite {
   const queryClient = useQueryClient();
-  const readPending = useCardReadPending();
+  const readHeld = useCardReadHold();
   const [showingOriginal, setShowingOriginal] = useState(false);
   const [press, setPress] = useState<(ModelAidPress & { readonly askId: string }) | undefined>();
   const readAgain = (rewritten: Ask): Promise<void> =>
@@ -179,7 +179,7 @@ export function useAskRewrite({
     }
   };
   const send = (instructions?: string, keyTarget?: Element | null) => {
-    if (!runs || readPending()) return;
+    if (!runs || readHeld()) return;
     armKeyTarget(keyTarget, armAcceptedPress);
     setShowingOriginal(false);
     setBox(closedBox(ask.id));

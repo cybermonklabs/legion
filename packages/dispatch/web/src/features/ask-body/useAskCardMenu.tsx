@@ -6,7 +6,7 @@ import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { AskCardActions } from "../inbox/ask-card-keys";
-import { useCardReadPending, useReadWait } from "../inbox/ask-read-copy";
+import { useCardReadHold, useReadWait } from "../inbox/ask-read-copy";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
@@ -80,7 +80,7 @@ export function useAskCardMenu({
     sendClarification,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
-  const readPending = useCardReadPending();
+  const readHeld = useCardReadHold();
   const readWait = useReadWait(displayedAsk.id) ?? undefined;
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuSelection, setMenuSelection] = useState<SelectedWords | null>(null);
@@ -148,7 +148,7 @@ export function useAskCardMenu({
   const canDefine = () => selectionInCard() !== null;
   const openDefine = (picked: SelectedWords | null) => {
     if (picked === null) return false;
-    if (readPending()) return true;
+    if (readHeld()) return true;
     setDefinition(picked);
     stepAsideFromSelection();
     return true;
@@ -167,12 +167,7 @@ export function useAskCardMenu({
           closeDefinition: definition === null ? undefined : () => setDefinition(null),
           decline: declinable ? () => setDeclineOpen(true) : undefined,
           define,
-          handOn:
-            isOpen && !handOnHeld
-              ? () => {
-                  if (!readPending()) setHandOnOpen(true);
-                }
-              : undefined,
+          handOn: isOpen && !handOnHeld ? () => setHandOnOpen(true) : undefined,
           hasSelection: () => wordsInCard() !== null,
           rewrite:
             isApproval || !isOpen ? undefined : () => rewriting.start(document.activeElement),

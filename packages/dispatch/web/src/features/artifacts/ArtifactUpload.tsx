@@ -40,7 +40,7 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import { useCardReadPending } from "../inbox/ask-read-copy";
+import { useCardReadHold } from "../inbox/ask-read-copy";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { endedWithoutVerdict, retriesUnderItsKey, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -291,7 +291,7 @@ export function useDraftUploadWithCounter<Draft = void>({
 }: DraftUploadCounter<Draft>): DraftUpload<Draft> {
   const queryClient = useQueryClient();
   const retryGuard = useSubmitGuard();
-  const readPending = useCardReadPending();
+  const readHeld = useCardReadHold();
   const upload = useKeyedWrite<
     UploadResult,
     {
@@ -336,7 +336,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     draft: Draft,
     uploadSource?: UploadSource
   ) => {
-    if (readPending()) return;
+    if (readHeld()) return;
     upload.forgetUnanswered();
     void send(files, owner, draft, uploadSource);
   };
@@ -346,7 +346,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     draft: Draft,
     uploadSource?: UploadSource
   ): boolean => {
-    if (files === null || files.length === 0 || readPending()) return false;
+    if (files === null || files.length === 0) return false;
     take([...files], owner, draft, uploadSource);
     return true;
   };
@@ -367,7 +367,7 @@ export function useDraftUploadWithCounter<Draft = void>({
     refusedDraft: upload.variables?.draft,
     retry: () => {
       const last = upload.variables;
-      if (last === undefined || readPending()) {
+      if (last === undefined) {
         return;
       }
       retryGuard.guard(() => {
