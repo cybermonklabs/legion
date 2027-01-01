@@ -3,13 +3,36 @@
 In this file, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 Where a driver starts an earlier server on a database that this tree has migrated, that server must be `legion-envoy-v51.5.9` or later: every earlier release reads tables that this tree's migrations drop.
 
-## Machines: deployed session grouping and wake
+## Machines: the deployed Machines test
 
-Use a deployed Dispatch that shows suspended sessions. Prepare five disposable sessions visible
-to the person who will send the message: three running and one suspended with that person's
-machine label, and one running without a machine label. Use real sessions outside tmux.
-The unlabeled session must report a different host. Put the observed registry IDs and titles
-in `machines.json` in a private directory, with this shape:
+`e2e/acceptance/machines-sessions.spec.ts` checks Dispatch's Machines page on a deployed Dispatch,
+in a person's own browser sign-in: INFRA-9380's `v-access` case (a) and `v-access-suspended` cases
+(b) to (e). It starts no server, intercepts no request and uses no test sign-in. No staging route
+runs a browser sign-in, so a person signed in on a tailnet device runs it against the deployment.
+
+Each case is one test, named by its case, and reports on its own. A case whose input the fixture
+does not name, or whose session is not in the state the case needs, is skipped with a reason that
+starts with `UNKNOWN:`; a skipped case has not passed.
+
+| Test | What it checks | Tag | Run in |
+| --- | --- | --- | --- |
+| `a-control` | Run first. A session restarted with its machine label set to `control-devpods` shows under that host and not under `<owner>-devpods`. The test then prints `a-control: step 1 passed. Restart …` and waits (`control.wait_minutes`, 20 by default) for the person to restart it with its default label; it then shows under `<owner>-devpods` again and not under `control-devpods`. | `@running` | task 3 |
+| `a-grouping` | One host, `<owner>-devpods`, lists the three running sessions, each with its title, a running state and its link `/agents/<id>/live`. | `@running` | task 3 |
+| `a-message` | A message sent from the first running session's page is answered: an assistant turn or a reply through Dispatch carries the message's identifier. | `@running` | task 3 |
+| `b-suspended` | A suspended session is listed as suspended (`Suspended since`), and a message wakes it (the registry reads it `live`) and is answered. | `@suspended` | task 4 |
+| `c-long-suspended` | A session suspended more than 1 hour ago, after its Envoy presence ended, is still listed as suspended with the link recorded at its suspend, and a message wakes it and is answered. A session Dispatch does not list fails. A session that is no longer suspended, or that reads suspended since a later time than the recorded one, is `UNKNOWN`: the prepared session did not stay suspended. | `@suspended` | task 4 |
+| `d-turned-private` | A suspended session whose token named a project that then turned private shows to the person, who can read the project, and the second viewer, who cannot read it, sees no entry (no registry row, no row under the host). | `@suspended` | task 4 |
+| `e-unreadable-projects` | A suspended session whose owner's record names no project Dispatch can read shows to its own person, and the second viewer sees no entry. | `@suspended` | task 4 |
+
+Task 3 runs `--grep @running` against agent-infra #21272's staging deployment. Task 4 runs
+`--grep @suspended` with the Dispatch build of legion `INFRA-9380/s2-dispatch-suspended` deployed;
+case (c) uses the session that an earlier run suspended and recorded.
+
+### The fixture
+
+Use real sessions outside tmux that the person can see. Put their registry IDs and titles in
+`machines.json` in a private directory. Only `machine` is required; each other key feeds the cases
+that the table names, and a case whose key is absent is `UNKNOWN`:
 
 ```json
 {
@@ -19,29 +42,69 @@ in `machines.json` in a private directory, with this shape:
     {"id": "second-id", "title": "Second"},
     {"id": "third-id", "title": "Third"}
   ],
+  "control": {"id": "control-id", "title": "Control", "wait_minutes": 20},
   "suspended": {"id": "suspended-id", "title": "Sleeper"},
-  "unlabeled": {"id": "control-id", "title": "Unlabeled"}
+  "long_suspended": {
+    "id": "prepared-id",
+    "title": "Prepared",
+    "link": "/agents/prepared-id/live",
+    "suspended_since": "2027-01-01T00:00:00.000000000Z"
+  },
+  "turned_private": {"id": "private-id", "title": "Private", "project": "PRIV"},
+  "unreadable_projects": {"id": "unreadable-id", "title": "Unreadable"},
+  "second_viewer_storage_state": "/private/dir/second-viewer.json"
 }
 ```
 
-From `packages/dispatch`, set `proof_dir` to that private directory and `DISPATCH_URL` to the
-deployment's HTTPS origin. In the browser opened by
-`bunx playwright codegen --save-storage="$proof_dir/dispatch.json" "$DISPATCH_URL"`, sign in
-through Dispatch's sign-in page, then close the browser. Keep the exported state private; it
-contains sign-in cookies. Run the check while the five sessions still have the states above:
+- `machine` is the person's `<owner>-devpods`; `running` names three running sessions that report
+  it as their machine label.
+- `control` is a fourth running session, restarted with its machine label set to `control-devpods`
+  before the run.
+- `long_suspended` records the prepared session when the earlier run suspended it: its link and the
+  `suspended_since` that `GET /api/v1/agents` read for it then.
+- `turned_private.project` is the project key the session's token names. The person must be able
+  to read it and the second viewer must not, or the case is `UNKNOWN`.
+- `second_viewer_storage_state` is a saved sign-in of a second person, made as below. Cases (d) and
+  (e) need it.
+
+### The person step
+
+From `packages/dispatch`, set `proof_dir` to the private directory and `DISPATCH_MACHINES_URL` to
+the deployment's HTTPS origin (the test refuses an `http` origin). Save each sign-in: in the browser
+that this command opens, sign in through Dispatch's sign-in page, then close the browser. Keep each
+file private; it holds sign-in cookies.
 
 ```bash
-DISPATCH_URL="$DISPATCH_URL" \
-DISPATCH_BROWSER_STORAGE_STATE="$proof_dir/dispatch.json" \
-DISPATCH_MACHINES_FIXTURE="$proof_dir/machines.json" \
-  bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts
+bunx playwright codegen --save-storage="$proof_dir/dispatch.json" "$DISPATCH_MACHINES_URL"
+bunx playwright codegen --save-storage="$proof_dir/second-viewer.json" "$DISPATCH_MACHINES_URL"
 ```
 
-The test checks the unlabeled session under its own host first. It then follows the suspended
-session's link from the grouped Machines page, sends one message, and waits for a reply with
-that message's unique identifier and for the registry to report the session running. It does
-not start a local server or use a test sign-in. If staging does not offer a person sign-in,
-run this with the production Dispatch sign-in after the production deployment is ready.
+Then run one case with its name, or a task's cases with its tag:
+
+```bash
+export DISPATCH_MACHINES_URL
+export DISPATCH_MACHINES_STORAGE_STATE="$proof_dir/dispatch.json"
+export DISPATCH_MACHINES_FIXTURE="$proof_dir/machines.json"
+bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts --list
+bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts --grep a-control
+bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts --grep a-grouping
+bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts --grep a-message
+bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts --grep @running
+bunx playwright test --config=e2e/acceptance/machines-sessions.config.ts --grep @suspended
+```
+
+`--grep b-suspended`, `c-long-suspended`, `d-turned-private` and `e-unreadable-projects` run one
+suspended case each. `--list` needs none of the variables.
+
+### Against a local Dispatch
+
+`DISPATCH_MACHINES_LOCAL_HARNESS=1` is a test-only route for a local Dispatch (`bun run
+dispatch:local`): with it, `DISPATCH_MACHINES_URL` must be `http://127.0.0.1:<port>`, and any other
+origin is refused. Without it, an `http` origin is refused. Seed the fake Envoy with the fixture's
+sessions (`PUT /__fixture/sessions`), save the sign-ins from the dev sign-in route
+(`/auth/_dev/signin?login=alice`, then `bob` for the second viewer), and answer each message as the
+session would (`POST /api/v1/messages/{id}/reply`). The suspended cases need a Dispatch that lists
+suspended sessions and a fake Envoy that serves them.
 
 ## Acceptance drivers
 
