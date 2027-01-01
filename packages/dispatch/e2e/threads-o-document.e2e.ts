@@ -108,9 +108,9 @@ async function seed(): Promise<Seeded> {
     content: PLAN_TEXT,
     name: "plan.md",
   });
-  const [far, second, planDecision] = await Promise.all(
-    [FAR, SECOND, PLAN].map((block) => indexedBlockAsk(issue.key, block))
-  );
+  const second = await indexedBlockAsk(issue.key, SECOND);
+  const far = await indexedBlockAsk(issue.key, FAR);
+  const planDecision = await indexedBlockAsk(issue.key, PLAN);
   const first = await createComment(issue.key, {
     anchor: { artifact: plan.slug, quote: FIRST_QUOTE },
     body: FIRST_COMMENT,
