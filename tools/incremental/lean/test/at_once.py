@@ -6,15 +6,15 @@ build service; a note of the build service beside the files of another version, 
 takes away or puts in place while the other puts back a result; and 20 checkouts.
 Each build is held against `lake build` from nothing of the sources that it had.
 
-    at_once.py --work DIR --toolchain DIR --program COMMAND [--holds COMMAND] [--with NAME=VALUE]... [--jobs N] [--lanes N]
-        [CASE...]
+    at_once.py --work DIR --toolchain DIR --program COMMAND [--holds COMMAND] [--with NAME=VALUE]... [--blobs DIR] [--jobs N]
+        [--lanes N] [CASE...]
 
 COMMAND is `leanplug`, with variables before it where it needs some. `lakeside` is beside it, where LAKESIDE says, or where
 `build.sh` puts it, and so is `farside`. `--holds` is a `leanplug` built with debug assertions, which stops at a place that
 LEANPLUG_HOLDS names (`src/hold.rs`): the cases that need such a stop run with it, and say UNKNOWN where it never stops.
 `--with` gives each build of the plug-in another variable: with those of `LAKE_REMOTE_EXEC...` the modules compile on a build
-service, and where LAKE_REMOTE_EXEC_LAZY is 1 each build that is held against a build from nothing is one with `--files`. The
-cases:
+service, and where LAKE_REMOTE_EXEC_LAZY is 1 each build that is held against a build from nothing is one with `--files`.
+`--blobs` is the directory in which the build service keeps its files, each by its SHA-256. The cases:
 
     same-checkout        a second build in the same checkout while the first compiles Plot.Slow
     two-checkouts        two checkouts with one store and the same sources build at once; a third one takes all from the store
@@ -72,6 +72,37 @@ cases:
                          same time (only with LAKE_REMOTE_EXEC_LAZY=1; else UNKNOWN)
     many-checkouts       20 checkouts with one store, each with another value of Plot.A, build at once; then a new
                          checkout of each value
+    late-files           on a build service (else UNKNOWN): `dep` has native code; the project's build of version 2 leaves its
+                         files on the service, and a build with `--files` is stopped right before it asks for them, while
+                         `dep`, with another store, makes version 3 on the service. Then the download goes on. No file of
+                         version 2 may lie beside a note of version 3, then and after the next build of `dep` (a stop)
+    native-killed        on a build service (else UNKNOWN): the project's build of version 2 leaves a note at the place of
+                         the library of Dep.T; `dep` builds version 3 here, with another store, and is killed right after
+                         its library came to its place (`test/reads/halt.c`). Then the project builds version 2 again: no
+                         library of another version may lie beside its note
+    taken-note           on a build service (else UNKNOWN): the note of Plot.A of version 2 lies there, and a build with
+                         `--taken` takes the files of version 3 from a checkout that built them here. After it no note may
+                         lie beside them
+    side-by-side         two builds of two versions of `dep` side by side, 20 times: while the project's build compiles
+                         Plot.Slow, the build of `dep` puts the other version back (with the sources of that version), and
+                         then the sources are those of the project again. Both have to end well each time, and after the
+                         project's next build it has to hold what a build from nothing of its sources leaves
+    note-adopted         on a build service (else UNKNOWN): `dep` with another store compiles Dep.B of version 2 and is stopped
+                         right before its note comes to its place; the project's build puts version 3 back and is stopped
+                         right after that; the build of `dep` puts its note there and is killed right after it. Then the
+                         project's build goes on, and Plot.Edited, which imports Dep.B, has to hold version 3 (stops of the
+                         debug build, `test/reads/halt.c`)
+    olean-adopted        the same with the `.olean` of Dep.B, which `dep` writes here (also without a build service)
+    note-gone            on a build service (else UNKNOWN): the note of Plot.A of version 2 lies beside its files of version 3
+                         when a build takes the digests of Plot.A; then the note goes, as another build takes it away, before
+                         the build looks at it. Plot.Say has to say version 3 (stops of the debug build)
+    import-gone          while the project's build compiles Plot.Slow, the build of `dep` puts the other version of Dep.B back
+                         and is stopped after the old `.olean` went and before the new one came; Plot.Edited, which imports
+                         it, compiles then. Both builds have to end well, and the project has to hold its own version
+    upload-changed       on a build service with `--blobs` (else UNKNOWN): the service lost the `.olean` of Plot.A, so a
+                         compile sends the file here by its path; after its digest was taken the file gets other bytes of
+                         the same size. The service may keep no other bytes under that digest, and the build has to end well
+                         or name what failed (a stop of the debug build)
 
 In each case every build has to end well, or say why, and each checkout has to hold, after its last build, every file and
 message that `lake build` from nothing of its sources leaves; where nothing changed after that, a build compiles nothing. A
@@ -482,16 +513,25 @@ class Case:
         other.outputs()
         log = pathlib.Path(".lake/build/lib/lean", *module.split(".")).with_suffix(".log.json")
         mine, foreign = one.tree / log, other.tree / log
-        if not self.known(f"the control: the other sources give {module} other messages", mine.exists() and foreign.exists() and mine.read_bytes() != foreign.read_bytes()):
-            return
+        name = f"messages of {module.replace('.', '/')}"
         _, theirs, _ = self.nothing.of(one.files)
+        if mine.exists() and foreign.exists() and mine.read_bytes() == foreign.read_bytes():
+            # The checkout holds the messages of the other sources already, which is the fault that the case looks for: nothing
+            # can be put in their place. The comparison sees them where a build from nothing of its own sources gives others.
+            ours_from_nothing, the_others = theirs.get(name), whole(other.tree).get(name)
+            self.known(
+                f"the control: {one.name} holds the messages of {module} of the other sources, and a build from nothing of its own gives others",
+                ours_from_nothing is not None and the_others is not None and ours_from_nothing != the_others,
+            )
+            return
+        if not self.known(f"the control: the other sources give {module} other messages", mine.exists() and foreign.exists()):
+            return
         was = mine.read_bytes()
         mine.write_bytes(foreign.read_bytes())
         try:
             found = differ(whole(one.tree), theirs)
         finally:
             mine.write_bytes(was)
-        name = f"messages of {module.replace('.', '/')}"
         self.known(f"the control: the messages of {module} of the other sources in {one.name} are found", name in found, short(found))
 
     def quiet(self, one, when):
@@ -1221,6 +1261,461 @@ def many_checkouts(case, count=20):
     case.say(f"the new checkouts compiled {compiled} modules in all")
 
 
+def late_files(case):
+    """A late download. On a build service (else UNKNOWN), with the debug build for the stops. `dep` has native code and lies in the
+    project's directory. The project's build of version 2 leaves the files of Dep.T on the service (LAKE_REMOTE_EXEC_LAZY=1). Then a
+    build of it with --files takes what the notes say and is stopped right before it asks for the files. Meanwhile `dep`, with
+    another store, makes version 3 on the service, with its own notes. Then the stopped build brings its files. No file of version 2
+    may lie beside a note of version 3, after that and after the next build of `dep`."""
+    if not case.known("the project builds on a build service", bool(case.options.service.get("LAKE_REMOTE_EXEC"))):
+        return
+    lazy = {"LAKE_REMOTE_EXEC_LAZY": "1"}
+    project = Checkout(case, "project", case.dir / "store")
+    dep = Checkout(case, "dep", case.dir / "store-dep", root=project.tree / "dep")
+    olean = project.tree / "dep/.lake/build/lib/lean/Dep/T.olean"
+    project.put(with_native(b=2))
+    done = project.build(more_env=lazy)
+    if not case.known("version 2 is built, and the files of Dep.T stay on the service", done.code == 0 and olean.with_suffix(".there").exists() and not olean.exists(), done.text[-600:]):
+        return
+    project.arm("files are brought")
+    # One thread for each file that it brings, so that each takes what the notes say before any goes on
+    first = project.start(held=True, more=("--files", "--jobs", "64"), more_env=lazy)
+    if not case.known("the build with --files stopped before it asked for the files", until(lambda: project.reached("files are brought"), while_=lambda: first.poll() is None)):
+        project.let_go("files are brought")
+        project.ended(first)
+        return
+    dep.put(of_dep(with_native(b=3)))
+    other = dep.build(more_env=lazy)
+    case.ends_well("the build of dep with version 3, while the other one is stopped", other)
+    case.known("it compiled Dep.T", "Dep.T" in other.ran, other)
+    project.let_go("files are brought")
+    done = project.ended(first)
+    case.say(f"the build with --files: {done}")
+    for line in done.said(6) + [line for line in done.text.splitlines() if line.startswith("failed")]:
+        case.say(f"   it says: {line[:400]}")
+    case.check("it ends well, or names what failed", done.code == 0 or done.failed, done.text[-600:])
+    no_other(case, project.tree, "after it", 3)
+    case.ends_well("the next build of dep", dep.build(more_env=lazy))
+    no_other(case, project.tree, "after that", 3)
+
+
+def native_killed(case):
+    """A native file beside the note of another version, after a kill. On a build service (else UNKNOWN). `dep` has native code and lies
+    in the project's directory. The project's build of version 2 on the service leaves a note beside the place of the library of
+    Dep.T (LAKE_REMOTE_EXEC_LAZY=1). Then `dep` builds version 3 here, with another store, and is killed right after its library came
+    to its place (`test/reads/halt.c`). Then the project builds version 2 again: no library of another version may lie beside its
+    note."""
+    if not case.known("the project builds on a build service", bool(case.options.service.get("LAKE_REMOTE_EXEC"))):
+        return
+    if not case.known("`test/reads/halt.c` is built", (case.options.work / "halt.so").exists()):
+        return
+    lazy = {"LAKE_REMOTE_EXEC_LAZY": "1"}
+    project = Checkout(case, "project", case.dir / "store")
+    dep = Checkout(case, "dep", case.dir / "store-dep", root=project.tree / "dep", here=True)
+    library = project.tree / "dep" / NATIVE["library"]
+    note = library.with_name(library.name + ".there")
+    project.put(with_native(b=2))
+    done = project.build(more_env=lazy)
+    if not case.known("version 2 is built, and a note lies beside the place of its library", done.code == 0 and note.exists(), done.text[-600:]):
+        return
+    dep.put(of_dep(with_native(b=3)))
+    mark = case.dir / "mark"
+    halt = {"LD_PRELOAD": str(case.options.work / "halt.so"), "HALT_MARK": str(mark), "HALT_CALL": "name"}
+    halt |= {"HALT_PATH": f"*/{NATIVE['library']}", "HALT_DOES": "kill-after"}
+    killed = dep.ended(dep.start(more_env=halt))
+    case.say(f"the build of dep here with version 3: {killed}")
+    if not case.known("it was killed right after its library came to its place", mark.exists() and killed.code == -signal.SIGKILL, killed):
+        return
+    case.say(f"then the library holds {versions_in(library)}, and its note is there: {note.exists()}")
+    dep.put(of_dep(with_native(b=2)))
+    case.ends_well("the project's next build of version 2", project.build(more_env=lazy))
+    no_other(case, project.tree, "after it", 2)
+    case.ends_well("the build after that", project.build(more_env=lazy))
+    no_other(case, project.tree, "after that", 2)
+    case.same(project, "then")
+    native_files(case, project, 2)
+
+
+def taken_note(case):
+    """A build with --taken. On a build service (else UNKNOWN). Plot.A of version 2 is built with LAKE_REMOTE_EXEC_LAZY=1, so that its
+    note says that its `.olean` stayed there. Then a build with --taken takes the files of version 3 from a checkout that built them
+    here. After it no note may lie beside them, and the `.olean` is that of version 3."""
+    if not case.known("the project builds on a build service", bool(case.options.service.get("LAKE_REMOTE_EXEC"))):
+        return
+    one = Checkout(case, "one", case.dir / "store")
+    other = Checkout(case, "other", case.dir / "store-other", here=True)
+    olean = one.tree / ".lake/build/lib/lean/Plot/A.olean"
+    note = olean.with_suffix(".there")
+    one.put(plot(a=2))
+    done = one.build(more_env={"LAKE_REMOTE_EXEC_LAZY": "1"})
+    if not case.known("version 2 is built, and its files stay on the service", done.code == 0 and note.exists(), done.text[-600:]):
+        return
+    other.put(plot(a=3))
+    done = other.build()
+    if not case.known("the other checkout built version 3 here", done.code == 0, done.text[-600:]):
+        return
+    one.put(plot(a=3))
+    taken = one.build(more=("--taken", str(other.tree)))
+    case.ends_well("the build that takes the files of version 3", taken)
+    case.known("it took Plot.A", "Plot.A" in taken.ran, taken)
+    case.check("after it, no note lies beside the files of Plot.A", not note.exists())
+    theirs = other.tree / olean.relative_to(one.tree)
+    case.check("the `.olean` of Plot.A is that of version 3", olean.exists() and olean.read_bytes() == theirs.read_bytes())
+
+
+def side_by_side(case, rounds=20):
+    """Two builds of two versions of one dependency side by side, `rounds` times. `dep` lies in the project's directory, and the two
+    have one store, which holds both versions of Dep.B. In each round the project's build starts with one version of Dep.B and
+    another Plot.Slow and Plot.Edited. While it compiles Plot.Slow, the sources of `dep` become the other version, the build of
+    `dep` puts that back, and the sources are those that the project's build read again, as in `native-shared`. On a build service
+    `dep` has the files here (LAKE_REMOTE_EXEC_LAZY=0), and the project as the run says. Both have to end well in each round; after
+    the project's next build, which puts its own version back, it has to hold what a build from nothing of its sources leaves."""
+    service = bool(case.options.service.get("LAKE_REMOTE_EXEC"))
+    mode = (lambda lazy: {"LAKE_REMOTE_EXEC_LAZY": lazy}) if service else (lambda lazy: {})
+    # The comparison brings the files of the service where the run keeps them there (`Checkout.outputs`)
+    ours = "1" if case.options.lazy else "0"
+    project = Checkout(case, "project", case.dir / "store")
+    dep = Checkout(case, "dep", case.dir / "store", root=project.tree / "dep")
+    for b in (2, 3):
+        project.put(with_dep(b=b))
+        dep.files = of_dep(project.files)
+        for each, lazy in ((project, ours), (dep, "0")):
+            done = each.build(more_env=mode(lazy))
+            if not case.known(f"the {each.name} of version {b} is built before the rounds", done.code == 0, done.text[-600:]):
+                return
+    bad, wrong, apart = [], [], 0
+    for n in range(rounds):
+        a, b = (2, 3) if n % 2 == 0 else (3, 2)
+        project.put(with_dep(b=a, slow=f"-- {n}\n", edited=f"-- {n}\n"))
+        first = project.start(more_env=mode(ours))
+        stage = until(lambda: project.compiling("Plot.Slow"), while_=lambda first=first: first.poll() is None)
+        dep.put(of_dep(with_dep(b=b)))
+        other = dep.build(more_env=mode("0"))
+        dep.put(of_dep(with_dep(b=a)))
+        alone = first.poll() is not None
+        done = project.ended(first)
+        apart += stage is None or alone
+        case.say(f"round {n + 1}: the project with version {a}: {done}; dep with version {b}: {other}; side by side: {not (stage is None or alone)}")
+        for who, one in (("the project", done), ("dep", other)):
+            if one.code != 0:
+                failed = [line for line in one.text.splitlines() if line.startswith("failed")] or one.text.splitlines()[-2:]
+                bad.append(f"round {n + 1}, {who}: {' | '.join(failed)[:300]}")
+        again = project.build(more_env=mode(ours))
+        if again.code != 0:
+            bad.append(f"round {n + 1}, the project's next build: {again}")
+        elif not case.same(project, f"round {n + 1}, after the project's next build"):
+            wrong.append(n + 1)
+    for line in bad[:6]:
+        case.say(f"   {line}")
+    case.known("in each round the build of dep ran while the project's compiled Plot.Slow", apart == 0, f"{apart} rounds not")
+    case.check(f"in each of {rounds} rounds both builds end well", not bad, f"{len(bad)} failed")
+    case.say(f"rounds in which the project did not hold its own version: {wrong}")
+    case.quiet(project, "then")
+
+
+def note_adopted(case):
+    """A note comes between the put-back and the look that holds it as this run's own. On a build service (else UNKNOWN), with the
+    debug build for the stops. `dep` lies in the project's directory and has another store. The project's build of version 3 has
+    the files of Dep.B here (LAKE_REMOTE_EXEC_LAZY=0). Then `dep` compiles version 2 with LAKE_REMOTE_EXEC_LAZY=1 and is stopped
+    right before its note comes to its place. Dep.B is version 3 again and Plot.Edited changes: the project's build puts Dep.B back
+    and is stopped right after that. Then the build of `dep` puts its note there and is killed right after it
+    (`test/reads/halt.c`), and the project's build goes on. Then each next build, and a third checkout that takes all from the
+    store, have to hold what a build from nothing of its sources leaves."""
+    if not case.known("the project builds on a build service", bool(case.options.service.get("LAKE_REMOTE_EXEC"))):
+        return
+    if not case.known("`test/reads/halt.c` is built", (case.options.work / "halt.so").exists()):
+        return
+    eager, lazy = {"LAKE_REMOTE_EXEC_LAZY": "0"}, {"LAKE_REMOTE_EXEC_LAZY": "1"}
+    project = Checkout(case, "project", case.dir / "store")
+    dep = Checkout(case, "dep", case.dir / "store-dep", root=project.tree / "dep")
+    note = project.tree / "dep/.lake/build/lib/lean/Dep/B.there"
+    project.put(with_dep(b=3))
+    done = project.build(more_env=eager)
+    if not case.known("version 3 is built, with the files of Dep.B here", done.code == 0 and not note.exists(), done.text[-600:]):
+        return
+    project.put(with_dep(b=2))
+    dep.files = of_dep(project.files)
+    mark = case.dir / "mark"
+    halt = {"LD_PRELOAD": str(case.options.work / "halt.so"), "HALT_MARK": str(mark), "HALT_CALL": "name"}
+    halt |= {"HALT_PATH": f"*/{note.relative_to(project.tree)}", "HALT_DOES": "kill-after"}
+    dep.arm("a note goes to its place")
+    second, first = dep.start(held=True, more_env=lazy | halt), None
+
+    def go_on():
+        dep.let_go("a note goes to its place")
+        project.let_go("a result came back")
+        for each, process in ((dep, second), (project, first)):
+            if process:
+                each.ended(process)
+
+    if not case.known("the build of dep stopped right before its note came to its place", until(lambda: dep.reached("a note goes to its place"), while_=lambda: second.poll() is None)):
+        go_on()
+        return
+    project.put(with_dep(b=3, edited="-- 2\n"))
+    dep.files = of_dep(project.files)
+    project.arm("a result came back")
+    first = project.start(held=True, more_env=eager)
+    if not case.known("the project's build stopped right after it put Dep.B back", until(lambda: project.reached("a result came back"), while_=lambda: first.poll() is None)):
+        go_on()
+        return
+    dep.let_go("a note goes to its place")
+    killed = dep.ended(second)
+    case.say(f"the build of dep: {killed}")
+    if not case.known("it was killed right after its note came to its place", mark.exists() and killed.code == -signal.SIGKILL and note.exists(), killed):
+        go_on()
+        return
+    project.let_go("a result came back")
+    done = project.ended(first)
+    case.say(f"the project's build: {done}")
+    for line in done.said(6) + [line for line in done.text.splitlines() if line.startswith("failed")]:
+        case.say(f"   it says: {line[:400]}")
+    case.check("it ends well, or names what failed", done.code == 0 or done.failed, done.text[-600:])
+    case.known("it compiled Plot.Edited", "Plot.Edited" in done.ran, done)
+    adopted_end(case, project, with_dep(b=2, edited="-- 2\n"), eager)
+
+
+def adopted_end(case, project, other, env):
+    """What each next build, and a third checkout with the store, have to hold, with the control of the other version."""
+    case.ends_well("the project's next build", project.build(more_env=env))
+    case.same(project, "after it")
+    case.sees(project)
+    case.quiet(project, "then")
+    three = Checkout(case, "three", project.store)
+    three.put(project.files)
+    case.ends_well("a third checkout with the same sources and the store", three.build(more_env=env))
+    case.same(three, "after it")
+    case.sees_other(project, "Plot.Edited", other)
+
+
+def olean_adopted(case):
+    """The same with an `.olean`, which a build here writes. `dep` lies in the project's directory and has another store; it builds
+    here. The project's build of version 3 has the files of Dep.B here (on a build service with LAKE_REMOTE_EXEC_LAZY=0). Then `dep`
+    compiles version 2 and is stopped right before its `.olean` comes to its place, after the old files went (`test/reads/halt.c`).
+    Dep.B is version 3 again and Plot.Edited changes: the project's build puts Dep.B back and is stopped right after that, with the
+    debug build. Then the build of `dep` puts its `.olean` there and is killed right after it, and the project's build goes on.
+    Then each next build, and a third checkout with the store, have to hold what a build from nothing of its sources leaves."""
+    if not case.known("`test/reads/halt.c` is built", (case.options.work / "halt.so").exists()):
+        return
+    eager = {"LAKE_REMOTE_EXEC_LAZY": "0"} if case.options.service.get("LAKE_REMOTE_EXEC") else {}
+    project = Checkout(case, "project", case.dir / "store")
+    dep = Checkout(case, "dep", case.dir / "store-dep", root=project.tree / "dep", here=True)
+    olean = project.tree / "dep/.lake/build/lib/lean/Dep/B.olean"
+    project.put(with_dep(b=3))
+    done = project.build(more_env=eager)
+    if not case.known("version 3 is built, with the files of Dep.B here", done.code == 0 and olean.exists(), done.text[-600:]):
+        return
+    ours = olean.read_bytes()
+    project.put(with_dep(b=2))
+    dep.files = of_dep(project.files)
+    mark, go = case.dir / "mark", case.dir / "mark.go"
+    halt = {"LD_PRELOAD": str(case.options.work / "halt.so"), "HALT_MARK": str(mark), "HALT_CALL": "name"}
+    halt |= {"HALT_PATH": f"*/{olean.relative_to(project.tree)}", "HALT_DOES": "wait-before"}
+    dep.arm("one file is in place")
+    second, first = dep.start(held=True, more_env=halt), None
+
+    def go_on():
+        go.touch()
+        dep.let_go("one file is in place")
+        project.let_go("a result came back")
+        for each, process in ((dep, second), (project, first)):
+            if process:
+                each.ended(process)
+
+    if not case.known("the build of dep stopped right before its `.olean` came to its place", until(mark.exists, while_=lambda: second.poll() is None)):
+        go_on()
+        return
+    project.put(with_dep(b=3, edited="-- 2\n"))
+    dep.files = of_dep(project.files)
+    project.arm("a result came back")
+    first = project.start(held=True, more_env=eager)
+    if not case.known("the project's build stopped right after it put Dep.B back", until(lambda: project.reached("a result came back"), while_=lambda: first.poll() is None)):
+        go_on()
+        return
+    case.say(f"then the `.olean` of version 3 is back: {olean.exists() and olean.read_bytes() == ours}")
+    go.touch()
+    if not case.known("the build of dep put its `.olean` in place", until(lambda: dep.reached("one file is in place"), while_=lambda: second.poll() is None)):
+        go_on()
+        return
+    killed = dep.ended(second, kill=True)
+    case.say(f"the build of dep, killed: {killed}; the `.olean` is of version 3: {olean.exists() and olean.read_bytes() == ours}")
+    project.let_go("a result came back")
+    done = project.ended(first)
+    case.say(f"the project's build: {done}")
+    for line in done.said(6) + [line for line in done.text.splitlines() if line.startswith("failed")]:
+        case.say(f"   it says: {line[:400]}")
+    case.check("it ends well, or names what failed", done.code == 0 or done.failed, done.text[-600:])
+    case.known("it compiled Plot.Edited", "Plot.Edited" in done.ran, done)
+    adopted_end(case, project, with_dep(b=2, edited="-- 2\n"), eager)
+
+
+def note_gone(case):
+    """A note that goes between the read of the digests and the look at it. On a build service (else UNKNOWN), with the debug build for
+    the stops. Plot.A of version 2 is built with LAKE_REMOTE_EXEC_LAZY=1, and its note is kept aside; then version 3 with
+    LAKE_REMOTE_EXEC_LAZY=0, so that its files are here. Plot.Say changes: the build keeps Plot.A and is stopped right before it
+    compiles Plot.Say. Then the note of version 2 lies beside the files of Plot.A, as a build that was killed leaves it; the build goes
+    on until it took the digests of Plot.A, and is stopped there. Then the note goes, as another build takes it away (here the case
+    does that), and the build goes on. Plot.Say has to say version 3, then and in a third checkout that takes all from the store."""
+    if not case.known("the project builds on a build service", bool(case.options.service.get("LAKE_REMOTE_EXEC"))):
+        return
+    eager = {"LAKE_REMOTE_EXEC_LAZY": "0"}
+    one = Checkout(case, "one", case.dir / "store")
+    olean = one.tree / ".lake/build/lib/lean/Plot/A.olean"
+    note = olean.with_suffix(".there")
+    one.put(plot(a=2))
+    done = one.build(more_env={"LAKE_REMOTE_EXEC_LAZY": "1"})
+    if not case.known("version 2 is built, and its files stay on the service", done.code == 0 and note.exists(), done.text[-600:]):
+        return
+    saved = note.read_bytes()
+    one.put(plot(a=3))
+    done = one.build(more_env=eager)
+    if not case.known("version 3 is built, and its files come here", done.code == 0 and olean.exists() and not note.exists(), done.text[-600:]):
+        return
+    one.put(plot(a=3, say="-- changed\n"))
+    one.arm("a compile is started")
+    one.arm("digests are taken")
+    first = one.start(held=True, more_env=eager)
+
+    def go_on():
+        one.let_go("a compile is started")
+        one.let_go("digests are taken")
+        return one.ended(first)
+
+    if not case.known("the build stopped before it compiled", until(lambda: one.reached("a compile is started"), while_=lambda: first.poll() is None)):
+        go_on()
+        return
+    note.write_bytes(saved)
+    one.let_go("a compile is started")
+    if not case.known("the build took the digests of Plot.A", until(lambda: one.reached("digests are taken"), while_=lambda: first.poll() is None)):
+        go_on()
+        return
+    note.unlink(missing_ok=True)
+    done = go_on()
+    case.say(f"the build: {done}")
+    for line in done.said(6) + [line for line in done.text.splitlines() if line.startswith("failed")]:
+        case.say(f"   it says: {line[:400]}")
+    case.check("it ends well, or names what failed", done.code == 0 or done.failed, done.text[-600:])
+    case.known("it compiled Plot.Say, and not Plot.A", "Plot.Say" in done.ran and "Plot.A" not in done.ran, done)
+    case.ends_well("the next build", one.build(more_env=eager))
+    case.same(one, "after it")
+    case.sees(one)
+    case.quiet(one, "then")
+    three = Checkout(case, "three", one.store)
+    three.put(one.files)
+    case.ends_well("a third checkout with the same sources and the store", three.build(more_env=eager))
+    case.same(three, "after it")
+    case.sees_other(one, "Plot.Say", plot(a=2, say="-- changed\n"))
+
+
+def upload_changed(case):
+    """A file that the service gets from here, whose bytes change after its digest was taken. On a build service (else UNKNOWN), with
+    the debug build for the stops and --blobs. Plot.A, with a value that no other case has, is built with LAKE_REMOTE_EXEC_LAZY=0, so
+    that its files are here; then the service loses its `.olean`. Plot.Say changes: its compile finds the `.olean` of Plot.A missing
+    there and names the file here, and is stopped right after that. Then the file gets other bytes of the same size. The service may
+    not keep these bytes under the digest of the others, and Plot.Say has to say that value."""
+    if not case.known("the project builds on a build service", bool(case.options.service.get("LAKE_REMOTE_EXEC"))):
+        return
+    if not case.known("the files of the build service are given (--blobs)", case.options.blobs is not None):
+        return
+    eager = {"LAKE_REMOTE_EXEC_LAZY": "0"}
+    one = Checkout(case, "one", case.dir / "store")
+    olean = one.tree / ".lake/build/lib/lean/Plot/A.olean"
+    value = 1000 + secrets.randbelow(10**9)
+    one.put(plot(a=value))
+    done = one.build(more_env=eager)
+    if not case.known("Plot.A is built, and its files are here", done.code == 0 and olean.exists(), done.text[-600:]):
+        return
+    ours = olean.read_bytes()
+    digest = hashlib.sha256(ours).hexdigest()
+    lost = [file for file in case.options.blobs.rglob(f"*{digest}*") if file.is_file()]
+    for file in lost:
+        file.unlink()
+    if not case.known("the service lost the `.olean` of Plot.A", bool(lost)):
+        return
+    one.put(plot(a=value, say="-- changed\n"))
+    one.arm("files are listed")
+    first = one.start(held=True, more_env=eager)
+    listed = until(lambda: one.reached("files are listed"), while_=lambda: first.poll() is None)
+    if listed:
+        # Other bytes of the same size: the same digest names them by their size alone
+        olean.write_bytes(bytes(byte ^ 0xFF for byte in ours[:64]) + ours[64:])
+    one.let_go("files are listed")
+    done = one.ended(first)
+    olean.write_bytes(ours)
+    case.say(f"the build: {done}")
+    for line in done.said(6) + [line for line in done.text.splitlines() if line.startswith("failed")]:
+        case.say(f"   it says: {line[:400]}")
+    if not case.known("the compile named the `.olean` of Plot.A by its path, and was stopped there", listed):
+        return
+    kept = [file for file in case.options.blobs.rglob(f"*{digest}*") if file.is_file()]
+    other = [str(file) for file in kept if hashlib.sha256(file.read_bytes()).hexdigest() != digest]
+    case.say(f"then the service has {len(kept)} files by that digest")
+    case.check("the service keeps no other bytes under the digest of the `.olean`", not other, other)
+    planted = case.options.blobs / f"control-{digest}"
+    planted.write_bytes(b"other bytes")
+    try:
+        found = [file for file in case.options.blobs.rglob(f"*{digest}*") if file.is_file() and hashlib.sha256(file.read_bytes()).hexdigest() != digest]
+        case.known("the control: other bytes under that digest are found", planted in found)
+    finally:
+        planted.unlink()
+    case.check("the build ends well, or names what failed", done.code == 0 or done.failed, done.text[-600:])
+    case.ends_well("the next build", one.build(more_env=eager))
+    case.same(one, "after it")
+
+
+def import_gone(case):
+    """An import that goes while a compile reads it. `dep` lies in the project's directory and has the same store, which holds both
+    versions of Dep.B. The project's build of version 2 keeps Dep.B and compiles Plot.Slow. Meanwhile the build of `dep` puts
+    version 3 back and is stopped right before the `.olean` of Dep.B gets its name, after the old one went (`test/reads/halt.c`);
+    the sources of `dep` are those of version 2 again. Then Plot.Edited, which imports Dep.B, compiles while no `.olean` of Dep.B
+    lies there. The build of `dep` goes on when the project's build ended, or after 40 seconds. Both builds have to end well, and
+    after the project's next build it has to hold what a build from nothing of its sources leaves. On a build service `dep` has
+    the files here (LAKE_REMOTE_EXEC_LAZY=0), and the project as the run says."""
+    if not case.known("`test/reads/halt.c` is built", (case.options.work / "halt.so").exists()):
+        return
+    service = bool(case.options.service.get("LAKE_REMOTE_EXEC"))
+    mode = (lambda lazy: {"LAKE_REMOTE_EXEC_LAZY": lazy}) if service else (lambda lazy: {})
+    ours = "1" if case.options.lazy else "0"
+    project = Checkout(case, "project", case.dir / "store")
+    dep = Checkout(case, "dep", case.dir / "store", root=project.tree / "dep")
+    olean = project.tree / "dep/.lake/build/lib/lean/Dep/B.olean"
+    for b in (3, 2):
+        project.put(with_dep(b=b))
+        dep.files = of_dep(project.files)
+        for each, lazy in ((project, ours), (dep, "0")):
+            done = each.build(more_env=mode(lazy))
+            if not case.known(f"the {each.name} of version {b} is built before the race", done.code == 0, done.text[-600:]):
+                return
+    project.put(with_dep(b=2, slow="-- gone\n", edited="-- gone\n"))
+    first = project.start(more_env=mode(ours))
+    if not case.known("the project's build compiles Plot.Slow", until(lambda: project.compiling("Plot.Slow"), while_=lambda: first.poll() is None)):
+        project.ended(first)
+        return
+    dep.put(of_dep(with_dep(b=3)))
+    mark, go = case.dir / "mark", case.dir / "mark.go"
+    halt = {"LD_PRELOAD": str(case.options.work / "halt.so"), "HALT_MARK": str(mark), "HALT_CALL": "name"}
+    halt |= {"HALT_PATH": f"*/{olean.relative_to(project.tree)}", "HALT_DOES": "wait-before"}
+    second = dep.start(more_env=mode("0") | halt)
+    stopped = until(mark.exists, while_=lambda: second.poll() is None)
+    is_gone = bool(stopped) and not olean.exists()
+    dep.put(of_dep(with_dep(b=2)))
+    if stopped:
+        until(lambda: first.poll() is not None, seconds=40)
+    go.touch()
+    other = dep.ended(second)
+    done = project.ended(first)
+    if not case.known("the build of dep was stopped with no `.olean` of Dep.B in its place", is_gone, f"stopped: {bool(stopped)}; {other}"):
+        return
+    case.say(f"the project's build: {done}")
+    for line in done.said(6):
+        case.say(f"   it says: {line[:300]}")
+    case.known("the project's build compiled Plot.Edited", "Plot.Edited" in done.ran or bool(done.failed), done)
+    case.check("the project's build ends well", done.code == 0, done.text[-600:])
+    case.ends_well("the build of dep", other)
+    case.ends_well("the project's next build", project.build(more_env=mode(ours)))
+    case.same(project, "after it")
+    case.sees(project)
+
+
 CASES = {
     "same-checkout": same_checkout,
     "two-checkouts": two_checkouts,
@@ -1249,6 +1744,15 @@ CASES = {
     "handed-state-member": lambda case: handed_state(case, before=True, member=True),
     "bring-at-once": bring_at_once,
     "many-checkouts": many_checkouts,
+    "late-files": late_files,
+    "native-killed": native_killed,
+    "taken-note": taken_note,
+    "side-by-side": side_by_side,
+    "note-adopted": note_adopted,
+    "olean-adopted": olean_adopted,
+    "note-gone": note_gone,
+    "upload-changed": upload_changed,
+    "import-gone": import_gone,
 }
 
 
@@ -1261,6 +1765,7 @@ def main():
     parser.add_argument("--with", action="append", default=[], dest="more", metavar="NAME=VALUE")
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--lanes", type=int, default=4)
+    parser.add_argument("--blobs", type=lambda path: pathlib.Path(path).resolve(), help="the directory in which the build service keeps its files")
     parser.add_argument("cases", nargs="*", default=list(CASES))
     options = parser.parse_args()
     if unknown := [case for case in options.cases if case not in CASES]:
@@ -1271,7 +1776,7 @@ def main():
     options.lazy = options.service.get("LAKE_REMOTE_EXEC_LAZY") == "1" and bool(options.service.get("LAKE_REMOTE_EXEC"))
     shutil.rmtree(options.work, ignore_errors=True)
     options.work.mkdir(parents=True)
-    if any(name.startswith(("native-shared", "service-and-here", "stale-note-killed")) for name in options.cases):
+    if any(name.startswith(("native-shared", "service-and-here", "stale-note-killed", "native-killed", "note-adopted", "olean-adopted", "import-gone")) for name in options.cases):
         subprocess.run(["cc", "-O1", "-shared", "-fPIC", "-o", options.work / "halt.so", HERE / "test/reads/halt.c"], check=True)
     nothing = Nothing(options)
     where = "on the build service" + (" with the files left there" if options.lazy else "") if options.service.get("LAKE_REMOTE_EXEC") else "here"

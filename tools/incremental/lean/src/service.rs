@@ -340,6 +340,8 @@ impl Service {
             is_by_file = true;
             let away;
             (listed, away) = self.by_file(ready, &without)?;
+            // The files that go by their paths are named, with their digests, and none is read yet.
+            crate::hold::at("files are listed");
             let mut of: BTreeSet<&str> = said.missing.iter().filter_map(|digest| away.get(digest).copied()).collect();
             of.extend(libraries.iter().filter(|(digest, _)| said.missing.contains(digest)).map(|(_, step)| step));
             for name in of {
@@ -730,6 +732,8 @@ impl Compiler for Service {
             let Some((first, _)) = files.first() else { return Ok(Ok(0)) };
             let can_run = |file: &Path| file.extension().is_some_and(|ending| ending == "so");
             let files_there: Vec<_> = files.iter().map(|(file, digest)| (digest, (file, can_run(file)))).collect();
+            // What the files are is taken, and nothing is brought yet.
+            crate::hold::at("files are brought");
             let said = self.ask(json!({ "bring": files_there }), &[])?;
             let Some(error) = said.error else { return Ok(Ok(files.len())) };
             if said.missing.is_empty() || is_last {

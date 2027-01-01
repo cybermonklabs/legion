@@ -971,6 +971,10 @@ impl Plugin for Lake {
     }
 
     fn ended_without_run(&mut self, units: Vec<incremental::plugin::WithoutRun>) -> Result<()> {
+        // What came back is in its place, and nothing holds it as this run's own yet.
+        if units.iter().any(|unit| !unit.restored.is_empty()) {
+            crate::hold::at("a result came back");
+        }
         // What the engine put back holds as it is now, for the compiles that import it ([`crate::compile::Entries::put_back`]).
         let (project, graph) = (&self.shared.project, &self.shared.graph);
         let entries = crate::compile::Entries::of(graph);

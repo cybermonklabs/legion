@@ -206,6 +206,8 @@ impl<'a> Ready<'a> {
                 for ((name, _), digest) in there.files.iter().zip(digests(there)?) {
                     let _ = writeln!(of, "{name}\t{digest}");
                 }
+                // The digests are taken, and nobody looked at the files since.
+                crate::hold::at("digests are taken");
                 let meta = |file: &PathBuf| Some((file.display().to_string(), std::fs::metadata(file).ok()?));
                 let metas = there.files.iter().filter_map(|(_, file)| meta(file));
                 let foreign =
@@ -322,6 +324,9 @@ impl<'a> Ready<'a> {
         for part in &parts {
             let file = files.part(part);
             let new = staged(&file);
+            if *part == THERE {
+                crate::hold::at("a note goes to its place");
+            }
             let digest = left_in(&new).map_err(|error| on(&new, error))?;
             match publish(project, &new, &file)? {
                 Some(meta) => {
