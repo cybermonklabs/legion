@@ -15,7 +15,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 type routeList struct{ dir, root string }
@@ -258,8 +258,6 @@ func mount(mux routing.Mux, address string) {
 	}
 }
 
-var forPrograms = regexp.MustCompile(`^for programs: (GET|POST|PUT|PATCH|DELETE) /api/internal/\S+$`)
-
 func routeListFaults(served, final []string, going map[string]string, ended, allowed []string, without map[string]string) []string {
 	var faults []string
 	for _, name := range served {
@@ -277,10 +275,11 @@ func routeListFaults(served, final []string, going map[string]string, ended, all
 		if !slices.Contains(allowed, name) {
 			faults = append(faults, fmt.Sprintf("%s is in routes/v2/going and not in routes/v2/going-allowed.txt: a new route needs the yes of the code owner, and has its file in routes/v2/final", name))
 		}
-		if going[name] == "none" || forPrograms.MatchString(going[name]) {
+		address, forPrograms := strings.CutPrefix(going[name], routes.ForPrograms)
+		if going[name] == routes.NoSuccessor || forPrograms && programsAddress.MatchString(address) {
 			continue
 		}
-		for successor := range strings.SplitSeq(going[name], " and ") {
+		for successor := range strings.SplitSeq(going[name], routes.SuccessorJoin) {
 			if route, _, _ := strings.Cut(successor, "?"); !slices.Contains(final, route) {
 				faults = append(faults, fmt.Sprintf("%s names %q as what takes its place, which has no file in routes/v2/final: write one or more of those routes, each with the query that it needs, joined by \" and \", or none, or for programs: with a method and an address below /api/internal", name, successor))
 			}
