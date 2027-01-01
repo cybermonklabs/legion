@@ -20,11 +20,11 @@ type unreadableRunListing struct {
 	listingErr error
 }
 
-func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+func (d *unreadableRunListing) EventRuns(ctx context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
 	if d.listingErr != nil {
 		return nil, d.listingErr
 	}
-	return d.StagingReads.EventRuns(ctx, repo, sha, event)
+	return d.StagingReads.EventRuns(ctx, repo, sha, event, ref)
 }
 
 func (d *unreadableRunListing) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {

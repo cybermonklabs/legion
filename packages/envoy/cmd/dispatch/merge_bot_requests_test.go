@@ -359,8 +359,8 @@ func logPassCounts(t *testing.T, name string, counts []passCount) {
 // on its one push, bound to run 501. In the _other_rerun kinds GitHub also lists the bot's run 401
 // at the same commit on another staging's ref, at its second attempt, and cannot read its first
 // attempt: the bound run's read answers run 501 all the same, and the staging, whose push starts
-// unbound there, finds run 501 on its ref and binds it. Each Step pass reads the run's jobs, but
-// for the pass that binds the run, so a Step that does nothing fails. A case with no recorded main
+// unbound there, finds run 501 on its ref and binds it. Each Step pass reads the run's jobs, the
+// pass that binds the run included, so a Step that does nothing fails. A case with no recorded main
 // count fails. Two planted controls check the bound: a pass that sends its first request again
 // without If-None-Match (planted_excess) is over it, and a pass that sends one runs listing again
 // with the ETag GitHub answered (planted_not_modified) is over it in total and listings alone, its
@@ -378,7 +378,7 @@ func TestMergeBotPassesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
 					if c.listings != 1 {
 						t.Errorf("%s pass %d listed runs %d times, want once from GitHub whatever the CI record holds", name, i+1, c.listings)
 					}
-					if strings.HasPrefix(kind, "staging") && c.jobs == 0 && (kind != "staging_other_rerun" || i > 0) {
+					if strings.HasPrefix(kind, "staging") && c.jobs == 0 {
 						t.Errorf("%s pass %d read no jobs, want the bound run's jobs read", name, i+1)
 					}
 				}
