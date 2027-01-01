@@ -3,7 +3,9 @@ package nativeclient_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -200,4 +202,54 @@ func TestSessionMail_AHandOverAfterAStopStillNamesWhatIsHandled(t *testing.T) {
 			t.Errorf("after a stop the handover says %q and %v, want the message and ErrNoEnd", handled, err)
 		}
 	})
+}
+
+func TestSessionMail_ASecondHandOverShortensTheFirst(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct{ deadline, most time.Duration }{{time.Second, time.Second}, {20 * time.Second, 7 * time.Second}} {
+		playsMail(t, fmt.Sprintf("no end is answered, and it has %s", run.deadline), func(t *testing.T, r *mailRig) {
+			r.signedIn(topicOne)
+			r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+				return &mailTreatment{loseAnswer: q.list.End != "" || q.beat.End != ""}
+			})
+			r.handsOver()
+			after(5 * time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), run.deadline)
+			defer cancel()
+			began := time.Now()
+			r.HandOver(ctx)
+			if d := time.Since(began); d > run.most {
+				t.Errorf("the second handover takes %s, want %s at most", d, run.most)
+			}
+			r.svc.with(func() {
+				select {
+				case <-r.svc.conn.over:
+				default:
+					t.Error("the connection still stands")
+				}
+			})
+		})
+	}
+}
+
+func TestSessionMail_AHandOverSaysThatTheIDsNeverCame(t *testing.T) {
+	t.Parallel()
+	for _, most := range []time.Duration{time.Hour, 3 * time.Second} {
+		t.Run(most.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newSuccessorRig(t)
+				r.host.disk.HandledBefore = make(chan []string, 1)
+				r.start()
+				after(time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), most)
+				defer cancel()
+				r.HandOver(ctx)
+				after(time.Minute)
+				lines := slices.DeleteFunc(r.logs.lines("WARN"), func(l string) bool { return !strings.Contains(l, "has not said what it has handled") })
+				if len(lines) != 1 {
+					t.Errorf("the log says %q of the ids that never came, want one line", lines)
+				}
+			})
+		})
+	}
 }

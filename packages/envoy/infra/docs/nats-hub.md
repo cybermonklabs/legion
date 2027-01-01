@@ -348,7 +348,7 @@ broker's NATS callout needs no generated static listener grant.
 
 The topology identity, which runs `envoy-infra topology apply` and `check` to make and check the stores of the public `topology` table, is no kind of `users`.
 On a hub with `authCallout` it is a service of the auth service ([The auth service](#the-auth-service)), so the hub renders no user for it.
-On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and a create or update carries a configuration of its holder's choosing.
+On a hub with no auth callout it is a `permissions` user whose rules are a copy of `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates the declared streams and their declared consumers by name, and updates `ENVOY_NOTIFICATIONS`, and a create or update carries a configuration of its holder's choosing.
 A hub with a layout step refuses a user with these rules: such a hub has `authCallout`, so its topology identity is the auth service's.
 On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
 For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
@@ -599,7 +599,8 @@ connect with the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox
 subscribe.
 While the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, this service keeps that grant
 whole, and of the logins that the auth service answers, only it and the operator can create or update
-a stream: this service only the streams of the topology table, by name, and it can delete none. A
+a stream: this service only the streams of the topology table, by name, and `ENVOY_NOTIFICATIONS`,
+which it can update and not create, and it can delete none. A
 static user that holds a copy of the grant does not keep it: with the hub's `streamsOperatorMade`
 input true, the render takes the stream calls out of every static user's rules but the auth service's
 own. So on such a hub, run the Job with its service identity. The auth service's own user renders as
@@ -656,8 +657,36 @@ keeps 1 unless you say otherwise.
 
 After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
 With `--set native` it makes none of them, and with `--stores` only where `--set` is given too.
-The grant holds no other create on that stream, and the Job never writes the stream's configuration.
+The grant holds no other create on that stream.
 On a hub that has no such stream yet, run the Job again once the stream stands.
+
+With `--set native` or `--set one` the Job also makes `ENVOY_MAILBOXES`, the stream of the sessions' mail, and its reader `catchup-old-mail`.
+Before that run, each auth service that answers the hub's sign-ins runs a release that declares the stream, since the Job's rights come from the auth service that answers it.
+An older one that answers refuses the Job, and the run fails with the refused call in its error.
+At [login level](#the-login-level) 8 or higher, no auth service that offers only lower levels can answer.
+With [`accountLayout: native`](#the-layout-of-new-servers) the Job also waits for an auth service whose release carries that layout, since this release's refuses each sign-in there with `layout_unknown`.
+
+The Job changes the configuration of `ENVOY_NOTIFICATIONS` in one way, and only where `ENVOY_TOPOLOGY_ADD_LANES` is set: it adds the lanes that the setting names to the stream's subjects.
+The setting is a comma-separated list, and it may name `notifications.envoy.list.*`, `notifications.envoy.notice.>`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.brokerwake.>`.
+Follow this order on each hub:
+
+1. Update each auth service that answers the hub, since it gives the Job the right to update the stream.
+   On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
+2. Raise the hub to [login level](#the-login-level) 1 or higher.
+   Each of these levels denies the four lanes to every login but those that write them.
+   Without it any client that may publish `notifications.>` can write them, and the services that read the lanes trust what they find.
+3. Before you name `notifications.envoy.deadletter.*.*`, update each session listener.
+   An earlier listener lets a session follow the records of refused messages.
+4. Then set `ENVOY_TOPOLOGY_ADD_LANES` on the Job, and run it while no listener starts.
+   A listener that starts writes the stream's configuration too, and the later of two writes at one time undoes the earlier one.
+
+With `accountLayout: native` the Job waits here for the same release of the auth service as for `ENVOY_MAILBOXES`.
+
+The Job refuses a stream with interest retention (`ENVOY_NOTIFICATIONS_RETENTION=interest`), because the server would confirm a message of an added lane and not store it.
+
+`envoy-infra topology check` with the same setting names each of these lanes that the stream lacks, and exits 1.
+A listener keeps the added lanes at its start.
+To take a lane out again, an operator updates the stream: a run that no longer names the lane leaves it.
 
 **What the callout alone does not change.** While the hub has a `sessionUser`, a TCP client presenting
 no credential still becomes it without reaching the auth service, with the session user's grant:
@@ -1019,7 +1048,8 @@ list. A sign-in at the hub stores it, and the same list always gets in again. A 
 that brings another list is refused with `path_another_list` in
 `broker_nats_callout_decisions_total`, and the connection that runs goes on. The other list gets in
 once the last login with the first one is over, at most 12 minutes after that login began, with the
-token that the program holds.
+token that the program holds. It can be up to 1.4 seconds later where the login's database was slow to
+store the first list.
 
 Where the cut is on (`BROKER_NATS_SERVER_NAMES`), it gets in sooner when no connection of the session is
 left, so an agent that is started again with another list is back within 20 seconds. The refused sign-in
@@ -2589,7 +2619,7 @@ Of the records of moves it has only the reads.
 Production supplies one row for each call that the grant of `catchup-store` publishes, so at either step `CATCHUP_STORE` imports each of those calls and `$JS.API.INFO`.
 `SERVING`, which holds `catchup-answer`, exports none of the addresses at which that login answers the sessions and the operator, so the answering login needs a hub with one account or with the layout `native`.
 At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
-`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the production notification stream does not yet capture `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` or `notifications.envoy.notice.>`.
+`CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the notification stream captures `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` only once the topology Job has added them (`ENVOY_TOPOLOGY_ADD_LANES`).
 
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.

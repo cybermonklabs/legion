@@ -69,9 +69,9 @@ func TestReadinessRepairReadsAgainAfterAWakesReadAnsweredAnotherCommitsChecks(t 
 }
 
 // A pull request whose read stays uncovered stays owed to the readiness repair, which reads it
-// again with no wake to come. Each run in a row that leaves it uncovered asks to run again later
-// than the run before, as the window's own passes wait (mergewindow.passRetryAfter), and a run
-// before that time does not read it.
+// again with no wake to come. Each run in a row that leaves it uncovered asks to run again after
+// twice the wait of the run before, from a minute up to an hour, and a run before that time does not
+// read it.
 //
 // Fails where the repair asks to run again a fixed time after each uncovered read: a pull request
 // that no read covers, as one whose head has more check contexts than a read takes, is then read
@@ -89,9 +89,10 @@ func TestReadinessRepairWaitsLongerAfterEachUncoveredReadInARow(t *testing.T) {
 	fake.mu.Lock()
 	fake.rulesRefused = true
 	fake.mu.Unlock()
+	want := []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 32 * time.Minute, time.Hour, time.Hour}
 	var waits []time.Duration
 	due := clk.Now()
-	for run := range 4 {
+	for run := range want {
 		clk.Set(due)
 		reads := readinessReadsOfSeven(fake)
 		next, _ := r.refreshGitHubReadiness(ctx)
@@ -104,10 +105,8 @@ func TestReadinessRepairWaitsLongerAfterEachUncoveredReadInARow(t *testing.T) {
 		waits = append(waits, next.Sub(due))
 		due = next
 	}
-	for i := 1; i < len(waits); i++ {
-		if waits[i] <= waits[i-1] {
-			t.Fatalf("after each uncovered read in a row the repair asked to run again after %v; want each wait longer than the one before", waits)
-		}
+	if !slices.Equal(waits, want) {
+		t.Fatalf("after each uncovered read in a row the repair asked to run again after %v; want %v", waits, want)
 	}
 	clk.Set(due.Add(-time.Second))
 	reads := readinessReadsOfSeven(fake)
@@ -266,26 +265,23 @@ func TestReadinessRepairAsksLaterEachTimeForAConflictResultThatNeverComes(t *tes
 	pull := readinessTestPull("UNKNOWN", "base")
 	fake.pulls = []map[string]any{pull}
 	primeReadiness(t, r)
-	waits := []time.Duration{readinessConflictAsked(t, r, clk)}
-	for range 8 {
-		clk.Advance(waits[len(waits)-1])
-		waits = append(waits, readinessConflictAsked(t, r, clk))
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second,
+		5 * time.Minute, 5 * time.Minute}
+	var waits []time.Duration
+	for range want {
+		wait := readinessConflictAsked(t, r, clk)
+		waits = append(waits, wait)
+		clk.Advance(wait)
 	}
-	for i := 1; i < len(waits); i++ {
-		if waits[i] < waits[i-1] || waits[i] == waits[i-1] && waits[i] != windowReadinessSweepInterval {
-			t.Fatalf("the repair asks again after %v; want longer each time up to %v", waits, windowReadinessSweepInterval)
-		}
-	}
-	if last := waits[len(waits)-1]; last != windowReadinessSweepInterval {
-		t.Fatalf("the repair's last wait is %v, want the sweep's %v; waits %v", last, windowReadinessSweepInterval, waits)
+	if !slices.Equal(waits, want) {
+		t.Fatalf("the repair asks again after %v; want %v", waits, want)
 	}
 	fake.mu.Lock()
 	fake.base = "base-2"
 	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base-2"}}
 	fake.mu.Unlock()
-	clk.Advance(waits[len(waits)-1])
-	if wait := readinessConflictAsked(t, r, clk); wait <= 0 || wait > 5*time.Second {
-		t.Fatalf("after a read at a new base the repair asks again in %v, want within 5s", wait)
+	if wait := readinessConflictAsked(t, r, clk); wait != want[0] {
+		t.Fatalf("after a read at a new base the repair asks again in %v, want %v", wait, want[0])
 	}
 }
 
