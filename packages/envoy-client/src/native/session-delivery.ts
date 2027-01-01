@@ -46,6 +46,7 @@ import {
   takeWord,
 } from "./row";
 import { allEntries, giveAgain, wordAgain } from "./session-again";
+import { awaitsText } from "./session-ci";
 import { hearRemovals, isOfLost } from "./session-lost";
 import { changedStore, forgetOwnMail, isOwnMail, othersFirst } from "./session-moves";
 import { isGapBeingSaved } from "./session-news";
@@ -254,6 +255,9 @@ function ingest(
         store,
         mail,
         item: item.kind === "message" ? messageItem(turn.state.name, item) : item,
+        ...(item.kind === "message" && item.reference !== undefined
+          ? { reference: item.reference }
+          : {}),
         ...(modes === "any" ? {} : { isOnlyLive: true }),
       });
   }
@@ -430,13 +434,17 @@ export function give(turn: Turn): void {
   );
   if (own !== -1) later(turn, ownMailAt(turn));
   const result = giveNext(turn.state.row, turn.now, own === -1 ? entries.length : own);
-  update(turn, { row: result.row });
   later(turn, result.at);
   if (result.give === undefined) {
     giveAgain(turn);
     return;
   }
   const { call, item } = result.give;
+  if ("mail" in item && item.reference !== undefined) {
+    if (!awaitsText(turn, item.mail.message_id, item.mail, item.reference)) give(turn);
+    return;
+  }
+  update(turn, { row: result.row });
   turn.acts.push({
     kind: "give",
     call,

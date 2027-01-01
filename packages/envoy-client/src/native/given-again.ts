@@ -1,8 +1,11 @@
 import type { SessionGivenCopy, SessionGivenId } from "@legion/contracts/envoy-native";
 import type { HostWord } from "./host";
 import { type Entry, PUT_OFF_MS } from "./row";
+import type { CiWithoutText } from "./session-state";
 
-type InMemory = Entry<SessionGivenCopy>;
+interface InMemory extends Entry<SessionGivenCopy> {
+  readonly ciWithoutText?: CiWithoutText;
+}
 
 /** @internal A message that left the memory before it was finished, and the newest call at that moment. */
 interface Dropped {
@@ -194,6 +197,16 @@ export function openGiven(
 ): GivenAgain {
   const place = { kind: "open", call, old: false } as const;
   return change(state, entry.key, { ...entry, place, since: entry.since ?? now });
+}
+
+/** @internal The text of a CI event, or the reason why there is none. */
+export type CiText = { readonly body: string } | { readonly ciWithoutText: CiWithoutText };
+
+export function withText(state: GivenAgain, pair: string, text: CiText): GivenAgain {
+  const one = state.unfinished.get(pair);
+  if (one === undefined || !isInMemory(one)) return state;
+  if ("ciWithoutText" in text) return change(state, pair, { ...one, ...text });
+  return change(state, pair, { ...one, item: { ...one.item, ...text } });
 }
 
 export function finishGiven(state: GivenAgain, pair: string): GivenAgain {
