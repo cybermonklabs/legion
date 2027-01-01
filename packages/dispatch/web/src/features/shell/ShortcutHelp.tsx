@@ -6,7 +6,7 @@ import { useNamedScrollers } from "../../components/scroll-box-names";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
-import { AppDialog } from "./AppDialog";
+import { AppDialog, AppDialogTitle } from "./AppDialog";
 import { type EarlyWords, useTakeCaret } from "./early-words";
 import { KeyHints } from "./KeyHints";
 import type { KeyBindingDescription, KeymapScope } from "./keymap";
@@ -184,7 +184,7 @@ export function ShortcutHelp({
       width="2xl"
     >
       <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
-        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>Keyboard shortcuts</h2>
+        <AppDialogTitle>Keyboard shortcuts</AppDialogTitle>
         <SearchBox
           beside
           label="Filter shortcuts"

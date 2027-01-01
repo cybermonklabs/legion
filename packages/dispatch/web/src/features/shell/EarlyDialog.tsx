@@ -3,7 +3,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } fr
 
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
-import { AppDialog } from "./AppDialog";
+import { AppDialog, AppDialogTitle } from "./AppDialog";
 import { loadDialogParts } from "./dialog-parts-store";
 import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
@@ -66,7 +66,7 @@ export function EarlyDialog({
       render={<form onSubmit={submit} />}
       width={width}
     >
-      {bar ? null : <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>}
+      {bar ? null : <AppDialogTitle>{name}</AppDialogTitle>}
       {children == null ? null : <div className="invisible -mx-3 -mt-3">{children}</div>}
       <Field label={field} labelHidden>
         <Input

@@ -22,13 +22,12 @@ import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { useProjectHere } from "../conversation-tree/tree-here";
 import { buildIssuePath } from "../refs/page-routes";
 import { settingsFieldLabel, settingsFormListTrigger, settingsListText } from "../settings/classes";
-import { AppDialog } from "../shell/AppDialog";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { useCloseOnNavigation } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
@@ -157,7 +156,7 @@ export function CreateIssueDialog({
       render={<form onSubmit={handleSubmit} />}
       width="lg"
     >
-      <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>Create issue</h2>
+      <AppDialogTitle>Create issue</AppDialogTitle>
       <div className={settingsFieldLabel}>
         <span aria-hidden="true">Project</span>
         <MultiSelect
@@ -255,7 +254,7 @@ export function CreateIssueDialog({
           {refusal}
         </p>
       )}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onClose}>Cancel</Button>
         {showCreateAnyway ? (
           <Button
@@ -278,7 +277,7 @@ export function CreateIssueDialog({
         >
           {held ? "Creating…" : "Create"}
         </Button>
-      </div>
+      </AppDialogActions>
     </AppDialog>
   );
 }
