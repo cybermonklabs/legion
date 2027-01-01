@@ -271,9 +271,14 @@ func (b *BlockIndexing) planBlockParents(
 	var readIDs []string
 	var readParents, readAsks []*string
 	var readAt []int
+	projected, prefix := index.stand.projectsTheStore(), refKey+"#"
 	for position, id := range b.placedIDs {
 		far, known := index.placed[id]
 		if !known {
+			underAsk := asks != nil && asks[position] != nil
+			if projected && !underAsk && index.blocks[id].projectsParent(prefix, id, b.placedParents[position]) {
+				continue
+			}
 			readIDs, readParents, readAt = append(readIDs, id), append(readParents, b.placedParents[position]), append(readAt, position)
 			if asks != nil {
 				readAsks = append(readAsks, asks[position])
@@ -347,6 +352,17 @@ func (b *BlockIndexing) takeUpsertPlacements() ([]*string, []*int32) {
 		b.placedPositions = append(remainingPositions, b.placedPositions...)
 	}
 	return parents, positions
+}
+
+func (s storedBlock) projectsParent(prefix, id string, parent *string) bool {
+	named, own := strings.CutPrefix(s.node, prefix)
+	if !own || named != id || s.typ == readingType {
+		return false
+	}
+	if parent == nil {
+		return s.parent == ""
+	}
+	return s.parent == *parent
 }
 
 func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {

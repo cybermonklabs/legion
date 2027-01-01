@@ -153,6 +153,7 @@ go_test(
         "block_batch_test.go",
         "block_changed_version_test.go",
         "block_link_held_test.go",
+        "block_parent_reads_test.go",
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",
