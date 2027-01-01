@@ -204,7 +204,9 @@ export const withMore = (state: Mailbox): Mailbox => ({ ...state, hasMore: true 
 export const withWait = (state: Mailbox, until: number): Mailbox => ({
   ...state,
   hasMore: true,
-  waits: [{ store: state.store ?? "m1", until, read: state.reads, page: state.pages }],
+  waits: [
+    { store: state.store ?? "m1", until, read: state.reads, page: state.pages, saysMore: true },
+  ],
 });
 
 interface Receipt extends ReceiptCall {
@@ -303,8 +305,8 @@ export class MailboxRun {
     const { store, savedGaps: gaps } = this.#state;
     if (place(this.#state) === undefined && gaps.length === 0) return undefined;
     const spot = standingPlace(this.#state);
-    if (store === undefined || !isSafe(this.#state, [...this.#host.values()], new Map(), spot))
-      return undefined;
+    const row = [...this.#host].map(([id, one]) => ({ id, ...one }));
+    if (store === undefined || !isSafe(this.#state, row, new Map(), spot)) return undefined;
     this.#state = sendPlace(this.#state, spot);
     const receipt: Receipt = {
       mailbox_id: store,

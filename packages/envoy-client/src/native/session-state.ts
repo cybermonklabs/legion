@@ -18,6 +18,7 @@ import type {
 import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
+import type { ListRow } from "./list-row";
 import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
 import type { Row } from "./row";
 import { type Elsewheres, elsewhereUntil, type Naming } from "./session-elsewhere";
@@ -112,7 +113,6 @@ export type SessionEvent =
   | {
       readonly kind: "close" | "end";
       readonly withinMs: number;
-      readonly awaitsRoles?: true;
     };
 
 export type SessionAct =
@@ -137,6 +137,7 @@ export type Queued =
       readonly store: string;
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
+      readonly isOnlyLive?: true;
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 
@@ -215,16 +216,7 @@ export interface Session {
    * once the recovery is stored, and holds back every list but one that the mail waits for.
    */
   readonly lost: { readonly tries: number; readonly pace?: Pace };
-  /**
-   * @internal The answered lists in a row that named removals in `saved`, the newest notice of them, and the topics whose
-   * removal a `stored` has left standing. Their pause holds back a list that goes for newer notices or for such a topic alone.
-   */
-  readonly confirming: {
-    readonly tries: number;
-    readonly newest: number;
-    readonly again?: ReadonlySet<string>;
-    readonly pace?: Pace;
-  };
+  readonly listRow: ListRow;
   readonly end?: {
     readonly forever: boolean;
     readonly last: number;
@@ -232,7 +224,8 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
-    readonly awaitsRoles?: boolean;
+    /** @internal Every end waits first for the event `roles-ended`. */
+    readonly awaitsRoles: boolean;
     readonly listId?: string;
   };
   readonly ready: boolean;
