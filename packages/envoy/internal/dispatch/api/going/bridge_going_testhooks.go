@@ -9,8 +9,6 @@ import "slices"
 
 type CreateGoingRequestInputForTest = createGoingRequestInput
 
-var EdgeFamiliesForTest = edgeFamilies
-
 var ErrGoingRunGoneForTest = errGoingRunGone
 
 type GoingApprovalModeForTest = goingApprovalMode
