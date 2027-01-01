@@ -6664,7 +6664,6 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       useStream,
     }),
     harness: claudeMailHarness(claude),
-    takesBackQueued: true,
     deliveryModes: () =>
       modLink?.connected() === true
         ? { kind: "known", takes: capabilities() }

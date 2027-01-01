@@ -67,7 +67,6 @@ export interface NativeSessionOptions extends NativeBuild {
   readonly harness: MailHarness
   readonly recordOf?: (session: string) => Promise<OpenRecord | undefined>
   readonly startsNew?: (previous: string, next: string) => Promise<boolean>
-  readonly takesBackQueued: boolean
   readonly deliveryModes: () => DeliveryModes
   readonly clock: NativeClock
 }
@@ -327,7 +326,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           confirmsDurableWrites: runtime.records.capability === "confirmed",
           removalRequestsAndReports: native.removalRequestsAndReports,
           listenerSocket: false,
-          takesBackQueued: native.takesBackQueued,
+          takesBackQueued: true,
         },
         servers: native.servers,
         deliveryModes: native.deliveryModes(),
