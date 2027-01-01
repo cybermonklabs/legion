@@ -168,18 +168,18 @@ func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
 
 func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
 	t.Parallel()
-	const session = "ses_project_unread"
+	const session, key = "ses_project_unread", "session.ses_project_unread"
 	rig, records := newReturnRig(t, session)
 	records.delivery.returned.ctx = nil
 	agents, err := rig.harness.client.JS().KeyValue(bus.LegionAgentBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	whole, err := agents.Get(session)
+	whole, err := agents.Get(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := agents.Put(session, []byte("{")); err != nil {
+	if _, err := agents.Put(key, []byte("{")); err != nil {
 		t.Fatal(err)
 	}
 	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) {
@@ -193,7 +193,7 @@ func TestAProjectThatCannotBeReadHoldsNoLetterBack(t *testing.T) {
 	if letters, reports := len(rig.storedLetters(t)), len(rig.storedReady(t, "infra")); letters != 1 || reports != 0 {
 		t.Fatalf("with an unreadable entry %d letters and %d reports are stored, want 1 and 0", letters, reports)
 	}
-	if _, err := agents.Put(session, whole.Value()); err != nil {
+	if _, err := agents.Put(key, whole.Value()); err != nil {
 		t.Fatal(err)
 	}
 	if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); waits || err != nil {
