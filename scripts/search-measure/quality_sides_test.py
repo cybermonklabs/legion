@@ -975,17 +975,18 @@ class MarkStateTest(unittest.TestCase):
 
 class GoneTest(unittest.TestCase):
     def test_an_item_is_gone_when_dispatch_no_longer_returns_it(self):
+        issue = "/api/v2/issues/ACME-{}?exclude=artifacts".format
+
         class Client:
             base = "https://example.invalid"
             answers = {
-                "/api/v2/issues/ACME-1": {"key": "ACME-1", "deleted_at": None},
+                issue(1): {"key": "ACME-1", "deleted_at": None},
                 "/api/v2/comments/c1": {"id": "c1", "deleted_at": None},
                 "/api/v2/comments/c2": {"id": "c2", "deleted_at": "2026-12-01T00:00:00Z"},
                 "/api/v2/messages/m1": {"id": "m0", "replies": []},
-                "/api/v2/issues/ACME-2": (403, None), "/api/v2/issues/ACME-3": (404, "ISSUE_NOT_FOUND"),
-                "/api/v2/issues/ACME-4": (410, "ARTIFACT_DELETED"), "/api/v2/issues/ACME-5": (404, "NO_ROUTE"),
-                "/api/v2/issues/ACME-6": (500, "INTERNAL"), "/api/v2/issues/ACME-7": (410, "PAGE_TOKEN_EXPIRED"),
-                "/api/v2/issues/ACME-8": (410, None),
+                issue(2): (403, None), issue(3): (404, "ISSUE_NOT_FOUND"), issue(4): (410, "ARTIFACT_DELETED"),
+                issue(5): (404, "NO_ROUTE"), issue(6): (500, "INTERNAL"), issue(7): (410, "PAGE_TOKEN_EXPIRED"),
+                issue(8): (410, None),
             }
 
             def get(self, path):
@@ -1020,15 +1021,16 @@ class GoneTest(unittest.TestCase):
             def get(self, path):
                 with self.lock:
                     self.reads.append(path)
-                if path.endswith("ACME-6"):
+                if path.endswith("ACME-6?exclude=artifacts"):
                     raise DispatchRefused(500, "refused")
-                return {"key": path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
+                return {"key": urlsplit(path).path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
 
         client = Client()
         items = ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory())))
         keys = [f"issue:ACME-{n}" for n in range(1, 7)]
         items.prefetch([*keys, *keys])
-        self.assertEqual(sorted(client.reads), [f"/api/v2/issues/{key.split(':')[1]}" for key in keys])
+        self.assertEqual(sorted(client.reads), [f"/api/v2/issues/{key.split(':')[1]}?exclude=artifacts"
+                                                for key in keys])
         self.assertEqual([items.gone(key) for key in keys[:5]], [None] * 5)
         self.assertEqual(len(client.reads), 6)
         with self.assertRaises(DispatchRefused):
@@ -1051,7 +1053,7 @@ class GoneTest(unittest.TestCase):
                 threading.Event().wait(0.05)
                 with self.lock:
                     self.active -= 1
-                return {"key": path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
+                return {"key": urlsplit(path).path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
 
         keys = [f"issue:ACME-{n}" for n in range(1, 7)]
         for pace in (3.0, 0.0):
@@ -1060,7 +1062,8 @@ class GoneTest(unittest.TestCase):
                 ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory()))).prefetch(keys)
                 if pace:
                     self.assertEqual(client.most, 1)
-                    self.assertEqual(client.reads, [f"/api/v2/issues/{key.split(':')[1]}" for key in keys])
+                    self.assertEqual(client.reads, [f"/api/v2/issues/{key.split(':')[1]}?exclude=artifacts"
+                                                    for key in keys])
                 else:
                     self.assertGreater(client.most, 1)
 
@@ -1075,8 +1078,8 @@ class GoneTest(unittest.TestCase):
                 with self.lock:
                     self.reads.append(path)
                 threading.Event().wait(0.05)
-                refusals = {"/api/v2/issues/ACME-404": (404, "ISSUE_NOT_FOUND"),
-                            "/api/v2/issues/ACME-410": (410, "ARTIFACT_DELETED")}
+                refusals = {"/api/v2/issues/ACME-404?exclude=artifacts": (404, "ISSUE_NOT_FOUND"),
+                            "/api/v2/issues/ACME-410?exclude=artifacts": (410, "ARTIFACT_DELETED")}
                 if path in refusals:
                     raise DispatchRefused(refusals[path][0], "refused", refusals[path][1])
                 return {"key": "ACME-50", "status": "todo", "title": "Owner"}
@@ -1095,8 +1098,8 @@ class GoneTest(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(titles, ["ACME-50 [todo]: Owner"] * 4)
-        self.assertEqual(client.reads, ["/api/v2/issues/ACME-404", "/api/v2/issues/ACME-410",
-                                        "/api/v2/issues/ACME-50"])
+        self.assertEqual(client.reads, [f"/api/v2/issues/{key}?exclude=artifacts"
+                                        for key in ("ACME-404", "ACME-410", "ACME-50")])
 
     def test_threads_waiting_for_one_read_share_its_failure_and_the_next_caller_reads_again(self):
         waiting, everyone = [], threading.Event()
@@ -1139,10 +1142,10 @@ class GoneTest(unittest.TestCase):
                 thread.join()
         self.assertTrue(everyone.is_set())
         self.assertEqual(failures, [503] * 4)
-        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50"])
+        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50?exclude=artifacts"])
         with self.assertRaises(DispatchUnanswered):
             items._issue_title("ACME-50")
-        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50"] * 2)
+        self.assertEqual(client.reads, ["/api/v2/issues/ACME-50?exclude=artifacts"] * 2)
 
     def test_a_refusal_is_kept_only_when_it_says_the_item_is_unavailable(self):
         class Client:
