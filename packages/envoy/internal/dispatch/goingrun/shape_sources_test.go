@@ -128,7 +128,7 @@ func TestEarlierTurnsGoNoFurtherThanTheirAskerSees(t *testing.T) {
 	}
 }
 
-func TestALimitedMemberGetsNoRunOfAnEarlierShape(t *testing.T) {
+func TestNobodyGetsARunOfAnEarlierShapeWhileSomethingIsHidden(t *testing.T) {
 	t.Parallel()
 	ctx, pool := t.Context(), seedSources(t)
 	const limited = "lee@example.com"
@@ -149,7 +149,10 @@ func TestALimitedMemberGetsNoRunOfAnEarlierShape(t *testing.T) {
 	for _, run := range []string{earlier, full} {
 		execTest(t, pool, `update going_runs set shape = $2 where id = $1`, run, store.GoingRunShapeWithSources-1)
 	}
-	for _, when := range []string{"while a project is private", "while every project is public"} {
+	for _, state := range []struct {
+		when string
+		full error
+	}{{"while a project is private", pgx.ErrNoRows}, {"while every project is public", nil}} {
 		for _, read := range []struct {
 			what, login, run string
 			want             error
@@ -157,10 +160,10 @@ func TestALimitedMemberGetsNoRunOfAnEarlierShape(t *testing.T) {
 			{"a limited member reads a run that notes its sources", limited, noting, nil},
 			{"a limited member reads a run of an earlier shape", limited, earlier, pgx.ErrNoRows},
 			{"a limited member reads a run that continues one of an earlier shape", limited, following, pgx.ErrNoRows},
-			{"a full member reads a run of an earlier shape", sourcesAsker, full, nil},
+			{"a full member reads a run of an earlier shape", sourcesAsker, full, state.full},
 		} {
 			if _, err := Read(ctx, pool, read.run, atSignIn(read.login)); !errors.Is(err, read.want) {
-				t.Errorf("%s, %s: %v, want %v", when, read.what, err, read.want)
+				t.Errorf("%s, %s: %v, want %v", state.when, read.what, err, read.want)
 			}
 		}
 		execTest(t, pool, `update projects set visibility = 'public'`)
