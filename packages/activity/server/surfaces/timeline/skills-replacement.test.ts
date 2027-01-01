@@ -1088,8 +1088,11 @@ if (binary) {
     return nativeFixture(server);
   };
   // Each native scenario row runs one scenario in one phase on databases of its own: built from
-  // the setup, and compacted first for the compacted phase. The last row of each group checks
-  // that together the group's rows produce every recorded answer, in the recording's format.
+  // the setup, and compacted first for the compacted phase. The row then runs the scenario on the
+  // saved answers of its group and phase and checks that the native run asks exactly the requests
+  // the saved answers lead it to ask. The last row of each group checks that the group's scenarios
+  // ask for every saved answer, so together the rows produce every recorded answer. A recording
+  // run has no saved answers to compare: its last row collects the native answers instead.
   type NativeRun = { recordings: Recording[]; failure?: { error: unknown } };
   const nativeRuns = new Map<Scenario, Map<Phase, Promise<NativeRun>>>();
   function nativeRun(entry: Scenario, phase: Phase) {
@@ -1120,6 +1123,22 @@ if (binary) {
     }
     return run;
   }
+  let evidence: Promise<Evidence> | undefined;
+  const saved = () => {
+    evidence ??= savedEvidence();
+    return evidence;
+  };
+  const key = (row: Recording) => JSON.stringify([row.fingerprint, row.params]);
+  async function savedRun(entries: Scenario[], group: Group, phase: Phase) {
+    const reads = recordSql(replaySql((await saved()).groups[group][phase]).read);
+    const client = await routeFixture(reads.read);
+    try {
+      for (const entry of entries) await runNative(entry, client, phase);
+    } finally {
+      await client.close();
+    }
+    return reads.recordings();
+  }
 
   test("Skills replacement native records the physical transition", async () => {
     const native = openNative();
@@ -1140,34 +1159,39 @@ if (binary) {
     for (const phase of phases)
       for (const entry of members)
         test(`Skills replacement native, ${group} ${phase}: ${entry.name}`, async () => {
-          const { failure } = await nativeRun(entry, phase);
+          const { recordings, failure } = await nativeRun(entry, phase);
           if (failure) throw failure.error;
+          if (record) return;
+          const expected = await savedRun([entry], group, phase);
+          expect(recordings.map(key)).toEqual(expected.map(key));
         });
 
     test(`Skills replacement native, ${group}: the rows produce every recorded answer`, async () => {
-      const key = (row: Recording) => JSON.stringify([row.fingerprint, row.params]);
-      const failures: Error[] = [];
       const snapshots: Snapshots = { retained: [], compacted: [] };
-      for (const phase of phases) {
-        const answers = new Map<string, Recording>();
-        for (const entry of members) {
-          try {
-            const { recordings, failure } = await nativeRun(entry, phase);
-            if (failure) throw failure.error;
-            for (const row of recordings) if (!answers.has(key(row))) answers.set(key(row), row);
-          } catch (error) {
-            failures.push(new Error(`${phase}: ${entry.name}`, { cause: error }));
+      if (record) {
+        const failures: Error[] = [];
+        for (const phase of phases) {
+          const answers = new Map<string, Recording>();
+          for (const entry of members) {
+            try {
+              const { recordings, failure } = await nativeRun(entry, phase);
+              if (failure) throw failure.error;
+              for (const row of recordings) if (!answers.has(key(row))) answers.set(key(row), row);
+            } catch (error) {
+              failures.push(new Error(`${phase}: ${entry.name}`, { cause: error }));
+            }
           }
+          snapshots[phase] = Array.from(answers.entries())
+            .sort(([a], [b]) => (a < b ? -1 : 1))
+            .map(([, row]) => row);
         }
-        snapshots[phase] = Array.from(answers.entries())
-          .sort(([a], [b]) => (a < b ? -1 : 1))
-          .map(([, row]) => row);
-      }
-      diagnostic(failures);
-      if (!record) {
-        const saved = (await savedEvidence()).groups[group];
-        for (const phase of phases)
-          expect(snapshots[phase].map(key)).toEqual(saved[phase].map(key));
+        diagnostic(failures);
+      } else {
+        const recording = (await saved()).groups[group];
+        for (const phase of phases) {
+          snapshots[phase] = await savedRun(members, group, phase);
+          expect(snapshots[phase].map(key)).toEqual(recording[phase].map(key));
+        }
       }
       const afterByKey = new Map(snapshots.compacted.map((row) => [key(row), row.ndjson]));
       const matching = snapshots.retained.filter((row) => afterByKey.has(key(row)));
