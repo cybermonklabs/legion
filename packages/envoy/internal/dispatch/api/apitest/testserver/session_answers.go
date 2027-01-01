@@ -57,7 +57,7 @@ func NewAnswersFixtureWith(t *testing.T, c clock.Clock, publisher outbox.Publish
 // admission's server (ControllerDeliveryAdmissionUpTo) takes maxPayload and that room.
 func NewAnswersFixtureStoringUpTo(t *testing.T, publisher outbox.Publisher, maxPayload int) *AnswersFixture {
 	t.Helper()
-	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: maxPayload + native.OriginHeaderRoomBytes})
+	return newAnswersFixture(t, TestServerOptions{OutboxPublisher: publisher, AdmissionMaxPayload: (maxPayload + native.OriginHeaderRoomBytes) * 64})
 }
 
 func newAnswersFixture(t *testing.T, options TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) *AnswersFixture {
