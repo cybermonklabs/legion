@@ -20,7 +20,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
-import type { GivenAgain } from "./given-again";
+import type { GivenAgain, NamedCopy } from "./given-again";
 import type { HostWord, SessionNotice } from "./host";
 import type { ListRow } from "./list-row";
 import { type ReadCall, type ReadReason, TRY_MS } from "./mailbox";
@@ -194,6 +194,8 @@ export type Queued =
       readonly isOnlyLive?: true;
       /** @internal The message is the reference of a CI event, whose text is still to come. */
       readonly reference?: CiReference;
+      /** @internal The copies of it whose text has ended, while another copy is asked for. */
+      readonly ended?: readonly NamedCopy[];
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 

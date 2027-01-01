@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   decodeSessionReadOneAnswer,
+  decodeSessionReadOneRequest,
   decodeSessionReceiptRequest,
   decodeSessionRefuseRequest,
   encodeSessionReadOneRequest,
@@ -465,6 +466,144 @@ test("an event that comes twice is looked up and given once", async () => {
   await bench.run(20_000);
   expect(reader.shown).toEqual(["ci1", "ci2"]);
   expect(bench.calls("read").length).toBeLessThanOrEqual(2);
+  await reader.mail.close(0);
+});
+
+describe("an event of which a replaced session has a copy too", () => {
+  const asked = (bench: Bench) =>
+    bench
+      .calls("read")
+      .map(({ request }) => decodeSessionReadOneRequest(request.body).copy?.session);
+
+  /** The session looks the replaced one's copy up, and has its own copies of these events: from the start, or from the time when the
+   * lookup is out. */
+  async function bothHaveIt(first: Fault, own: readonly number[], isFromStart = false) {
+    const bench = new Bench();
+    bench.service.predecessor(A, "ended", rightsTo("ACME"));
+    const storeOwn = () => {
+      for (const n of own) storeCi(bench, n, { session: C });
+    };
+    storeCi(bench, 1);
+    if (isFromStart) {
+      bench.service.predecessor(C, "gone", rightsTo("ACME"));
+      storeOwn();
+    }
+    bench.service.plan("read", { ...first, request: { lateBy: 2_000 } });
+    const reader = new Reader(bench, { session: C, replaced: [{ session: A }] });
+    await bench.run(1_000);
+    expect(asked(bench)).toEqual([A]);
+    if (!isFromStart) storeOwn();
+    return { bench, reader };
+  }
+
+  test.each([
+    ["not_for_you", true, "ci1", [A, C]],
+    ["not_for_you", false, "ci1", [A, C]],
+    ["ended", true, "ci1", [A, C]],
+    ["ended", false, "ci1 ended", [A]],
+  ] as const)(
+    "after `%s` the host hears of the session's own copy, which was there before the lookup: %p",
+    async (status, isFromStart, shown, lookups) => {
+      const { bench, reader } = await bothHaveIt(says({ status }), [1], isFromStart);
+      await bench.run(20_000);
+      expect(reader.shown).toEqual([shown]);
+      expect(asked(bench)).toEqual([...lookups]);
+      await reader.mail.close(0);
+    }
+  );
+
+  test("the session's own copy comes only after `not_for_you`, and is new", async () => {
+    const { bench, reader } = await bothHaveIt(NOT_FOR_YOU, []);
+    await bench.run(5_000);
+    expect(reader.shown).toEqual([]);
+    storeCi(bench, 1, { session: C });
+    await bench.run(20_000);
+    expect(reader.shown).toEqual(["ci1"]);
+    expect(asked(bench)).toEqual([A, C]);
+    await reader.mail.close(0);
+  });
+
+  test("where neither copy is for the session, the host hears nothing, and the mail behind them goes on", async () => {
+    const { bench, reader } = await bothHaveIt(NOT_FOR_YOU, [1, 2]);
+    bench.service.plan("read", NOT_FOR_YOU);
+    await bench.run(20_000);
+    expect(reader.shown).toEqual(["ci2"]);
+    expect(asked(bench)).toEqual([A, C, C]);
+    await reader.mail.close(0);
+  });
+
+  test.each([false, true])(
+    "the text of one has ended and the other one is not for the session: it comes as `ended` (given again: %p)",
+    async (isGivenAgain) => {
+      const first = isGivenAgain ? {} : says({ status: "ended" });
+      const { bench, reader } = await bothHaveIt(first, [1], true);
+      if (isGivenAgain) {
+        await bench.run(5_000);
+        for (const session of [A, C]) bench.service.giveAgain(session);
+        bench.service.plan("read", says({ status: "ended" }));
+      }
+      bench.service.plan("read", NOT_FOR_YOU);
+      await bench.run(130_000);
+      expect(reader.shown).toEqual(isGivenAgain ? ["ci1", "ci1 ended"] : ["ci1 ended"]);
+      expect(asked(bench).slice(-2).sort()).toEqual([A, C].sort());
+      const { sessions } = bench.service.snapshot().records;
+      for (const session of [A, C]) expect(sessions.get(session)?.given_again).toBeUndefined();
+      await reader.mail.close(0);
+    }
+  );
+
+  test("both are given again at one time: the other one comes, and both are settled", async () => {
+    const { bench, reader } = await bothHaveIt({}, [1]);
+    await bench.run(5_000);
+    expect(reader.shown).toEqual(["ci1"]);
+    const before = asked(bench).length;
+    const marked = [A, C].map((session) => bench.service.giveAgain(session));
+    expect(new Set(marked.map((one) => one.status === "marked" && one.given_at)).size).toBe(1);
+    bench.service.plan("read", NOT_FOR_YOU);
+    await bench.run(130_000);
+    expect(reader.shown).toEqual(["ci1", "ci1"]);
+    expect(asked(bench).slice(before)).toHaveLength(2);
+    const { sessions } = bench.service.snapshot().records;
+    for (const session of [A, C]) expect(sessions.get(session)?.given_again).toBeUndefined();
+    await reader.mail.close(0);
+  });
+});
+
+test("a late `not_for_you` from before a restore settles nothing in the restored mailbox", async () => {
+  const bench = new Bench();
+  bench.service.predecessor(A, "ended", rightsTo("ACME"));
+  storeCi(bench, 1);
+  bench.service.plan("read", { ...NOT_FOR_YOU, request: { lateBy: 1_500 } });
+  const reader = new Reader(bench, { session: C, replaced: [{ session: A }] });
+  await bench.run(200);
+  bench.service.restore(bench.service.moment(), { mailboxes: "m2" }, 1n);
+  storeCi(bench, 2, { session: C });
+  await bench.run(140_000);
+  expect(reader.shown.filter((what) => what !== "gap").sort()).toEqual(["ci1", "ci2"]);
+  await reader.mail.close(0);
+});
+
+test("an event that was dropped for want of room, and then ends in the restored mailbox, comes without its text", async () => {
+  const bench = new Bench();
+  const reader = new Reader(bench);
+  await bench.run(100);
+  for (const n of upTo(3)) bench.store(n);
+  await bench.run(100);
+  const { mailboxes } = bench.service.moment();
+  reader.isHeld = () => true;
+  const held = upTo(16).map((n) => n + 3);
+  for (const n of held) bench.store(n);
+  await bench.run(100);
+  storeCi(bench, 50);
+  await bench.run(100);
+  bench.service.restore({ mailboxes }, { mailboxes: "m-restored" });
+  for (const n of [...held.slice(1), 50]) bench.service.copyAgain(A, id(n));
+  bench.service.plan("read", says({ status: "ended" }));
+  await bench.run(30_000);
+  reader.isHeld = () => false;
+  for (const n of held) reader.answer(`m${n}`, "handled");
+  await bench.run(100_000);
+  expect(reader.shown.slice(-1)).toEqual(["ci50 ended"]);
   await reader.mail.close(0);
 });
 
