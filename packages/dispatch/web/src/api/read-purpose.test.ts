@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import {
   InfiniteQueryObserver,
   QueryObserver,
@@ -6,11 +7,16 @@ import {
 } from "@tanstack/react-query";
 
 import { resetReadObservation } from "../lib/read-observation";
-import { createApiClient } from "./client";
-import { inboxQuery, priorityHistoryQuery, projectDocumentsQuery } from "./queries";
+import { api, createApiClient } from "./client";
+import {
+  inboxQuery,
+  inboxThreadsQuery,
+  priorityHistoryQuery,
+  projectDocumentsQuery,
+} from "./queries";
 import { DispatchQueryClient } from "./query-client";
 import { refreshQueries, trackQueryFetches } from "./query-refresh";
-import { readingAs } from "./read-purpose";
+import { type ReadContext, readingAs } from "./read-purpose";
 
 type Answer = (url: URL, request: number) => Response;
 
@@ -222,23 +228,30 @@ test("a background refresh of several held pages names background on each", asyn
 
 test("one request that answers several reads names background only where each of them is", async () => {
   const client = page();
-  answer = () => Response.json({ counts: {}, items: [] });
-  const halves = [inboxQuery(), inboxQuery("bob")];
-  const both = (purposes: readonly ("background" | "interactive")[]) => {
-    for (const [index, half] of halves.entries()) {
-      void readingAs({ purpose: purposes[index] ?? "interactive" }, () =>
-        client.fetchQuery({ ...half, retry: false, staleTime: 0 }).catch(() => undefined)
-      );
-    }
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
+    createApiClient().getMyInbox(query)
+  );
+  stops.push(() => getMyInbox.mockRestore());
+  answer = () =>
+    Response.json(
+      { counts: {}, items: [], total: 0 },
+      { headers: { [DISPATCH_AS_OF_HEADER]: "2026-12-01T00:00:00Z" } }
+    );
+  const fresh = { retry: false, staleTime: 0 };
+  const bothHalves = async (
+    threads: ReadContext["purpose"],
+    asks: ReadContext["purpose"]
+  ): Promise<void> => {
+    void readingAs({ purpose: threads }, () =>
+      client.fetchQuery({ ...inboxThreadsQuery(), ...fresh })
+    );
+    void readingAs({ purpose: asks }, () => client.fetchQuery({ ...inboxQuery("bob"), ...fresh }));
+    await advance(100);
   };
-  both(["background", "background"]);
-  await advance(100);
-  both(["background", "interactive"]);
-  await advance(100);
-  expect(new Set(sent.slice(0, sent.length / 2).map(({ read }) => read))).toEqual(
-    new Set(["background"])
-  );
-  expect(new Set(sent.slice(sent.length / 2).map(({ read }) => read))).toEqual(
-    new Set(["interactive"])
-  );
+
+  await bothHalves("background", "background");
+  await bothHalves("background", "interactive");
+  await bothHalves("interactive", "background");
+
+  expect(reads()).toEqual(["background", "interactive", "interactive"]);
 });
