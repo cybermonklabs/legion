@@ -108,6 +108,11 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //   - moved_to_another_base_alone: the same move with no own commit, which owes the issue nothing.
 //     The change of the base branch wakes the waiting mark (check_states_pull_base_moved), and
 //     join's delivery is sent back by twelve minutes, as on main.
+//   - moved_while_another_wake_holds_the_mark: the move of moved_to_another_base, while another
+//     transaction holds the waiting mark and then rolls back, so the move's wake passes over the
+//     mark and it still waits on the repository, as the hold of another pull request of the issue
+//     on main would leave it. A waiting mark holds only pull requests on the default branch, so
+//     the own commit's owe sends join's delivery back by three minutes, as on main.
 //   - moved_while_the_wait_is_stored: the pull request moves to release, with no own commit, after
 //     the settle that holds the return read it and before it stored its wait
 //     (CheckStatesHooks.AfterCompute), so the change finds no mark that waits. The settler's own
@@ -178,19 +183,40 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 		name   string
 		commit bool
 		by     time.Duration
+		held   bool
 	}{
-		{"moved_to_another_base", true, 3 * time.Minute},
-		{"moved_to_another_base_alone", false, 12 * time.Minute},
+		{"moved_to_another_base", true, 3 * time.Minute, false},
+		{"moved_to_another_base_alone", false, 12 * time.Minute, false},
+		{"moved_while_another_wake_holds_the_mark", true, 3 * time.Minute, true},
 	} {
 		t.Run(moved.name, func(t *testing.T) {
 			t.Parallel()
-			var waiting int64
+			var waiting, left int64
 			decided := ""
+			waitingRows := func(t *testing.T, run *heldRun) int64 {
+				return apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states_base_waits w
+					join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, run.r.f.Issue.Key)
+			}
 			run := newHeldRun(t, heldPath{name: moved.name, ownCommit: true, events: []heldEvent{
 				{2 * time.Minute, func(t *testing.T, run *heldRun) {
-					waiting = apitest.CountRows(t, run.r.f.Database, `select count(*) from check_states_base_waits w
-						join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, run.r.f.Issue.Key)
-					heldMoveToRelease(t, run, moved.commit)
+					waiting = waitingRows(t, run)
+					if !moved.held {
+						heldMoveToRelease(t, run, moved.commit)
+						return
+					}
+					tx, err := run.r.f.Database.Pool.Begin(t.Context())
+					if err != nil {
+						t.Fatal(err)
+					}
+					func() {
+						defer tx.Rollback(t.Context())
+						if _, err := tx.Exec(t.Context(), `select from check_states_owed o where o.issue_key = $1
+							and exists (select from check_states_base_waits w where w.mark = o.id) for update`, run.r.f.Issue.Key); err != nil {
+							t.Fatal(err)
+						}
+						heldMoveToRelease(t, run, moved.commit)
+					}()
+					left = waitingRows(t, run)
 				}},
 				{moved.by, func(t *testing.T, run *heldRun) { decided = run.r.Decision(t) }},
 			}})
@@ -198,6 +224,9 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			run.until(t, moved.by+time.Minute)
 			if waiting == 0 {
 				t.Fatal("no mark waited for the base before the pull request moved to release")
+			}
+			if moved.held && left == 0 {
+				t.Fatal("the move to release woke the mark that another transaction held; want it to still wait")
 			}
 			if decided != "stale" {
 				t.Fatalf("join's receipt is %q at %v after the move to release at 2m0s (with an own commit: %t); want stale", decided, moved.by, moved.commit)
