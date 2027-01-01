@@ -180,12 +180,20 @@ func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, told func(
 	return nil
 }
 
-func (s *Store) NoteForwardRefusal(ctx context.Context, id string) error {
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1 where id = $1`, id)
+// NoteForwardRefusal counts the refusal of a question's forward and takes the question back to
+// QuestionReceived in the same write, since the role service stores a refused message for nobody.
+// It is ErrQuestionMoved for a question that is not QuestionForwarded.
+func (s *Store) NoteForwardRefusal(ctx context.Context, id string, at time.Time) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1, state = $2, updated_at = $3
+			where id = $1 and state = $4`, id, string(QuestionReceived), at, string(QuestionForwarded))
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrQuestionMoved
+		}
 		return err
-	}); err != nil {
-		return fmt.Errorf("count the listener's refusal of the forward of the question %s: %w", id, err)
+	})
+	if err != nil {
+		return fmt.Errorf("count the refusal of the forward of the question %s: %w", id, err)
 	}
 	return nil
 }
