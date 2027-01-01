@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// SeedWithoutTriggers runs statements in one transaction in which no trigger fires, those of comments that always fire
-// included, for a list too long to write row by row through the triggers.
+// SeedWithoutTriggers runs statements in one transaction in which a trigger fires only if it always fires, and of those not
+// comments_watermark and comments_scope_marks, for a list too long to write row by row through the triggers.
 func SeedWithoutTriggers(t testing.TB, database *store.Store, statements ...string) {
 	t.Helper()
 	statement := ""
