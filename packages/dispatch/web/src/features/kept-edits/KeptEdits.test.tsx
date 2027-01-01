@@ -33,6 +33,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -46,7 +47,6 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import { DISPATCH_BUSY } from "../doc/DispatchBusy";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { KeptEditsLine, KeptEditsNotFound, KeptEditsPanel, KeptEditsView } from "./KeptEdits";
 import { type DocumentAnswer, keptGroups, recordShownDocument } from "./kept-rows";
 

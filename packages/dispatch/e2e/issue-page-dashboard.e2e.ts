@@ -7,8 +7,6 @@
  *  addresses that open Dashboard and Conversation, the reads Dashboard and Details send, and what
  *  each act in place writes. */
 
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { URGENCY_LABELS } from "../web/src/components/list/urgency-words";
 import {
   ASK_APPROVAL_WORDS,
@@ -122,14 +120,6 @@ import { expectPageLanded } from "./one-issue-page-landed";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
-
-const PART_M_DETAILS = existsSync(
-  fileURLToPath(new URL("../web/src/features/issue-page/FocusedNodeFacts.tsx", import.meta.url))
-);
-
-const PART_L_FOOT = existsSync(
-  fileURLToPath(new URL("../web/src/features/issue-page/IssueComposer.tsx", import.meta.url))
-);
 
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
@@ -596,11 +586,6 @@ test("a thread item's link opens the thread", async ({ browser }) => {
 
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard, every item drawn, and Details
 test("Details on a focused ask reads that ask and its references", async ({ browser }) => {
-  test.skip(
-    !PART_M_DETAILS,
-    "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx, " +
-      "which this head does not hold; part M's branch runs this row"
-  );
   await phase(
     browser,
     seeded,
@@ -672,11 +657,6 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
 test("neither Dashboard nor Conversation draws the writing box at the foot, and Dashboard draws no read mark @phone", async ({
   browser,
 }) => {
-  test.skip(
-    !PART_L_FOOT,
-    "The foot draws a writing box and a read mark only with part L's IssueComposer.tsx, " +
-      "which this head does not hold; the row runs once this branch holds part L"
-  );
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;

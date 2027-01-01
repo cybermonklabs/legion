@@ -4,7 +4,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -20,7 +20,6 @@ import type {
   IssueAskRow,
   MessageWithTrees,
 } from "../../api/types";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { messageQuery } from "../refs/reference-target";
 import { anchoredAsk, comment as commentFixture, stubViewport } from "./margin-fixture";

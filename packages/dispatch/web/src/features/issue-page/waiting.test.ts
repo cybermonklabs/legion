@@ -16,7 +16,7 @@ import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";
 import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
-import { nodesInOrder } from "./tree-keys";
+import { nodesInOrder } from "./outline-fixtures";
 
 const KEY = "CORE-1";
 

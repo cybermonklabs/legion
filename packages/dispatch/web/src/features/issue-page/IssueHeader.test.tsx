@@ -55,12 +55,9 @@ import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
-import { producingMessages } from "./contents-entries";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import { PIN_CONTROL } from "./HeaderActs";
-import { ContentsList } from "./IssueContents";
 import { SCROLLED_TITLE_ATTRIBUTE } from "./IssueIdentityRow";
-import type { TreeNode } from "./issue-tree";
 import {
   DETAILS_ATTRIBUTE,
   FilledMarginSlot,
@@ -70,7 +67,6 @@ import {
 } from "./margin-slot";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words-n";
-import { lineNamesOf } from "./projection-fixture";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import { DetailsSlot } from "./slots/details";
 import { HeaderSlot } from "./slots/header";
@@ -1314,7 +1310,7 @@ test("Shift+P is offered with the actions menu shut, and pins the issue", async 
   }
 });
 
-test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch has the focus", async () => {
+test("0 to 3 set the priority and Shift+P pins while a switch beside the header has the focus", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) => ({
@@ -1327,43 +1323,23 @@ test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch 
     pinned: true,
     seq: 1,
   });
-  const root: TreeNode = {
-    alsoUnder: [],
-    children: [],
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: 0,
-    id: issue.key,
-    question: false,
-    replaced: false,
-    text: issue.title,
-    transcluded: false,
-    type: "issue",
-    waiting: false,
-  };
   const view = renderHeader(
     "/issues/CORE-1",
     headerClient(),
-    <ContentsList
-      focusBranch={false}
-      lineNames={lineNamesOf(issue.key)}
-      onFocusBranch={() => {}}
-      onGo={() => {}}
-      producing={producingMessages(root)}
-      root={root}
-    />
+    <button aria-checked="false" role="switch" type="button">
+      A switch beside the header
+    </button>
   );
 
   try {
     await screen.findByRole("heading", { level: 1, name: issue.title });
-    const focusBranch = screen.getByRole("switch", { name: CONTROL_LABELS.focus_branch });
-    act(() => focusBranch.focus());
+    const beside = screen.getByRole("switch", { name: "A switch beside the header" });
+    act(() => beside.focus());
     const priorities = [0, 1, 2, 3];
     for (const priority of priorities) {
       await user.keyboard(String(priority));
       await waitFor(() =>
-        expect(patchIssue, `${priority} on Focus branch set no priority`).toHaveBeenCalledTimes(
+        expect(patchIssue, `${priority} on the switch set no priority`).toHaveBeenCalledTimes(
           priority + 1
         )
       );
@@ -1371,13 +1347,13 @@ test("0 to 3 set the priority and Shift+P pins while the outline's Focus branch 
     expect(patchIssue.mock.calls.map(([, input]) => input.priority)).toEqual(priorities);
     await user.keyboard("{Shift>}P{/Shift}");
     await waitFor(() =>
-      expect(putIssueState, "Shift+P on Focus branch sent no pin").toHaveBeenCalledWith(
+      expect(putIssueState, "Shift+P on the switch sent no pin").toHaveBeenCalledWith(
         "CORE-1",
         { pinned: true },
         keyedAttempt
       )
     );
-    expect(focusBranch).toHaveFocus();
+    expect(beside).toHaveFocus();
   } finally {
     view.unmount();
     putIssueState.mockRestore();

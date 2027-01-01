@@ -4,7 +4,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { refuseToStore } from "../../__tests__/counting-storage";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
@@ -15,7 +15,6 @@ import { whoAmIQuery } from "../../api/queries";
 import type { Agent, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { liveViewsOf } from "../agent-view/live-views";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { DESKTOP_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 import { Sidebar } from "./Sidebar";

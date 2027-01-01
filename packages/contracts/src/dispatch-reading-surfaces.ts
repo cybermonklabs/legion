@@ -44,7 +44,6 @@ export type DispatchReadingSurface =
   | "inbox-thread-title"
   | "issue-decision"
   | "decision-heading-words"
-  | "decision-change-quote"
   | "decision-statement-line"
   | "issue-open-question"
   | "item-match-first-line"
@@ -86,20 +85,12 @@ export type DispatchReadingSurface =
   | "ref-picker-row-label"
   | "agent-message-issue-option"
   | "issue-page-title"
-  | "issue-outline-page-title"
   | "node-row-words"
-  | "node-row-child-title"
-  | "node-row-first-line"
-  | "node-row-parent-line"
-  | "node-row-chip"
-  | "outline-crumb"
   | "issue-pin"
   | "issue-page-history-turn"
   | "issue-page-history-handoff-body"
   | "issue-page-history-handoff-data"
   | "issue-page-history-block"
-  | "plan-task-line"
-  | "spec-decision-line"
   | "document-page-title"
   | "agent-artifact-page-title"
   | "write-label";
@@ -347,10 +338,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "answers-answer",
   },
   {
-    files: [
-      "packages/dispatch/web/src/features/inbox/DonePane.tsx",
-      "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
-    ],
+    files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
     reach:
       "/?show=done, an answered ask opened, an answer's chosen options in Your answers and replies",
     record: true,
@@ -433,122 +421,17 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   {
     cannotCarry: {
       forms: ["question-id"],
-      why: "A row reads no question map: a `#id` is read against its document's questions, one read for each document, which a row of the outline does not make (`row-references.ts`), so it is drawn as written.",
+      why: "A row reads no question map: a `#id` is read against its document's questions, one read for each document, which a row does not make (`row-references.ts`), so it is drawn as written.",
     },
-    files: [
-      "packages/dispatch/web/src/features/issue-page/RowText.tsx",
-      "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsRow.tsx",
-    ],
-    proof: [
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "a Change's body is drawn through the renderer, its marks gone",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "a declined ask's note is drawn through the renderer, a reference in it read as its target",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "a declined ask's note is drawn from the reading the asks read sends",
-      },
-    ],
-    reach: "/issues/<ISSUE> with the new issue page on, a comment's row in the outline",
+    files: ["packages/dispatch/web/src/features/issue-page/RowText.tsx"],
+    proof: {
+      file: "packages/dispatch/web/src/features/issue-page/RowText.drawn.test.tsx",
+      test: "a row draws no address while the page reads its names, and keeps one that names nothing",
+    },
+    reach: "/issues/<ISSUE>/dashboard with the new issue page on, an item's words",
     record: true,
     rendered: true,
     surface: "node-row-words",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/issue-page/NodeRow.tsx"],
-    reach: "/issues/<ISSUE> with the new issue page on, a child issue's row",
-    reason: `${NO_MARKUP_REASON} A child issue's row is its title, which is that one line, as the title bar's is (\`issue-page-title\`).`,
-    record: false,
-    rendered: false,
-    surface: "node-row-child-title",
-  },
-  {
-    cannotCarry: NODE_LINE_NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/issue-page/node-line.tsx"],
-    proof: [
-      {
-        file: "packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx",
-        test: "a folded branch's line reads a reference as its target's name, and as its author's words until it resolves",
-      },
-    ],
-    reach: "/issues/<ISSUE> with the new issue page on, a folded branch's one line",
-    reason: `A folded branch is one line, its node's first line, cut by R1's first-line rule with its ellipsis and drawn beside the count of what it holds. ${PLAIN_WORDS_REASON}`,
-    record: true,
-    rendered: false,
-    surface: "node-row-first-line",
-  },
-  {
-    cannotCarry: NODE_LINE_NO_QUESTION_ID,
-    files: [
-      "packages/dispatch/web/src/features/issue-page/node-line.tsx",
-      "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsRow.tsx",
-    ],
-    proof: [
-      {
-        file: "packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx",
-        test: "a parent line is its parent's projected first line, a reference in it read by its target's name",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "an entry's parent line reads a reference in its parent's words by its target's name",
-      },
-    ],
-    reach:
-      "/issues/<ISSUE>/plan with the new issue page on, a plan task's line naming the statement it serves",
-    reason: `A filter's row names a parent it draws no row for on one line, the parent's first line cut by R1's first-line rule, in the words of a link to it. ${PLAIN_WORDS_REASON}`,
-    record: true,
-    rendered: false,
-    surface: "node-row-parent-line",
-  },
-  {
-    files: [
-      "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
-      "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.tsx",
-      "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx",
-      "packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.tsx",
-    ],
-    proof: [
-      {
-        file: "packages/dispatch/web/src/features/issue-page/NodeRow.drawn.test.tsx",
-        test: "a numbered step keeps its number in a chip and in a folded line",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/decisions-filter/DecisionsFilterBody.drawn.test.tsx",
-        test: "each statement on the informs line is named within 32 characters",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx",
-        test: "a step's needs and serves chips name each block by its first worded block, cut to a chip's room",
-      },
-      {
-        file: "packages/dispatch/web/src/features/issue-page/verification-filter/VerificationFilterBody.drawn.test.tsx",
-        test: "a check under two statements names the other by its words with no mark of markdown",
-      },
-    ],
-    reach:
-      "/issues/<ISSUE> with the new issue page on, a plan task's needs chip; /issues/<ISSUE>/plan with it on, a step's needs and serves chips in the chart; /issues/<ISSUE>/verification with it on, a check's \"Also under\" line; /issues/<ISSUE>/decisions with it on, a decision's informs line",
-    reason: `A chip is a link to a tie's target, worded with the target's name cut to a chip's room: the chip's address as the projection reads it standing alone, which names its target by the name the page published from its batched read (\`refs/reference-names.tsx\`), itself projected from the target's own words as a title over one record, and a block by the line the store projects beside that name, the first block of its words (\`KnownReferences.lines\`). The Plan chart's chips - the tasks a step needs and the statements it serves - and the Verification view's "Also under" line, which names the other statements a check is drawn under, name each block as a tie's chip does, by that line cut to a chip's room (\`chipName\`), read off the store with no projection of their own: a serves chip as a link to its statement, and a need and an "Also under" name as words alone. The address is no record a \`#id\` could name a question of. ${PLAIN_WORDS_REASON}`,
-    record: false,
-    rendered: false,
-    surface: "node-row-chip",
-  },
-  {
-    cannotCarry: NODE_LINE_NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/issue-page/IssueTree.tsx"],
-    proof: {
-      file: "packages/dispatch/web/src/features/issue-page/IssueTree.test.tsx",
-      test: "a crumb reads a reference in its node's line as its target's name, and as its author's words until it resolves",
-    },
-    reach:
-      "/issues/<ISSUE> with the new issue page on, below 1024 px, the crumb line above a node zoomed into",
-    reason: `A crumb above a zoom names a node on one line, as a button: its first line cut by R1's first-line rule with its ellipsis, and its kind's word where its words hold none. ${PLAIN_WORDS_REASON}`,
-    record: true,
-    rendered: false,
-    surface: "outline-crumb",
   },
   {
     cannotCarry: NODE_LINE_NO_QUESTION_ID,
@@ -604,28 +487,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: false,
     surface: "issue-page-history-block",
-  },
-  {
-    cannotCarry: NODE_LINE_NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.tsx"],
-    proof: {
-      file: "packages/dispatch/web/src/features/issue-page/plan-filter/PlanFilterBody.test.tsx",
-      test: "a step's line reads a reference by its target's name, as the task's folded line does",
-    },
-    reach: "/issues/<ISSUE>/plan with the new issue page on, a step's line in the chart",
-    reason: `The Plan view names a task on one line - the line a step's row of the chart labels its bar with, and a task's link in the line of tasks that need each other - its first line cut by R1's first-line rule with its ellipsis, and its kind's word where its words hold none, read as the task's folded line in the outline is (\`node-row-first-line\`). ${PLAIN_WORDS_REASON}`,
-    record: true,
-    rendered: false,
-    surface: "plan-task-line",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/issue-page/spec-filter/SpecFilterBody.tsx"],
-    reach: "/issues/<ISSUE>/spec with the new issue page on, a decision cell or because line",
-    reason:
-      "The Spec view draws what decided a statement as one line of plain text with no markup: a decision's quote, the first sentence of the answer's or the decision's words, and the question an answer answers, each cut to one line by `specDecidedBy` (`spec-filter/spec-decided-by.ts`), which names each reference from the page's published names via `one-line.ts`'s `referenceStandIns` before the view draws the string, rather than mounting `PlainText` or `usePlainHeadline`. It passes no source record: the plain string reads no per-record question map for `#id` references and makes no per-record reads, drawing only from the page's published names.",
-    record: false,
-    rendered: false,
-    surface: "spec-decision-line",
   },
   {
     files: [
@@ -684,10 +545,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "resolved-ask",
   },
   {
-    files: [
-      "packages/dispatch/web/src/features/ask-body/ask-text.tsx",
-      "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
-    ],
+    files: ["packages/dispatch/web/src/features/ask-body/ask-text.tsx"],
     reach: "/, an ask option's label and description",
     record: true,
     rendered: true,
@@ -810,7 +668,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       "packages/dispatch/web/src/features/issue/decision-heading.ts",
       "packages/dispatch/web/src/features/issue/DecisionsPanel.tsx",
       "packages/dispatch/web/src/features/margin/DecisionCard.tsx",
-      "packages/dispatch/web/src/features/issue-page/DecisionActions.tsx",
     ],
     proof: [
       {
@@ -818,10 +675,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
         test: "a heading that holds markdown names the card and its link in plain words",
       },
       DECISIONS_PANEL_PROOF,
-      {
-        file: "packages/dispatch/web/src/features/issue-page/DecisionActions.test.tsx",
-        test: "the Change form is named after the heading's plain words",
-      },
     ],
     reach:
       "/issues/<ISSUE>/decisions, a waiting decision's Keep and Change; /issues/<ISSUE>/spec, a margin decision card's name and its heading's link",
@@ -829,19 +682,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: false,
     surface: "decision-heading-words",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/issue-page/DecisionActions.tsx"],
-    proof: {
-      file: "packages/dispatch/web/src/features/issue-page/DecisionActions.test.tsx",
-      test: "the Change quotes its block's plain-text projection and anchors to the document's own words",
-    },
-    reach:
-      "/issues/<ISSUE>/decisions with the new issue page on, a waiting decision's Change, the quote over its box",
-    reason: `The Change quotes the decision's first block below its heading, the words the change is anchored to, on one line over the box. ${PLAIN_WORDS_REASON} The write still anchors to the decisions document's own words, which the server matches (\`anchor-quote\`). ${LOAD_STATE_REASON}`,
-    record: true,
-    rendered: false,
-    surface: "decision-change-quote",
   },
   {
     cannotCarry: {
@@ -1258,14 +1098,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: false,
     surface: "issue-page-title",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx"],
-    reach: "/issues/<ISSUE> with the new issue page, the browser's title bar",
-    reason: `${NO_MARKUP_REASON} The title bar holds an issue's key and title.`,
-    record: false,
-    rendered: false,
-    surface: "issue-outline-page-title",
   },
   {
     files: ["packages/dispatch/web/src/features/document/DocumentPage.tsx"],

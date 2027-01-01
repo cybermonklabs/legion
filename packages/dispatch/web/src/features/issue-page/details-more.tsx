@@ -1,4 +1,6 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
+import { itemFromSearch } from "@legion/contracts/dispatch-href";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   NavigationType,
@@ -8,16 +10,19 @@ import {
   useNavigationType,
 } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
+import { issueAsksQuery } from "../../api/queries";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { keptConversationSwitch } from "../issue/conversation-switch";
 import { stateForIssue } from "../issue/pins";
+import { type ItemRoute, isItemRoute } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { useKeymap } from "../shell/keymap";
 import { isPageMainFocus } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/viewport-watch";
-import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
+import { historyIds, issueAsks, isThreadsOnly } from "./agents-only";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
@@ -32,11 +37,11 @@ import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
-import { useOutlineReads } from "./outline-reads";
 import { CONTROL_LABELS } from "./page-words";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
-import { useFollowing } from "./slots/following";
+import { type ContinuedFollowing, useFollowing } from "./slots/following";
+import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
@@ -77,12 +82,12 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const route = parseIssuePath(pathname);
   const addressed =
     route === undefined ? undefined : issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const namesItem =
-    route !== undefined &&
-    addressed !== undefined &&
-    outlineItemRoute(route, search, addressed) !== undefined;
+  const named =
+    route === undefined || addressed === undefined
+      ? undefined
+      : addressedItem(route, search, addressed);
   const [turn, setTurn] = useState<AddressedTurn | undefined>(undefined);
-  const item = namesItem && turn?.following === following ? turn : undefined;
+  const item = named !== undefined && turn?.following === following ? turn : undefined;
   const handoff: Extract<AddressedHistory, { kind: "handoff" }> | undefined =
     route?.kind === "handoff" ? { following, id: route.handoffId, kind: "handoff" } : undefined;
   const opensHistory = route?.kind === "activity" || handoff !== undefined || item !== undefined;
@@ -227,15 +232,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   ]);
   return (
     <>
-      {namesItem ? (
-        <AddressedHistoryTurn
-          address={addressed}
-          issue={issue}
-          onTurn={setTurn}
-          route={route}
-          search={search}
-        />
-      ) : null}
+      {named === undefined ? null : (
+        <AddressedHistoryTurn issue={issue} item={named} onTurn={setTurn} />
+      )}
       {drawsHistory && !showAll ? (
         <HistoryNewest fold={fold} issue={issue} onShowAll={showWholeHistory} state={state} />
       ) : drawsHistory ? (
@@ -262,38 +261,58 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   );
 }
 
+function addressedItem(
+  route: IssueRoute,
+  search: string,
+  address: Pick<IssueAddress, "documentItem" | "target">
+): ItemRoute | undefined {
+  if (address.target?.kind !== "item" || address.documentItem !== undefined) return undefined;
+  if (isItemRoute(route)) return route;
+  const item = itemFromSearch(search);
+  return item === null || item === undefined
+    ? undefined
+    : { id: item.id, key: route.key, kind: item.kind };
+}
+
 function AddressedHistoryTurn({
-  address,
   issue,
+  item,
   onTurn,
-  route,
-  search,
 }: {
-  address: IssueAddress;
   issue: IssueDetails;
+  item: ItemRoute;
   onTurn: (turn: AddressedTurn | undefined) => void;
-  route: IssueRoute;
-  search: string;
 }): null {
+  const { key, open_asks: openAsks } = issue;
   const following = useFollowing();
-  const { reads, readsHeld, root } = useOutlineReads(issue);
-  const { reveal } = useAddressTarget(root, address);
-  const fallback = useAddressFallback({
-    address,
-    issue,
-    reads,
-    readsHeld,
-    reveal,
-    root,
-    route,
-    search,
-  });
-  const id = fallback?.kind === "agents-only" ? fallback.id : undefined;
+  const navigate = useNavigate();
+  const { data: asks } = useQuery({ ...issueAsksQuery(key), ...EVENT_FRESH });
+  const { data: comments } = useQuery({ ...issueCommentsQuery(key), ...EVENT_FRESH });
+  const { data: messages } = useQuery({ ...issueMessagesQuery(key), ...EVENT_FRESH });
+  const record =
+    item.kind === "message"
+      ? messages?.find(
+          (thread) =>
+            isThreadsOnly(thread) &&
+            [thread.message, ...(thread.replies ?? [])].some(({ id }) => id === item.id)
+        )?.message.id
+      : undefined;
   useEffect(() => {
-    if (id === undefined) return;
-    onTurn({ following, id });
+    if (record === undefined) return;
+    const to = buildIssuePath({ key, kind: "threads", record });
+    const state: ContinuedFollowing = { continuedFrom: { address: to, following } };
+    navigate(to, { replace: true, state });
+  }, [following, key, navigate, record]);
+  const inHistory =
+    asks !== undefined &&
+    comments !== undefined &&
+    messages !== undefined &&
+    historyIds(comments, messages, issueAsks(openAsks, asks)).has(item.id);
+  useEffect(() => {
+    if (!inHistory) return;
+    onTurn({ following, id: item.id });
     return () => onTurn(undefined);
-  }, [following, id, onTurn]);
+  }, [following, inHistory, item.id, onTurn]);
   return null;
 }
 

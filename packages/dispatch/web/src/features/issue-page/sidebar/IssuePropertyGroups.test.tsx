@@ -23,7 +23,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
+import { emulateChromiumFocusFixup } from "../../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
 import { displayTree } from "../../../__tests__/display-trees";
 import { realClock } from "../../../__tests__/fake-clock";
@@ -64,7 +64,6 @@ import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { stoppedWriteNote } from "../../writes/keyed-write";
-import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { blockedByControlName } from "../details-names";
 import { emptyDetailsReads } from "../details-reads-fixture";
 import {

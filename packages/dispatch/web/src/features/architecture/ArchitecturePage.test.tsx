@@ -13,6 +13,7 @@ import { http } from "msw";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { pressArms } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -32,7 +33,6 @@ import type {
   ArchitectureTreeSource,
 } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";

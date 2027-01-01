@@ -3,7 +3,6 @@ import { checkStanding } from "../../../lib/check-state";
 import { checkFacts, resultFacts } from "../check-node-facts";
 import type { TreeNode } from "../issue-tree";
 import type { NodeType } from "../page-words";
-import { type PresetView, presetView } from "../presets";
 import { blockNodeId } from "../statement-rules";
 
 export const ISSUE_KEY = "CORE-1";
@@ -114,19 +113,4 @@ export function statementNode(
     text,
     type: "requirement",
   });
-}
-
-export function verificationPreset(
-  under: readonly TreeNode[],
-  named: readonly string[] = []
-): PresetView {
-  const issue = node({ children: under, id: ISSUE_KEY, text: "An issue", type: "issue" });
-  return presetView(issue, "verification", "", new Set(named));
-}
-
-export function verificationView(
-  under: readonly TreeNode[],
-  named: readonly string[] = []
-): TreeNode {
-  return verificationPreset(under, named).root;
 }

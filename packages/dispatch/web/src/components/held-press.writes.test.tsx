@@ -4,11 +4,11 @@ import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../__tests__/chromium-focus-fixup";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { signedInClient } from "../__tests__/reloaded-write";
 import { userOnFakeClock } from "../__tests__/user";
 import { ApiError, REQUEST_DEADLINE_MS } from "../api/client";
-import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../features/writes/keyed-write";
 import { useKeyedWrite } from "../features/writes/useKeyedWrite";
 import { heldChoice, heldField, heldPress, useHeldThroughAnswer } from "./held-press";

@@ -300,7 +300,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/ask-back-one-press.e2e.ts",
-            "e2e/issue-page-g-view.e2e.ts",
         ],
     },
     {
@@ -352,7 +351,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/ask-concurrent-edit.e2e.ts",
-            "e2e/textarea-list-controls.e2e.ts",
         ],
     },
     {

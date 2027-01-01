@@ -15,6 +15,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, createRef, Fragment, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { displayTree } from "../../__tests__/display-trees";
 import {
   endAsAReload,
@@ -68,7 +69,6 @@ import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-st
 import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { COMPOSER_ANSWER_WORDS } from "../issue-page/page-words-l";
 import type { AgentText } from "../refs/AgentName";
@@ -5131,7 +5131,7 @@ test("a stopped edit in the issue page's box says what a Retry does to the comme
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { view } = renderComposer({
-    box: "issue-page-composer",
+    box: "conversation-composer",
     edit: { body: "Original", id: "comment-1" },
     outline: { ...hostLook, answers },
   });
@@ -5172,7 +5172,7 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
   );
   const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
   const user = userEvent.setup();
-  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  const { view } = renderComposer({ box: "conversation-composer", outline: hostLook });
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
@@ -5213,7 +5213,7 @@ function describedLines(button: HTMLElement): string[] {
 
 test("the issue page's Send describes its actual refusal before a press, after it, and once the draft is emptied again", async () => {
   const user = userEvent.setup();
-  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  const { view } = renderComposer({ box: "conversation-composer", outline: hostLook });
   const { empty } = COMPOSER_WORDS.refusals;
   const send = () => screen.getByRole("button", { name: "Post" });
 
@@ -5248,7 +5248,7 @@ test("the issue page's Send describes its actual refusal before a press, after i
 test("the Enter that confirms an input method's word in the issue page's box sends nothing, and a plain Enter sends", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
   const user = userEvent.setup();
-  const { view } = renderComposer({ box: "issue-page-composer", outline: hostLook });
+  const { view } = renderComposer({ box: "conversation-composer", outline: hostLook });
 
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
@@ -5272,7 +5272,7 @@ test("in the issue page's box, Ctrl+Enter with the reference picker open sends t
   const user = userEvent.setup();
   const { view } = renderComposer({
     agents: [planner],
-    box: "issue-page-composer",
+    box: "conversation-composer",
     outline: hostLook,
   });
 

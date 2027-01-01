@@ -1,6 +1,5 @@
 import type { DispatchWriting, DispatchWritingBox } from "@legion/contracts";
 
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { agentRow, type FakeSession, issueOption } from "./agents";
 import {
@@ -27,8 +26,6 @@ import {
 import { listTrigger } from "./filters";
 import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
-import { withIssuePage } from "./issue-page-option";
 import {
   commentField,
   expectPickerArrowWalk,
@@ -595,29 +592,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(onMessage).toBeVisible();
       await expectDateMention(onMessage);
       await expectRow(onMessage, "inbox-thread-reply", "message-reply");
-    },
-  },
-  "issue-page-composer": {
-    drive: async (page, world) => {
-      await withIssuePage(page.context(), "alice");
-      await page.goto(`/issues/${world.host}/conversation`);
-      await expectIssuePageDrawn(page);
-      const box = page.getByTestId("issue-composer");
-      const field = box.locator("[data-issue-composer] textarea");
-      await expect(field).toBeVisible();
-      await walkBox(field, world);
-      await expectRow(field, "issue-page-composer", "comment", () =>
-        box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }).click()
-      );
-      await expect(field).toHaveValue("");
-      const question = box.locator('[data-composer-kind="ask"]');
-      await question.click();
-      await expect(question).toHaveAttribute("aria-pressed", "true");
-      await expectRow(field, "issue-page-composer", "ask");
-      await focusRow(page, world.message);
-      await page.keyboard.press("r");
-      await expect(field).toBeFocused();
-      await expectRow(field, "issue-page-composer", "message-reply");
     },
   },
   "margin-comment-edit": {
