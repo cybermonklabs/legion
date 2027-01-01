@@ -100,7 +100,12 @@ func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 	changeCase(&posts, "vote", func(held *core.Case) {
 		held.Entry.Scope, held.Entry.ProjectOf = core.ScopeDeploymentForAPI, core.ProjectPathNone
 	})
-	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, list, posts)
+	files := testserver.ServedRow(t, rig.Served, http.MethodPost, "/agents/{session_id}/artifacts")
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, list, posts, core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/made-up-files/{holder}", Versions: core.OnlyV2ForAPI,
+		Query: files.Query, Body: files.Body, Shape: files.Shape, NoSession: files.NoSession,
+		Cases: core.Cases{"agent": {Entry: files, Path: map[string]string{"session_id": "holder"}}},
+	})
 	const called = "GET /api/v2/made-up-things"
 	cut := asof.CutAt(time.Now())
 	caller, past := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
@@ -116,6 +121,10 @@ func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 	rig.Broker.Says(tied, says)
 	requireRefused(t, "a token for one project at the case of the deployment", rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/made-up-posts", tied, map[string]any{"kind": "vote", "issue": rig.issue})),
 		http.StatusForbidden, "PROJECT_SCOPE_DEPLOYMENT", "POST /api/v2/made-up-posts belongs to the deployment")
+	session := "token-" + uuid.NewString()
+	rig.Broker.Says(session, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	requireRefused(t, "a token of one session at the address of another", rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/made-up-files/ses-another", session, map[string]any{"name": "one.md", "content": "# One\n"})),
+		http.StatusForbidden, "SESSION_SCOPE", "POST /api/v2/made-up-files/{holder}")
 }
 
 // A route with cases answers under /api/internal too, alone there or beside its public address. A

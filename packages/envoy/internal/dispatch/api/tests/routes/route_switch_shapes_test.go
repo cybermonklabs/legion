@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -130,7 +131,7 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 		}
 		return apitest.DecodeBody[model.Comment](t, answer).ID
 	}
-	first, second := commented(), commented()
+	first, second, kept := commented(), commented(), commented()
 	document := apitest.UploadDocument(t, plain, "/api/v1/issues/"+rig.issue, "notes.md", "# Notes\n\nSome words.\n").Artifact.ID
 	ask, followed := apitest.CreateIssueAsk(t, plain, rig.issue, "May it ship?"), apitest.CreateIssueAsk(t, plain, rig.issue, "May it wait?")
 	const edit = `{"ops":[{"op":"replace","block":"no-such-block","content":"Other words."}]}`
@@ -140,6 +141,8 @@ func switchedShapes(t *testing.T, rig *switchRig, plain http.Handler) []switched
 			"issue":    {"GET /issues/{key}/comments", map[string]string{"key": "issue"}},
 			"artifact": {"GET /artifacts/{id}/comments", map[string]string{"id": "artifact"}},
 		}, old: shapedRequest{target: comments}, final: shapedRequest{target: "/api/v2/comments?issue=" + rig.issue}, status: http.StatusOK},
+		{method: http.MethodGet, address: "/comments/{id}", cases: one("GET /comments/{id}"),
+			old: shapedRequest{target: "/api/v2/comments/" + kept}, final: shapedRequest{target: "/api/v2/comments/" + kept}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/artifacts/{id}", cases: one("GET /artifacts/{id}"),
 			old: shapedRequest{target: "/api/v2/artifacts/" + document}, final: shapedRequest{target: "/api/v2/artifacts/" + document}, status: http.StatusOK},
 		{method: http.MethodGet, address: "/issues/{key}", cases: one("GET /issues/{key}"),
@@ -195,9 +198,10 @@ func (rig *switchRig) answerOfShape(handler http.Handler, method string, sent sh
 	return answer.Code, fmt.Sprintf("%d %s", answer.Code, changingValue.ReplaceAllString(answer.Body.String(), "..."))
 }
 
-// The server starts with cases at every shape of address that the design has, mounted as the
+// The server starts with cases at each of these shapes of address that the design has, mounted as the
 // command mounts its own table, and answers there as at the old address. An address that the lists
-// of the command bar name stops the server by that fault alone.
+// of the command bar name stops the server by that fault alone. GET /api/v2/reference-reads answers
+// a read of such an address as the address does.
 func TestTheServerStartsWithCasesAtEveryShapeOfAddress(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRigOn(t, apptest.RegisterModules)
@@ -226,6 +230,46 @@ func TestTheServerStartsWithCasesAtEveryShapeOfAddress(t *testing.T) {
 		_, final := rig.answerOfShape(switched, shape.method, shape.final)
 		if final != old || shape.status != 0 && status != shape.status {
 			t.Errorf("%s: %s\nthe old address: %s\nwant %d", shape.name(), final, old, shape.status)
+		}
+	}
+	rig.referenceReadsAnswerAsTheAddress(t, switched)
+}
+
+func (rig *switchRig) referenceReadsAnswerAsTheAddress(t *testing.T, handler http.Handler) {
+	t.Helper()
+	const stranger = "stranger@example.com"
+	testserver.SeedMember(t, rig.Database, rig.Deps, stranger, "full", "")
+	said := func(issue string) string {
+		answer := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Said."}, apitest.BrokerTestPerson, uuid.NewString())
+		if answer.Code != http.StatusCreated {
+			t.Fatalf("a comment on %s: answered %d %s", issue, answer.Code, answer.Body.String())
+		}
+		return "/api/v2/comments/" + apitest.DecodeBody[model.Comment](t, answer).ID
+	}
+	open, hidden := said(rig.issue), said(rig.other)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	read := func(target string) *httptest.ResponseRecorder {
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, apitest.WithPerson(httptest.NewRequest(http.MethodGet, target, nil), stranger))
+		return answer
+	}
+	reads := map[string]int{open: http.StatusOK, hidden: http.StatusNotFound, "/api/v2/comments/" + uuid.NewString(): http.StatusNotFound}
+	targets := slices.Sorted(maps.Keys(reads))
+	several := read(apitest.ReferenceReadsOf("v2", targets...))
+	if several.Code != http.StatusOK {
+		t.Fatalf("the reads of several comments: answered %d %s", several.Code, several.Body.String())
+	}
+	answers := apitest.DecodeBody[struct {
+		Items []graph.ReferenceRead `json:"items"`
+	}](t, several).Items
+	if len(answers) != len(targets) {
+		t.Fatalf("%d answers to %d reads: %s", len(answers), len(targets), several.Body.String())
+	}
+	for index, target := range targets {
+		alone := read(target)
+		if got, want := answers[index], strings.TrimSpace(alone.Body.String()); alone.Code != reads[target] || got.Status != alone.Code ||
+			changingValue.ReplaceAllString(string(got.Body), "...") != changingValue.ReplaceAllString(want, "...") {
+			t.Errorf("%s among several: %d %s\nalone: %d %s\nwant %d", target, got.Status, got.Body, alone.Code, want, reads[target])
 		}
 	}
 }

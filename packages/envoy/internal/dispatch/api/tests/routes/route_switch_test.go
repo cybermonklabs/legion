@@ -13,9 +13,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -137,6 +139,23 @@ func TestASwitchRefusesARequestWhoseCaseOrTargetIsInDoubt(t *testing.T) {
 		{"a body that is no object", "", `["check"]`, "INVALID_JSON", nil},
 	} {
 		requireRefused(t, doubt.name, rig.post(t, "/api/v2/results"+doubt.target, doubt.body, ""), http.StatusBadRequest, doubt.code, doubt.words...)
+	}
+	both := faultList()
+	both.By, both.Cases = core.CaseChoice{Sent: []string{"issue", "agent"}}, core.Cases{"issue": both.Cases["issue"], "agent": both.Cases["all"]}
+	changeCase(&both, "issue", func(stated *core.Case) { stated.Takes = []string{"agent"} })
+	handler := testserver.BesideRows(rig.Served, rig.Handler, both)
+	list := func(target string) *httptest.ResponseRecorder {
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, apitest.WithPerson(httptest.NewRequest(http.MethodGet, "/api/v2/made-up-things?"+target, nil), apitest.BrokerTestPerson))
+		return answer
+	}
+	for _, target := range []string{"issue=" + rig.issue, "agent=ses-1"} {
+		if answer := list(target); answer.Code != http.StatusOK {
+			t.Errorf("?%s: answered %d %s, want 200", target, answer.Code, answer.Body.String())
+		}
+	}
+	for _, target := range []string{"issue=" + rig.issue + "&agent=ses-1", "agent=ses-1&issue=" + rig.issue} {
+		requireRefused(t, "?"+target, list(target), http.StatusBadRequest, "INVALID_QUERY", "names one of issue, agent", "issue and agent")
 	}
 	if written := rig.written(t); written != "0 results, 0 events" {
 		t.Errorf("after the refusals the store holds %s", written)
@@ -318,8 +337,10 @@ func TestASwitchGivesAKeptAnswerToNoOtherCaller(t *testing.T) {
 // A credential that no case admits is refused before a byte of the body is asked for or read.
 func TestASwitchRefusesACredentialBeforeItReadsTheBody(t *testing.T) {
 	t.Parallel()
-	rig := newSwitchRig(t)
-	server := httptest.NewServer(rig.Handler)
+	rig := newSwitchRigServing(t, testserver.TestServerOptions{
+		Register: apptest.RegisterModules, BodyDrainClock: clocktest.New(time.Now().Add(-time.Hour)),
+	})
+	server := httptest.NewServer(testserver.BesideRows(rig.Served, rig.Handler, switchedResultsRow(t, rig.Served)))
 	testcleanup.Add(t, server.Close)
 	for _, waits := range []bool{false, true} {
 		header := http.Header{}

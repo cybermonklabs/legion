@@ -255,6 +255,38 @@ func (route *ApiRoute) MountCases() {
 			route.Entries = append(route.Entries, entry)
 		}
 	}
+	for index := range route.Entries {
+		route.Entries[index].Route.SwitchReads = route.switchReads()
+	}
+}
+
+func (route *ApiRoute) switchReads() string {
+	switch route.Body.Kind {
+	case BodyNone, BodyUpload:
+	default:
+		return ""
+	}
+	fields := slices.Clone(route.By.Fields)
+	for _, entry := range route.Entries {
+		fields = slices.AppendSeq(fields, maps.Values(entry.Path))
+	}
+	slices.Sort(fields)
+	var reads []string
+	for _, field := range slices.Compact(fields) {
+		switch {
+		case slices.Contains(route.By.Finds, field):
+		case PatternNames(route.Pattern, field):
+			reads = append(reads, field+"=path")
+		default:
+			reads = append(reads, field+"=query")
+		}
+	}
+	return strings.Join(reads, " ")
+}
+
+// StandsInTheBody refuses a field of the body that the address reads at place alone.
+func StandsInTheBody(field, place string) error {
+	return InputErrorf(field, apicode.InvalidBody, "%s stands in the body; send it in the %s alone", field, place)
 }
 
 // SetRef notes the registration that the route and its entries come from.

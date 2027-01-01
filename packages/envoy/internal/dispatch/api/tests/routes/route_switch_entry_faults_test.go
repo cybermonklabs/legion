@@ -95,8 +95,7 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			row.DryRun["poll"] = row.DryRun["note"]
 			delete(row.DryRun, "note")
 		}, words: []string{"no request is for its case poll"}},
-		{name: "a try alone for a field that it never gets", row: faultList, change: func(row *core.RouteRowForTest) {
-			*row = faultPosts()
+		{name: "a try alone for a field that it never gets", row: faultPosts, change: func(row *core.RouteRowForTest) {
 			row.By = core.CaseChoice{Sent: []string{"issue", "project"}}
 			row.Body = core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
 				Issue   *string `json:"issue"`
@@ -106,6 +105,18 @@ func TestTheServerStartsWithNoRouteWhoseEntriesReadAnotherRequest(t *testing.T) 
 			row.Cases, row.DryRun = core.Cases{"issue": row.Cases["note"]}, core.Cases{"project": row.DryRun["note"]}
 			changeDry(row, "project", func(stated *core.Case) { stated.Entry.Pattern, stated.Path = "/made-up-notes/dry-run", nil })
 		}, words: []string{"its case project is for a request that sends that field", "the dry run of project never gets it"}},
+		{name: "a try for a field that its write gets and it never gets", row: faultPosts, change: func(row *core.RouteRowForTest) {
+			row.By = core.CaseChoice{Sent: []string{"project"}}
+			row.Body = core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: struct {
+				Project *string `json:"project"`
+				faultNote
+			}{}}
+			row.Cases, row.DryRun = core.Cases{"project": row.Cases["note"]}, core.Cases{"project": row.DryRun["note"]}
+			changeCase(row, "project", func(stated *core.Case) { stated.Path = map[string]string{"key": "project"} })
+			changeDry(row, "project", func(stated *core.Case) { stated.Entry.Pattern, stated.Path = "/made-up-notes/dry-run", nil })
+		}, words: []string{"its case project is for a request that sends that field", "the dry run of project never gets it"}},
+		{name: "a body that only the entry may leave out", row: faultLone, change: ofEntry("note", func(entry *core.RouteRow) { entry.Body.Optional = true }),
+			words: []string{"Body.Optional"}},
 		{name: "a look-up between a past and a present answer", row: faultList, change: func(row *core.RouteRowForTest) {
 			row.By = picks([]string{"issue"}, "all", "issue")
 			changeCase(row, "issue", func(stated *core.Case) { stated.Entry.Read.AsOf = core.AsOfAnswersForAPI })

@@ -183,7 +183,8 @@ func TestASwitchHoldsABodyToTheLimitOfItsCase(t *testing.T) {
 	}
 }
 
-// A list that shows a limited member nothing says so at a route with cases too.
+// A list that shows a limited member nothing says so at a route with cases too, and names the
+// address that the member called.
 func TestALimitedMemberIsToldAtASwitchThatTheListIsNotForThem(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
@@ -199,8 +200,15 @@ func TestALimitedMemberIsToldAtASwitchThatTheListIsNotForThem(t *testing.T) {
 	}
 	for person, status := range map[string]int{limited: http.StatusForbidden, apitest.BrokerTestPerson: http.StatusOK} {
 		old, switched := read("/api/v2/broadcasts", person), read("/api/v2/made-up-broadcasts", person)
-		if old.Code != status || switched.Code != old.Code || switched.Body.String() != old.Body.String() {
+		if old.Code != status || switched.Code != old.Code || switched.Body.String() != strings.ReplaceAll(old.Body.String(), "/api/v2/broadcasts", "/api/v2/made-up-broadcasts") {
 			t.Errorf("%s: the switch answered %d %s\nthe address of the case %d %s\nwant %d", person, switched.Code, switched.Body.String(), old.Code, old.Body.String(), status)
 		}
+	}
+	caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+	rig.Broker.Says(token, apitest.ResultsOnlyToken(caller.Jkt, repeatsOpen))
+	long := map[string]any{"text": strings.Repeat("a", int(core.MaxJSONRequestBytesForTest))}
+	old := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/broadcasts", token, long))
+	if switched := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/made-up-broadcasts", token, long)); old.Code != http.StatusForbidden || answerOf(switched) != answerOf(old) {
+		t.Errorf("a token for results with a long body at a read: the switch answered %s\nthe address of the case %s", answerOf(switched), answerOf(old))
 	}
 }

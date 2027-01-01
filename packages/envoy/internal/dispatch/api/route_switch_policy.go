@@ -61,15 +61,14 @@ func pastTimesOfCases(route core.ApiRoute) string {
 var perCase = []string{"x-auth", "x-write-scope", "x-oauth-scopes", "x-oauth-alternative", "x-authorities"}
 
 func caseExtensions(route core.ApiRoute, extensions map[string]any) map[string]any {
-	cases, callers := map[string]map[string]any{}, map[string]string{}
+	cases := map[string]map[string]any{}
 	for _, entry := range route.Entries {
 		stated := Extensions(mountedPolicy(entry.Route), routeFactsOf(entry.Route))
 		maps.DeleteFunc(stated, func(name string, _ any) bool { return !slices.Contains(perCase, name) })
-		caller := fmt.Sprintf("%+v %v %v", entry.Route.Caller, entry.Route.ResultsScope, entry.Route.DeploysScope)
 		switch held, both := cases[entry.Name]; {
 		case !entry.DryRun:
-			cases[entry.Name], callers[entry.Name] = stated, caller
-		case !both || callers[entry.Name] != caller || !reflect.DeepEqual(held, stated):
+			cases[entry.Name] = stated
+		case !both || !reflect.DeepEqual(held, stated):
 			cases[entry.Name+" (dry_run)"] = stated
 		}
 	}

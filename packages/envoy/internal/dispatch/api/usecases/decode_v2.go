@@ -60,7 +60,7 @@ func NewV2Decoder(route core.ApiRoute) (*V2Decoder, error) {
 		BodyType: reflect.TypeOf(route.Body.Type), BodyKind: route.Body.Kind,
 		Optional: route.Body.Optional, TextChecked: route.Body.TextChecked,
 		List: route.List, BodyLimit: route.BodyLimitForAPI(),
-		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry,
+		NoSession: route.NoSession, Sensitive: route.Body.Sensitive, Case: route.Ref.Entry, SwitchReads: route.SwitchReads,
 	}, route.Body)
 }
 
@@ -101,6 +101,11 @@ func (s *Server) ReadV2Query(decoder *V2Decoder, handler http.HandlerFunc) http.
 func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
 	switch decoder.BodyKind {
 	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case core.BodyNone:
+		if decoder.Case {
+			return s.refuseBodyForTheSwitch(decoder, handler)
+		}
+		return handler
 	default:
 		return handler
 	}
@@ -115,6 +120,33 @@ func (s *Server) ReadV2Body(decoder *V2Decoder, handler http.HandlerFunc) http.H
 			return
 		}
 		handler(w, decoded)
+	}
+}
+
+func (s *Server) refuseBodyForTheSwitch(decoder *V2Decoder, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Body == nil || r.Body == http.NoBody {
+			handler(w, r)
+			return
+		}
+		lift := requestkit.Of(s.Server).ReadFor(w)
+		data, err := core.ReadBounded(r, decoder.BodyLimit)
+		lift()
+		if err == nil {
+			var names []string
+			if members, unread := core.BodyMembers(data); unread == nil {
+				for _, member := range members {
+					names = append(names, member.Name)
+				}
+			}
+			err = decoder.refuseNamesForTheSwitch(names)
+		}
+		if err != nil {
+			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(data))
+		handler(w, r)
 	}
 }
 
@@ -299,10 +331,21 @@ func DryRunOutsideTheQuery(name string) error {
 	return core.InputErrorf(name, apicode.InvalidBody, "dry_run is a parameter of the query, and nothing was written")
 }
 
-func (d *V2Decoder) refuseDryRunIn(names []string) error {
+func (d *V2Decoder) refuseNamesForTheSwitch(names []string) error {
+	if !d.Case {
+		return nil
+	}
 	for _, name := range names {
-		if d.Case && NamesDryRun(name) && !core.DeclaresMember(core.MembersDeclaredBy(d.BodyType), name) {
+		if d.BodyType != nil && core.DeclaresMember(core.MembersDeclaredBy(d.BodyType), name) {
+			continue
+		}
+		if NamesDryRun(name) {
 			return DryRunOutsideTheQuery(name)
+		}
+		for _, read := range strings.Fields(d.SwitchReads) {
+			if field, place, _ := strings.Cut(read, "="); strings.EqualFold(field, name) {
+				return core.StandsInTheBody(field, place)
+			}
 		}
 	}
 	return nil
@@ -314,7 +357,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		if err := d.readJSON(r, decoded); err != nil {
 			return err
 		}
-		return d.refuseDryRunIn(slices.Sorted(maps.Keys(decoded.Members)))
+		return d.refuseNamesForTheSwitch(slices.Sorted(maps.Keys(decoded.Members)))
 	}
 	limit := d.BodyLimit
 	r.Body = http.MaxBytesReader(core.MaxBytesDiscarder{}, r.Body, limit.Bytes)
@@ -362,7 +405,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	}
 	if len(ignored) > 0 {
 		slices.Sort(ignored)
-		if err := d.refuseDryRunIn(ignored); err != nil {
+		if err := d.refuseNamesForTheSwitch(ignored); err != nil {
 			return err
 		}
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)

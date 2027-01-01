@@ -64,6 +64,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Cases":                  "the entries of a row with cases, each of which the table mounts with the policy of its own row",
 		"DryRun":                 "the entries for a try, mounted as those of Cases are",
 		"Entries":                "the mounted entries of Cases and DryRun",
+		"SwitchReads":            "the fields that the switch takes from a request of the entry, which the mount stamps",
 	}
 	var undecided []string
 	for _, field := range routeFieldsOf(reflect.TypeFor[core.ApiRouteForTest]()) {
