@@ -74,6 +74,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TreeBranchMissing, Code: apicode.NotFound},
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
+			core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		},
 	}
 })
