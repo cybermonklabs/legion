@@ -502,8 +502,8 @@ Each try logs `listener state bucket missing, and this process makes no store; r
 - `200 {"status":"degraded","missing_buckets":[…]}`:
   A running pod, active or standby, whose check found a copied bucket missing while every other check that can answer `503` passes: the checks of a cache whose bucket is missing are skipped, so its stopped watcher answers this and not `503`.
   The body carries `status`, the repair in `error` and the buckets in `missing_buckets`, beside the `oidc` and `google` every answer carries: no `role` and no other report.
-  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.RecordWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until two hours after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
-  Without that bucket a session's entry alone says who may change the session: a broker token whose principal and key the entry does not name is answered `503` with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, a registration only until the same two hours have passed (`entryRule`).
+  The pod stays in service for the routes that need no missing bucket, and a write to a missing bucket answers `503`, except for `envoy_known_sessions`: its store writes nothing (`session.KnownSessions.ReconcileTopicsWithin`), a registration is answered `200` with a warning that its principal is not recorded or, where its token leaves out a private project of the session's entry, `503` until the session bucket's TTL (default two hours) after the entry's `updated_at`, and every claim is refused its handover while the bucket is missing (`knownBucketNotOpenWarning`).
+  Without that bucket a session's entry alone says who may change the session: a broker token whose principal and key the entry does not name is answered `503` with `Retry-After: 1` for a registration, a role claim, a deletion or an unsubscribe, a registration only until the same time has passed (`entryRule`).
 
 - `503 {"status":"unhealthy",…}`:
   A NATS flush failed (`nats unavailable`), the role lane's subscription is not valid (`role lane subscription inactive`), a cache watcher stopped;
@@ -720,8 +720,8 @@ A rollback that stops every pod of this build before starting the old one avoids
 ## Without the grant: no-lease mode
 
 The listener's NATS user needs the `envoy_listener` bucket in its grant (`infra/core` `ListenerPermissions`, `DispatchPermissions` and `HostPermissions`, and the NATS auth service's answer to a listener or Dispatch connection, carry it).
-That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
-The hand-back and ledger keys are reserved:
+That grant names only the machine's own keys, `lease.listener-<machine id>`, `handback.listener-<machine id>.*`, `standby.listener-<machine id>.*`, `delivery.listener-<machine id>.*.*` and `renewal.listener-<machine id>.*` (each `listener-<machine id>` in the key spelling "The delivery lease" gives), and lets the listener write each of them and read each by key.
+The hand-back, standby and ledger keys are reserved:
 this build writes and reads the lease key and the renewal keys ("State the pods share" says what the renewal keys hold).
 The listener's other calls on the bucket are the bucket stream's info, create and update, which the open and the raises send (`natsgrant.ListenerState` names the call behind each subject);
 that is a subject's reach.

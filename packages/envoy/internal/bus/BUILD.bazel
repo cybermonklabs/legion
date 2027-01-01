@@ -1,3 +1,4 @@
+load("@rules_go//go:def.bzl", "go_test_binary")  # keep
 load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
@@ -117,6 +118,7 @@ go_library(
         "start_wait.go",
         "stored.go",
         "stored_header_block.go",
+        "stored_under_id.go",
         "stream.go",
         "stream_batched.go",
         "stream_end.go",
@@ -409,6 +411,7 @@ go_test(
         "reply_path_state_test.go",
         "request_cancel_lock_test.go",
         "request_denied_window_test.go",
+        "request_failure_facts_test.go",
         "request_lost_disconnect_line_test.go",
         "request_lost_hooks_test.go",
         "request_lost_test.go",
@@ -502,6 +505,7 @@ go_test(
         "stored_read_gate_hooks_test.go",
         "stored_read_gate_test.go",
         "stored_test.go",
+        "stored_under_id_test.go",
         "stored_unreadable_count_test.go",
         "stored_unreadable_test.go",
         "stream_batched_test.go",
@@ -642,17 +646,15 @@ go_test_part(
 )
 
 # keep
-go_test(
+go_test_binary(
     name = "hidden_refusal_control_test",
-    size = "small",
-    timeout = "short",
+    testonly = True,
     srcs = [
         "hidden_refusal_test.go",
         "queue_subscriptions_test.go",
     ],
-    deadline = 60,
     embed = [":bus"],
-    tags = ["manual"],
+    gotags = ["testhooks"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
