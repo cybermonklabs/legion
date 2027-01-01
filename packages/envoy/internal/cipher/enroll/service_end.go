@@ -22,13 +22,17 @@ var errLoginMoved = errors.New("enroll: a machine login changed while its end's 
 const maxAttempts = 3
 
 func (s *Service) loginOrigin(subject *string, podUID string, expires time.Time) serviceends.Origin {
-	var account string
-	if subject != nil && podUID == "" {
-		if read := s.Subjects.ReadSubject(*subject); read.Kind == identity.SubjectMachine {
-			account = read.Account.Address
+	return serviceends.LoginOrigin(loginAccount(s.Subjects, subject), podUID, expires, s.Skew)
+}
+
+// loginAccount is the Google account whose machine made a login of subject, and empty for any other login.
+func loginAccount(subjects identity.Subjects, subject *string) string {
+	if subject != nil {
+		if read := subjects.ReadSubject(*subject); read.Kind == identity.SubjectMachine {
+			return read.Account.Address
 		}
 	}
-	return serviceends.LoginOrigin(account, podUID, expires, s.Skew)
+	return ""
 }
 
 // ofEndedPod is the SQL condition that the enrollment e runs in a pod that the operator has ended. Such a one hands
@@ -36,6 +40,45 @@ func (s *Service) loginOrigin(subject *string, podUID string, expires time.Time)
 // claim would go on with secrets and airlock passwords that were in the ended pod, and the end would no longer find
 // them. The next pod only learns what a person withheld from the session (copyWithheld).
 var ofEndedPod = `(e.kind = 'pod' and ` + serviceends.EndedSQL("e.runtime_id", "null", "null::timestamptz") + `)`
+
+// ofEndedSession is the SQL condition that the enrollment e is a session that the end of its login's account takes.
+// account is the SQL expression of that account. It goes by when the session was enrolled and not by its login, whose
+// time a later login of the same machine moves on and a retirement cuts short. A pod under such a login goes on.
+func ofEndedSession(account string) string {
+	return `(e.kind = 'session' and ` + serviceends.EndedSQL("null", account, "e.created_at") + `)`
+}
+
+// endColumns are what EndTakes reads of the enrollment e and its login c: whether its pod has ended, and the subject
+// of the login of a session, whose account only identity.Subjects can read from it.
+var endColumns = ofEndedPod + `, case when e.kind = 'session' then c.subject end`
+
+// EndTakes says whether a stored end takes the enrollment id, whose lease can still run: the end of its pod or, for a
+// session, that of its login's Google account. One that holds the enrollment or its grant asks in a statement after
+// that lock, and so sees each end that was stored while it waited.
+func EndTakes(ctx context.Context, db oauthstore.Querier, subjects identity.Subjects, id string) (bool, error) {
+	var ended bool
+	var login *string
+	if err := db.QueryRow(ctx, `select `+endColumns+`
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).Scan(&ended, &login); err != nil || ended {
+		return ended, err
+	}
+	return sessionEnded(ctx, db, subjects, id, login)
+}
+
+func sessionEnded(ctx context.Context, db oauthstore.Querier, subjects identity.Subjects, id string, login *string) (ended bool, err error) {
+	if login == nil {
+		return false, nil
+	}
+	if subjects == nil {
+		return false, errors.New("enroll: nothing here reads the account of a session's login, so its end cannot be asked for")
+	}
+	account := loginAccount(subjects, login)
+	if account == "" {
+		return false, nil
+	}
+	err = db.QueryRow(ctx, `select `+ofEndedSession("$2")+` from enrollments e where e.id=$1`, id, account).Scan(&ended)
+	return ended, err
+}
 
 func (s *Service) loginEnded(ctx context.Context, origin serviceends.Origin) (bool, error) {
 	if origin.Pod == "" && origin.Account == "" {
@@ -118,14 +161,15 @@ const endingLimit = 2 * time.Second
 // EndService stores end and ends what it takes: the machine logins with their own tokens, and enrollments.
 // Those that run in a pod end for ever, with their grants and requests. Those of the sessions that an account's
 // logins enrolled end as if their leases had run out, so that the same session, enrolled under a newer login,
-// gets back what it held. The end of an account also deletes the airlock passwords of its sessions' grants.
+// gets back what it held. Both lose the airlock passwords of their live grants.
 //
 // The end itself commits first, so that nothing the rest waits for, and no number of logins and sessions, takes
 // it back. The rest follows in several transactions, within endingLimit, and cutOff comes first: what follows it can
-// wait for whoever holds a grant, and nobody may ever send the same end again. So each batch also begins with the
-// leases that cutOff passed over, in a transaction of their own. The logins come last: each route refuses them and
-// their tokens from the first commit on, while an open call through the airlock goes by its enrollment, which then
-// waits for nobody who holds a login. An error leaves done what they did, and the same end again goes on from there.
+// wait for whoever holds a grant, and nobody may ever send the same end again. Each batch begins with cutOff once
+// more, and waits for the enrollments that the first one passed over. No request of their own holds them for long,
+// since Lookup refuses each new one. The logins come last: each route refuses them and their tokens from the first
+// commit on, while an open call through the airlock goes by its enrollment, which then waits for nobody who holds a
+// login. An error leaves done what they did, and the same end again goes on from there.
 func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, error) {
 	var at time.Time
 	if err := s.inTx(ctx, func(tx pgx.Tx) (err error) {
@@ -141,7 +185,7 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: find the enrollments of an ended %s: %w", end.Kind, err)
 	}
-	if err := s.cutOff(ctx, end, ids); err != nil {
+	if err := s.cutOff(ctx, ids, skipLocked); err != nil {
 		return Ended{}, fmt.Errorf("enroll: cut off the enrollments of an ended %s: %w", end.Kind, err)
 	}
 	var batches errgroup.Group
@@ -149,7 +193,7 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 	var enrollments atomic.Int64
 	for batch := range slices.Chunk(ids, endedBatch) {
 		batches.Go(func() error {
-			if err := s.cutLeases(ctx, batch, waitForLocked); err != nil {
+			if err := s.cutOff(ctx, batch, waitForLocked); err != nil {
 				return err
 			}
 			return s.inTx(ctx, func(tx pgx.Tx) error {
@@ -185,27 +229,25 @@ func (s *Service) inTx(ctx context.Context, act func(tx pgx.Tx) error) error {
 // time back to a lease that ran out shortly before it, and is finite, since the lease is read into a time.Time.
 var LeaseCut = time.Unix(0, 0)
 
-// cutLeases lets the leases of the live enrollments among ids run out, and each place that serves an enrollment asks
-// whether its lease still runs. lock is no stronger than the update needs, since each new request and grant holds its
-// enrollment by a foreign key, and a busy enrollment would be passed over for that alone.
-func (s *Service) cutLeases(ctx context.Context, ids []uuid.UUID, lock string) error {
-	return s.inTx(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update enrollments set lease_expires_at = $2 where id in (
-			select id from enrollments where id = any($1) and revoked_at is null and lease_expires_at > $2 order by id `+lock+`)`, ids, LeaseCut)
-		return err
-	})
-}
-
+// These say what cutOff does with an enrollment that somebody holds. The lock is no stronger than the update needs,
+// since each new request and grant holds its enrollment by a foreign key, and a busy one would be passed over for
+// that alone.
 const (
 	waitForLocked = "for no key update"
 	skipLocked    = waitForLocked + " skip locked"
 )
 
-// cutOff takes everything from the enrollments of ids at once, without waiting for anybody who holds one of them or
-// a grant. Of an account's sessions it also deletes the airlock passwords, which would come back with the grants once
-// the session enrolls again.
-func (s *Service) cutOff(ctx context.Context, end serviceends.End, ids []uuid.UUID) error {
-	if err := s.cutLeases(ctx, ids, skipLocked); err != nil || end.Kind != serviceends.KindAccount {
+// cutOff lets the leases of the live enrollments among ids run out, and each place that serves an enrollment asks
+// whether its lease still runs. Then it deletes their airlock passwords, in a transaction of its own, so that a
+// deletion that fails brings no lease back. A call through the airlock goes by its password alone, so it ends also
+// where somebody holds the enrollment, and no password comes back with the grants once a session enrolls again. The
+// deletion waits for nobody who holds an enrollment or a grant.
+func (s *Service) cutOff(ctx context.Context, ids []uuid.UUID, lock string) error {
+	if err := s.inTx(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update enrollments set lease_expires_at = $2 where id in (
+			select id from enrollments where id = any($1) and revoked_at is null and lease_expires_at > $2 order by id `+lock+`)`, ids, LeaseCut)
+		return err
+	}); err != nil {
 		return err
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {

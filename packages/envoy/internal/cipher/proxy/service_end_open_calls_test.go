@@ -54,7 +54,16 @@ func TestOpenCallsOfAnEndedPodClose(t *testing.T) {
 
 func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 	const account = "machine@example-project.iam.gserviceaccount.com"
+	fleets, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: account, Service: "example-fleet"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects, err := identity.NewRegistry([]identity.Provider{fleets}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := newSlackMachine(t, slackName, nil, nil)
+	m.Subjects = subjects
 	r, streams, registry := newLossRig(t, m.Machine, m)
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -105,14 +114,6 @@ func TestNoAirlockPasswordOutlivesTheEndOfItsAccount(t *testing.T) {
 	awaitWatchesArmed(t, r, next)
 	carries(t, "before the end", append(ending, other...))
 
-	fleets, err := google.New(google.Config{Machines: []google.GoogleEntry{{Account: account, Service: "example-fleet"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	subjects, err := identity.NewRegistry([]identity.Provider{fleets}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	service, err := enroll.New(&enroll.Service{Store: m.Store, Subjects: subjects}, requests.PendingEnder{})
 	if err != nil {
 		t.Fatal(err)

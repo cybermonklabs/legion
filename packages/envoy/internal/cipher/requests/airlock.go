@@ -215,7 +215,7 @@ func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, enrollm
 	}
 	var minted map[string]map[string]string
 	if err := pgx.BeginTxFunc(ctx, m.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := lockHeldGrant(ctx, tx, grantID, enrollmentID); err != nil {
+		if err := m.lockHeldGrant(ctx, tx, grantID, enrollmentID); err != nil {
 			return err
 		}
 		var expires *time.Time
@@ -242,8 +242,9 @@ func (m *Machine) AirlockAccessPlaceholder(ctx context.Context, grantID, enrollm
 // again on every call until someone fixes it, often for hours, and that line is where an operator
 // learns whose it is. A kept placeholder opens nothing, since every read of one checks its
 // grant's liveness first (AirlockConnection), and its row is no more of a secret than a live
-// grant's. The end of a Google account keeps none of its sessions' (enroll's EndService), since such a
-// session can get its grants back.
+// grant's. The end of a pod or of a Google account keeps none of its sessions' (enroll's EndService):
+// a call goes by its password also while somebody holds the session's row, and a session of the
+// account can get its grants back.
 const endedPlaceholdersKept = 24 * time.Hour
 
 // deleteSpentPlaceholders deletes the placeholders of every grant that was revoked or expired

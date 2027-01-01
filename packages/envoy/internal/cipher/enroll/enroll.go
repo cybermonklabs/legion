@@ -873,8 +873,8 @@ func (s *Service) recoverConflict(ctx context.Context, cred Credential, in Enrol
 	}
 	var existing Enrollment
 	var live bool
-	err = tx.QueryRow(ctx, `select id, thumbprint, lease_expires_at, enrollment_lease_live(lease_expires_at) from enrollments
-		where launcher_credential_id=$1 and runtime_id=$2 and slot=$3 and revoked_at is null for update`, cred.ID, in.RuntimeID, in.Slot).
+	err = tx.QueryRow(ctx, `select e.id, e.thumbprint, e.lease_expires_at, enrollment_lease_live(e.lease_expires_at) and not `+ofEndedSession("$4")+` from enrollments e
+		where e.launcher_credential_id=$1 and e.runtime_id=$2 and e.slot=$3 and e.revoked_at is null for update`, cred.ID, in.RuntimeID, in.Slot, loginAccount(s.Subjects, cred.Subject)).
 		Scan(&existing.ID, &existing.Thumbprint, &existing.LeaseExpires, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Enrollment{}, true, nil
@@ -1865,24 +1865,35 @@ func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string,
 	return tokens, nil
 }
 
+// Lookup answers what the proof of an enrollment's key is checked against, and whether the enrollment is live. One
+// that an end takes is live no more once the end is stored, also while its lease still runs: a request locks the row
+// of its enrollment, so an ended one that were let in could keep the end from that row.
 func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return proof.Enrollment{}, false, nil
 	}
 	var row proof.Enrollment
-	var live bool
+	var live, ended bool
+	var login *string
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects, `+endColumns+`
 		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
-		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects)
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects, &ended, &login)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return proof.Enrollment{}, false, nil
 	}
 	if err != nil {
 		return proof.Enrollment{}, false, err
 	}
+	live = live && !ended
 	if live && !proof.MatchesPresentedKey(ctx, row.Thumbprint) {
 		return row, true, nil
+	}
+	if live {
+		if ended, err = sessionEnded(ctx, s.Store.Pool, s.Subjects, id, login); err != nil {
+			return proof.Enrollment{}, false, err
+		}
+		live = !ended
 	}
 	if live && loginOperator(row.Service) == podperson.LoginService && row.Subject != nil && row.Operator != nil {
 		issuerName := s.issuerName(row.Issuer)

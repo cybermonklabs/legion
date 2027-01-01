@@ -923,7 +923,7 @@ func InsertSession(t *testing.T, db Execer, operator string) (enrollmentID strin
 
 func Principal(t testing.TB, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
 	t.Helper()
-	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	row, _, err := (&enroll.Service{Store: m.Store, Subjects: m.Subjects}).Lookup(t.Context(), enrollmentID)
 	if err != nil {
 		t.Fatalf("read enrollment %s: %v", enrollmentID, err)
 	}
