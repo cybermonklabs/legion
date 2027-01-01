@@ -131,7 +131,7 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 			return fmt.Errorf("restored ClickHouse fixture rows %v, want %v", rows, boot.Rows)
 		}
 	}
-	statements := []string{boot.Versions}
+	statements := []string{boot.Versions[:strings.LastIndex(strings.TrimRight(boot.Versions, "\n"), "\n")]}
 	each := func(statement string) {
 		for _, view := range boot.Refresh {
 			statements = append(statements, statement+" "+view)
