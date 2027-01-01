@@ -25,12 +25,17 @@ type modePool struct {
 func execModes(t *testing.T) []modePool {
 	t.Helper()
 	pool := testPool(t, false)
+	return []modePool{{"pgx's default mode", pool}, {"QueryExecModeExec", poolIn(t, pool, pgx.QueryExecModeExec)}}
+}
+
+func poolIn(t *testing.T, pool *pgxpool.Pool, mode pgx.QueryExecMode) *pgxpool.Pool {
+	t.Helper()
 	config := pool.Config()
-	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-	exec, err := pgxpool.NewWithConfig(t.Context(), config)
+	config.ConnConfig.DefaultQueryExecMode = mode
+	in, err := pgxpool.NewWithConfig(t.Context(), config)
 	must(t, err)
-	t.Cleanup(exec.Close)
-	return []modePool{{"pgx's default mode", pool}, {"QueryExecModeExec", exec}}
+	t.Cleanup(in.Close)
+	return in
 }
 
 func (r timerTest) cancelledNone() {
@@ -291,38 +296,38 @@ func TestAStatementOverKeysBehindAFailedClientReadIsRunAndUnread(t *testing.T) {
 }
 
 // A statement over keys in a batch that pgx never sends holds nothing and answers ErrNotRun, in
-// pgx's default mode and in QueryExecModeExec. Where pgx fails to encode an argument, which it does
-// before it writes the batch, as an ErrPreprocessingBatch in its default mode and as the encoding's
-// own failure in QueryExecModeExec, neither a *pgconn.PgError, pgx runs no callback: nothing counts
-// as cancelled, and the batch answers that failure. Where the part's context ended before the
-// send, pgx's default mode runs no callback, and QueryExecModeExec runs each on a failure that pgx
-// says it met before it sent anything, also behind a select of 1 whose callback reads that failure
-// through Query and returns it, or drops it: the wait counts one cancellation, and the batch
-// answers the ended context. In each, the wait lists and was granted nothing, errors.As finds no
+// pgx's default mode, in QueryExecModeExec and in QueryExecModeSimpleProtocol. Where pgx fails to
+// encode an argument, which it does before it writes the batch, as an ErrPreprocessingBatch in its
+// default mode and as the encoding's own failure in the other two, neither a *pgconn.PgError, pgx
+// runs no callback: nothing counts as cancelled, and the batch answers that failure. Where the
+// part's context ended before the send, pgx's default mode runs no callback, and the other two run
+// each on a failure that pgx says it met before it sent anything, also that of a select of 1 before
+// the wait whose callback reads that failure through Query and returns it, or drops it; each such
+// case checks whether that callback ran. The wait counts one cancellation, and the batch answers
+// the ended context. In each, the wait lists and was granted nothing, errors.As finds no
 // *pgconn.PgError in its answer, the transaction holds no lock, its row observes no wait and no
 // hold, and nothing is recorded.
 //
 //nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestAStatementOverKeysInABatchPgxNeverSentHoldsNothing(t *testing.T) {
-	readsThroughQuery := func(returns bool) func(pgx.BatchResults) error {
-		return func(results pgx.BatchResults) error {
-			_, err := results.Query()
-			if returns {
-				return err
-			}
-			return nil
-		}
-	}
-	for _, mode := range execModes(t) {
+	modes := execModes(t)
+	for _, mode := range []struct {
+		modePool
+		runsUnsent bool
+	}{
+		{modes[0], false},
+		{modes[1], true},
+		{modePool{"QueryExecModeSimpleProtocol", poolIn(t, modes[0].pool, pgx.QueryExecModeSimpleProtocol)}, true},
+	} {
 		for _, c := range []struct {
-			name   string
-			ended  bool
-			before func(pgx.BatchResults) error
+			name           string
+			ended          bool
+			reads, returns bool
 		}{
-			{"an argument pgx cannot encode", false, nil},
-			{"its context ended before the send", true, nil},
-			{"its context ended before the send, behind a callback that returns the failure it read through Query", true, readsThroughQuery(true)},
-			{"its context ended before the send, behind a callback that drops the failure it read through Query", true, readsThroughQuery(false)},
+			{"an argument pgx cannot encode", false, false, false},
+			{"its context ended before the send", true, false, false},
+			{"its context ended before the send, behind a callback that returns the failure it read through Query", true, true, true},
+			{"its context ended before the send, behind a callback that drops the failure it read through Query", true, true, false},
 		} {
 			t.Run(mode.name+"/"+c.name, func(t *testing.T) {
 				r := instrumented(t, mode.pool)
@@ -339,8 +344,16 @@ func TestAStatementOverKeysInABatchPgxNeverSentHoldsNothing(t *testing.T) {
 				} else {
 					batch.Queue(`select $1::text`, unencodable{})
 				}
-				if c.before != nil {
-					batch.Queue(`select 1`).Fn = c.before
+				ran := false
+				if c.reads {
+					batch.Queue(`select 1`).Fn = func(results pgx.BatchResults) error {
+						ran = true
+						_, err := results.Query()
+						if c.returns {
+							return err
+						}
+						return nil
+					}
 				}
 				answer := locks.QueueKeys(batch, WaitKeys(LockSpecTerms("UNSENT").Keys(), []Mode{Exclusive}))
 				var server *pgconn.PgError
@@ -349,6 +362,9 @@ func TestAStatementOverKeysInABatchPgxNeverSentHoldsNothing(t *testing.T) {
 				}
 				if !errors.Is(answer.Err(), ErrNotRun) || errors.Is(answer.Err(), ErrNotRead) || errors.As(answer.Err(), &server) {
 					t.Errorf("the wait in the unsent batch answered %v, want %v alone", answer.Err(), ErrNotRun)
+				}
+				if c.reads && ran != mode.runsUnsent {
+					t.Errorf("the select of 1's callback ran: %t, want %t", ran, mode.runsUnsent)
 				}
 				if listed, granted := answer.Listed(), answer.Granted(); len(listed) != 0 || len(granted) != 0 {
 					t.Errorf("the wait in the unsent batch listed %v and was granted %v, want nothing", listed, granted)
