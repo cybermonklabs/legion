@@ -277,7 +277,7 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 			}
 		}
 	}
-	if news != nil && supervise.IsGone(stored.state) && !over {
+	if news != nil && supervise.IsGone(stored.state) && !over && false {
 		if err := news(ctx, tx, c.Tree); err != nil {
 			return false, false, fmt.Errorf("put claim %s: queue the look at the news of tree %s, since the claim left %s: %w", c.Token, c.Tree, stored.state, err)
 		}
