@@ -52,9 +52,25 @@ func newClosedRetroRig(t *testing.T) *pacedLaunchRig {
 	return p
 }
 
+func newRetroRigClosedInDispatchAlone(t *testing.T) *pacedLaunchRig {
+	t.Helper()
+	p := newRetroRig(t, "")
+	p.closeTheIssueInDispatch()
+	return p
+}
+
+var closedRetroRigs = map[string]func(*testing.T) *pacedLaunchRig{
+	"closed in Dispatch alone":          newRetroRigClosedInDispatchAlone,
+	"closed in the daemon's record too": newClosedRetroRig,
+}
+
+func (p *pacedLaunchRig) closeTheIssueInDispatch() {
+	p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = false, "done" })
+}
+
 func (p *pacedLaunchRig) closeTheIssue() {
 	p.t.Helper()
-	p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = false, "done" })
+	p.closeTheIssueInDispatch()
 	if _, err := p.st.Pool().Exec(p.ctx, `update issues set status = 'done', dispatch_status = 'done', phase = 'done' where key = $1`, p.issue); err != nil {
 		p.t.Fatal(err)
 	}
@@ -74,7 +90,12 @@ func (p *pacedLaunchRig) closeTheIssue() {
 
 func TestARefusedRetroOfAClosedIssueStartsFromAPacedRead(t *testing.T) {
 	t.Parallel()
-	newClosedRetroRig(t).refusedUntilConfirmed(staleLaunch, pacedLaunchHead)
+	for name, closed := range closedRetroRigs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			closed(t).refusedUntilConfirmed(staleLaunch, pacedLaunchHead)
+		})
+	}
 }
 
 func TestTheRetroOfAClosedIssueStartsOnceTheReportsSavedInItsPodAreSent(t *testing.T) {
@@ -105,8 +126,13 @@ func TestTheRetroOfAClosedIssueStartsOnceTheReportsSavedInItsPodAreSent(t *testi
 
 func TestARefusedRetroIsNotAskedAgainOnceItsTeamClosedItsPlan(t *testing.T) {
 	t.Parallel()
-	p := newClosedRetroRig(t)
-	p.lostWhenRefused(func() { closeTeamPlan(p.dispatch.snapshot) })
+	for name, closed := range closedRetroRigs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := closed(t)
+			p.lostWhenRefused(func() { closeTeamPlan(p.dispatch.snapshot) })
+		})
+	}
 }
 
 func (p *pacedLaunchRig) refusedThenClosed() {
