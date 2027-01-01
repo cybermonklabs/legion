@@ -404,9 +404,17 @@ selects the affected targets, and one `main-cache` job builds and tests each par
 `.github/workflows/repository-cache.yaml` saves the Bazel repository cache.
 
 For a repository that publishes GitHub Actions CI on staging pushes, the staging reader binds to a
-`push` run of `ci.yaml` on the intended branch and staged commit, chooses the lowest matching run
-ID and reads attempt 1. It reads `ci-ok` for the older split workflow and `ci` for Legion's workflow.
-A completed failed run is red even when it published no verdict job. With no matching run after
+`push` run of `ci.yaml` on the intended branch and staged commit, the lowest matching run ID, for
+the run's completion and its recovery. The verdict is the checks of the staging's list at the
+staged commit: by default the checks that the rules of `main` require, less the checks Dispatch
+posts itself (`merge-bot`, `merge-window`, the merge order and the verification checks), or the
+deployment's own list (`DISPATCH_MERGE_BOT_STAGING_CHECKS`). The bot finds each check by its name
+and by the App the rules take it from, and reads no job name. `success`, `neutral` and `skipped`
+pass, and one listed check at least must end with `success`; `cancelled`, `stale` and
+`startup_failure` are no result; any other conclusion fails the group. A listed check that is
+missing or still runs waits, for twice `DISPATCH_MERGE_BOT_CHECK_WAIT` from the run's completion,
+and then the run has no result. For each failed check, the bot reads the failed-test file of the
+Actions run and attempt that made it. With no matching run after
 **10 database-time minutes** from the send, the reader takes the `start` restart below. Before
 accepting a verdict, it records the run's completion using database time and rereads readiness
 for the exact built heads.

@@ -626,7 +626,9 @@ func runtimeRed(t *testing.T) {
 		{runtimeScenario{Name: "missing", Failure: "missing"}, mergebot.StagingSplits},
 		{runtimeScenario{Name: "incomplete", Failure: "incomplete"}, mergebot.StagingSplits},
 		{runtimeScenario{Name: "stale", Failure: "stale"}, mergebot.StagingSplits},
-		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingLeaves},
+		// Someone ran the failed run again at the staging commit and it passed: the checks of the
+		// list at that commit are the later attempt's, so the group passes (spec R21).
+		{runtimeScenario{Name: "attempt-one", Failure: "one", ReRun: true}, mergebot.StagingPassed},
 	}
 	for _, c := range cases {
 		if !runtimeSelect(t, "red", c.scenario.Name) {
@@ -655,7 +657,8 @@ func runtimeRed(t *testing.T) {
 				h.assert("split-halves", "c-red", []string{"never-split"}, len(s.Halves) == 2 && slices.Equal(s.Halves[0], []int{1}) && slices.Equal(s.Halves[1], []int{2, 3}), s.Halves)
 			}
 			if c.scenario.ReRun {
-				h.assert("immutable-attempt-one", "c-red", nil, h.sawStagedJob(s, mergebot.CIOKCheck, "failure"), s.Pushes)
+				mine := slices.DeleteFunc(slices.Clone(left), func(l mergebot.StagingLeft) bool { return l.Staging != s.ID })
+				h.assert("later-attempt-read", "c-branch-checks", nil, len(mine) == 0, mine)
 			}
 		})
 	}
