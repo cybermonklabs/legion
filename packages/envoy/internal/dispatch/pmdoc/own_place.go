@@ -210,7 +210,8 @@ func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.spans[row.B
 // Marked text outside a place that is not Undecided is a copy where it is the quote, letter by letter. All the other is Beside
 // the place.
 // Where the row's quote is one part of its words, all marked text that stands directly beside that part, up to a copy, belongs
-// to the place. No text is a copy then where the place has changed, because it can be another part.
+// to the place, which is then Undecided only where marked text outside it contains the quote in the named block too. No text
+// is a copy where the place has changed, because it can be another part.
 // Where two blocks have the named id and both hold marked text, the row names none.
 func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 	runs := f.marks[row.Mark]
@@ -228,21 +229,29 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 	if err != nil {
 		return OwnPlace{}, false, err
 	}
-	place, found, err := f.choose(row, runs, parts, quoted)
+	place, rivals, found, err := f.choose(row, runs, parts, quoted)
 	if err != nil || !found {
 		return OwnPlace{}, false, err
 	}
-	whole, placed := row.Quote, []Range{place.Range}
+	var copies []Range
 	for _, other := range quoted {
-		if other.exact && !place.Undecided && (!row.QuoteIsPart || place.Quote == row.Quote) {
-			placed = append(placed, other.Range)
+		if other.exact && (!row.QuoteIsPart || place.Quote == row.Quote) {
+			copies = append(copies, other.Range)
 		}
 	}
-	if row.QuoteIsPart && !place.Undecided {
-		if place, err = f.withNeighbours(place, runs, parts, placed[1:]); err != nil {
+	if row.QuoteIsPart {
+		whole, err := f.withNeighbours(place, runs, parts, copies)
+		if err != nil {
 			return OwnPlace{}, false, err
 		}
-		placed[0] = place.Range
+		if !slices.ContainsFunc(rivals, func(rival quotedPlace) bool { return !withinOne(rival.Range, []Range{whole.Range}) }) {
+			place, rivals = whole, nil
+		}
+	}
+	place.Undecided = len(rivals) > 1
+	wanted, placed := row.Quote, []Range{place.Range}
+	if !place.Undecided {
+		placed = append(placed, copies...)
 	}
 	placed = JoinRanges(placed)
 	first, block, inOneRun, severalBlocks := -1, -1, true, false
@@ -276,7 +285,7 @@ func (f *PlaceFinder) Find(row PlaceRow) (OwnPlace, bool, error) {
 			}
 			place.Stays = slices.ContainsFunc(renamed, func(other quotedPlace) bool { return other.exact && !withinOne(other.Range, placed) })
 		}
-		place.IsPart = row.QuoteIsPart || !place.Stays && tearsQuote(whole, place)
+		place.IsPart = row.QuoteIsPart || !place.Stays && tearsQuote(wanted, place)
 	} else {
 		together := place.Quote != row.Quote && (severalBlocks || strings.Contains(place.Quote, row.Quote))
 		place.IsPart = row.QuoteIsPart && !together
@@ -350,10 +359,10 @@ func (f *PlaceFinder) holdsUnread(place Range) bool {
 	return false
 }
 
-func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart, quoted []quotedPlace) (OwnPlace, bool, error) {
-	together := func(parts []markedPart) (OwnPlace, bool, error) {
+func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart, quoted []quotedPlace) (place OwnPlace, rivals []quotedPlace, found bool, err error) {
+	together := func(parts []markedPart) (OwnPlace, []quotedPlace, bool, error) {
 		place, err := f.together(runs, parts)
-		return place, err == nil, err
+		return place, nil, err == nil, err
 	}
 	blocks := f.spans[row.BlockID]
 	marked := slices.DeleteFunc(slices.Clone(blocks), func(block BlockSpan) bool {
@@ -379,22 +388,18 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 		if len(marked) == 0 {
 			for _, block := range blocks {
 				if left, err := f.text.EachPlainIn(row.Quote, block.Content); err != nil || len(left) > 0 {
-					return OwnPlace{}, false, err
+					return OwnPlace{}, nil, false, err
 				}
 			}
 		}
 		return together(parts)
 	}
 	first := quoted[max(slices.IndexFunc(quoted, func(place quotedPlace) bool { return place.exact }), 0)]
-	place := OwnPlace{Range: first.Range, Quote: row.Quote, Attrs: first.attrs}
 	if first.parts != nil {
-		var err error
-		if place, err = f.together(runs, first.parts); err != nil {
-			return OwnPlace{}, false, err
-		}
+		place, _, found, err = together(first.parts)
+		return place, quoted, found, err
 	}
-	place.Undecided = len(quoted) > 1
-	return place, true, nil
+	return OwnPlace{Range: first.Range, Quote: row.Quote, Attrs: first.attrs}, quoted, true, nil
 }
 
 func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {

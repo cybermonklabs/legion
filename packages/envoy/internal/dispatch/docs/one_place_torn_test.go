@@ -16,7 +16,7 @@ var (
 	tornWhole = onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Other. | Tail.", quote: "blue sky", names: "block 1"}
 )
 
-const tornAccepted = "Intro. | A green | . | Other. | Tail."
+const tornAccepted = "Intro. | A green. | Other. | Tail."
 
 type tornWrite func(*testing.T, *onePlaceDocument)
 
@@ -110,7 +110,7 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 			{[]tornWrite{byAgent(model.EditOp{Op: "delete", Find: "Between."})}, tornWhole}}, tornAccepted},
 		{"the second half moved up to the first", onePlaceText, "blue sky", nil, []tornStep{tear,
 			{[]tornWrite{onPage(moveBlock(3, 2))}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Between. | Other. | Tail.", quote: "blue sky", names: "block 1"}}},
-			"Intro. | A green | . | Between. | Other. | Tail."},
+			"Intro. | A green. | Between. | Other. | Tail."},
 		{"the halves joined in one paragraph", onePlaceText, "blue sky", nil, []tornStep{tear,
 			{[]tornWrite{deleteBlockAt(2), onPage(joinHalves)}, onePlaceWant{drawn: "Intro. | A [blue sky]. | Other. | Tail.", quote: "blue sky"}}}, "Intro. | A green. | Other. | Tail."},
 		{"the first half changed while they are apart", onePlaceText, "blue sky", nil, []tornStep{tear,
@@ -154,11 +154,11 @@ func TestTornWordsAreOnePlaceAgainOnceTheyStandTogether(t *testing.T) {
 			{[]tornWrite{byUpload("Tail.", "Tail, blue sky.")}, onePlaceWant{drawn: "Intro. | Between. | Other. | blue sky | Tail, blue sky.", quote: "blue"}},
 			{[]tornWrite{onPage(putBlock(1, &first), putBlock(3, &again))}, onePlaceWant{drawn: "Intro. | A [blue] | Between. | [ sky]. | Other. | blue sky | Tail, blue sky.", quote: "blue"}},
 			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | A [blue] | [ sky]. | Other. | blue sky | Tail, blue sky.", quote: "blue sky"}}},
-			"Intro. | A green | . | Other. | blue sky | Tail, blue sky."},
+			"Intro. | A green. | Other. | blue sky | Tail, blue sky."},
 		{"three pieces, two of them together first", three, "red blue sky", nil, []tornStep{
 			{[]tornWrite{onPage(splitBlock(1, " sky"), splitBlock(1, " blue"), writeParagraph(2, "One."), writeParagraph(4, "Two."))},
 				onePlaceWant{drawn: "Intro. | [red] | One. | [ blue] | Two. | [ sky] | Tail.", quote: "red", names: "block 1"}},
-			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | [red] | [ blue] | Two. | [ sky] | Tail.", quote: "red blue", names: "block 1"}},
+			{[]tornWrite{deleteBlockAt(2)}, onePlaceWant{drawn: "Intro. | [red] | [ blue] | Two. | [ sky] | Tail.", quote: "red", names: "block 1"}},
 			{[]tornWrite{deleteBlockAt(3)}, onePlaceWant{drawn: "Intro. | [red] | [ blue] | [ sky] | Tail.", quote: "red blue sky", names: "block 1"}}},
 			"Intro. | green | Tail."},
 		{"no part of it: a copy and the original both changed, and then together", "Intro.\n\nblue sky\n\nOther.\n\nTail.\n", "blue sky", nil, []tornStep{
@@ -190,8 +190,10 @@ func TestListItemsThatLeaveTheirListAndComeBackKeepEachMark(t *testing.T) {
 		rows = append(rows,
 			tornRow{first + ": the second out and back, then the first out", markdown, "", []int{1, 2}, []tornStep{secondOut, back,
 				{[]tornWrite{onPage(moveOutOfTheList(0))}, out(second, first, second)}}, ""},
-			tornRow{first + ": the second out and back, then the first out by an upload", markdown, "", []int{1, 2}, []tornStep{secondOut, back,
-				{[]tornWrite{byUpload("- "+first+"\n- "+second+"\n", "- "+second+"\n\nBetween.\n\n"+first+"\n")}, out(second, first, second)}}, ""},
+			tornRow{first + ": the second out, and back by an upload", markdown, "", []int{1, 2}, []tornStep{secondOut,
+				{[]tornWrite{byUpload("- "+first+"\n\nBetween.\n\n"+second+"\n", "- "+first+"\n- "+second+"\n\nBetween.\n")},
+					onePlaceWant{drawn: "Intro. | [" + first + "] | [" + second + "] | Between. | Tail.", quote: first + " " + second, names: "bullet_list"}}},
+				"Intro. | green | Between. | Tail."},
 			tornRow{first + ": the two change places in one step", markdown, "", []int{1, 2}, []tornStep{secondOut,
 				{[]tornWrite{onPage(moveBack, moveOutOfTheList(0))}, out(second, first, first)}}, ""},
 			tornRow{first + ": the two change places in one step, then the first back", markdown, "", []int{1, 2}, []tornStep{secondOut,
@@ -199,7 +201,7 @@ func TestListItemsThatLeaveTheirListAndComeBackKeepEachMark(t *testing.T) {
 				{[]tornWrite{onPage(moveBack)}, onePlaceWant{drawn: "Intro. | [" + second + "] | [" + first + "] | Tail.", quote: second + " " + first, names: "bullet_list"}}},
 				"Intro. | green | Tail."},
 			tornRow{first + ": the first changed while the second is out", markdown, "", []int{1, 2}, []tornStep{secondOut,
-				{[]tornWrite{onPage(changeWords(1, first, changed))}, out(changed, second, changed)},
+				{[]tornWrite{onPage(changeWords(1, first, changed))}, out(changed, second, first)},
 				{[]tornWrite{onPage(moveBack)}, onePlaceWant{drawn: "Intro. | [" + changed + "] | [" + second + "] | Tail.", quote: changed + " " + second, names: "bullet_list"}}},
 				"Intro. | green | Tail."},
 		)
@@ -219,23 +221,24 @@ func TestTornWordsAreWholeAgainAfterAWriteThatLeftTheirQuoteAlone(t *testing.T) 
 			d.anchors[index].closed, d.anchors[index].quote = resolved, d.row(t, d.anchors[index]).quote
 		}
 	}
+	const asking = "\n:::ask{#region urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
 	for _, row := range []struct {
-		name     string
-		kinds    []onePlaceKind
-		together tornWrite
+		name, asking string
+		kinds        []onePlaceKind
+		together     tornWrite
 	}{
-		{"the comment is resolved meanwhile", []onePlaceKind{onePlaceOpenComment, onePlaceReplace}, func(t *testing.T, d *onePlaceDocument) {
+		{"the comment is resolved meanwhile", "", []onePlaceKind{onePlaceOpenComment, onePlaceReplace}, func(t *testing.T, d *onePlaceDocument) {
 			setResolved(t, d, true)
 			deleteBlockAt(2)(t, d)
 			d.settle(t)
 			d.require(t, tornWhole)
 			setResolved(t, d, false)
 		}},
-		{"the copy lock is busy", tornAnchors, func(t *testing.T, d *onePlaceDocument) {
-			deleteBlockAt(2)(t, d)
+		{"the copy lock is busy", asking, tornAnchors, func(t *testing.T, d *onePlaceDocument) {
+			d.peerEdits(t, cutBlock(6, new(*pmdoc.Node)), cutBlock(2, new(*pmdoc.Node)))
 			settleWhileTheCopyLockIsBusy(t, d.service, d.artifactID)
 		}},
-		{"a release that does not know the part writes the quote", tornAnchors, func(t *testing.T, d *onePlaceDocument) {
+		{"a release that does not know the part writes the quote", "", tornAnchors, func(t *testing.T, d *onePlaceDocument) {
 			onPage(changeWords(1, "blue", "azure"))(t, d)
 			d.storeQuote(t, "azure")
 			onPage(changeWords(1, "azure", "blue"), cutBlock(2, new(*pmdoc.Node)))(t, d)
@@ -243,11 +246,21 @@ func TestTornWordsAreWholeAgainAfterAWriteThatLeftTheirQuoteAlone(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			d := newOnePlaceDocument(t, newOnePlaceService(t), onePlaceText, "blue sky", row.kinds...)
+			service := newOnePlaceService(t)
+			createDocument(t, service.store, "# The issue of the comments")
+			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# First")}
+			seedServiceText(t, service, d.artifactID, onePlaceText+row.asking)
+			for _, kind := range row.kinds {
+				d.anchorOn(t, "blue sky", kind)
+			}
 			d.settle(t)
 			tearWords()(t, d)
 			d.settle(t)
-			d.require(t, tornApart)
+			apart := tornApart
+			if row.asking != "" {
+				apart.drawn += " | Which region?"
+			}
+			d.require(t, apart)
 			row.together(t, d)
 			d.peerEdits(t, changeWords(4, "Tail.", "End."))
 			d.settle(t)

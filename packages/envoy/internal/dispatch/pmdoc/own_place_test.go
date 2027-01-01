@@ -380,6 +380,9 @@ func TestAPlaceOfOnePartTakesTheMarkedTextThatTouchesIt(t *testing.T) {
 		{"a copy between the parts", "own:[blue]|y:[blue]|z:[sky]", "blue", true, "own:[blue]|y:blue|z:sky", "blue", []string{"sky"}, true},
 		{"the quote moved out while the other part came back", "own:[blue sky]|x:x|y:[blue]", "blue", true, "own:[blue sky]|x:x|y:blue", "blue sky", []string{"blue"}, true},
 		{"the same with no part recorded", "own:[blue sky]|x:x|y:[blue]", "blue", false, "own:[blue sky]|x:x|y:blue", "blue sky", nil, false},
+		{"together, and both parts hold the quote", "x:x|y:[pump]|z:[pump twice]", "pump", true, "x:x|y:[pump]|z:[pump twice]", "pump pump twice", nil, false},
+		{"together in the other order", "x:x|y:[pump twice]|z:[pump]", "pump", true, "x:x|y:[pump twice]|z:[pump]", "pump twice pump", nil, false},
+		{"together and changed, and both parts hold the quote", "x:x|y:[pumps]|z:[pump twice]", "pump", true, "x:x|y:[pumps]|z:[pump twice]", "pumps pump twice", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			doc, find := placeLayout(row.text), PlaceRow{Mark: MarkRef{Type: "proofComment", ID: "c1"}, Quote: row.quote, BlockID: "own", QuoteIsPart: row.part}
