@@ -37,6 +37,7 @@ type release70Listener struct {
 	roles        []string
 	rolesOnSend  []string
 	registryRead int
+	registryDown bool
 }
 
 func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -45,6 +46,11 @@ func (l *release70Listener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer l.mu.Unlock()
 	if session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/"); found && r.Method == http.MethodGet {
 		l.registryRead++
+		if l.registryDown && len(l.sends) > 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"the registry cannot be read"}`))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{SessionID: session, State: listenerwire.SessionLive, Roles: slices.Clone(l.roles)})
 		return
 	}
@@ -590,6 +596,49 @@ func TestTheCarrierFailsARunWhoseRecipientTookAControllerRoleDuringTheSend(t *te
 	rig.listener.mu.Unlock()
 	if reads < 2 {
 		t.Fatalf("the carrier read the recipient's roles %d times, want once before and once after the send", reads)
+	}
+	if sends, _ := rig.listener.taken(); len(sends) != 1 {
+		t.Fatalf("the listener stored %d copies, want the one copy that the bound accepts for this race, delivered with no keep", len(sends))
+	}
+	code, printed = rig.carry(t)
+	line = "definition " + rig.id + ": session " + carriedWriter + ": controller: the recipient holds the controller role " + carriedController
+	if code != 0 || !strings.Contains(printed, line) {
+		t.Fatalf("the next run exited %d, want 0 with %q: an unproven question stays listed until a run proves it\n%s", code, line, printed)
+	}
+	if sends, _ := rig.listener.taken(); len(sends) != 1 {
+		t.Fatalf("the listener stored %d copies after the next run, want still the one copy", len(sends))
+	}
+}
+
+func TestTheCarrierListsAnUnprovenQuestionAgainUntilARunProvesIt(t *testing.T) {
+	t.Parallel()
+	rig := newCarrierRig(t)
+	rig.sendAsThisRelease(t)
+	rig.age(t, time.Hour)
+	rig.lapseAsRelease82(t)
+	rig.listener.mu.Lock()
+	rig.listener.registryDown = true
+	rig.listener.mu.Unlock()
+	line := "definition " + rig.id + ": session " + carriedWriter + ": unproven: "
+	for run := 1; run <= 2; run++ {
+		if code, printed := rig.carry(t); code != 3 || !strings.Contains(printed, line) || !strings.Contains(printed, ", unproven 1\n") {
+			t.Fatalf("run %d exited %d, want 3 with %q and the question counted unproven\n%s", run, code, line, printed)
+		}
+	}
+	if sends, _ := rig.listener.taken(); len(sends) != 1 {
+		t.Fatalf("the listener stored %d copies, want one: a run sends nothing while the recipient's roles cannot be read", len(sends))
+	}
+	rig.listener.mu.Lock()
+	rig.listener.registryDown = false
+	rig.listener.mu.Unlock()
+	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "definition "+rig.id+": session "+carriedWriter+": delivered\n") {
+		t.Fatalf("the run after the roles read again exited %d, want 0 with the question delivered\n%s", code, printed)
+	}
+	if sends, _ := rig.listener.taken(); len(sends) != 2 || sends[1].IdempotencyKey != "definition:"+rig.id || sends[0].IdempotencyKey != sends[1].IdempotencyKey {
+		t.Fatalf("the listener took %+v, want the question sent again under its own key definition:%s", sends, rig.id)
+	}
+	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
+		t.Fatalf("the last run exited %d, want 0 with nothing owed\n%s", code, printed)
 	}
 }
 
