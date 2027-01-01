@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index 5aa2b566ee84..6aaa9cfcb566 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -3394,7 +3394,7 @@ func (m *Machine) died(ctx context.Context, observation runtime.Observation) err
+ 	if Charges(o) {
+ 		m.sessionEnded(diedEnding(slices.Contains(unready, m.claim.State), m.claim.LastDeathCause))
+ 	}
+-	if m.chargeDeath(o) {
++	if m.chargeDeath(o) && m.claim.Budgets.Deaths > m.deps.Limits.LaunchFailures {
+ 		return m.fail(ctx, failureCause(o), DeathsRanOut)
+ 	}
+ 	if Charges(o) {

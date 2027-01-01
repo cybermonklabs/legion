@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/workflow/owner_acceptance.go b/packages/daemon/internal/workflow/owner_acceptance.go
+index 29d373124dca..b437a3b4d3e5 100644
+--- a/packages/daemon/internal/workflow/owner_acceptance.go
++++ b/packages/daemon/internal/workflow/owner_acceptance.go
+@@ -329,7 +329,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
+ 		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+ 			continue
+ 		}
+-		if restart, err := e.restartFailedOwner(ctx, tx, issue, false, supervise.BudgetRanOut(run.Claim.Failure), false); err != nil || restart != ownerRestarted {
++		if restart, err := e.restartFailedOwner(ctx, tx, issue, false, false, false); err != nil || restart != ownerRestarted {
+ 			if err != nil {
+ 				return err
+ 			}

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
+index ab571106e601..ac2547d9ffc0 100644
+--- a/packages/daemon/internal/supervise/budgets.go
++++ b/packages/daemon/internal/supervise/budgets.go
+@@ -162,7 +162,7 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
+ 	return m.launchBudgetSpent()
+ }
+ 
+-const launchFailureWindow = time.Hour
++const launchFailureWindow = 2 * time.Hour
+ 
+ func (m *Machine) recordLaunchFailure() {
+ 	now := m.deps.Clock.Now()

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/workflow/owner_acceptance.go b/packages/daemon/internal/workflow/owner_acceptance.go
+index 29d373124dca..dceb5c042984 100644
+--- a/packages/daemon/internal/workflow/owner_acceptance.go
++++ b/packages/daemon/internal/workflow/owner_acceptance.go
+@@ -242,9 +242,6 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
+ 	case ownerRestarted:
+ 	case ownerStartQueued:
+ 		start = "a start of it is queued already"
+-	case ownerRanOut:
+-		return fmt.Sprintf("%[1]s's own architect failed at its acceptance, which only it is told, and the failure ran out its failure budget, "+
+-			"so the daemon does not start it again; its notices come to you. Ask a person whether to retry it or to park %[1]s", issue.Key)
+ 	default:
+ 		return fmt.Sprintf("%[1]s's own architect failed; its notices come to you until it runs again, and the daemon starts it again at %[1]s's next phase start", issue.Key)
+ 	}

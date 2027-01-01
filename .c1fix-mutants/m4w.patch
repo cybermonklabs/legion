@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/supervise/ran_out.go b/packages/daemon/internal/supervise/ran_out.go
+index 711b31ca73e7..c1e10962d415 100644
+--- a/packages/daemon/internal/supervise/ran_out.go
++++ b/packages/daemon/internal/supervise/ran_out.go
+@@ -86,5 +86,5 @@ func (m *Machine) forgiveLaunchFailures() {
+ 
+ // stayedUp answers whether the claim's run since its last ready stayed up for launchFailureWindow by now.
+ func (c Claim) stayedUp(now time.Time) bool {
+-	return !c.LastReady.IsZero() && c.LastStartFailureAt.IsZero() && !now.Before(c.LastReady.Add(launchFailureWindow))
++	return !c.LastReady.IsZero() && c.LastStartFailureAt.IsZero() && now.After(c.LastReady.Add(launchFailureWindow))
+ }

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/supervise/budgets.go b/packages/daemon/internal/supervise/budgets.go
+index ab571106e601..ea4e4a9504c0 100644
+--- a/packages/daemon/internal/supervise/budgets.go
++++ b/packages/daemon/internal/supervise/budgets.go
+@@ -124,7 +124,7 @@ func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
+ 		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh; its launch failures ran out", err)
+ 		return true
+ 	}
+-	return !pending
++	return false
+ }
+ 
+ func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
