@@ -1269,12 +1269,12 @@ func TestTaskTesterReportWithUntracedChecksMustNameItsFailedTasks(t *testing.T) 
 	}
 	facts := report.Facts{Summary: "Ran the test's own pull request", Commit: apitest.TaskWorkflowHead, Body: "{}"}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "fail"))
-	apitest.RequireRefusedNaming(t, "a report with the check failed and no failed_tasks", f.Submit(t, attempt, binding, tester, facts),
+	apitest.RequireRefused(t, f.Submit(t, attempt, binding, tester, facts),
 		http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, proof("no", "no_result"))
 	stated := facts
 	stated.Verdict = "fail"
-	apitest.RequireRefusedNaming(t, "a waiting report that states a failure and names no failed_tasks", f.Submit(t, attempt, binding, tester, stated),
+	apitest.RequireRefused(t, f.Submit(t, attempt, binding, tester, stated),
 		http.StatusBadRequest, "RUN_REPORT_INPUT", "failed_tasks")
 	receipt := f.ReportFor(t, attempt, binding, tester, facts)
 	f.RequireStoredDecision(t, receipt.ID, "waiting")

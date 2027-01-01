@@ -3797,7 +3797,7 @@ func taskSeparatelyMerges(snapshot dispatch.WorkflowSnapshot, task dispatch.Work
 }
 
 func taskProducesWork(task dispatch.WorkflowTask) bool {
-	return task.Role == "implementer" || task.Type == "implementation" || task.Role == "joiner" || task.Type == "joining"
+	return report.IsProducerTask(task.Role, task.Type, task.Attests)
 }
 
 // taskNeedsTask reports whether task needs task id, by name or by a same-issue reference to the key of id's live slot.
@@ -3853,11 +3853,21 @@ func taskNamesPull(repository string, number int, pull dispatch.WorkflowPull) bo
 // and the head is work it does not hold, such as a checker's edit on the way to merging the implementer's input: the
 // failure has no implementer, so it goes to the checker or else the architect rather than reopening the input.
 func taskWorkCanBeHead(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, head string) bool {
-	at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
-	if slot.Attempt == "" || at < 0 {
-		return true
+	if slot.Attempt == "" {
+		return !slices.ContainsFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool {
+			return task.ID == slot.ID && len(task.Attests) != 0
+		})
 	}
-	reported := snapshot.Attempts[at].Report
+	attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+	if !found {
+		return false
+	}
+	if len(attempt.Definition.Attests) != 0 {
+		if _, produced := taskCheckedWorkLaunch(attempt); !produced {
+			return false
+		}
+	}
+	reported := attempt.Report
 	return reported == nil || reported.Commit == "" || strings.EqualFold(reported.Commit, head)
 }
 
