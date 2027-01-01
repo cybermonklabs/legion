@@ -39,8 +39,14 @@ Set `Late` on an edge where a save can write the row before its source: the inse
 In a table with `Writer`, an entry that names no project takes the project of a session: of the agent that wrote it, of the agent that a message goes to, or of the agent whose conversation a file is put into. A delivery also takes the project of the agent that wrote its error text, and a definition that of the agent that answered it (`awaitedTextAuthorStep`). While that session has no row in `agent_sessions`, or a row without a project, the entry keeps no keys, and what its trigger found out about the recipient is not kept either (`awaitedSessionStep`).
 The key fill makes the rows of the sessions and gives them their projects before it begins the entry's table. From that beginning on (`key_fills.started_at` of the table) a session without a project is known to have none, and the entry belongs to its writer alone.
 A function that reads `agent_sessions` needs an entry in `sessionEntries` (`row_security_awaited_session_test.go`), or a reason why the lack of a row decides nothing.
-The source of an issue that an agent holds has no target projects while its request stores no source of the kind `session` (`unnamedHolderStep`): the answer can name that agent, and once the agent lets the issue go, no row says who held it.
+
+**A row of the command bar that nobody can place is closed.**
+Every other table leaves a row without second projects until its source has keys, and every full member reads a row without them.
+In the tables of the command bar (`ClosedUnplaced`) the source of some rows never comes, so such a row takes the closed mark when it is written: the source of an issue that an agent holds while its request names no agent (`unnamedHolder`), what a run stored before runs noted their sources (`GoingRunShapeWithSources`), and each row that copies a closed one (`closedCopies`).
 A source that names an agent has to be written before the one of the issue, and a source that is finished stays finished when an agent takes the issue later.
+
+**The event of a reply holds the first words of the message that it answers (`reply_body`), so it takes that message's keys beside those of the reply.**
+The step `messages_reply_previews` of the key fill adds them to the events from before, because the step of `events` passes over an event that has keys.
 
 **A message reaches the agent that it is addressed to, also where its writer may not see that agent.**
 A message that names no project takes the project of the agent only where its writer may see the agent.
@@ -1075,6 +1081,55 @@ That run finds the project only where something else names it: such an answer st
 While row security is off and nobody is limited, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
 Once row security is on or a person is limited, such a request is refused instead.
 
+### Direct posts
+
+A direct post is a comment with a `direct_session_id`, without an issue and a document.
+Its writer, the agent and the post that it answers say who reads it,
+as they do for a message (`placeDirectPosts` in [`row_security_direct_posts.go`](row_security_direct_posts.go)).
+`comments` therefore has two stamps, and the condition of its triggers says which one a row takes.
+PostgreSQL loads a trigger's function only when the trigger runs, so a comment of an issue or a document never pays for the long one.
+Keep the two apart when you change either.
+
+A comment that Dispatch makes from a message takes what the message knows about its writer and its agent, also while both wait for the key fill.
+That shows the comment to nobody.
+The release pass `moved-post-writers-copy` does the same for the comments from before, and writes the row `moved_post_writers` in `key_fills`.
+Its `done_at` says that nothing was left when the pass ran.
+What the key fill teaches a message after that comes to its comment in the step `comments`.
+
+Before a release lets somebody edit a direct post, the stamp has to take the keys from the edit, and the older texts in `comment_block_texts` have to keep theirs.
+
+The steps `direct_posts_broadcasts`, `direct_posts_request_keys` and `direct_posts` come after the walks over the tables.
+They stamp each row again that took its keys while the post had none, because a walk passes by a row that looks whole.
+The row of `direct_posts` says that every direct post, and every row that takes keys from one, has them.
+
+A row takes no keys from a row that has none yet.
+So the key fill walks over a table after the tables in `takesKeysFrom`, and leaves it out of a round that could not finish one of them.
+When a change gives a table a new source, a fill that is under way can have passed the table already.
+The change's migration then begins that step again unless the step of the source has ended, or where a stored row still lacks the keys of the new source, as `20270101140100_direct_posts_fill` does.
+
+That file pauses each fill of which it begins a step again.
+It leaves a fill that has not begun as it is, and what follows is not for that one: the same update would start it.
+The server of the release before goes on with a fill until the release has replaced it, and past the comments it does not come back to them in that round.
+So let the fill go on with `update key_fill_control set paused = false;` once no such server runs.
+One that comes to `comments` stops the fill by itself, because it does not know the stamp of direct posts.
+Nothing of that batch is written, `stopped_because` names the trigger, and `envoy-dispatch key-fill clear-stop --stop <that text> --repair <what was repaired>` comes before the update.
+
+Before you drop the message tables:
+
+- Ask whether every message has its comment, and whether `moved_post_writers` has its `done_at`.
+- Drop them before the key fill begins the step `messages`, or after the steps `comments`,
+  `comment_deliveries_error_author` and `comment_deliveries` have ended.
+  In between, a message can know more than its comment.
+- Compare each message and each attempt with its comment in the transaction that drops the tables, and keep the tables at a difference.
+  The release pass `moved-post-writers-copy` ends well when the tables go while it runs, because it relies on this.
+- Replace every function that reads them first.
+  The stamps of `broadcasts`, `comments`, `comment_deliveries` and `events` do.
+- Set the `done_at` of a step only where its own table goes too.
+  A step with a `done_at` never runs again, in a later build either.
+- Leave `comment_deliveries_error_author` and `comment_deliveries_error_receipts` as they are, although they read `messages`.
+  The second one gives an error's text in `events` the projects of whoever wrote it, and without it people read that text who may not read the delivery.
+  The key fill of a server that goes back to this build stops there for the missing table and opens nothing.
+
 ## Meaning vectors
 
 Deleting, moving or re-embedding a vector can leave dead HNSW entries until vacuum index cleanup; PostgreSQL filters dead rows, but stale candidates can still reduce recall.
@@ -1378,15 +1433,22 @@ A search with quotes tests the words of every row that holds them all, and long 
 After a restart of the database's machine all of them are on the disk.
 On a copy of production without uploaded files, two such searches then took 12 s with four worker processes, and about 1 s with the pages in memory.
 
-With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, `search_items_search`, the table and the long texts, in this order.
+With `DISPATCH_SEARCH_KEYWORD_LIST=one`, one `worker` process reads these pages once after each start of the database (`RunSearchPagesWarm`): the index of the long texts, the table, the long texts and `search_items_search`, in this order.
 It reads them with the mode `read` of `pg_prewarm`, which fills the memory of the machine and leaves shared buffers to the graphs.
-It leaves out the relation with which they would exceed `effective_cache_size`, and each one after it.
-It stops after 10 minutes.
+`search_items_search` comes last, because a phrase reads only a few hundred of its pages.
+The pass reads no more than `effective_cache_size`: it reads the relation that no longer fits from its start as far as there is room, and none after it.
+It stops after 10 minutes, or where it has more than 24 GB to read, after the time that they take at 40 MB/s.
+It holds its lease as long as it runs: the lease belongs to its session and has no limit of time, and no other process begins a pass meanwhile.
+A pass in which a read fails is not recorded: the process tries again a minute later, three times at most for one start of the database.
 It cannot tell whether the machine restarted or PostgreSQL alone, so it also reads pages that are still in memory.
 
 The pass needs the extension `pg_prewarm`, as the prewarm below does.
 Where Dispatch's login may not create it, the pass logs that and reads nothing.
 At its end it logs `dispatch: read the pages of search_items into the memory of the database's machine`, with the bytes and the seconds.
+Its field `complete` is true when the pass read all four relations to their ends.
+Otherwise `left_out` names each relation that it did not, with the bytes left and the reason: `no room in memory` where `effective_cache_size` leaves them out, `out of time` where the limit does.
+A pass in which a read failed does not write this line.
+After the third failed pass the process logs `dispatch: reading the pages of search_items failed too often for this start of the database; this process does not try again before the next one`.
 
 ### Shared buffers and the prewarm
 

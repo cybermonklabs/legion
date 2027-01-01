@@ -148,6 +148,7 @@ func (b *inbox) nowRead(sessions iter.Seq[string], words uint64, isWhole bool) (
 
 func (b *inbox) leaves(session string) {
 	delete(b.others, session)
+	b.regiven.endsStretches(b.calls, func(of string) bool { return of == session })
 	isIts := func(i *boxItem) bool { return i.state != open && i.copy != nil && i.session() == session }
 	b.items, b.kept = slices.DeleteFunc(b.items, isIts), slices.DeleteFunc(b.kept, func(i *boxItem) bool { return i.session() == session })
 }
@@ -240,10 +241,11 @@ func (b *inbox) unconfirmed() (ids []string) {
 		return !b.anyBox(func(m *mailbox) bool { return m.store == c.store && c.Seq <= m.stands.Seq })
 	}
 	for id, k := range b.known {
-		if k.isHandedOver && len(k.copies) == 0 || (k.end == endHandled || k.isHandedOver) && slices.ContainsFunc(k.copies, isOpen) {
+		if !b.isOwnRead() && b.mayLieInTheOwn(k) || k.isHandedOver && len(k.copies) == 0 || (k.end == endHandled || k.isHandedOver) && slices.ContainsFunc(k.copies, isOpen) {
 			ids = append(ids, id)
 		}
 	}
+	ids = append(ids, b.regiven.unconfirmed()...)
 	slices.Sort(ids)
 	return ids
 }

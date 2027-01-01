@@ -40,6 +40,19 @@ const HELD_CALL_BOUND_MS = 1_500;
 const STUCK_TOOL = "recovery_stuck_tool";
 const testDirectory = temporaryDirectories("controller-recovery");
 
+async function reportsNoHeldMessage(request: Request): Promise<boolean> {
+  const id = /^\/api\/v2\/agents\/([^/]+)$/.exec(new URL(request.url).pathname)?.[1];
+  if (request.method !== "PATCH" || id === undefined) return false;
+  const report = { actor: { kind: "session", id }, held_messages: { count: 0 } };
+  return Bun.deepEquals(await request.json(), report, true);
+}
+
+async function recordWrite(writes: string[], request: Request): Promise<void> {
+  if (request.method === "GET" || request.method === "HEAD") return;
+  if (await reportsNoHeldMessage(request)) return;
+  writes.push(`${request.method} ${new URL(request.url).pathname}`);
+}
+
 const heldToolExtension = `
 export default function (pi) {
   const gate = process.env.TEST_TOOL_GATE;
@@ -103,10 +116,8 @@ test.skipIf(skip).each([
     const dispatch = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(request) {
-        if (request.method !== "GET" && request.method !== "HEAD") {
-          writes.push(`${request.method} ${new URL(request.url).pathname}`);
-        }
+      async fetch(request) {
+        await recordWrite(writes, request);
         return new Response(null, { status: 404 });
       },
     });
@@ -178,11 +189,9 @@ test.skipIf(skip)(
     const dispatch = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(request) {
+      async fetch(request) {
+        await recordWrite(writes, request);
         const url = new URL(request.url);
-        if (request.method !== "GET" && request.method !== "HEAD") {
-          writes.push(`${request.method} ${url.pathname}`);
-        }
         if (
           url.pathname === "/api/v1/issues" &&
           url.searchParams.get("label") === "person-request"
