@@ -143,6 +143,8 @@ func (s *Switches) AwaitParkedAppend(ctx context.Context, artifactID string) {
 	if s == nil {
 		return
 	}
+	ctx, stop := context.WithTimeout(ctx, 18*time.Second)
+	defer stop()
 	s.awaitUnnamed(ctx, &s.parkedAppendPause, artifactID)
 }
 

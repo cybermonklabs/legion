@@ -747,3 +747,85 @@ func waitPastTheClose(t *testing.T, pair *dispatchPair, key string, past time.Du
 		t.Fatalf("the database's clock stands %.3fs past %s's close, want at least %v", since, key, past)
 	}
 }
+
+func lateProbe(t *testing.T, parked, gone, second bool) {
+	t.Helper()
+	dispatchSlots.reserve(t, 2)
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
+	run.sendWhileTheAgentWrites(t)
+	var burst []*keptEdit
+	var gate pgx.Tx
+	if parked {
+		run.pair.a.call(t, http.MethodPut, "/api/v1/artifacts/_test/safe-delete", fmt.Sprintf(`{"parked_append_pause":%q}`, run.artifactID), http.StatusNoContent)
+		skipped := run.browser.sendSkipping(t, run.ledger.marker(browserWriter), true)
+		burst = append(burst, skipped, run.browser.sendSkipping(t, run.ledger.marker(browserWriter), false))
+		run.browser.barrier(t)
+	} else {
+		gate = holdDocUpdates(t, run.pair)
+		burst = append(burst, run.browser.send(t, run.ledger.marker(browserWriter)))
+		roomAppendsWaitingOnTheLock(t, run.pair)
+		run.pair.a.holdPersistence(t, run.artifactID, 18*time.Second)
+		behind := run.sendUnansweredBurst(t)
+		burst = append(burst, behind[:]...)
+	}
+	if second {
+		project := uniqueProjectKey(t, "LATE")
+		run.pair.a.createProject(t, project, "Late")
+		_, other := run.pair.a.createIssueIn(t, project, "A held save", "Held.")
+		page := openStatusPeer(t, run.pair.a, dispatchTestLogin, other)
+		gate = holdDocUpdates(t, run.pair)
+		page.send(t, run.ledger.marker(browserWriter))
+		roomAppendsWaitingOnTheLock(t, run.pair)
+	}
+	if gone {
+		_ = run.browser.current().conn.Close()
+		run.browser.awaitEnd(t)
+		time.Sleep(2 * time.Second)
+	}
+	began := time.Now()
+	output := len(run.pair.a.Output.String())
+	run.pair.a.Terminate(t)
+	if gate != nil {
+		run.awaitExitHeldByTheAppends(t)
+		if err := gate.Rollback(testwait.Context(t)); err != nil {
+			t.Fatalf("release the appends: %v", err)
+		}
+		t.Logf("PROBE %s the lock went %s after the stop began", t.Name(), time.Since(began))
+	}
+	run.pair.a.WaitExit(t, "SIGTERM")
+	t.Logf("PROBE %s A exited %s after the stop began", t.Name(), time.Since(began))
+	stored := countMarkers(storedText(t, run.pair, run.artifactID))
+	line := ""
+	for _, edit := range burst {
+		line += fmt.Sprintf(" %s=%d", edit.marker, stored[edit.marker])
+	}
+	var rows int
+	if err := run.pair.database.Pool.QueryRow(context.Background(), `select count(*) from doc_updates where artifact_id = $1 and position(convert_to($2, 'UTF8') in update) > 0`,
+		run.artifactID, burst[len(burst)-1].marker).Scan(&rows); err != nil {
+		t.Logf("PROBE %s count the rows of the last edit: %v", t.Name(), err)
+	}
+	t.Logf("PROBE %s stored:%s; rows that hold the last edit: %d", t.Name(), line, rows)
+	for _, row := range strings.Split(run.pair.a.Output.String()[output:], "\n") {
+		if strings.Contains(row, "WARN") || strings.Contains(row, "shutting down") || strings.Contains(row, "/ws/doc/") {
+			t.Logf("PROBE-A %s %s", t.Name(), row)
+		}
+	}
+}
+
+func TestLateProbe(t *testing.T) {
+	t.Parallel()
+	for _, probe := range []struct {
+		name                 string
+		parked, gone, second bool
+	}{
+		{"parked-open-1", true, false, false}, {"parked-open-2", true, false, false}, {"parked-open-3", true, false, false},
+		{"parked-gone-1", true, true, false}, {"parked-gone-2", true, true, false}, {"parked-gone-3", true, true, false},
+		{"parked-beside-a-held-save-1", true, false, true}, {"parked-beside-a-held-save-2", true, false, true}, {"parked-beside-a-held-save-3", true, false, true},
+		{"queued-gone-1", false, true, false}, {"queued-gone-2", false, true, false}, {"queued-gone-3", false, true, false},
+	} {
+		t.Run(probe.name, func(t *testing.T) {
+			t.Parallel()
+			lateProbe(t, probe.parked, probe.gone, probe.second)
+		})
+	}
+}
