@@ -259,6 +259,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It refuses new or changed test failures and missing test results.
+  On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.
+  A previous test can run a subtest for each column of a table and fail the one for a column it does not know, as 49.0.0's `TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement` does, and such a subtest has no untouched result to compare with.
+  The check reports each such name as not covered.
   It reports identical failures on both schemas as uncovered cases.
   A failure is identical when the test wrote the same output on both schemas, with the result lines of its subtests in name order.
   For a test that fails on both schemas, the comparison keeps every line the test writes: its result lines, the `t.Log`, `t.Error`, `t.Fatal` and `T.Output` lines that start with four spaces, and all panic or timeout output from its first `panic: ` or `fatal error: ` line on.

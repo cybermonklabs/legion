@@ -1997,7 +1997,7 @@ func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0)
+			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0, nil)
 			if tc.wantError == "" && err != nil || tc.wantError != "" && (err == nil || !strings.Contains(err.Error(), tc.wantError)) {
 				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantError)
 			}
@@ -2166,6 +2166,35 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 				t.Errorf("the replay ran an old catalog assertion:\n%s", out.String())
 			}
 		})
+	}
+}
+
+// TestAddedColumnsNamesEachTableColumnANewMigrationAdds reads the columns that a migration adds, as
+// the names that an old test gives its subtests: <table>.<column>, whatever schema the statement names.
+func TestAddedColumnsNamesEachTableColumnANewMigrationAdds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"#19287's migration, two columns in one statement",
+			"alter table claims\n  add column architect_exit_streak integer not null default 0,\n  add column architect_exit_step text not null default '';\n",
+			[]string{"claims.architect_exit_streak", "claims.architect_exit_step"}},
+		{"two statements", "alter table claims add column operator_tree boolean;\nalter table claims add column tree_left boolean;\n",
+			[]string{"claims.operator_tree", "claims.tree_left"}},
+		{"a schema-qualified table and IF NOT EXISTS", "alter table if exists public.claims add column if not exists tree_left boolean;",
+			[]string{"claims.tree_left"}},
+		{"a new table's columns and not its constraints", "create table if not exists public.goal_notes (id bigint primary key, body text not null, unique (id, body));",
+			[]string{"goal_notes.id", "goal_notes.body"}},
+		{"an attribute of a composite type", "alter type claim_state add attribute reason text;", nil},
+		{"statements that add no column",
+			"alter table claims drop column deaths;\nalter table claims rename column step to stage;\nalter table claims alter column deaths set default 0;\ncreate index claims_deaths on claims (deaths);\n",
+			nil},
+		{"SQL the parser refuses", "alter table claims add column (;", nil},
+	} {
+		if got := addedColumns(tc.sql); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: addedColumns = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
