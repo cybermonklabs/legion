@@ -88,11 +88,15 @@ func commitNamedVersion(t *testing.T, service *Service, artifactID string, actor
 func editAsConnectedPeer(t *testing.T, service *Service, artifactID string, connection uint64, actor model.Actor, edit func(*pmdoc.Node) *pmdoc.Node) {
 	t.Helper()
 	phase := time.Now()
+	done := measureFixtureSQL(t, service, "connected_peer_load_sql")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("warm the room for %s's edit: %v", actor.ID, err)
 	}
+	done()
 	docsFixtureElapsed(t, "peer_room_load", phase)
 	phase = time.Now()
+	done = measureFixtureSQL(t, service, "connected_peer_apply_sql")
+	defer done()
 	service.addConnection(artifactID, connection, actor)
 	editAsPeer(t, service, artifactID, edit)
 	service.removeConnection(artifactID, connection)

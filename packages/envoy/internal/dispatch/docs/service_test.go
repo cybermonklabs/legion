@@ -1,10 +1,14 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgproto3"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -110,6 +114,7 @@ func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger
 	service := New(deps)
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
+		defer docsFixtureElapsed(t, "service_shutdown", time.Now())
 		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
@@ -132,9 +137,149 @@ func newTestService(t *testing.T) (*Service, string) {
 	return newTestServiceTo(t, nil)
 }
 
+type fixtureSQLKey struct{}
+
+type fixtureSQLSpan struct {
+	phase     string
+	statement string
+	start     time.Time
+}
+
+type fixtureSQLSample struct {
+	elapsed time.Duration
+	count   int
+}
+
+type fixtureSQLMeter struct {
+	mu         sync.Mutex
+	phase      string
+	statements map[string]fixtureSQLSample
+	frontend   map[string]int
+}
+
+var fixtureSQLServices sync.Map
+
+func (m *fixtureSQLMeter) start(ctx context.Context, statement string) context.Context {
+	m.mu.Lock()
+	phase := m.phase
+	m.mu.Unlock()
+	return context.WithValue(ctx, fixtureSQLKey{}, fixtureSQLSpan{phase, statement, time.Now()})
+}
+
+func (m *fixtureSQLMeter) record(phase, statement string, elapsed time.Duration) {
+	if phase == "" {
+		return
+	}
+	key := phase + " / " + statement
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sample := m.statements[key]
+	sample.elapsed += elapsed
+	sample.count++
+	m.statements[key] = sample
+}
+
+func (m *fixtureSQLMeter) end(ctx context.Context) {
+	if span, ok := ctx.Value(fixtureSQLKey{}).(fixtureSQLSpan); ok {
+		m.record(span.phase, span.statement, time.Since(span.start))
+	}
+}
+
+func (m *fixtureSQLMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return m.start(ctx, strings.Join(strings.Fields(data.SQL), " "))
+}
+func (m *fixtureSQLMeter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	m.end(ctx)
+}
+func (m *fixtureSQLMeter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return m.start(ctx, "[batch envelope]")
+}
+func (m *fixtureSQLMeter) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if span, ok := ctx.Value(fixtureSQLKey{}).(fixtureSQLSpan); ok {
+		m.record(span.phase, "[batch statement] "+strings.Join(strings.Fields(data.SQL), " "), time.Since(data.ReadStartTime))
+	}
+}
+func (m *fixtureSQLMeter) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchEndData) {
+	m.end(ctx)
+}
+func (m *fixtureSQLMeter) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	return m.start(ctx, "[COPY] "+data.TableName.Sanitize())
+}
+func (m *fixtureSQLMeter) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromEndData) {
+	m.end(ctx)
+}
+func (m *fixtureSQLMeter) TracePrepareStart(ctx context.Context, _ *pgx.Conn, data pgx.TracePrepareStartData) context.Context {
+	return m.start(ctx, "[prepare] "+strings.Join(strings.Fields(data.SQL), " "))
+}
+func (m *fixtureSQLMeter) TracePrepareEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TracePrepareEndData) {
+	m.end(ctx)
+}
+
+func (m *fixtureSQLMeter) Write(p []byte) (int, error) {
+	// Trace starts after authentication. Discard every argument and payload.
+	_, rest, found := bytes.Cut(p, []byte{'\t'})
+	if found {
+		message, _, ok := bytes.Cut(rest, []byte{'\t'})
+		if ok && (bytes.Equal(message, []byte("Query")) || bytes.Equal(message, []byte("Sync")) || bytes.Equal(message, []byte("Flush")) || bytes.Equal(message, []byte("ReadyForQuery"))) {
+			m.mu.Lock()
+			if m.phase != "" {
+				m.frontend[m.phase+" / "+string(message)]++
+			}
+			m.mu.Unlock()
+		}
+	}
+	return len(p), nil
+}
+
+func measureFixtureSQL(t *testing.T, service *Service, name string) func() {
+	loaded, ok := fixtureSQLServices.Load(service)
+	if !ok {
+		return func() {}
+	}
+	m := loaded.(*fixtureSQLMeter)
+	m.mu.Lock()
+	prior := m.phase
+	m.phase = name
+	m.mu.Unlock()
+	start := time.Now()
+	return func() {
+		m.mu.Lock()
+		m.phase = prior
+		m.mu.Unlock()
+		docsFixtureElapsed(t, name, start)
+	}
+}
+
+func traceFixtureStore(t *testing.T, database *store.Store, meter *fixtureSQLMeter) *store.Store {
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, meter)
+		previous := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			if previous != nil {
+				if err := previous(ctx, conn); err != nil {
+					return err
+				}
+			}
+			conn.PgConn().Frontend().Trace(meter, pgproto3.TracerOptions{SuppressTimestamps: true, RegressMode: true})
+			return nil
+		}
+	})
+}
+
+func (m *fixtureSQLMeter) report(t *testing.T) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, sample := range m.statements {
+		t.Logf("fixture SQL %q count %d elapsed_ns %d", key, sample.count, sample.elapsed.Nanoseconds())
+	}
+	for key, count := range m.frontend {
+		t.Logf("fixture wire %q count %d", key, count)
+	}
+}
+
 func isDocsFixturePhaseCase(t *testing.T) bool {
 	name := t.Name()
-	return strings.HasPrefix(name, "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering/") || strings.HasPrefix(name, "TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore/")
+	return strings.HasPrefix(name, "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering/") || strings.HasPrefix(name, "TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore/") || strings.HasPrefix(name, "TestRenderReuseAServiceCommitAfterTheForkReadIsRendered/") || strings.HasPrefix(name, "TestRenderReuseAForeignCommitBetweenOperations/")
 }
 
 func docsFixtureElapsed(t *testing.T, label string, start time.Time) {
@@ -148,12 +293,23 @@ func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
 	phase := time.Now()
 	database := storetest.Open(t)
 	docsFixtureElapsed(t, "store_open", phase)
+	var meter *fixtureSQLMeter
+	if strings.HasPrefix(t.Name(), "TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering/") {
+		phase = time.Now()
+		meter = &fixtureSQLMeter{statements: make(map[string]fixtureSQLSample), frontend: make(map[string]int)}
+		database = traceFixtureStore(t, database, meter)
+		docsFixtureElapsed(t, "configure_traced_pool", phase)
+	}
 	phase = time.Now()
 	artifactID := createDocument(t, database, "# First")
 	docsFixtureElapsed(t, "companion_document", phase)
 	phase = time.Now()
 	service := newTestServiceOnTo(t, database, logger)
 	docsFixtureElapsed(t, "document_service_start", phase)
+	if meter != nil {
+		fixtureSQLServices.Store(service, meter)
+		t.Cleanup(func() { fixtureSQLServices.Delete(service); meter.report(t) })
+	}
 	return service, artifactID
 }
 
@@ -5784,16 +5940,22 @@ func pendingSettlementActor(t *testing.T, service *Service, artifactID string) *
 
 func seedServiceText(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
+	done := measureFixtureSQL(t, service, "seed_begin")
 	tx, err := service.store.Pool.Begin(context.Background())
+	done()
 	if err != nil {
 		t.Fatalf("begin seed text: %v", err)
 	}
 	defer tx.Rollback(context.Background())
+	done = measureFixtureSQL(t, service, "seed_product_call")
 	seedCtx, ledger := service.Join(context.Background(), tx)
 	defer ledger.Discard()
 	if _, err := service.SeedText(seedCtx, artifactID, markdown, model.Actor{Kind: "user", ID: "seed"}); err != nil {
 		t.Fatalf("seed service text: %v", err)
 	}
+	done()
+	done = measureFixtureSQL(t, service, "seed_commit")
+	defer done()
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatalf("commit seed text: %v", err)
 	}

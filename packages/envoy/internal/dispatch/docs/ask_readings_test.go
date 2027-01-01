@@ -380,7 +380,9 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 								}
 								t.Run(anchor.field, func(t *testing.T) {
 									bodyStart := time.Now()
-									defer docsFixtureElapsed(t, "placement_body", bodyStart)
+									var cleanupStart time.Time
+									t.Cleanup(func() { docsFixtureElapsed(t, "placement_leaf_cleanup", cleanupStart) })
+									defer func() { cleanupStart = time.Now(); docsFixtureElapsed(t, "placement_body", bodyStart) }()
 									service, _ := newTestService(t)
 									phase := time.Now()
 									service.settle = time.Hour

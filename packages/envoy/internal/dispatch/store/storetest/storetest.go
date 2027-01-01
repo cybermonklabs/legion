@@ -736,7 +736,13 @@ func createFrom(from string, again func() (string, error), create func(from stri
 
 // closeThroughTheSharedWait closes pool after t ends, through the shared wait (closeAtTheSharedWait).
 func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
-	testcleanup.Add(t, func() { closeAtTheSharedWait(t, what, pool) })
+	testcleanup.Add(t, func() {
+		start := time.Now()
+		closeAtTheSharedWait(t, what, pool)
+		if strings.HasPrefix(t.Name(), "TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore/") {
+			t.Logf("fixture phase placement_pool_close %d ns", time.Since(start).Nanoseconds())
+		}
+	})
 }
 
 // closeAtTheSharedWait closes pool through the shared wait (testwait.Returns): store.Pool's Close
@@ -1433,13 +1439,29 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 	if _, err := connection.Exec(ctx, cloneStatement(name, template)); err != nil {
 		return err, nil
 	}
-	testcleanup.Add(t, func() { dropDatabase(name) })
+	placement := strings.HasPrefix(t.Name(), "TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore/")
+	if placement {
+		t.Logf("fixture phase placement_db_file_copy %d ns", time.Since(executing).Nanoseconds())
+	}
+	testcleanup.Add(t, func() {
+		start := time.Now()
+		dropDatabase(name)
+		if placement {
+			t.Logf("fixture phase placement_db_queue_drop %d ns", time.Since(start).Nanoseconds())
+		}
+	})
 	what := "the clone " + name
 	if template == emptyTemplate {
 		what = name
 	}
+	step := 0
 	return nil, productionSettings(name, what, func(statement string) error {
+		start := time.Now()
 		_, err := connection.Exec(ctx, statement)
+		if placement {
+			step++
+			t.Logf("fixture phase placement_db_setting_%d %d ns", step, time.Since(start).Nanoseconds())
+		}
 		return err
 	})
 }

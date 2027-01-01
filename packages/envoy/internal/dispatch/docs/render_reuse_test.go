@@ -796,26 +796,34 @@ func serviceEdit(t *testing.T, service *Service, artifactID string, edit func(*p
 func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	t.Parallel()
 	t.Run("service repair", func(t *testing.T) {
+		phase := time.Now()
 		service, artifactID, sh := newWarmRenderReuseRoom(t)
+		docsFixtureElapsed(t, "commit_warm_fixture", phase)
 		edited := false
 		sh.onForkRead = func() {
 			if !edited {
 				edited = true
+				defer docsFixtureElapsed(t, "service_repair_hook", time.Now())
 				serviceEdit(t, service, artifactID, replaceRun("Paragraph 12 opens", "Paragraph 12 now opens"))
 			}
 		}
 		m := sh.measure()
+		phase = time.Now()
 		write := sh.write(t, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 13 opens", With: "Paragraph 13 now opens"}))
+		docsFixtureElapsed(t, "service_write_commit", phase)
 		sh.onForkRead = nil
 		if !edited {
 			t.Fatal("the write never read its fork")
 		}
+		defer docsFixtureElapsed(t, "commit_render_and_version_checks", time.Now())
 		sh.check(t)
 		m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 2})
 		sh.versions(t, write)
 	})
 	t.Run("identity repair", func(t *testing.T) {
+		phase := time.Now()
 		service, artifactID, sh := newWarmRenderReuseRoom(t)
+		docsFixtureElapsed(t, "commit_warm_fixture", phase)
 		first := liveTree(t, service, artifactID).Children[0].ID()
 		if first == "" {
 			t.Fatal("the document's first block has no id to repeat")
@@ -826,11 +834,13 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 				return
 			}
 			read = true
+			defer docsFixtureElapsed(t, "identity_repair_peer_and_barrier", time.Now())
 			editAsConnectedPeer(t, service, artifactID, 2, reuseBob, appendBlockWithCraftedID(t, "A paragraph repeating the first block's id.\n", first))
 			awaitAppendLandedOrQueued(t, service, artifactID)
 		}
 		repaired := false
 		service.afterLiveCommit = onFirst(artifactID, func() {
+			defer docsFixtureElapsed(t, "identity_repair_backfill", time.Now())
 			report := service.backfillBlockIDs(context.Background(), artifactID)
 			if report.Err != nil || report.Stamped == 0 {
 				t.Errorf("the backfill repaired nothing: %+v", report)
@@ -840,7 +850,9 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		})
 		defer func() { service.afterLiveCommit = nil }()
 		m := sh.measure()
+		phase = time.Now()
 		write := sh.write(t, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 13 opens", With: "Paragraph 13 now opens"}))
+		docsFixtureElapsed(t, "service_write_commit", phase)
 		sh.onForkRead = nil
 		if !read {
 			t.Fatal("the write never read its fork")
@@ -849,6 +861,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 			t.Fatal("the backfill never repaired the repeated block id")
 		}
 		waitForLandedAppends(t, service, artifactID)
+		defer docsFixtureElapsed(t, "commit_render_and_version_checks", time.Now())
 		sh.check(t)
 		m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 3})
 		sh.versions(t, write)
@@ -932,25 +945,44 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 			name = "F consumed first"
 		}
 		t.Run(name, func(t *testing.T) {
+			phase := time.Now()
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			docsFixtureElapsed(t, "commit_warm_fixture", phase)
 			m := sh.measure()
 			var write *liveWrite
+			phase = time.Now()
 			if err := joinedWrite(service, func(ctx context.Context) error {
+				step := time.Now()
 				sh.op(t, ctx, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 15 opens", With: "Paragraph 15 now opens"}))
+				docsFixtureElapsed(t, "foreign_first_service_op", step)
+				step = time.Now()
 				release := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Paragraph 16 opens", "Paragraph 16 then opens"))
+				docsFixtureElapsed(t, "foreign_prepare_and_hold_peer", step)
+				step = time.Now()
 				if consumedFirst {
 					release()
 				}
+				if consumedFirst {
+					docsFixtureElapsed(t, "foreign_release_peer", step)
+				}
+				step = time.Now()
 				write = sh.op(t, ctx, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 17 opens", With: "Paragraph 17 now opens"}))
+				docsFixtureElapsed(t, "foreign_second_service_op", step)
+				step = time.Now()
 				if !consumedFirst {
 					release()
+				}
+				if !consumedFirst {
+					docsFixtureElapsed(t, "foreign_release_peer", step)
 				}
 				return nil
 			}); err != nil {
 				t.Fatalf("commit the write: %v", err)
 			}
+			docsFixtureElapsed(t, "foreign_joined_write", phase)
 			service.beforeObserveUpdate = nil
 			waitForLandedAppends(t, service, artifactID)
+			defer docsFixtureElapsed(t, "commit_render_and_version_checks", time.Now())
 			sh.check(t)
 			m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteIncremental: 3})
 			sh.versions(t, write)

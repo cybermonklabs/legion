@@ -261,6 +261,7 @@ func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pm
 		t.Fatal("document room is not resident")
 	}
 	peer, update := peerEdit(t, room, edit)
+	defer docsFixtureElapsed(t, "peer_apply_to_live_room", time.Now())
 	if err := crdt.ApplyUpdateV1(room, update, "peer"); err != nil {
 		t.Fatalf("apply the peer's edit to the room: %v", err)
 	}
@@ -269,7 +270,7 @@ func editAsPeer(t *testing.T, service *Service, artifactID string, edit func(*pm
 
 func peerEdit(t *testing.T, room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte) {
 	t.Helper()
-	peer, update, err := peerEditUpdate(room, edit)
+	peer, update, err := peerEditUpdate(room, edit, func(label string, start time.Time) { docsFixtureElapsed(t, label, start) })
 	if peer == nil {
 		t.Fatal(err)
 	}
@@ -279,21 +280,32 @@ func peerEdit(t *testing.T, room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) 
 	return peer, update
 }
 
-func peerEditUpdate(room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node) (*crdt.Doc, []byte, error) {
+func peerEditUpdate(room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.Node, observers ...func(string, time.Time)) (*crdt.Doc, []byte, error) {
+	phase := time.Now()
+	observe := func(label string) {
+		for _, observer := range observers {
+			observer(label, phase)
+		}
+		phase = time.Now()
+	}
 	peer := crdt.New()
 	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
 		return nil, nil, fmt.Errorf("sync peer from the room: %w", err)
 	}
+	observe("peer_copy_room_state")
 	synced := peer.StateVector()
 	tree, err := treeOf(peer)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read peer document: %w", err)
 	}
+	observe("peer_read_tree")
 	fragment := peer.GetXmlFragment(fragmentName)
 	peer.Transact(func(txn *crdt.Transaction) {
 		err = pmdoc.Update(txn, fragment, edit(tree))
 	})
+	observe("peer_edit_transaction")
 	update := crdt.EncodeStateAsUpdateV1(peer, synced)
+	observe("peer_encode_delta")
 	if err != nil {
 		return peer, update, fmt.Errorf("edit peer document: %w", err)
 	}
