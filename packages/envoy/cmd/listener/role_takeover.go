@@ -949,6 +949,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		}
 		return giveBack("the role service serves its role and does not name this session as its holder", err)
 	}
+	_ = clock.Real().Sleep(ctx, 300*time.Millisecond) // CONTROL, to revert: the session relay's claim read comes late
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {
 		return roleFrameResult{}
