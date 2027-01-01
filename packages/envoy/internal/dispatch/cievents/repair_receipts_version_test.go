@@ -1149,10 +1149,9 @@ func TestTwoReceiptsOfADeliveryAppliedAtOnceLeaveOneRowWithBoth(t *testing.T) {
 // version, or one of the receipt's own second with no status id (a GraphQL answer names none), leaves the
 // context at ci_copy_not_applied, with no second read. When a redelivery's copy is then accepted, the row owes
 // that copy with no answer, as a copy-first listener's receipt would, and the next gap reads nothing while the
-// copy is owed. Mutants: need 12 leaves out the context of every uncovered receipt (no read; fails); the reads
-// owe a receipt by its lower bound (they never end; fails); need 12's answer settles no receipt ("the answer
-// holds the receipt's version" fails); the accepted copy keeps the earlier answer ("the answer holds the
-// receipt's version" reads again after the second gap; fails).
+// copy is owed. Mutants: need 12 leaves out the context of every uncovered receipt (no read; fails); need 12's
+// answer settles no receipt ("the answer holds the receipt's version" fails); the accepted copy keeps the
+// earlier answer ("the answer holds the receipt's version" reads again after the second gap; fails).
 func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1207,4 +1206,35 @@ func TestAStatusReceiptWhoseCopyWasNeverAcceptedIsReadOnceAfterAGap(t *testing.T
 				append(started, "INFO ended 0", "INFO started 1"))
 		})
 	}
+}
+
+// A status receipt whose copy the stream never accepted owes nothing to the reads after a gap, as no
+// receipt stands for such a copy where a copy-first listener stores it. GitHub answers the held status with
+// a server error for a day, and the reads end 24 hours after they started, with the ERROR that counts the
+// held head, though the receipt's lower bound is above the intake's position. Mutant: the reads owe a
+// receipt by its lower bound (raw_seq; they never end; fails).
+func TestTheReadsAfterAGapOweNothingToAReceiptWithNoAcceptedCopy(t *testing.T) {
+	t.Parallel()
+	s := newLossSeed(t)
+	s.gap(s.epoch, s.after(-30), true)
+	s.exec(`update ci_loss_recovery set phase = 'finished'`)
+	s.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
+			stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, copy_seq, status_created_at, status_id)
+		values ($1, $2, $3, $4, 0, 'ci/lost', 0, 'never-accepted', $5, 3, $6, 1, $7, 0, $8, 900)`,
+		testRepo, testRepoID, s.sha, contracts.GithubStatusKind, s.epoch, s.after(-35), cievidence.CopiesStream,
+		time.Date(2026, 12, 19, 9, 0, 0, 0, time.UTC))
+	failures := make([]needAnswer, 60)
+	for i := range failures {
+		failures[i] = needAnswer{status: http.StatusBadGateway, body: `{"message":"Server Error"}`}
+	}
+	s.set(s.read, failures...)
+	const day = 24 * 60
+	for minute := 0; minute < day; minute += 30 {
+		s.passAt(s.after(minute), time.Minute)
+		s.apply()
+	}
+	if n := len(s.reads()); n < 5 {
+		t.Fatalf("a day of passes read the status %d times, want it asked again and again", n)
+	}
+	s.wantPass("24 hours after the start", s.after(day), nil, []string{"INFO started 1", "ERROR ended 1"})
 }
