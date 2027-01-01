@@ -3,8 +3,12 @@ import type { HostWord } from "./host";
 import { type Entry, PUT_OFF_MS } from "./row";
 import type { CiWithoutText } from "./session-state";
 
+export type NamedCopy = Pick<SessionGivenCopy, "seq" | "session">;
+
 interface InMemory extends Entry<SessionGivenCopy> {
   readonly ciWithoutText?: CiWithoutText;
+  /** @internal The copies of its reference whose text has ended, while another copy is asked for. */
+  readonly ended?: readonly NamedCopy[];
 }
 
 /** @internal A message that left the memory before it was finished, and the newest call at that moment. */
@@ -240,50 +244,60 @@ export function finishGiven(state: GivenAgain, pair: string): GivenAgain {
   };
 }
 
-/** @internal Another copy of this message that was given again at the same time, and that is not settled. */
+export const isAmong = (copies: readonly NamedCopy[], { seq, session }: NamedCopy): boolean =>
+  copies.some((one) => one.seq === seq && one.session === session);
+
+/** @internal The copies of this message whose text has ended, as far as they have been asked for. */
+export function endedGiven({ unfinished }: GivenAgain, pair: string): readonly NamedCopy[] {
+  const one = unfinished.get(pair);
+  return one !== undefined && isInMemory(one) ? (one.ended ?? []) : [];
+}
+
+/** @internal A copy of this message that was given again at the same time, and that is neither settled nor one of `but`. */
 export function otherGiven(
   { stretches, unfinished }: GivenAgain,
   pair: string,
-  { seq, session }: Pick<SessionGivenCopy, "seq" | "session">
+  but: readonly NamedCopy[]
 ): SessionGivenCopy | undefined {
   const one = unfinished.get(pair);
   if (one === undefined || !isInMemory(one)) return undefined;
   return [...stretches.values()]
-    .flatMap((stretch) =>
-      stretch.copies
+    .flatMap(({ copies, session }) =>
+      copies
         .filter((copy) => copy.pair === pair && !copy.isSettled)
-        .map(({ seq, log_id, log_seq }) => ({
-          ...one.item,
-          session: stretch.session,
-          seq,
-          log_id,
-          log_seq,
-        }))
+        .map(({ seq, log_id, log_seq }) => ({ ...one.item, session, seq, log_id, log_seq }))
     )
-    .find((copy) => copy.session !== session || copy.seq !== seq);
+    .find((copy) => !isAmong(but, copy));
 }
 
-/** @internal This one copy is not for the session. The message goes on with the `next` copy, or with one that a later page brings. */
-export function settleGiven(
+/** @internal The message goes on with the `next` copy. One that `isHidden` is settled, and without another one a later page can
+ * still bring the message. */
+export function moveGiven(
   state: GivenAgain,
   pair: string,
-  { seq, session }: Pick<SessionGivenCopy, "seq" | "session">,
+  {
+    copy: { seq, session },
+    isHidden,
+    ended,
+  }: {
+    readonly copy: NamedCopy;
+    readonly isHidden: boolean;
+    readonly ended: readonly NamedCopy[];
+  },
   next: SessionGivenCopy | undefined
 ): GivenAgain {
-  const unfinished = new Map(state.unfinished);
-  const one = unfinished.get(pair);
+  const one = state.unfinished.get(pair);
   if (one === undefined || !isInMemory(one)) return state;
-  if (next === undefined) unfinished.delete(pair);
-  else unfinished.set(pair, { ...one, item: next });
+  const unfinished = new Map(state.unfinished);
+  if (next !== undefined) unfinished.set(pair, { ...one, item: next, ended });
+  else if (isHidden) unfinished.delete(pair);
   const name = stretchOf({ given_at: one.item.given_at, session });
-  const stretches = new Map(state.stretches);
-  const stretch = stretches.get(name);
-  if (stretch !== undefined) {
-    const copies = stretch.copies.map((copy) =>
-      copy.seq === seq && copy.pair === pair ? { ...copy, isSettled: true as const } : copy
-    );
-    stretches.set(name, { ...stretch, copies });
-  }
+  const stretch = state.stretches.get(name);
+  if (!isHidden || stretch === undefined) return { ...state, unfinished };
+  const copies = stretch.copies.map((copy) =>
+    copy.seq === seq && copy.pair === pair ? { ...copy, isSettled: true as const } : copy
+  );
+  const stretches = new Map(state.stretches).set(name, { ...stretch, copies });
   return { ...state, unfinished, stretches };
 }
 

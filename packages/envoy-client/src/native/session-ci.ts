@@ -3,7 +3,15 @@ import type {
   SessionMailCopy,
   SessionReadOneResult,
 } from "@legion/contracts/envoy-native";
-import { type CiText, otherGiven, settleGiven, withText } from "./given-again";
+import {
+  type CiText,
+  endedGiven,
+  isAmong,
+  moveGiven,
+  type NamedCopy,
+  otherGiven,
+  withText,
+} from "./given-again";
 import { settleCopy, TRY_MS } from "./mailbox";
 import { allOf, boxOfCopy, inEach } from "./other-mailboxes";
 import { messageItem, readText } from "./read-session-copy";
@@ -29,7 +37,7 @@ interface Waiting {
   readonly key: string;
   readonly reference: CiReference;
   /** @internal The copy that the lookup names. */
-  readonly copy: Pick<SessionMailCopy, "seq" | "session">;
+  readonly copy: NamedCopy;
 }
 
 interface Lookup {
@@ -116,7 +124,7 @@ export function hearLookup(turn: Turn, call: number, answer: SessionAnswer): boo
   const { status, message } = answer.result as SessionReadOneResult;
   if (message !== undefined) goWith(turn, key, { body: message.body });
   else if (status === "too_large") goWithoutText(turn, key, reference, status);
-  else if (!isOfCopyAlone(turn, lookup.waiting, status === "not_for_you"))
+  else if (isLookedUp(turn, lookup.waiting, status === "not_for_you"))
     goWithoutText(turn, key, reference, "ended");
   return true;
 }
@@ -136,7 +144,7 @@ function goWith(turn: Turn, key: string, text: CiText): void {
   const { again, name, row } = turn.state;
   const entries = row.entries.map((entry): Entry<Queued> => {
     if (entry.key !== key || "gap" in entry.item) return entry;
-    const { reference, ...queued } = entry.item;
+    const { ended, reference, ...queued } = entry.item;
     if ("ciWithoutText" in text)
       return { ...entry, item: { ...queued, item: { ...queued.item, ...text } } };
     const read = readText(queued.mail, text);
@@ -148,17 +156,17 @@ function goWith(turn: Turn, key: string, text: CiText): void {
 
 type QueuedMail = Extract<Queued, { readonly mail: unknown }>;
 
-/** @internal The same reference as the copy of it that lies in another mailbox of the session, if one does. */
+/** @internal The same reference as a copy of it that lies in a mailbox of the session, and that is none of `but`. */
 function otherCopy(
   state: Session,
   queued: QueuedMail,
-  isNamed: (copy: Waiting["copy"]) => boolean
+  but: readonly NamedCopy[]
 ): QueuedMail | undefined {
   const { item } = queued;
   if (item.kind !== "message") return undefined;
   for (const { passed, store = "" } of allOf(state))
     for (const copy of passed) {
-      if (copy.message_id !== queued.mail.message_id || isNamed(copy)) continue;
+      if (copy.message_id !== queued.mail.message_id || isAmong(but, copy)) continue;
       const { log_id, log_seq, seq, session } = copy;
       const mail = { ...queued.mail, log_id, log_seq, seq, session };
       const read = {
@@ -171,34 +179,50 @@ function otherCopy(
   return undefined;
 }
 
-/** @internal Whether the answer settles only the copy that the lookup named. Another copy of the same message, in the mailbox of
- * another session that is read too, is asked for next, or once a page brings it. Without one, the host hears nothing of a message
- * that `isHidden` from this session, and a later copy of it is new. */
-function isOfCopyAlone(turn: Turn, { copy, key }: Waiting, isHidden: boolean): boolean {
+interface Asked {
+  /** @internal The copy that the lookup named. */
+  readonly copy: NamedCopy;
+  readonly isHidden: boolean;
+  readonly ended: readonly NamedCopy[];
+}
+
+/** @internal The copy that the message goes on with: one that is not asked for yet, or else one that has ended. With that one, or
+ * with none beside a copy that has ended, the lookups are over. */
+function goesOnWith<T>(
+  { copy, ended, isHidden }: Asked,
+  other: (but: readonly NamedCopy[]) => T | undefined
+): { readonly next: T | undefined; readonly isOver: boolean } {
+  const unasked = other([...ended, copy]);
+  if (unasked !== undefined) return { next: unasked, isOver: false };
+  const next = isHidden ? other([copy]) : undefined;
+  return { next, isOver: !isHidden || next !== undefined };
+}
+
+/** @internal The lookup of this copy has brought no text: it is hidden from this session, or has ended. Gives whether the host gets
+ * the reference without one now. It hears nothing of a message whose copies are all hidden, and a later copy of that one is new. */
+function isLookedUp(turn: Turn, { copy, key }: Waiting, isHidden: boolean): boolean {
   const { again, mailbox, row } = turn.state;
   const entry = row.entries.find((one) => one.key === key);
-  if (entry === undefined || "gap" in entry.item) {
-    const next = otherGiven(again, key, copy);
-    if (next === undefined && !isHidden) return false;
-    update(turn, { again: settleGiven(again, key, copy, next) });
-    return true;
+  const queued = entry === undefined || "gap" in entry.item ? undefined : entry.item;
+  const before = queued === undefined ? endedGiven(again, key) : (queued.ended ?? []);
+  const asked = { copy, isHidden, ended: isHidden ? before : [...before, copy] };
+  if (queued === undefined) {
+    const { next, isOver } = goesOnWith(asked, (but) => otherGiven(again, key, but));
+    update(turn, { again: moveGiven(again, key, asked, next) });
+    return isOver;
   }
-  const isNamed = ({ seq, session }: Waiting["copy"]): boolean =>
-    session === copy.session && seq === copy.seq;
-  const { item } = entry;
-  const next = isNamed(item.mail) ? otherCopy(turn.state, item, isNamed) : item;
-  const box = boxOfCopy(turn.state, mailbox.store ?? "", copy);
-  const isOnItsWay = allOf(turn.state).some(({ dropped, store }) =>
-    dropped.some(({ id, seq }) => id === key && (store !== box || seq !== copy.seq))
-  );
-  if (next === undefined && !isHidden && !isOnItsWay) return false;
+  const { next, isOver } = goesOnWith(asked, (but) => otherCopy(turn.state, queued, but));
   const entries = row.entries.flatMap((one): readonly Entry<Queued>[] => {
     if (one !== entry) return [one];
-    return next === undefined ? [] : [{ ...one, item: next }];
+    if (next === undefined) return isHidden ? [] : [one];
+    return [{ ...one, item: { ...next, ended: asked.ended } }];
   });
-  update(turn, {
-    ...inEach(turn.state, (one) => (one.store === box ? settleCopy(one, key, copy.seq) : one)),
-    row: { ...row, entries },
-  });
-  return true;
+  update(turn, { row: { ...row, entries } });
+  const box = boxOfCopy(turn.state, mailbox.store ?? "", copy);
+  if (isHidden)
+    update(
+      turn,
+      inEach(turn.state, (one) => (one.store === box ? settleCopy(one, key, copy.seq) : one))
+    );
+  return isOver;
 }

@@ -1533,9 +1533,12 @@ A reference that cannot be read is an unreadable message as any other, or the ev
 | A `status` of a later release, or an answer that names its request and cannot be read further | As `ended`: the same lookup would be answered the same again, and would hold all mail behind it |
 | `not_for_you` | That copy is finished without a word to the host, so the place goes over it, and no receipt names it in `handled` |
 
-`not_for_you` and `ended` are about the copy that the request names, and never about the event.
+`not_for_you` is about the copy that the request names, and never about the event.
 A session that reads the mailbox of a replaced one can have a copy of the same event in each, and its own can be owed to it all the same.
-So after either answer the library asks for the other copy, and a copy that comes only after `not_for_you` is new.
+So the library asks for the other copy next, and one that comes only later is new.
+`ended` can be about the named copy alone too, so another copy that is known is asked for first.
+But the event is owed from then on: where no copy brings its text, the host gets the reference as `ended`, also if the others are `not_for_you`.
+An answer that names a mailbox from before a restore settles nothing, since another copy can stand at its number by then.
 Each of these is a result, and only a result says that the store of the CI events answers.
 From the first lookup without one, references wait 30 seconds together, and then the first goes to the host as `unavailable`.
 Later ones go so at once and without a lookup, but for one a minute, which waits five seconds (`silent`).
