@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
 type preloadedEdit struct {
@@ -23,6 +24,7 @@ type preloadedEdit struct {
 	commits    *commitFollower
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
+	names      mentions.Names
 	foldFirst  bool
 }
 
@@ -36,9 +38,10 @@ type preloadedEditKey struct{}
 // LoadBeforeLock is what an edit of artifactID prepares in its turn, before its transaction
 // (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds it. The edit
 // locks owner. It loads and renders the stored document, or copies the one that is open in this
-// process, and reads its tree. An open document that cannot be copied yet has nothing to load, and
-// the edit copies it under the lock. Where the stored history leaves no document that an edit can
-// own, the locked load folds that history without trying the edit's load again.
+// process, reads its tree, and searches its text for references. An open document that cannot be
+// copied yet has nothing to load, and the edit copies it under the lock. Where the stored history
+// leaves no document that an edit can own, the locked load folds that history without trying the
+// edit's load again.
 //
 // An opening that runs again keeps what the edit prepared, and ApplyOps takes in what came since.
 // ApplyOps writes into that document, so a second run of the edit itself loads its own. The copy of
@@ -108,6 +111,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	edit.read = read
 	if laid.madeUnder(read.schema) {
 		edit.rendered = laid.of(read.tree.Node())
+		edit.names = s.searchNames(edit.rendered)
 	}
 }
 
@@ -126,8 +130,16 @@ func (s *Service) readPreloaded(edit *preloadedEdit) {
 	edit.read = read
 	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
 		rendered.Layout = rendered.Layout.WithReading(edit.loaded.reading.Of(rendered.Markdown))
-		edit.rendered = rendered
+		edit.rendered, edit.names = rendered, s.searchNames(rendered)
 	}
+}
+
+func (s *Service) searchNames(rendered *pmdoc.RenderedDocument) mentions.Names {
+	ends := rendered.Layout.BlockEnds()
+	if ends == nil {
+		return mentions.Names{}
+	}
+	return mentions.SearchNames(rendered.Markdown, ends, s.origins)
 }
 
 func (e *preloadedEdit) bringForward(apply func(doc *crdt.Doc) (bool, error)) (bool, error) {

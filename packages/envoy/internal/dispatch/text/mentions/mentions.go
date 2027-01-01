@@ -24,68 +24,7 @@ type Prefix struct {
 }
 
 func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, error) {
-	spans := text.ReferenceSpans(body)
-	located, code := text.ExtractSpans(body, origins, spans, true)
-	if r == nil {
-		return located, nil
-	}
-	if err := resolvePrefixes(located, r); err != nil {
-		return nil, err
-	}
-
-	candidates, keys, hasID := bareCandidates(body, spans)
-	if len(candidates) == 0 {
-		return located, nil
-	}
-	var issues map[string]bool
-	if len(keys) > 0 {
-		var err error
-		if issues, err = r.Issues(keys); err != nil {
-			return nil, err
-		}
-	}
-	var questions Questions
-	if hasID {
-		var err error
-		if questions, err = r.Questions(); err != nil {
-			return nil, err
-		}
-	}
-
-	resolved := make([]text.Located, 0, len(candidates))
-	for _, item := range candidates {
-		if item.key != "" {
-			if issues[item.key] {
-				resolved = append(resolved, text.Located{
-					Ref:    text.Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
-					Offset: item.offset,
-					InCode: text.InCode(code, item.offset),
-				})
-			}
-			continue
-		}
-		if ref, count := questions.named(item.id); count == 1 {
-			resolved = append(resolved, text.Located{
-				Ref:    ref,
-				Offset: item.offset,
-				InCode: text.InCode(code, item.offset),
-			})
-		}
-	}
-	if len(resolved) == 0 {
-		return located, nil
-	}
-
-	merged := make([]text.Located, 0, len(located)+len(resolved))
-	for len(located) > 0 && len(resolved) > 0 {
-		if located[0].Offset < resolved[0].Offset {
-			merged, located = append(merged, located[0]), located[1:]
-		} else {
-			merged, resolved = append(merged, resolved[0]), resolved[1:]
-		}
-	}
-	merged = append(merged, located...)
-	return append(merged, resolved...), nil
+	return SearchNames(body, nil, origins).Mentions(r)
 }
 
 // CitesQuestion says whether body writes a `#id`, outside code, that leads to one of questions, or would
@@ -96,11 +35,7 @@ func CitesQuestion(body string, origins text.Origins, questions Questions) bool 
 		return false
 	}
 	spans := text.ReferenceSpans(body)
-	candidates, _, hasID := bareCandidates(body, spans)
-	if !hasID {
-		return false
-	}
-	cited := slices.DeleteFunc(candidates, func(item bareMention) bool {
+	cited := slices.DeleteFunc(bareCandidates(body, spans), func(item bareMention) bool {
 		if item.key != "" {
 			return true
 		}
@@ -118,21 +53,21 @@ type bareMention struct {
 	offset int
 	key    string
 	id     string
+	inCode bool
 }
 
 // BareIssueKeys is each key that Mentions asks its resolver about when it reads the bodies.
 func BareIssueKeys(bodies []string) []string {
 	var all []string
 	for _, body := range bodies {
-		_, keys, _ := bareCandidates(body, text.ReferenceSpans(body))
+		keys, _ := namesToAsk(bareCandidates(body, text.ReferenceSpans(body)))
 		all = append(all, keys...)
 	}
 	slices.Sort(all)
 	return slices.Compact(all)
 }
 
-func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys []string, hasID bool) {
-	seen := map[string]struct{}{}
+func bareCandidates(body string, spans [][]int) (candidates []bareMention) {
 	scan := func(from, to int) {
 		for i := from; i < to; i++ {
 			c := body[i]
@@ -146,7 +81,6 @@ func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys 
 				}
 				if end > i+1 {
 					candidates = append(candidates, bareMention{offset: i, id: body[i+1 : end]})
-					hasID = true
 				}
 				i = end - 1
 				continue
@@ -155,12 +89,7 @@ func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys 
 			if !ok {
 				continue
 			}
-			key := body[i:end]
-			candidates = append(candidates, bareMention{offset: i, key: key})
-			if _, found := seen[key]; !found {
-				seen[key] = struct{}{}
-				keys = append(keys, key)
-			}
+			candidates = append(candidates, bareMention{offset: i, key: body[i:end]})
 			i = end - 1
 		}
 	}
@@ -170,10 +99,10 @@ func bareCandidates(body string, spans [][]int) (candidates []bareMention, keys 
 		from = span[1]
 	}
 	scan(from, len(body))
-	return candidates, keys, hasID
+	return candidates
 }
 
-func resolvePrefixes(located []text.Located, r Resolver) error {
+func resolvePrefixes(located []text.Located, r Resolver) ([]text.Located, error) {
 	var prefixes []Prefix
 	var at []int
 	for index, item := range located {
@@ -187,12 +116,16 @@ func resolvePrefixes(located []text.Located, r Resolver) error {
 		}
 	}
 	if len(prefixes) == 0 {
-		return nil
+		return located, nil
 	}
 	resolved, err := r.Items(prefixes)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if len(resolved) == 0 {
+		return located, nil
+	}
+	located = slices.Clone(located)
 	for index, whole := range resolved {
 		if index < 0 || index >= len(at) || whole == "" {
 			continue
@@ -207,7 +140,7 @@ func resolvePrefixes(located []text.Located, r Resolver) error {
 			located[at[index]].Ref = ref
 		}
 	}
-	return nil
+	return located, nil
 }
 
 func isItemKind(kind string) bool {

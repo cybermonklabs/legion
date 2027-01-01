@@ -340,7 +340,7 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 }
 
 func extractSpans(body string, origins Origins, spans [][]int, bounded bool, drawnImages func(string) map[int]struct{}) ([]Located, []CodeRange) {
-	refs := []Located{}
+	refs := make([]Located, 0, len(spans))
 	firstPicker := -1
 	var pickerOnly []int
 	for _, span := range spans {

@@ -182,6 +182,16 @@ func (r *renderer) carriesNothingPastABlock() bool {
 	return r.heldLineStart == nil && len(r.scopes) == 0 && !r.asteriskRule && r.inlineCodeFence == "" && !r.inlineCodePadded
 }
 
+// BlockEnds is where each top-level block of the text ends, for a search that takes some blocks without
+// the rest. It is nil where the text is not known to read back as the document, because a block can then
+// reach past its end.
+func (l *Layout) BlockEnds() []uint32 {
+	if l == nil || !l.reading.Known() {
+		return nil
+	}
+	return l.ends
+}
+
 func (l *Layout) start(index int) int {
 	if index == 0 {
 		return 0
