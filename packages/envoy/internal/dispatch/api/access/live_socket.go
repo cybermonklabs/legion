@@ -233,12 +233,6 @@ func (s *Server) liveSocketFrame(socket *core.LiveSocket, data []byte) {
 			socket.Send(core.LiveRefusal(sub, apicode.InvalidFrame, "a subscribe frame: "+core.JSONFaultText(err)))
 			return
 		}
-		if frame.View.Query != nil {
-			if refusal := UnstorableQuery(*frame.View.Query); refusal != nil {
-				socket.Send(core.LiveRefusal(sub, refusal.Code, refusal.Message))
-				return
-			}
-		}
 		s.subscribeLive(socket, frame)
 	case "unsubscribe":
 		var frame LiveUnsubscribe

@@ -1,9 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { CONTROL } from "../web/src/components/control-names";
-import { control, openFilterPanel, rowControls } from "./filters";
+import { control, openFilterPanel, rowControls, sheetGroup } from "./filters";
 import { isPhone } from "./reading-pane";
-import { clickWithRendererDiagnosis, expandedState, setExpanded, settledState } from "./settled";
+import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 
 export function assigneeFilter(page: Page): Locator {
   return page.getByRole("button", { name: "Filter by assignee" });
@@ -56,6 +56,14 @@ export async function pressDone(
 export async function openFilterFields(page: Page): Promise<Locator> {
   await showPhoneOptions(page);
   return openFilterPanel(page);
+}
+
+export async function agentFilterRow(page: Page, title: string | RegExp): Promise<Locator> {
+  const fields = await openFilterFields(page);
+  return fields.getByRole("button", {
+    exact: true,
+    name: typeof title === "string" ? `Remove Asks from ${title} filter` : title,
+  });
 }
 
 export async function typeFilterCount(
@@ -118,7 +126,12 @@ export async function closeAssigneeFilter(page: Page): Promise<void> {
   await expect(assigneeOptions(page)).toHaveCount(0);
   const panel = page.getByRole("dialog", { name: "Filter" });
   const panelTrigger = control(rowControls(page), CONTROL.panelTrigger);
-  if ((await expandedState("the row's filter trigger", panelTrigger)) === "open") {
+  const shown = await settledState("the Filter fields", [
+    ["open", panelTrigger.and(page.locator('[aria-expanded="true"]'))],
+    ["shut", panelTrigger],
+    ["sheet", sheetGroup(page, "Filter")],
+  ]);
+  if (shown === "open") {
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
   }
