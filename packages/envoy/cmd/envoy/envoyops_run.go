@@ -21,12 +21,11 @@ import (
 
 func opsConfig(cmd *cobra.Command) envoyops.Config {
 	return envoyops.Config{
-		Lookup:        settings.Lookup,
-		Ancestry:      processAncestry(),
-		UserAgent:     clikit.UserAgent(cmd, cmd.Root().Version),
-		SocketTimeout: socketTimeout(),
-		Detect:        detect(),
-		// PreviewWithoutRead is spec R15's outcome: false, its yes, in a production build.
+		Lookup:             settings.Lookup,
+		Ancestry:           processAncestry(),
+		UserAgent:          clikit.UserAgent(cmd, cmd.Root().Version),
+		SocketTimeout:      socketTimeout(),
+		Detect:             detect(),
 		PreviewWithoutRead: previewWithoutRead(),
 	}
 }
