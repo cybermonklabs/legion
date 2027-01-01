@@ -252,7 +252,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 
 	if none := testserver.ListRead(t, handler, "/api/v1/reference-reads", apitest.ListReadOptions{}); none.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, none).Code != "INVALID_QUERY" {
+		apitest.DecodeBody[apitest.RefusalAnswer](t, none).Code != "INVALID_QUERY" {
 		t.Errorf("a read of no record answered status=%d body=%s, want 400 INVALID_QUERY", none.Code, none.Body.String())
 	}
 	past := make([]string, graphkit.ReferenceTargetsMaxForTest+1)
@@ -260,7 +260,7 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 		past[index] = summary
 	}
 	if over := testserver.ListRead(t, handler, apitest.ReferenceReadsOf("v1", past...), apitest.ListReadOptions{}); over.Code != http.StatusBadRequest ||
-		apitest.DecodeBody[core.ErrorBodyForTest](t, over).Code != "CAP_EXCEEDED" {
+		apitest.DecodeBody[apitest.RefusalAnswer](t, over).Code != "CAP_EXCEEDED" {
 		t.Errorf("%d reads answered status=%d body=%s, want 400 CAP_EXCEEDED", len(past), over.Code, over.Body.String())
 	}
 }
