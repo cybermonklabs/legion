@@ -18,7 +18,13 @@ import {
   type Turn,
   text,
 } from "../test/card-delivery-fixture";
-import { commandsIn, handOversIn, storedEntries } from "../test/stored-records";
+import {
+  attemptsIn,
+  commandsIn,
+  completionsIn,
+  handOversIn,
+  storedEntries,
+} from "../test/stored-records";
 
 const { cleanup, cleanupRow, skip, startSession } = createCardDeliveryFixture();
 afterEach(cleanupRow);
@@ -350,10 +356,14 @@ test.skipIf(skip).each([
   expect(copies(conversation(last))).toBe(copies(JSON.stringify(stored[0]?.content)));
 });
 
-test.skipIf(skip)(
-  "a skill sent as an Aside is read once where a compaction cuts the run that it waits for",
-  async () => {
-    const words = `SKILL-${randomUUID()}`;
+test.skipIf(skip).each([
+  { what: "a skill", line: "/skill:case-k", waits: commandsIn },
+  { what: "a text", line: undefined, waits: attemptsIn },
+])(
+  "$what sent as an Aside is read once, and its person gets no answer of the plugin, where a compaction cuts the run that it waits for",
+  async ({ line, waits }) => {
+    const id = randomUUID();
+    const words = `ASIDE-${randomUUID()}`;
     const session = await startSession({
       config: [
         "compaction:",
@@ -369,11 +379,11 @@ test.skipIf(skip)(
     await session.settled();
     await session.command({ type: "prompt", message: "Work on case k." });
     await session.nextTurn("the request that the compaction cuts");
-    await session.send("k1", { id: randomUUID(), body: "/skill:case-k" }, { mode: "aside" });
-    await session.until("the plugin to start the skill", async () => {
+    await session.send("k1", { id, body: line ?? words }, { isGivenAgain: true, mode: "aside" });
+    await session.until("the plugin to hand the Aside over", async () => {
       const { sessionFile } = await session.state();
       if (sessionFile === undefined) return undefined;
-      return commandsIn(await storedEntries(sessionFile)).length > 0 ? true : undefined;
+      return waits(await storedEntries(sessionFile)).length > 0 ? true : undefined;
     });
     await session.heartbeats(2);
 
@@ -389,11 +399,18 @@ test.skipIf(skip)(
     await session.heartbeats(2);
 
     let answered = asked.index;
-    await session.until("the session to settle", async () => {
+    const outcomes = await session.until("the plugin to be done with the Aside", async () => {
       for (const turn of session.turns.slice(answered)) turn.reply([text("Case k goes on.")]);
       answered = session.turns.length;
-      return (await session.state()).isSettled ? true : undefined;
+      const { isSettled, sessionFile } = await session.state();
+      if (!isSettled || sessionFile === undefined) return undefined;
+      const ends = completionsIn(await storedEntries(sessionFile)).filter(
+        ({ identity }) => identity.person?.id === id
+      );
+      return ends.length > 0 ? ends.map(({ outcome }) => outcome.kind) : undefined;
     });
+    expect(outcomes).toEqual(["conversation"]);
+    expect(session.replied(id)).toBe(false);
     const question = `What did case k say? ${randomUUID()}`;
     await session.command({ type: "prompt", message: question });
     const last = await session.nextTurn("the request after the skill", ({ request }) =>

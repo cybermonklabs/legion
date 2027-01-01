@@ -148,7 +148,8 @@ claude-envoy is the same design for Claude Code.
   Where the session has that line, the heartbeat settles the card as written, since Oh My Pi can save a line without an event for it.
   A message and its corrected version have one tag, so a heartbeat asks for a tag once, and the line must be that of the same version.
   The heartbeat asks for a person's typed message too, by the message's id, before it gives the message up for a new delivery.
-  It does not ask for a typed command that has started: the session's record says so, no new delivery runs the command again, and only the copy that Oh My Pi still has can run.
+  A skill that Oh My Pi gives back is typed again at once, under the same claim and the same record that it has started, so it runs once and its person gets no message about it.
+  The heartbeat does not ask for any other typed command that has started: a second typing could run the command's own code twice, and only the copy that Oh My Pi still has can run.
   An Oh My Pi without `withdrawsQueuedCards` drops the tag of a card and is asked for no typed message: it starts a waiting card's turn as soon as the run has ended, and a card that still waits once it is idle is handed again.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
   The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.

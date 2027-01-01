@@ -3070,10 +3070,11 @@ function installPersonTurns(
     sendUserInput: NonNullable<PiApi["sendUserInput"]>,
     session: string,
     turn: AcceptedUserTurn,
-    { content, pictures }: PreparedContent,
+    prepared: PreparedContent,
     isWithdrawn: () => boolean
   ): Promise<TypedInputEnd | undefined> => {
     const { messageId, body, mode } = turn;
+    const { content, pictures } = prepared;
     const images =
       typeof content === "string"
         ? []
@@ -3096,8 +3097,12 @@ function installPersonTurns(
     const handled = "handled" in result ? result.handled : undefined;
     const isSubmitted = handled === "prompt" || handled === "skill";
     if (isSubmitted) {
+      const typeAgain = async (): Promise<void> => {
+        const end = await typeInput(sendUserInput, session, turn, prepared, isWithdrawn);
+        if (end?.isSubmitted === false && end.reply !== undefined) throw new Error(end.reply.body);
+      };
       typedPictures.inputPassed(messageId);
-      unwritten.turnSubmitted(messageId);
+      unwritten.turnSubmitted(messageId, handled === "skill" ? typeAgain : undefined);
       logger.info("envoy: typed input submitted", { messageID: messageId, sessionID: session });
     } else {
       dropInjectedUserTurn(noted, messageId);

@@ -1009,7 +1009,7 @@ describe("a person's turn handed to the host", () => {
   });
 
   test.each([
-    { what: "that is a command which has started", takesCardsBack: true, isCommand: true },
+    { what: "that is a command other than a skill", takesCardsBack: true, isCommand: true },
     { what: "in a host that takes no card back", takesCardsBack: false, isCommand: false },
   ])("$what is released without asking the host", ({ takesCardsBack, isCommand }) => {
     const { frames, state, asked, withdrawn, became } = waiting(takesCardsBack, isCommand);
@@ -1018,6 +1018,80 @@ describe("a person's turn handed to the host", () => {
     expect(asked).toEqual([]);
     expect(withdrawn).toEqual([["s1", "m-1"]]);
     expect(became).toEqual(["released"]);
+  });
+
+  const skillWaiting = (type: () => Promise<void>) => {
+    const held = waiting(true, true);
+    const typings: Promise<void>[] = [];
+    const typeAgain = (): Promise<void> => {
+      const typing = type().then(() => held.frames.turnSubmitted("m-1", typeAgain));
+      typings.push(typing);
+      return typing;
+    };
+    held.frames.turnSubmitted("m-1", typeAgain);
+    held.frames.runAborted();
+    return { ...held, typings };
+  };
+
+  test("that is a skill is typed again as soon as the host gives it back, and is asked for again only once the host has it", async () => {
+    const taken = Promise.withResolvers<void>();
+    const { frames, state, asked, withdrawn, became, typings } = skillWaiting(() => taken.promise);
+    state.answer = "given-back";
+    frames.handBackWithdrawn();
+    expect(typings).toHaveLength(1);
+    frames.handBackWithdrawn();
+    frames.handBackWithdrawn();
+    expect(asked).toEqual(["m-1"]);
+    expect(withdrawn).toEqual([["s1", "m-1"]]);
+
+    taken.resolve();
+    await settled();
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(asked).toEqual(["m-1", "m-1"]);
+    expect(typings).toHaveLength(2);
+    expect(became).toEqual([]);
+  });
+
+  test.each([
+    { answer: "taken", what: "stays where a run of the host has taken it", ends: [] },
+    { answer: "gone", what: "is released where the host no longer has it", ends: ["released"] },
+  ] as const)("that is a skill $what", ({ answer, ends }) => {
+    const { frames, state, asked, became, typings } = skillWaiting(async () => undefined);
+    state.answer = answer;
+    frames.handBackWithdrawn();
+    expect(asked).toEqual(["m-1"]);
+    expect(typings).toEqual([]);
+    expect(became).toEqual([...ends]);
+  });
+
+  test("that is a skill is released where the host does not take it again", async () => {
+    const { frames, state, asked, failures, became, typings } = skillWaiting(async () => {
+      throw new Error("the host took no input");
+    });
+    state.answer = "given-back";
+    frames.handBackWithdrawn();
+    await settled();
+    expect(failures).toEqual(["event-1: the host took no input"]);
+    expect(became).toEqual([]);
+
+    frames.runAborted();
+    frames.handBackWithdrawn();
+    expect(asked).toEqual(["m-1"]);
+    expect(typings).toHaveLength(1);
+    expect(became).toEqual(["released"]);
+  });
+
+  test("that is a skill and that a Stop has saved is told of the Stop, and is not typed again", async () => {
+    const { frames, state, asked, told, became, typings } = skillWaiting(async () => undefined);
+    state.answer = "given-back";
+    await frames.turnStopped("m-1", saveStop);
+    frames.handBackWithdrawn();
+    await settled();
+    expect(told).toEqual(["event-1"]);
+    expect(asked).toEqual([]);
+    expect(typings).toEqual([]);
+    expect(became).toEqual(["stop-not-known"]);
   });
 
   test("that the host fails to answer for stays until the next heartbeat", () => {

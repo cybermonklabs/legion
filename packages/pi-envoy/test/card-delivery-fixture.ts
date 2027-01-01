@@ -340,7 +340,11 @@ export interface CardSession {
   send(
     label: string,
     message?: PersonMessage,
-    options?: { readonly mode?: "aside" | "steer"; readonly storedAt?: string }
+    options?: {
+      readonly isGivenAgain?: boolean;
+      readonly mode?: "aside" | "steer";
+      readonly storedAt?: string;
+    }
   ): Promise<string>;
   post(label: string, message?: PersonMessage): Promise<string>;
   issueMessage(
@@ -831,12 +835,14 @@ export default function (pi) {
       expect(refusal instanceof errors.RequestError && refusal.isNoResponders()).toBe(true);
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
-      const { mode = "steer", storedAt } = sendOptions;
+      const { isGivenAgain = false, mode = "steer", storedAt } = sendOptions;
       sends.set(message.id, { body: message.body, mode });
       await relayFrame(
         `the session to take Send ${label}`,
         dispatchMessageEnvelope(sid, message.id, message.body, label, mode),
-        storedAt
+        storedAt,
+        stored(),
+        isGivenAgain ? listener : connection
       );
       await until(
         `Dispatch's accept of Send ${label}`,
