@@ -13,6 +13,7 @@ go_library(
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/metrics",
     ],
 )

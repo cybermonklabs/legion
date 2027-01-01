@@ -162,6 +162,8 @@ type Deps struct {
 	// /v1/oauth/exchange/pane-sessions/release are mounted only when it is set, with DeviceLogin
 	// and both TokenHooks, which it then requires (Register panics without them).
 	OAuth *oauth.Provider
+	// AccessLosses takes the batches sent to POST /v1/access-losses. Nil uses OAuth.
+	AccessLosses hold.LossRecorder
 	// DeviceLogin opens a device login's record from the device authorization request's form and
 	// the user code the provider minted, in the provider's transaction (oauthstore.TxFrom on ctx);
 	// an error refuses the request (deviceLoginRefusal maps it to the broker's code).
@@ -386,6 +388,9 @@ func Register(mux *http.ServeMux, deps Deps) {
 		introspection = *deps.IntrospectionLimit
 	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
+	if deps.AccessLosses == nil && deps.OAuth != nil {
+		deps.AccessLosses = deps.OAuth
+	}
 	s := &server{
 		deps:                 deps,
 		launcherLimiter:      newLauncherLimiter(limits, address, deps.timers().Now),

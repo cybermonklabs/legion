@@ -419,10 +419,11 @@ func main() {
 		PaneRegistrars: cfg.PaneRegistrars, KeysWaitArm: giveUp, SessionMoveLegacyAccount: cfg.SessionMoveLegacyAccount}
 	logIntrospectors(cfg)
 	slog.Info("pane-session registrars", "entries", len(cfg.PaneRegistrars))
+	var holdSource hold.Source = hold.DispatchSource{Client: projectClient, LossRecorder: oauthStore}
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
-		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
+		holdGate = hold.New(hold.Config{Access: holdSource, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
 	} else {
@@ -520,7 +521,7 @@ func main() {
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
 		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
-		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
+		OAuth: provider, AccessLosses: holdSource, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
 		SettingsFields:     settingsFields,

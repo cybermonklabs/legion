@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -47,8 +48,33 @@ const logEvery = time.Minute
 
 const maxRemembered = 4096
 
+// StandingReader supplies the live and saved standing used by the gate.
+type StandingReader interface {
+	PersonWaitingForAsk(context.Context, string, clock.Clock, time.Duration) (projectaccess.PersonAnswer, error)
+	PersonStartingAsk(context.Context, string, clock.Clock, time.Duration) (projectaccess.PersonAnswer, error)
+	KeptHold(context.Context, string) (projectaccess.KeptStanding, bool, error)
+	NotHeldDeadline(time.Time, time.Time) projectaccess.DeadlineState
+}
+
+// LossRecorder takes one batch of access-loss notes, including any hold marks.
+type LossRecorder interface {
+	EndLost(context.Context, []wire.AccessLoss) error
+}
+
+// Source joins a standing reader to the receiver for notes from the same authority.
+type Source interface {
+	StandingReader
+	LossRecorder
+}
+
+// DispatchSource reads standing from Dispatch and takes its notes into the broker's store.
+type DispatchSource struct {
+	*projectaccess.Client
+	LossRecorder
+}
+
 type Config struct {
-	Access      *projectaccess.Client
+	Access      StandingReader
 	Log         *slog.Logger
 	Metrics     *metrics.Registry
 	Now         func() time.Time
@@ -59,7 +85,7 @@ type Config struct {
 }
 
 type Gate struct {
-	access      *projectaccess.Client
+	access      StandingReader
 	log         *slog.Logger
 	unchecked   *metrics.Counter
 	now         func() time.Time

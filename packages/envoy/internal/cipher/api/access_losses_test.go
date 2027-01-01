@@ -87,6 +87,42 @@ func (l *lossTokens) grant(t *testing.T, name string, claims oauthwire.Claims) {
 	l.names[storetest.Grant(t, l.sessions, oauthstore.MintedGrant{Session: claims.Session, Claims: claims, ExpiresAt: time.Now().Add(time.Hour)}).ID] = name
 }
 
+type recordLosses func(context.Context, []wire.AccessLoss) error
+
+func (record recordLosses) EndLost(ctx context.Context, losses []wire.AccessLoss) error {
+	return record(ctx, losses)
+}
+
+func TestAccessLossesUseTheConfiguredSource(t *testing.T) {
+	t.Parallel()
+	seen := make(chan []wire.AccessLoss, 1)
+	l := newLossTokens(t, func(d *api.Deps) {
+		d.AccessLosses = recordLosses(func(_ context.Context, losses []wire.AccessLoss) error {
+			seen <- losses
+			return context.DeadlineExceeded
+		})
+	})
+	hold := newLoss(signInAda, "")
+	hold.Held = true
+	loss := newLoss(lossBob, "ACME")
+	want := []wire.AccessLoss{hold, loss}
+	for i := range want {
+		want[i].RecordedAt = want[i].RecordedAt.UTC()
+	}
+	status, body := l.ui(t, http.MethodPost, "/v1/access-losses", wire.AccessLosses{Losses: want})
+	if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "DATABASE_UNAVAILABLE") {
+		t.Errorf("losses sent to an unavailable source = %d %s, want 503 DATABASE_UNAVAILABLE", status, body)
+	}
+	select {
+	case got := <-seen:
+		if !slices.Equal(got, want) {
+			t.Errorf("the source received losses %+v, want %+v in one batch", got, want)
+		}
+	default:
+		t.Error("the configured hold source received no notes")
+	}
+}
+
 func (l *lossTokens) told(t *testing.T, losses ...wire.AccessLoss) {
 	t.Helper()
 	if status, body := l.ui(t, http.MethodPost, "/v1/access-losses", wire.AccessLosses{Losses: losses}); status != http.StatusNoContent {

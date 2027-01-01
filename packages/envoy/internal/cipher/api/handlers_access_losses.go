@@ -27,7 +27,7 @@ func (s *server) tellLosses(w http.ResponseWriter, r *http.Request, _ string) {
 		writeError(w, http.StatusBadRequest, "INVALID_LOSSES", fmt.Sprintf("losses holds %d losses, and a request tells 1 to %d", len(body.Losses), wire.MaxAccessLosses))
 		return
 	}
-	err := s.deps.OAuth.EndLost(r.Context(), body.Losses)
+	err := s.deps.AccessLosses.EndLost(r.Context(), body.Losses)
 	if err != nil && errors.Is(r.Context().Err(), context.Canceled) {
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the losses were taken; send it again")
