@@ -44,6 +44,18 @@ const SETTLED_BY_AGE: Order = [
   "ask",
   "time",
 ];
+const HELD_BACK: Order = ["hidden session holds", "want", "connection", "ask", "time"];
+const TEN_SECONDS: Order = [
+  "hidden session holds",
+  "want",
+  "connection",
+  "time",
+  "ask",
+  "claim newest served",
+  "time",
+  "read served",
+  "claim served",
+];
 const HANDED_BACK: Order = [
   ...HELD,
   "handled",
@@ -357,30 +369,38 @@ const claimsAgainAfterARefusal: Change = ({ send }) => ({
     }),
 });
 
-const claimsMoreAfterNoLease =
-  (times: number): Change =>
+const claimsMoreAfterNoLease: Change = ({ send }) => {
+  let refused: RoleRequest | undefined;
+  return {
+    send: (request, answer) =>
+      send(request, (given) => {
+        answer(given);
+        const claim = refused;
+        if (request.verb === "claim") refused = given.result === "refused" ? request : undefined;
+        if (request.verb !== "read" || given.result !== "no_lease" || claim === undefined) return;
+        refused = undefined;
+        send(claim, () => {});
+      }),
+  };
+};
+
+const misses =
+  (isMissed: (request: RoleRequest, nth: number) => boolean): Change =>
   ({ send }) => {
-    let refused: RoleRequest | undefined;
-    const goes = (claim: RoleRequest, left: number): void => {
-      if (left > 0) send(claim, () => goes(claim, left - 1));
-    };
+    const sent = new Map<string, number>();
     return {
-      send: (request, answer) =>
-        send(request, (given) => {
-          answer(given);
-          const claim = refused;
-          if (request.verb === "claim") refused = given.result === "refused" ? request : undefined;
-          if (request.verb !== "read" || given.result !== "no_lease" || claim === undefined) return;
-          refused = undefined;
-          goes(claim, times);
-        }),
+      send: (request, answer) => {
+        const nth = (sent.get(request.verb) ?? 0) + 1;
+        sent.set(request.verb, nth);
+        return send(request, isMissed(request, nth) ? () => {} : answer);
+      },
     };
   };
 
 export const RIGHT_AS_WELL: Readonly<Record<string, Omit<BrokenClient, "fault">>> = {
-  "claims once more where a look without a lease settles the claim before by its age": {
-    breaks: claimsMoreAfterNoLease(1),
-    order: SETTLED_BY_AGE,
+  "waits 10 seconds in place of 5 for a claim without an answer": {
+    breaks: misses(({ verb }, nth) => verb === "claim" && nth === 3),
+    order: TEN_SECONDS,
   },
 };
 
@@ -907,11 +927,22 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
     ],
     fault: "the host hears lost, and its wish is still open",
   },
-  "claims twice where a look without a lease settles the claim before by its age": {
-    breaks: claimsMoreAfterNoLease(2),
+  "claims after a lost where a look without a lease settles the claim before by its age": {
+    breaks: claimsMoreAfterNoLease,
     order: SETTLED_BY_AGE,
     fault: "a claim goes for a role that the host knows as lost",
   },
+  "says lost for a refusal that a claim without an answer holds back, once a look finds no lease": {
+    breaks: tellsAfter("read", { kind: "lost" }),
+    order: HELD_BACK,
+    fault: "a look is told that is older than what the library knows of the holder",
+  },
+  "sends nothing after a refusal that a claim without an answer holds back, once a look finds no lease":
+    {
+      breaks: swallows(({ verb }, nth) => verb === "claim" && nth > 2),
+      order: HELD_BACK,
+      fault: "the host's wish is still open, and nothing goes for it",
+    },
   "claims no more for a host that asks again after such a look": {
     breaks: swallows(({ verb }, nth) => verb === "claim" && nth > 3),
     order: [...SETTLED_BY_AGE, "claim served", "read served", "want"],
