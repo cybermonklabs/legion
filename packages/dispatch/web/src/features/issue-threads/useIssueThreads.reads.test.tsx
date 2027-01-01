@@ -442,7 +442,7 @@ test("a failed record read keeps every Waiting row's element and the focus", asy
   }
 });
 
-test("a focused Waiting row that its record takes out of State: Open hands the focus to the row left", async () => {
+test("a focused Waiting row that its record takes out of State: Open stays in its place under the focus, and goes once the focus leaves it", async () => {
   const rootRead = commentBody as unknown as CommentRead;
   const resolved = {
     ...rootRead.comment,
@@ -463,22 +463,25 @@ test("a focused Waiting row that its record takes out of State: Open hands the f
     };
     const client = seededClient({ replies: [unread("message", "healthy-message"), lateReply] });
     drawWaiting(client, "&state=open");
-    focusedTitle("late-comment");
+    const title = focusedTitle("late-comment");
 
     await act(async () => gate.resolve({ ...rootRead, comment: resolved }));
+    await afterFrameAndTasks();
+
+    expect(document.querySelector('[data-inbox-row="reply:late-comment"]')).not.toBeNull();
+    expect(document.activeElement).toBe(title);
+
+    const healthy = document.querySelector<HTMLElement>('[data-inbox-row="reply:healthy-message"]');
+    act(() => healthy?.focus());
     await waitFor(() =>
       expect(document.querySelector('[data-inbox-row="reply:late-comment"]')).toBeNull()
-    );
-
-    expect(document.activeElement).toBe(
-      document.querySelector('[data-inbox-row="reply:healthy-message"]')
     );
   } finally {
     held.mockRestore();
   }
 });
 
-test("a focused last Waiting row that its record takes out of State: Open hands the focus to the list that now says it is empty", async () => {
+test("a focused last Waiting row that its record takes out of State: Open stays in its place under the focus, and the list says it is empty once the focus leaves it", async () => {
   const rootRead = commentBody as unknown as CommentRead;
   const resolved = {
     ...rootRead.comment,
@@ -499,17 +502,19 @@ test("a focused last Waiting row that its record takes out of State: Open hands 
     };
     const client = seededClient({ replies: [lastReply] });
     drawWaiting(client, "&state=open");
-    focusedTitle("last-comment");
+    const title = focusedTitle("last-comment");
 
     await act(async () => gate.resolve({ ...rootRead, comment: resolved }));
+    await afterFrameAndTasks();
+
+    expect(document.querySelector('[data-inbox-row="reply:last-comment"]')).not.toBeNull();
+    expect(document.querySelector("[data-issue-threads-empty]")).toBeNull();
+    expect(document.activeElement).toBe(title);
+
+    act(() => screen.getByRole("searchbox", { name: "Search threads" }).focus());
     await waitFor(() =>
       expect(document.querySelector("[data-issue-threads-empty]")).not.toBeNull()
     );
-
-    expect(document.activeElement).toBe(document.querySelector("[data-issue-threads-list]"));
-    expect(
-      document.activeElement?.contains(document.querySelector("[data-issue-threads-empty]"))
-    ).toBe(true);
   } finally {
     held.mockRestore();
   }
@@ -675,12 +680,10 @@ test("at column width, Escape from New thread's composer gives the focus back to
 test("Escape from New thread's composer gives the focus to the New thread drawn now, after a narrow and wide again width drew it anew", async () => {
   const sizes = installResizeObserver();
   try {
+    act(() => viewportOf(window).setViewport({ width: 1_440 }));
     drawThreads(seededClient({ comments: [commentThread("c-5", 5)] }));
     const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
     if (tab === null) throw new Error("the Threads tab is not drawn");
-    let width = 1_440;
-    Object.defineProperty(tab, "clientWidth", { configurable: true, get: () => width });
-    act(() => sizes.resize(tab));
     expect(tab.dataset.issueThreads).toBe("columns");
     const first = screen.getByRole("button", { name: "New thread" });
     act(() => {
@@ -690,12 +693,10 @@ test("Escape from New thread's composer gives the focus to the New thread drawn 
     const box = await screen.findByRole("textbox", { name: "Comment" });
     await waitFor(() => expect(document.activeElement).toBe(box));
 
-    width = 700;
-    act(() => sizes.resize(tab));
+    act(() => viewportOf(window).setViewport({ width: 700 }));
     expect(tab.dataset.issueThreads).toBe("single");
     await waitFor(() => expect(first.isConnected).toBe(false));
-    width = 1_440;
-    act(() => sizes.resize(tab));
+    act(() => viewportOf(window).setViewport({ width: 1_440 }));
     const drawn = screen.getByRole("button", { name: "New thread" });
     expect(drawn, "the wide width drew New thread anew").not.toBe(first);
 
@@ -709,6 +710,7 @@ test("Escape from New thread's composer gives the focus to the New thread drawn 
     await waitFor(() => expect(document.querySelector("[data-issue-threads-new]")).toBeNull());
     expect(document.activeElement).toBe(drawn);
   } finally {
+    act(() => viewportOf(window).setViewport({ width: windowWidth }));
     sizes.restore();
   }
 });
@@ -1882,7 +1884,7 @@ test("a scroll over rows that stay held after they are drawn looks once more and
       scroller.scrollTop = 800;
       scroller.dispatchEvent(new Event("scroll"));
     });
-    expect(looks).toBe(2);
+    expect(looks, "the scroll's two looks and the list's viewport anchor's one").toBe(3);
   } finally {
     Element.prototype.getBoundingClientRect = measure;
     Element.prototype.hasAttribute = hasAttribute;
@@ -3166,6 +3168,13 @@ function KeyedThreads({
   );
 }
 
+const windowWidth = window.innerWidth;
+
+function viewportOf(shown: Window): { setViewport(size: { width: number }): void } {
+  return (shown as unknown as { happyDOM: { setViewport(size: { width: number }): void } })
+    .happyDOM;
+}
+
 async function drawKeyedThreads(
   width: number,
   {
@@ -3191,6 +3200,7 @@ async function drawKeyedThreads(
       return this.hasAttribute("data-issue-threads") ? width : (real?.get?.call(this) ?? 0);
     },
   });
+  viewportOf(window).setViewport({ width });
   const fourth = commentThread("c-4", 4);
   const third = commentThread("c-3", 3);
   const client = seededClient({
@@ -3276,6 +3286,7 @@ async function drawKeyedThreads(
     readThread: (id: string) => act(() => readThread(id)),
     restore: () => {
       if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+      act(() => viewportOf(window).setViewport({ width: windowWidth }));
       for (const spy of aloneReads) spy.mockRestore();
     },
     setPriority,
@@ -3323,7 +3334,9 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await waitFor(() => expect(page.opened()).toEqual(openThread("c-5")));
     await user.keyboard("jk");
     expect(page.opened()).toEqual(openThread("c-5"));
-    expect(page.focused()).toBe("reply:c-5");
+    expect(page.focused(), "j and k with the focus on nothing").toBe("BODY");
+    const first = await rowDrawn("reply:c-5");
+    act(() => first.focus());
     await user.keyboard("jj");
     expect(page.opened()).toEqual(openThread("c-3"));
     await user.keyboard("j");
@@ -3344,7 +3357,10 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     await user.keyboard("{Escape}");
     expect(page.focused()).toBe("BODY");
     await user.keyboard("l");
-    expect(page.editLabels, "l with the focus outside the threads").toHaveBeenCalledTimes(1);
+    expect(page.focused(), "l with the focus on the page's body").toBe("inbox-pane-scroller");
+    expect(page.editLabels).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(page.focused()).toBe("reply:c-4");
 
     await user.keyboard("r");
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
@@ -3480,9 +3496,8 @@ test("a reply box drawn before its thread's read takes the letters typed at once
   const page = await drawKeyedThreads(1_440, { unread: ["c-4"] });
   try {
     const { user } = page;
-    const row = await rowDrawn("reply:c-4");
-    act(() => row.focus());
-    await user.keyboard("{Enter}r");
+    await user.click(await rowDrawn("reply:c-4"));
+    await user.keyboard("r");
     expect(page.opened()).toEqual(openThread("c-4"));
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(box);
@@ -3684,7 +3699,7 @@ test.each([
       const second = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
       await waitFor(() => expect(second().checked).toBe(true));
       expect(page.setPriority).not.toHaveBeenCalled();
-      expect(page.focused()).toBe(width < 1_000 ? "inbox-pane-scroller" : "ask-1");
+      expect(page.focused()).toBe("ask-1");
       await page.user.keyboard("1");
       expect(second().checked).toBe(false);
       expect(page.setPriority).not.toHaveBeenCalled();
@@ -3824,7 +3839,7 @@ describe("o opens the document an item lives in", () => {
   );
 });
 
-test("a digit on another row than the open question's belongs to that row, and leaves the open question's answer", async () => {
+test("a digit on another row than the open question's picks the open question's option and sets no priority", async () => {
   const page = await drawKeyedThreads(1_440, {
     asks: [askWithOptions("ask-1", 6), askWithOptions("ask-2", 2)],
   });
@@ -3834,18 +3849,19 @@ test("a digit on another row than the open question's belongs to that row, and l
     await page.user.keyboard("2");
     const keep = () => screen.getByRole<HTMLInputElement>("radio", { name: /Keep them/ });
     await waitFor(() => expect(keep().checked).toBe(true));
+    const leave = () => screen.getByRole<HTMLInputElement>("radio", { name: /Leave them out/ });
     const comment = await rowDrawn("reply:c-4");
     act(() => comment.focus());
     await page.user.keyboard("1");
     expect(page.opened()).toEqual(openThread("ask-1"));
-    expect(keep().checked, "the open question's answer").toBe(true);
-    expect(page.setPriority, "a thread without options").toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(leave().checked, "the open question's answer").toBe(true));
+    expect(page.setPriority, "a thread without options").not.toHaveBeenCalled();
     const other = await rowDrawn("ask-2");
     act(() => other.focus());
     await page.user.keyboard("2");
-    expect(page.opened()).toEqual(openThread("ask-2"));
+    expect(page.opened()).toEqual(openThread("ask-1"));
     await waitFor(() => expect(keep().checked).toBe(true));
-    expect(page.setPriority).toHaveBeenCalledTimes(1);
+    expect(page.setPriority).not.toHaveBeenCalled();
   } finally {
     page.restore();
   }
@@ -3875,7 +3891,9 @@ test("with the focus in the list, the open question's own keys act on it", async
     await rowDrawn("ask-1");
     await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
     await page.user.keyboard("jk");
-    expect(page.focused()).toBe("ask-1");
+    expect(page.focused(), "j and k with the focus on nothing").toBe("BODY");
+    const row = await rowDrawn("ask-1");
+    act(() => row.focus());
     expect(screen.queryByRole("dialog")).toBeNull();
     await page.user.keyboard("n");
     expect(await screen.findByRole("dialog", { name: /declin/i })).not.toBeNull();
