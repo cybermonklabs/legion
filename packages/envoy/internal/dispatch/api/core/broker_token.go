@@ -347,7 +347,7 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 }
 
 func (s *Server) VerifyRefusal(r *http.Request, err error) error {
-	if _, refused := connwait.Refused(err); refused {
+	if _, refused := connwait.Refused(err); refused || store.EndedByClient(r.Context(), err) {
 		return err
 	}
 	if refusal, refused := s.BrokerTokenRefusal(r, err); refused {

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -624,14 +625,18 @@ func (failingProofStore) CheckAndSetDPoPProofUsed(context.Context, string, strin
 	return false, fmt.Errorf("record DPoP proof: %w", &pgconn.PgError{Severity: "FATAL", Code: pgerrcode.AdminShutdown, Message: failingProofStoreMessage})
 }
 
-type blockingProofStore struct {
-	entered chan struct{}
+type canceledProofStore struct{ cancel func() }
+
+func (s canceledProofStore) CheckAndSetDPoPProofUsed(context.Context, string, string, string, string, string, time.Time) (bool, error) {
+	s.cancel()
+	return false, fmt.Errorf("record DPoP proof: %w", context.Canceled)
 }
 
-func (s blockingProofStore) CheckAndSetDPoPProofUsed(ctx context.Context, _, _, _, _, _ string, _ time.Time) (bool, error) {
-	s.entered <- struct{}{}
-	<-ctx.Done()
-	return false, fmt.Errorf("record DPoP proof: %w", ctx.Err())
+type canceledBroker struct{ cancel func() }
+
+func (b canceledBroker) RoundTrip(*http.Request) (*http.Response, error) {
+	b.cancel()
+	return nil, context.Canceled
 }
 
 type countingProofStore struct {
@@ -697,55 +702,88 @@ func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
 	}
 }
 
-// A proof store that does not answer holds no request past its bound. A double that blocks until
-// its context ends is answered PROOF_STORE_UNAVAILABLE once that context ends, and Dispatch's own
-// store, whose table another transaction holds locked, is answered PROOF_STORE_UNAVAILABLE while
-// the lock is still held: the spend's own bound (dpopreplay.DPoPProofs, proofSpendTimeout) ended its
-// wait, since nothing else would have.
+//nolint:paralleltest // it swaps the default logger (CaptureDebugLog).
+func TestACanceledTokenCheckIsAnOutageOnlyWhileItsClientIsThere(t *testing.T) {
+	const access = "a-token-whose-check-is-canceled"
+	for _, asked := range []struct {
+		name     string
+		canceled func(cancel func()) func(*ciphertoken.Options)
+		outage   apicode.Code
+	}{
+		{"the broker", func(cancel func()) func(*ciphertoken.Options) {
+			return func(o *ciphertoken.Options) { o.HTTP = &http.Client{Transport: canceledBroker{cancel}} }
+		}, apicode.BrokerUnavailable},
+		{"the proof store", func(cancel func()) func(*ciphertoken.Options) {
+			return func(o *ciphertoken.Options) { o.Replay = canceledProofStore{cancel} }
+		}, apicode.ProofStoreUnavailable},
+	} {
+		for _, client := range []struct {
+			name   string
+			leaves bool
+		}{{"its client leaves", true}, {"its client stays", false}} {
+			t.Run(asked.name+" and "+client.name, func(t *testing.T) {
+				ctx, leave := context.WithCancel(context.Background())
+				defer leave()
+				cancel := func() {}
+				if client.leaves {
+					cancel = leave
+				}
+				rig := testserver.NewBrokerTokenRig(t, asked.canceled(cancel))
+				caller := testserver.NewBrokerCaller(t)
+				rig.Broker.Says(access, apitest.LiveNamedToken(caller.Jkt))
+				logged := apitest.CaptureDebugLog(t)
+
+				response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil).WithContext(ctx))
+
+				want := http.StatusServiceUnavailable
+				if client.leaves {
+					want = accesslog.StatusClientClosed
+				} else if code := apitest.ResponseCode(t, response); response.Code != want || code != asked.outage.Name() {
+					t.Errorf("answered %d %s, want %d %s", response.Code, code, want, asked.outage.Name())
+				}
+				if lines := apitest.RouteLines(t, logged, http.MethodGet, "/api/v2/me"); !apitest.OneLineReads(lines, want) {
+					t.Errorf("request lines %q, want one with status %d", lines, want)
+				}
+				if faults := apitest.ErrorLines(logged); len(faults) != 0 {
+					t.Errorf("the canceled check wrote level=ERROR lines:\n%s", strings.Join(faults, "\n"))
+				}
+				if warned := strings.Contains(logged.String(), "level=WARN"); warned == client.leaves {
+					t.Errorf("a warning was written: %t, want %t, in:\n%s", warned, !client.leaves, logged.String())
+				}
+			})
+		}
+	}
+}
+
+// Dispatch's own proof store, whose table another transaction holds locked, holds no request past the
+// spend's own bound (dpopreplay.DPoPProofs, proofSpendTimeout): the request is answered
+// PROOF_STORE_UNAVAILABLE while the lock is still held, since nothing else would have ended its wait.
 func TestAProofStoreThatHangsRefusesWithinItsBound(t *testing.T) {
 	t.Parallel()
-	t.Run("a double that blocks until its context ends", func(t *testing.T) {
-		entered := make(chan struct{}, 1)
-		rig := testserver.NewBrokerTokenRig(t, func(o *ciphertoken.Options) { o.Replay = blockingProofStore{entered: entered} })
-		caller := testserver.NewBrokerCaller(t)
-		const access = "a-token-whose-proof-store-hangs"
-		rig.Broker.Says(access, apitest.LiveNamedToken(caller.Jkt))
+	database := storetest.Open(t)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database},
+		func(o *ciphertoken.Options) { o.Replay = dpopreplay.NewDPoPProofs(database.Pool) })
+	caller := testserver.NewBrokerCaller(t)
+	const access = "a-token-whose-proof-table-is-locked"
+	rig.Broker.Says(access, apitest.LiveNamedToken(caller.Jkt))
 
-		ctx, end := context.WithCancel(context.Background())
-		defer end()
-		request := caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil).WithContext(ctx)
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- rig.Serve(request) }()
-		testwait.Receive(t, "the spend to reach the proof store", entered)
-		end()
-		requireProofStoreRefusal(t, testwait.Receive(t, "the answer once the spend's context ended", answered))
-	})
-	t.Run("Dispatch's store behind a held lock", func(t *testing.T) {
-		database := storetest.Open(t)
-		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database},
-			func(o *ciphertoken.Options) { o.Replay = dpopreplay.NewDPoPProofs(database.Pool) })
-		caller := testserver.NewBrokerCaller(t)
-		const access = "a-token-whose-proof-table-is-locked"
-		rig.Broker.Says(access, apitest.LiveNamedToken(caller.Jkt))
-
-		ctx := context.Background()
-		holder, err := rig.Database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the transaction that holds the proof table: %v", err)
-		}
-		defer func() { _ = holder.Rollback(ctx) }()
-		if _, err := holder.Exec(ctx, `lock table dpop_proofs in exclusive mode`); err != nil {
-			t.Fatalf("lock the proof table: %v", err)
-		}
-		request := caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil)
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answered <- rig.Serve(request) }()
-		response := testwait.Receive(t, "the answer while the proof table is locked", answered)
-		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("let go of the proof table: %v", err)
-		}
-		requireProofStoreRefusal(t, response)
-	})
+	ctx := context.Background()
+	holder, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the proof table: %v", err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table dpop_proofs in exclusive mode`); err != nil {
+		t.Fatalf("lock the proof table: %v", err)
+	}
+	request := caller.Presenting(t, http.MethodGet, "/api/v2/me", access, nil)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.Serve(request) }()
+	response := testwait.Receive(t, "the answer while the proof table is locked", answered)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of the proof table: %v", err)
+	}
+	requireProofStoreRefusal(t, response)
 }
 
 // A broker token's proof is spent by one statement on the primary pool: the store's own
