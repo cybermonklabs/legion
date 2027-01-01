@@ -27,8 +27,9 @@ import { buildDispatchReference } from "../refs/routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode, ConversationPage } from "./conversation-wire";
-import { conversationPage, IDS, KEY, treeNode } from "./tree-fixtures";
-import { IN_SHORT_WAIT_MS, treeChecks } from "./tree-in-short";
+import { FIRST_PAINT_WAIT_MS } from "./tree-first-paint";
+import { conversationPage, IDS, KEY, onShortWait, treeNode, withShortWait } from "./tree-fixtures";
+import { treeChecks } from "./tree-in-short";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -39,6 +40,12 @@ afterEach(() => {
 });
 
 const SENTENCES = ["What this is.", "Why it matters.", "What is different when done."];
+/** Longer than any case here runs: a wait of this length is a wait that never ends. */
+const NEVER_MS = 60_000;
+const SHORT_MS = 300;
+/** Testing Library's own wait is 1 s, the length of FIRST_PAINT_WAIT_MS; each wait here names its
+ *  own, longer one. */
+const SEEN = { timeout: 3_000 } as const;
 
 const SPEC = artifact("artifact-spec", "spec", true);
 
@@ -74,13 +81,14 @@ interface Reads {
   readonly pages?: readonly ConversationPage[];
   readonly pageHeld?: Promise<void>;
   readonly summaryHeld?: Promise<void>;
-  readonly width?: number;
 }
 
 interface Tab {
   readonly container: HTMLElement;
   readonly treeReads: () => number;
   readonly targetReads: () => number;
+  /** Draws the tab again, out of sight or in sight, as the page's panel does. */
+  readonly show: (visible: boolean) => void;
 }
 
 function Where(): ReactNode {
@@ -132,34 +140,30 @@ async function withTab(reads: Reads, body: (tab: Tab) => Promise<void>): Promise
     });
     return { targets: refs.filter((ref) => ref === SUMMARY_REF).map(summary) };
   }) as never);
-  const width =
-    reads.width === undefined
-      ? undefined
-      : spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-          new DOMRect(0, 0, reads.width, 800)
-        );
-  const view = render(
+  const drawing = (visible: boolean) => (
     <MemoryRouter initialEntries={[`/issues/${KEY}/conversation?conversation=tree`]}>
       <QueryClientProvider client={client}>
         <ReferenceNamesProvider>
           <KeymapProvider>
-            <ConversationTreeTab isClosed={false} issueKey={KEY} />
+            <ConversationTreeTab isClosed={false} issueKey={KEY} visible={visible} />
             <Where />
           </KeymapProvider>
         </ReferenceNamesProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
+  const view = render(drawing(true));
   try {
     await body({
       container: view.container,
+      show: (visible) => view.rerender(drawing(visible)),
       targetReads: () => targetReads,
       treeReads: () => treeReads,
     });
   } finally {
     view.unmount();
     await act(() => Bun.sleep(0));
-    for (const spy of [get, blocks, results, targets, width]) spy?.mockRestore();
+    for (const spy of [get, blocks, results, targets]) spy.mockRestore();
   }
 }
 
@@ -170,54 +174,53 @@ const sections = ({ container }: Tab) => [
 const aboveRows = (tab: Tab) => sections(tab).find((section) => section.closest("aside") === null);
 const inPane = (tab: Tab) =>
   sections(tab).find((section) => section.closest("[data-tree-map-pane]") !== null);
-const pane = ({ container }: Tab) => container.querySelector("[data-tree-map-pane]");
+const map = ({ container }: Tab) => container.querySelector("[data-tree-map-pane] [data-tree-map]");
 const sentences = (section: HTMLElement | undefined) =>
   [...(section?.querySelectorAll("li [data-author-text]") ?? [])].map((li) => li.textContent);
 const number = (section: HTMLElement | undefined) =>
   section?.querySelector('[data-brief-row="verification"] [data-brief-total]')?.textContent ?? "";
 
-test("below 600 px the rows wait for In short, which then stands above them and in the pane with the summary's sentences", async () => {
+test("the rows wait for In short, which stands in their first paint above them and in the pane with the summary's sentences", async () => {
   const summary = Promise.withResolvers<void>();
-  await withTab({ summaryHeld: summary.promise }, async (tab) => {
-    await waitFor(() => expect(tab.targetReads()).toBe(1));
-    await act(() => Bun.sleep(IN_SHORT_WAIT_MS / 4));
-    expect(rows(tab), "a row is drawn before In short settles").toHaveLength(0);
-    await act(async () => summary.resolve());
-    await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0));
-    const above = aboveRows(tab);
-    expect(sentences(above)).toEqual(SENTENCES);
-    expect(sentences(inPane(tab))).toEqual(SENTENCES);
-    const outline = tab.container.querySelector("[role=tree]");
-    const before =
-      above !== undefined && outline !== null
-        ? above.compareDocumentPosition(outline) & Node.DOCUMENT_POSITION_FOLLOWING
-        : 0;
-    expect(before, "In short stands above the outline").not.toBe(0);
-  });
+  await withShortWait(FIRST_PAINT_WAIT_MS, NEVER_MS, () =>
+    withTab({ summaryHeld: summary.promise }, async (tab) => {
+      await waitFor(() => expect(tab.targetReads()).toBe(1), SEEN);
+      await act(() => Bun.sleep(SHORT_MS));
+      expect(rows(tab), "a row is drawn before In short settles").toHaveLength(0);
+      await act(async () => summary.resolve());
+      await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0), SEEN);
+      const above = aboveRows(tab);
+      expect(sentences(above)).toEqual(SENTENCES);
+      expect(sentences(inPane(tab))).toEqual(SENTENCES);
+      const outline = tab.container.querySelector("[role=tree]");
+      const before =
+        above !== undefined && outline !== null
+          ? above.compareDocumentPosition(outline) & Node.DOCUMENT_POSITION_FOLLOWING
+          : 0;
+      expect(before, "In short stands above the outline").not.toBe(0);
+    })
+  );
 });
 
-test("below 600 px the rows draw when In short has not settled 400 ms after the tree's read, and In short stays out above them", async () => {
-  const never = Promise.withResolvers<void>();
-  await withTab({ summaryHeld: never.promise }, async (tab) => {
-    await waitFor(() => expect(tab.targetReads()).toBe(1));
-    await act(() => Bun.sleep(IN_SHORT_WAIT_MS / 2));
-    expect(rows(tab), "a row is drawn before the wait is over").toHaveLength(0);
-    await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0), { timeout: 2000 });
-    expect(aboveRows(tab)).toBeUndefined();
-    expect(pane(tab)?.textContent).toBe("");
-  });
-});
-
-test("from 600 px the rows draw at once; the pane, In short over Contents, waits for In short", async () => {
+test("the rows draw without In short when it has not settled at the end of the first paint's wait; it comes in at the tab's next opening", async () => {
   const summary = Promise.withResolvers<void>();
-  await withTab({ summaryHeld: summary.promise, width: 800 }, async (tab) => {
-    await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0));
-    expect(pane(tab)?.textContent, "the pane draws before In short settles").toBe("");
-    await act(async () => summary.resolve());
-    await waitFor(() => expect(sentences(inPane(tab))).toEqual(SENTENCES));
-    expect(pane(tab)?.querySelector("[data-tree-map]")).not.toBeNull();
-    expect(aboveRows(tab), "In short is not drawn above rows already drawn").toBeUndefined();
-  });
+  await onShortWait(FIRST_PAINT_WAIT_MS, SHORT_MS, () =>
+    withTab({ summaryHeld: summary.promise }, async (tab) => {
+      await waitFor(() => expect(tab.targetReads()).toBe(1), SEEN);
+      await act(() => Bun.sleep(SHORT_MS / 3));
+      expect(rows(tab), "a row is drawn before the wait is over").toHaveLength(0);
+      await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0), SEEN);
+      expect(map(tab), "the pane draws no Contents").not.toBeNull();
+      expect(sections(tab), "In short is drawn without its reads").toHaveLength(0);
+      await act(async () => summary.resolve());
+      await act(() => Bun.sleep(SHORT_MS));
+      expect(sections(tab), "In short comes in over rows already drawn").toHaveLength(0);
+      await act(async () => tab.show(false));
+      await act(async () => tab.show(true));
+      await waitFor(() => expect(sentences(aboveRows(tab))).toEqual(SENTENCES), SEEN);
+      expect(sentences(inPane(tab))).toEqual(SENTENCES);
+    })
+  );
 });
 
 test("a spec with no summary draws In short's heading and two rows, with no sentence", async () => {
@@ -258,7 +261,7 @@ test("the number counts the checks of every page of the tree and the document's,
   const checks = [check({ block_id: "c9" }), check({ block_id: "c8" })];
   await withTab({ checks, pageHeld: second.promise, pages }, async (tab) => {
     await waitFor(() => expect(tab.treeReads()).toBe(2));
-    await act(() => Bun.sleep(IN_SHORT_WAIT_MS * 1.5));
+    await act(() => Bun.sleep(SHORT_MS));
     expect(rows(tab), "no row stands while a page is out").toHaveLength(0);
     expect(sections(tab), "no number stands while a page is out").toHaveLength(0);
     await act(async () => second.resolve());

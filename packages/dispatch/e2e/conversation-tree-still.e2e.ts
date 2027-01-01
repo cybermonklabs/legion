@@ -102,9 +102,11 @@ test("at 800 px the first saved row brings no Contents pane that pushes the row 
   expect(await leftOf(row), "the saved row stands where its line stood").toBe(before);
 });
 
+/** At 390 px "In short" stands above the rows, with its two lines even on an issue with no spec,
+ *  plan or checks; the window is tall enough that the tree of two posts still fits in it. */
 const WIDTHS = [
   { height: 900, title: "Keep the log in order", width: 1440 },
-  { height: 844, title: "Phone notes stay put", width: 390 },
+  { height: 1000, title: "Phone notes stay put", width: 390 },
 ] as const;
 
 // SLOW(>=2s): two widths, each a page load and three rows written by a session while a person writes.

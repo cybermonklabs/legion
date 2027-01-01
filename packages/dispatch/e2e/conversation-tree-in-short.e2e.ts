@@ -29,6 +29,7 @@ const DOCUMENT_CHECKS = 2;
 
 const WIDTHS = [
   { height: 844, width: 390 },
+  { height: 900, width: 800 },
   { height: 900, width: 1440 },
 ] as const;
 
@@ -92,11 +93,15 @@ async function seed(title: string): Promise<string> {
   return key;
 }
 
-/** Each frame from the first drawn row: the tops of the first rows, from the top of the tab, and
- *  whether In short is drawn in the reading column. From 600 px the column holds a copy the
- *  container hides, which a narrower tab shows; a hidden copy is not drawn. */
+/** Each frame from the first drawn row: the tops of the first rows, from the top of the tab,
+ *  whether In short is drawn anywhere in the tab, and whether it is drawn in the reading column.
+ *  From 600 px the column holds a copy the container hides, which a narrower tab shows; a hidden
+ *  copy is not drawn. */
 const WATCH = () => {
-  const held: { first?: number; frames: { tops: number[]; above: boolean }[] } = { frames: [] };
+  const held: {
+    first?: number;
+    frames: { tops: number[]; above: boolean; shown: boolean }[];
+  } = { frames: [] };
   Object.assign(window, { __inShort: held });
   const tick = () => {
     const tab = document.querySelector("[data-conversation-tree]");
@@ -104,11 +109,12 @@ const WATCH = () => {
     if (tab !== null && rows.length > 0 && held.frames.length < 240) {
       held.first ??= performance.now();
       const from = tab.getBoundingClientRect().top;
-      const sections = [...tab.querySelectorAll("[data-testid=issue-three-things]")];
+      const drawn = [...tab.querySelectorAll("[data-testid=issue-three-things]")].filter(
+        (section) => section.getClientRects().length > 0
+      );
       held.frames.push({
-        above: sections.some(
-          (section) => section.closest("aside") === null && section.getClientRects().length > 0
-        ),
+        above: drawn.some((section) => section.closest("aside") === null),
+        shown: drawn.length > 0,
         tops: rows.map((row) => Math.round(row.getBoundingClientRect().top - from)),
       });
     }
@@ -119,7 +125,11 @@ const WATCH = () => {
 
 interface Watched {
   readonly firstRow: number;
-  readonly frames: readonly { readonly tops: readonly number[]; readonly above: boolean }[];
+  readonly frames: readonly {
+    readonly tops: readonly number[];
+    readonly above: boolean;
+    readonly shown: boolean;
+  }[];
   readonly inShortAnswered: number;
   readonly treeAnswered: number;
 }
@@ -177,12 +187,12 @@ async function verificationTabChecks(page: Page): Promise<number> {
   return tree.size + (await panel.locator("[data-testid=verification-check]").count());
 }
 
-// SLOW(>=2s): a seeded issue read at two widths, each a page load, the Verification tab, the Plan
+// SLOW(>=2s): a seeded issue read at three widths, each a page load, the Verification tab, the Plan
 // tab and the other page.
-test("In short stands above the outline on a phone and over Contents at 1440 px with the spec's sentences; no row moves once drawn; its rows open Plan and Verification, whose checks it counts; the other page draws the same sentences", async ({
+test("In short stands above the outline on a phone and over Contents at 800 and 1440 px with the spec's sentences, in the rows' first paint; no row moves once drawn; its rows open Plan and Verification, whose checks it counts; the other page draws the same sentences", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   await createProject({ key: PROJECT, name: "In short" });
   await page.addInitScript(WATCH);
   for (const size of WIDTHS) {
@@ -212,8 +222,10 @@ test("In short stands above the outline on a phone and over Contents at 1440 px 
       const first = seen.frames[0];
       for (const frame of seen.frames) {
         expect(frame.tops, "a row moved after the rows were drawn").toEqual(first?.tops);
+        expect(frame.shown, "In short came or went after the rows were drawn").toBe(first?.shown);
         expect(frame.above, "In short came or went above drawn rows").toBe(first?.above);
       }
+      expect(first?.shown, "In short was not in the rows' first paint").toBe(true);
       expect(first?.above, "In short stood above the rows when they were drawn").toBe(phone);
 
       const number = await section.locator("[data-brief-total]").innerText();
