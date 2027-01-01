@@ -15,6 +15,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"iter"
@@ -116,6 +118,20 @@ type CIOKRun struct {
 // carry updated_at instead of observed_at. The retired updated_at becomes
 // observed_at.
 func (check *Check) UnmarshalJSON(data []byte) error {
+	return check.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, which every decode of a
+// record goes through (encoding/json is built on encoding/json/v2, which takes this method before
+// UnmarshalJSON). A check holds its run's link, so a record at its 384 KiB bound is mostly checks;
+// through UnmarshalJSON the decoder scanned each check whole to hand it over as bytes, and the
+// method then parsed those bytes again. Here the check is parsed once, from the decoder, under the
+// options of the decode it is part of.
+func (check *Check) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	return check.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+}
+
+func (check *Check) decodeWire(decode func(wire any) error) error {
 	type checkAlias Check
 	*check = Check{}
 	wire := struct {
@@ -123,7 +139,7 @@ func (check *Check) UnmarshalJSON(data []byte) error {
 		ObservedAt *string `json:"observed_at"`
 		UpdatedAt  string  `json:"updated_at"`
 	}{checkAlias: (*checkAlias)(check)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return err
 	}
 	if wire.ObservedAt != nil {
@@ -298,7 +314,19 @@ func (state *State) UnmarshalJSON(data []byte) error {
 	return err
 }
 
+// UnmarshalJSONFrom is UnmarshalJSON read from the decoder it is handed, as Check's is: a
+// json.Unmarshal of a whole record into a State no longer scans the record once to hand it over as
+// bytes before parsing it.
+func (state *State) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	_, err := state.decodeWire(func(wire any) error { return jsonv2.UnmarshalDecode(dec, wire) })
+	return err
+}
+
 func (state *State) decodeJSON(data []byte) (bool, error) {
+	return state.decodeWire(func(wire any) error { return json.Unmarshal(data, wire) })
+}
+
+func (state *State) decodeWire(decode func(wire any) error) (bool, error) {
 	type stateAlias State
 	*state = State{}
 	wire := struct {
@@ -306,13 +334,19 @@ func (state *State) decodeJSON(data []byte) (bool, error) {
 		Resettled bool            `json:"resettled"`
 		Kind      json.RawMessage `json:"kind"`
 	}{stateAlias: (*stateAlias)(state)}
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := decode(&wire); err != nil {
 		return false, err
 	}
-	if (wire.Resettled || state.SettledEmitted) && state.EmittedCount == 0 {
+	state.settledCount(wire.Resettled)
+	return len(wire.Kind) != 0, nil
+}
+
+// settledCount is decodeWire's rule for a decoded state: a record that emitted a settlement, by the
+// retired resettled marker (resettled) or by SettledEmitted, emitted at least one.
+func (state *State) settledCount(resettled bool) {
+	if (resettled || state.SettledEmitted) && state.EmittedCount == 0 {
 		state.EmittedCount = 1
 	}
-	return len(wire.Kind) != 0, nil
 }
 
 const retiredHeadKind = "head"
@@ -482,31 +516,32 @@ type Store struct {
 
 	logger *logging.Logger
 
-	clock           clock.Clock
-	verify          bool
-	mergeWindowApp  string
-	mergeBotApp     string
-	ownWindowApp    string
-	ownBotApp       string
-	verdictApp      string
-	summaryObserver SummaryObserver
-	ttl             time.Duration
-	maxAge          atomic.Int64
-	casHook         func(key string)
-	queueHook       func(key string)
-	pendingJobs     sync.Map
-	direct          directReads
+	clock          clock.Clock
+	verify         bool
+	mergeWindowApp string
+	mergeBotApp    string
+	ownWindowApp   string
+	ownBotApp      string
+	verdictApp     string
+	ttl            time.Duration
+	maxAge         atomic.Int64
+	pendingJobs    sync.Map
+	written        writtenRecords
+	direct         directReads
+
+	storeTestHooks
 }
 
 type openOpts struct {
-	replicas        int
-	ttl             time.Duration
-	clock           clock.Clock
-	verify          bool
-	summaryObserver SummaryObserver
-	mergeWindowApp  string
-	mergeBotApp     string
-	verdictApp      string
+	replicas       int
+	ttl            time.Duration
+	clock          clock.Clock
+	verify         bool
+	mergeWindowApp string
+	mergeBotApp    string
+	verdictApp     string
+
+	storeTestHooks
 }
 
 // Option configures Open.
@@ -584,15 +619,9 @@ func WithVerdictApp(id string) Option {
 	return func(o *openOpts) { o.verdictApp = id }
 }
 
-// WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
-// passes. It does not request or reschedule passes; nil leaves the loop unobserved.
-func WithSummaryObserver(observer SummaryObserver) Option {
-	return func(o *openOpts) { o.summaryObserver = observer }
-}
-
 // Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
-// listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
-// (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
+// listener copies, which bus.EnsureKeyValue opens and never creates: a missing one answers
+// bus.ErrBucketMissing. Mirrors store.Open:
 // the cache is populated asynchronously by watch() so Open never blocks on per-key Gets. The store
 // and its cache watcher log through logger. ctx bounds the bucket's open (bus.EnsureKeyValue).
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
@@ -614,21 +643,21 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
-		direct:          directReads{slots: make(chan struct{}, directReadsAtOnce)},
-		combiners:       map[string]*keyCombiner{},
-		commits:         map[string]map[string]struct{}{},
-		rewatched:       make(chan struct{}),
-		changedWake:     make(chan struct{}, 1),
-		logger:          logger,
-		clock:           o.clock,
-		verify:          o.verify,
-		summaryObserver: o.summaryObserver,
-		ttl:             o.ttl,
-		mergeWindowApp:  o.mergeWindowApp,
-		mergeBotApp:     o.mergeBotApp,
-		ownWindowApp:    o.mergeWindowApp,
-		ownBotApp:       o.mergeBotApp,
-		verdictApp:      o.verdictApp,
+		direct:         directReads{slots: make(chan struct{}, directReadsAtOnce), unasked: map[directQuestion]*directAsk{}},
+		combiners:      map[string]*keyCombiner{},
+		commits:        map[string]map[string]struct{}{},
+		rewatched:      make(chan struct{}),
+		changedWake:    make(chan struct{}, 1),
+		logger:         logger,
+		clock:          o.clock,
+		verify:         o.verify,
+		storeTestHooks: o.storeTestHooks,
+		ttl:            o.ttl,
+		mergeWindowApp: o.mergeWindowApp,
+		mergeBotApp:    o.mergeBotApp,
+		ownWindowApp:   o.mergeWindowApp,
+		ownBotApp:      o.mergeBotApp,
+		verdictApp:     o.verdictApp,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -654,7 +683,7 @@ type Writer struct {
 }
 
 type writerOpts struct {
-	bucketWrap func(bus.KeyValue) bus.KeyValue
+	bucketWrap bus.KeyValueWrap
 
 	clock          clock.Clock
 	mergeWindowApp string
@@ -712,9 +741,9 @@ func WithWriterMergeApps(window, bot string) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock, WithWriterMergeApps, WithWriterBucketWrap). The listener's Open
-// owns the bucket's copies and TTL, verify, the marking of the merge window's and the merge bot's
-// runs and the summary observer. No Option of Open's reaches a Writer.
+// Its options are WriterOptions alone (WithWriterClock, WithWriterMergeApps). The listener's Open
+// owns the bucket's copies and TTL, verify, and the marking of the merge window's and the merge
+// bot's runs. No Option of Open's reaches a Writer.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
@@ -724,9 +753,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	if err != nil {
 		return nil, err
 	}
-	if o.bucketWrap != nil {
-		kv = o.bucketWrap(kv)
-	}
+	kv = o.bucketWrap.Apply(kv)
 	s := &Store{
 		combiners:    map[string]*keyCombiner{},
 		rewatched:    make(chan struct{}),
@@ -737,13 +764,6 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	}
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
-}
-
-// WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
-// returns, so every call of the writer and each watch a listing of it makes (VerifyWatch,
-// ReadWatch) goes through that handle.
-func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) WriterOption {
-	return func(o *writerOpts) { o.bucketWrap = wrap }
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap
@@ -1339,7 +1359,7 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
-	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: func(entry kvwatch.Entry) (cachedRecord, bool, error) { return decodeRecord(entry, s.verdictApp) }, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
+	return kvwatch.NewCopy(kvwatch.Rows[cachedRecord]{Decode: s.decodeRecord, DecodesEntryAlone: true, Stored: s.storedLocked, Removed: s.removedLocked})
 }
 
 // DecodeState is the state a put record of the bucket leaves, whose row the cache keeps
@@ -1671,10 +1691,12 @@ const mergeBotRunMarked = "merge bot run marked"
 // It finds those records in the copy while the copy follows its bucket. Otherwise, before the first
 // read completes as well, it asks the stream's leader for them (headsOfCommit): the copy can then
 // lack a record of the commit, and a delivery answered as if there were none gets a 200, which
-// GitHub never redelivers. The request has RecordWait, for directReadsAtOnce events at a time. Its
-// failure is the answered error, which the webhook route answers 503 before it tells any session,
-// and the redelivery sweep asks for the delivery again. Where the leader cannot read one record of
-// the commit, the request still gives the others, and they take the observation.
+// GitHub never redelivers. One request answers each event of the commit that waited when it was sent,
+// and directReadsAtOnce requests run at a time. An event that waits is answered from the copy once the
+// copy follows, and it waits no longer than RecordWait. The request's failure is the answered error,
+// which the webhook route answers 503 before it tells any session, and the redelivery sweep asks for
+// the delivery again. Where the leader cannot read one record of the commit, the request still gives
+// the others, and they take the observation.
 //
 // A record past its bounds refuses the observation (contracts.ErrCIRecordBound), as it refuses
 // every observation it has not seen: that is the record's own outcome, and the write goes on to
@@ -1736,9 +1758,9 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 }
 
 func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
-	heads, unread := s.headsOfCommit(ctx, owner, repo, sha)
-	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
-		return nil, unread
+	heads, unread, err := s.headsOfCommit(ctx, owner, repo, sha)
+	if err != nil {
+		return nil, err
 	}
 	records := make([]HeldRecord, 0, len(heads))
 	var refused error
@@ -2767,9 +2789,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		if err != nil {
 			return State{}, 0, false, err
 		}
-		if s.casHook != nil {
-			s.casHook(key)
-		}
+		s.beforeSwap(key)
 		revision, err := update(key, buf, entry.Revision())
 		if err == nil {
 			return state, revision, true, nil

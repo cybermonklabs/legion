@@ -73,7 +73,7 @@ type Handoff struct {
 
 func Write(ctx context.Context, database *store.Store, opts Options, out io.Writer) (Counts, error) {
 	var counts Counts
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		return counts, fmt.Errorf("begin: %w", err)
 	}
@@ -153,7 +153,7 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			}
 		}
 		if !visible.every() {
-			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Payload) {
+			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Type, line.Payload) {
 				continue
 			}
 			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
@@ -298,13 +298,13 @@ func (v visibleProjects) every() bool { return len(v.hidden) == 0 }
 
 func (v visibleProjects) sees(project string) bool { return slices.Contains(v.keys, project) }
 
-func (v visibleProjects) seesChild(payload json.RawMessage) bool {
-	var fields map[string]any
-	if json.Unmarshal(payload, &fields) != nil {
-		return false
+func (v visibleProjects) seesChild(eventType string, stored json.RawMessage) bool {
+	payload, err := model.DecodeEventPayload(eventType, stored)
+	if err != nil {
+		payload = model.UndecodedEventPayload(stored)
 	}
-	key, _ := fields[contracts.DispatchChildKeyField].(string)
-	project, named := contracts.IssueProject(key)
+	child, _ := model.SecondIssue(model.Event{Type: eventType, Payload: payload})
+	project, named := contracts.IssueProject(child)
 	return named && v.sees(project)
 }
 
@@ -316,7 +316,7 @@ func (v visibleProjects) redact(project, eventType string, payload json.RawMessa
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return nil, err
 	}
-	redacted, err := contracts.ProjectableDispatchEvent(eventType).Apply(payload, fields, v.sees, nil, nil)
+	redacted, err := contracts.ProjectableDispatchEvent(eventType).Apply(payload, fields, v.sees, nil, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -412,7 +412,7 @@ func hideDeliveries(eventType string, fields map[string]json.RawMessage) (bool, 
 }
 
 func hideDelivery(delivery map[string]json.RawMessage) bool {
-	const failed = `"the delivery failed"`
+	const failed = `"` + contracts.HiddenDeliveryCause + `"`
 	changed := false
 	for member, shown := range map[string]string{"title": `""`, "error": failed, "resolve_error": failed} {
 		var text string

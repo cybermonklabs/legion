@@ -342,6 +342,13 @@ export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   });
 }
 
+export function ranOnVendorBase(entries: readonly unknown[]): boolean {
+  return trialJournal(entries).some((row) => {
+    const live = recordOf(recordOf(row.data)?.live);
+    return live?.transform === "vendor-base" && live.status === "applied";
+  });
+}
+
 export function hasTrialJournalEntry(entries: readonly unknown[], data: unknown): boolean {
   return trialJournal(entries).some((row) => Bun.deepEquals(row.data, data));
 }

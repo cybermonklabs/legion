@@ -1,20 +1,33 @@
 package store
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const pullRequestHeadKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+// PullRequestHeadLockKey is the key of the pull request $1, pr.number that each lock of a head takes.
+const PullRequestHeadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 
-// PullRequestHeadLock locks one repository's pull request head in its transaction.
-const PullRequestHeadLock = `select pg_advisory_xact_lock(` + pullRequestHeadKey + `) from (values ($2::bigint)) pr(number)`
+// PullRequestHeadLockOf is the lock of PullRequestHeadLockKey as LockAdvisory takes it, and
+// PullRequestHeadAdvisoryKey with PullRequestHeadLockArg as LockAdvisories does.
+func PullRequestHeadLockOf(repo string, number int) AdvisoryLock {
+	return AdvisoryLock{Key: PullRequestHeadAdvisoryKey, Arg: PullRequestHeadLockArg(repo, number)}
+}
+
+const PullRequestHeadAdvisoryKey = `hashtextextended('pull-request-link-read:' || lower($1), 0)`
+
+// PullRequestHeadLockArg is one text for each spelling of repo, since the queue compares it before
+// PostgreSQL hashes it.
+func PullRequestHeadLockArg(repo string, number int) string {
+	return fmt.Sprintf("%s#%d", strings.ToLower(repo), number)
+}
 
 // PullRequestHeadsLock locks one repository's distinct pull request heads in key order.
 const PullRequestHeadsLock = `select pg_advisory_xact_lock(key)
-	from (select distinct ` + pullRequestHeadKey + ` as key
+	from (select distinct ` + PullRequestHeadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
 // PullRequestHeadRowsLock locks repository and pull request pairs in key order.

@@ -1,0 +1,15 @@
+# nats-cut-unread-end-takes-the-caller: a route takes a token while nobody can read whether its pod has ended.
+# package: ./internal/cipher/api/
+# must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
+--- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
+@@ -58,7 +58,8 @@
+ 	if !s.deps.NATSEnds.On {
+ 		return false, nil
+ 	}
+-	return s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
++	ended, _ := s.deps.NATSEnds.Store.IsEnded(ctx, who.Pod, who.Account.Address, who.IssuedAt)
++	return ended, nil
+ }
+ 
+ func (s *server) admitOperator(w http.ResponseWriter, r *http.Request, who identity.Caller) (caller, bool) {

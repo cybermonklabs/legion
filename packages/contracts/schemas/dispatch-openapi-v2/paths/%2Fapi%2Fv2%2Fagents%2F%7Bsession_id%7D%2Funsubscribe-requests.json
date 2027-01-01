@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The open unsubscribe requests of the session the path names, the oldest first by requested_at, then by event id: event_id, the id the request's message has on Envoy (dispatch-\u003cnumber\u003e), topics, the topics whose follow the session's own program is asked to end, and requested_at. A request stays open until the program reports it with PUT .../{event_id}/report, which takes it out of the list and moves the later ones up, so a program reads every page before its first report. A session reads its own requests of every project, those its credential does not name and private ones it cannot see included, so topics can name such a project. Under a bearer credential, for the session itself alone: a credential that proves another session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential proves the session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. limit 1 to 200 (default 50) and offset. A session_id that is no session id is 400 INVALID_SESSION_ID.",
+    "description": "The open unsubscribe requests of the session the path names, the oldest first by requested_at, then by event id: event_id, the id the request's message has on Envoy (dispatch-\u003cnumber\u003e), topics, the topics whose follow the session's own program is asked to end, and requested_at. A request stays open until the program reports it with PUT .../{event_id}/report, which takes it out of the list and moves the later ones up, so a program reads every page before its first report. A credential that proves the session reads its requests of every project, those the credential does not name and private ones it cannot see included, so topics can name such a project. To a credential that proves no session, a session that Dispatch's records place in a private project the caller may not read answers an empty page, as a session with no request does, and the list leaves out a request about an issue or a document of such a project, unless that session now acts for the caller's own person. Under a bearer credential, for the session itself alone: a credential that proves another session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential proves the session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. limit 1 to 200 (default 50) and offset. A session_id that is no session id is 400 INVALID_SESSION_ID.",
     "operationId": "getApiV2AgentsBySessionIdUnsubscribeRequests",
     "parameters": [
       {
@@ -41,7 +41,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -52,9 +52,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -102,14 +102,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -150,11 +150,13 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SESSION_SCOPE": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-time-fields": [

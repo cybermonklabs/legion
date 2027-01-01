@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The daemon of a parent issue now refuses on its own to take or launch a task of the parent's plan
+  that is bound to an existing child issue, because the child does that work in its own workflow.
+  Dispatch already never reports such a task ready; the daemon no longer depends on that alone.
+time: 2026-12-31T06:15:10Z
+custom:
+    Issue: INFRA-3570

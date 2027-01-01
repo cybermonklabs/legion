@@ -104,7 +104,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			}
 			sentBytes, sentHeaderBytes := inventoryEnvelopeBytes(t, row.path, row.fields, calibration)
 			overhead, headerBytes := sentBytes-len(calibration), sentHeaderBytes
-			storedMore, storedHeaderBytes, originBytes, leaves := 0, 0, 0, 0
+			storedMore, storedHeaderBytes, originBytes, keyedBytes, leaves := 0, 0, 0, 0, 0
 			if row.dispatch {
 				leaves = native.OriginHeaderRoomBytes
 			}
@@ -112,12 +112,19 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if subject != "" {
 				stored := inventoryLastStored(t, rig.harness.client, subject)
 				storedOverhead := len(stored.Data) - len(calibration)
-				withoutOrigin := maps.Clone(stored.Header)
-				withoutOrigin.Del(native.HeaderOriginSubject)
-				storedHeaderBytes = inventoryMessageBytes(&natsgo.Msg{Header: withoutOrigin})
-				originBytes = inventoryMessageBytes(&natsgo.Msg{Header: stored.Header}) - storedHeaderBytes
+				header := maps.Clone(stored.Header)
+				whole := inventoryMessageBytes(&natsgo.Msg{Header: header})
+				header.Del(bus.KeptKeyedHeader)
+				withoutKeyed := inventoryMessageBytes(&natsgo.Msg{Header: header})
+				header.Del(native.HeaderOriginSubject)
+				storedHeaderBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
+				originBytes, keyedBytes = withoutKeyed-storedHeaderBytes, whole-withoutKeyed
 				if !row.dispatch {
 					overhead, headerBytes = storedOverhead, storedHeaderBytes
+				}
+				if row.dispatch && row.relayed && row.role != "" {
+					overhead = storedOverhead
+					headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: stored.Header.Values(natsgo.MsgIdHdr)}})
 				}
 				storedMore = storedOverhead - overhead
 				if stored.Header.Get(natsgo.MsgIdHdr) == "" {
@@ -192,6 +199,9 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 					wantBytes := wantData + storedHeaderBytes
 					if wantBytes+originBytes <= maxPayload {
 						wantBytes += originBytes
+						if wantBytes+keyedBytes <= maxPayload {
+							wantBytes += keyedBytes
+						}
 					}
 					if storedBytes := inventoryMessageBytes(&natsgo.Msg{Data: stored.Data, Header: stored.Header}); len(stored.Data) != wantData || storedBytes != wantBytes {
 						t.Fatalf("stored calibration drift: data %d, physical %d; want %d, %d", len(stored.Data), storedBytes, wantData, wantBytes)
@@ -658,6 +668,8 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	t.Parallel()
 	rig := newQuietKnownSessionRig(t)
 	rig.deps.clock = clock.Real()
+	rig.deps.privateProjects = listedCopy()
+	rig.deps.privateProjects.stale = time.Hour
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.wakes = newTestWakeReporter(t, rig.harness.client)
 	rig.deps.senderLimit = newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
@@ -762,7 +774,8 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheRouteDoesAnyBusWork(t *testing
 	}
 	watch.through(t, conn)
 
-	stamp := senderStamp(context.Background(), rig.deps.clk(), rig.deps.registry, rig.deps.sessions, live)
+	stampRequest := authorizeMailRequest(httptest.NewRequest(http.MethodPost, publishRoute, nil), rig.deps)
+	stamp := senderStamp(stampRequest.Context(), rig.deps.clk(), rig.deps.registry, rig.deps.sessions, live)
 	if stamp == nil {
 		t.Fatalf("UNKNOWN: %s has no sender stamp, so the stamp band is empty", live)
 	}

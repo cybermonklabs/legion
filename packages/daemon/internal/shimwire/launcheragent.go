@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
@@ -26,9 +28,12 @@ const (
 	TypeLauncherCompactAnswer    = "launcher_compact_answer"
 )
 
-// AgentProgramClaudeCode is the program of a run that the launcher speaks to itself: Claude Code
-// behind its adapter. LauncherHello.AgentPrograms names it, and LauncherAgentOrder.Program carries it.
-const AgentProgramClaudeCode = "claude-code"
+// The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
+// adapter. LauncherHello.AgentPrograms names them, and LauncherAgentOrder.Program carries one.
+const (
+	AgentProgramClaudeCode = "claude-code"
+	AgentProgramCodex      = "codex"
+)
 
 // The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn and
 // LauncherCompact.
@@ -51,6 +56,9 @@ const LauncherExitConversationUnknown = -4
 // keys, one file for each variable, which the launcher puts into the program's environment; it is
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
+//
+// Beside are the commands of programs that run beside the agent and join it as ACP clients (package
+// legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 type LauncherAgentOrder struct {
 	Program        string               `json:"program"`
 	Issue          string               `json:"issue,omitempty"`
@@ -66,6 +74,7 @@ type LauncherAgentOrder struct {
 	SkillInstaller string               `json:"skillInstaller,omitempty"`
 	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
 	NewTries       int                  `json:"newTries,omitempty"`
+	Beside         [][]string           `json:"beside,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -76,10 +85,22 @@ type LauncherToolServer struct {
 }
 
 // LauncherAgent is the open conversation of a run. Turn is the open turn, and is empty when none runs.
+//
+// WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
+// daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
+// before this field leaves it out, and that says the same as false: no question is open.
 type LauncherAgent struct {
 	Session      string `json:"session"`
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
+	WantsTask    bool   `json:"wantsTask,omitempty"`
+
+	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
+}
+
+type LauncherUnsaved struct {
+	Since time.Time `json:"since"`
+	Error string    `json:"error"`
 }
 
 type LauncherTaskLaunch struct {
@@ -121,6 +142,8 @@ type LauncherTurnEnded struct {
 // LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launch is the one that
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
+// LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
+// error: the launcher does not try again by itself.
 type LauncherTurnEnd struct {
 	Turn    string                 `json:"turn"`
 	Number  uint64                 `json:"number"`
@@ -132,6 +155,7 @@ type LauncherTurnEnd struct {
 	CostUSD float64                `json:"costUsd,omitempty"`
 	Error   *LauncherTurnError     `json:"error,omitempty"`
 	NextTry time.Time              `json:"nextTry,omitzero"`
+	LastTry bool                   `json:"lastTry,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
@@ -151,12 +175,78 @@ type LauncherTurnEndedAnswer struct {
 
 // LauncherSavedReport gives the daemon a report that an agent saved and that has no final answer yet.
 // Request is the saved file, a launcherwire.SavedReport, and a Writer writes its characters as they
-// are: an escape could make the largest file longer than MaxFrameBytes. The launcher sends it again
-// until a LauncherSavedReportAnswer without an Error comes.
+// are: an escape could make the largest file longer than MaxFrameBytes. For a file that cannot be read,
+// Request is an UnreadableReport, and for a refusal that the agent's own command got it is a
+// RefusedReport. The launcher sends it again until a LauncherSavedReportAnswer without an Error comes.
 type LauncherSavedReport struct {
 	ID         string          `json:"id"`
 	Generation uint64          `json:"generation"`
 	Request    json.RawMessage `json:"request"`
+}
+
+// UnreadableReport stands in the place of a saved report whose file cannot be read. File is its path,
+// and Error says why.
+type UnreadableReport struct {
+	File  string `json:"file"`
+	Error string `json:"error"`
+}
+
+const unreadableKind = "unreadable"
+
+func (u UnreadableReport) MarshalJSON() ([]byte, error) {
+	type plain UnreadableReport
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		plain
+	}{unreadableKind, plain(u)})
+}
+
+// ReadUnreadableReport returns false for a request that is a saved file.
+func ReadUnreadableReport(request json.RawMessage) (UnreadableReport, bool) {
+	var read struct {
+		Kind string
+		UnreadableReport
+	}
+	err := json.Unmarshal(request, &read)
+	return read.UnreadableReport, err == nil && read.Kind == unreadableKind
+}
+
+// RefusedReport stands in the place of a saved report that was refused to the agent's own command. The
+// daemon tells the architect and sends nothing to Dispatch, where the answer can be another one by now.
+// Report has an empty body.
+type RefusedReport struct {
+	Report launcherwire.SavedReport `json:"report"`
+	Status int                      `json:"status"`
+	Answer string                   `json:"answer"`
+}
+
+const refusedKind = "refused"
+
+func (r RefusedReport) MarshalJSON() ([]byte, error) {
+	type plain RefusedReport
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		plain
+	}{refusedKind, plain(r)})
+}
+
+// ReadRefusedReport returns false for a request that is a saved file.
+func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
+	var read struct {
+		Kind string
+		RefusedReport
+	}
+	err := json.Unmarshal(request, &read)
+	return read.RefusedReport, err == nil && read.Kind == refusedKind
+}
+
+// LostToACorrection reports whether Dispatch refused a saved report because another report of its
+// launch, with other facts, holds that launch's submission. The other report may count, or it may
+// have come after its launch was over and count for nothing; only its own answer tells which.
+func LostToACorrection(status int, body string) bool {
+	var said struct{ Code, Error string }
+	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
+		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
 }
 
 // LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that
@@ -324,6 +414,8 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
+	case slices.ContainsFunc(order.Beside, func(argv []string) bool { return len(argv) == 0 }):
+		return malformed("names a program in beside without a command")
 	}
 	return nil
 }
@@ -350,6 +442,9 @@ func (f LauncherTurnEnded) Validate() error {
 		return fmt.Errorf("%w: launcher_turn_ended carries an error for a turn that ended as %s", ErrMalformedFrame, end.Reason)
 	case !end.NextTry.IsZero() && (end.Reason != launcherwire.EndReasonFailed || len(end.Saved) != 0):
 		return fmt.Errorf("%w: launcher_turn_ended carries a nextTry for a turn that ended as %s with %d saved", ErrMalformedFrame, end.Reason, len(end.Saved))
+	case end.LastTry && (end.Reason != launcherwire.EndReasonFailed || len(end.Saved) != 0 || !end.NextTry.IsZero()):
+		return fmt.Errorf("%w: launcher_turn_ended carries a lastTry for a turn that ended as %s with %d saved and a nextTry set %t",
+			ErrMalformedFrame, end.Reason, len(end.Saved), !end.NextTry.IsZero())
 	case end.Launch != nil && !end.Launch.whole():
 		return fmt.Errorf("%w: launcher_turn_ended carries a launch that lacks a field", ErrMalformedFrame)
 	}

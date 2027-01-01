@@ -5,11 +5,11 @@ package going_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// a write made for the run (withinGoingRun) hold its owner to goingRunIsTheCallers, which asks the
+// a write made for the run (WithinGoingRun) hold its owner to goingRunIsTheCallers, which asks the
 func TestARunRecordedBeforeTheProvenMarkIsItsOwnCredentialsStill(t *testing.T) {
 	t.Parallel()
 	named := func(name string) *string { return &name }
@@ -43,7 +43,7 @@ func TestARunRecordedBeforeTheProvenMarkIsItsOwnCredentialsStill(t *testing.T) {
 		{"a workload's broker session's run, then the workload's own token", beside(ownerless, nil, workload), model.Actor{Service: workload}, false},
 		{"the shared bearer's run, then the shared bearer", model.Actor{}, model.Actor{}, false},
 	} {
-		if got := api.GoingRunIsTheCallersForTest(row.author, row.caller); got != row.want {
+		if got := going.GoingRunIsTheCallersForTest(row.author, row.caller); got != row.want {
 			t.Errorf("%s: goingRunIsTheCallers answers %t, want %t (author %+v, caller %+v)", row.name, got, row.want, row.author, row.caller)
 		}
 	}

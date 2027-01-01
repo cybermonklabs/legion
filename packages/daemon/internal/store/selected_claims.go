@@ -14,9 +14,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const overClaimShown = `(exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))
-	or exists (select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
-		and l.authority = 'operator' and l.cleanup_confirmed_at is null))`
+const (
+	overClaimShown = `(` + ofShownRoot + `
+	or exists (` + operatorTreeOfClaim + `))`
+
+	overClaimShownPerClaim = `(` + ofShownRoot + `
+	or exists (` + operatorTreeOfClaim + ` offset 0))`
+
+	ofShownRoot         = `exists (select 1 from issues i where i.key = c.issue and i.project = $2 and i.tree in (select key from roots))`
+	operatorTreeOfClaim = `select 1 from tree_lifecycles l where l.project = $1 and l.tree = c.tree
+		and l.authority = 'operator' and l.cleanup_confirmed_at is null`
+)
 
 // ShownIssue is an issue's claims split by whether the whole state shows them, each part in token order, and the trees that they name.
 type ShownIssue struct {

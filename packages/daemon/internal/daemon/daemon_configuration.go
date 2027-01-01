@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/client-go/kubernetes"
 
 	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -48,6 +49,7 @@ type overrides struct {
 	environ                 []string
 	orphanSweep             time.Duration
 	outboxSweep             time.Duration
+	outboxNow               func() time.Time
 	podLoadSettle           time.Duration
 	releaseTiming           projectReleaseTiming
 	controllerRetry         time.Duration
@@ -99,6 +101,10 @@ type overrides struct {
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)
 	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop         func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
+	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	gateRegistrationRead    func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
@@ -116,135 +122,144 @@ type overrides struct {
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
 	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 	editSandboxOptions      func(*sandbox.Options)
 }
 
 type plan struct {
-	identityAs              func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
-	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
-	repository              func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
-	launchRepository        func(ctx context.Context, issue string) (launchRepository, error)
-	recordedRepository      func(ctx context.Context, issue string) (string, error)
-	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
-	prepareReview           func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
-	roleFile                func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
-	controllerRoleFile      func(ctx context.Context) (prompts.RepositoryRole, error)
-	repositoryRoles         func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
-	controllerRepository    func(ctx context.Context) (api.ControllerRepository, error)
-	controllerSkills        func() []api.RepositorySkillFile
-	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
-	repositories            *repositories
-	installed               *appauth.Installed
-	left                    *appauth.LeftOut
-	stepStands              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	recordStartFailure      func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
-	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
-	waitTaskCurrent         func(context.Context, supervise.Claim, string) (bool, error)
-	lookHolds               func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
-	retroWakeHolds          func(ctx context.Context, issue string) (bool, error)
-	retroAfterCloseHolds    func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootHears               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	rootTask                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
-	designNews              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	agentProgramRole        func(claim.Role) bool
-	taskText                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	reportTaskText          func(context.Context, supervise.Claim, supervise.Delivery) string
-	retireBoundReports      func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
-	readReportRetryStart    func(context.Context, supervise.Claim) (supervise.StartWork, error)
-	workingCopy             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
-	treeClosable            func(ctx context.Context, c supervise.Claim) (bool, error)
-	phaseRole               func(ctx context.Context, issue string) (claim.Role, error)
-	waitsOnChildren         func(ctx context.Context, c supervise.Claim) (bool, error)
-	cacheRepositories       func() []ghrepo.Repository
-	memoryGuardKills        *memoryGuardKills
-	agentRuns               *taskwayRuns
-	agentRegistry           *taskway.Registry
-	setAgentRuns            func(*taskwayRuns)
-	volumeReports           *volumeTrimReports
-	launchRounds            *launchRounds
-	launchMarks             *launchMarks
-	pauseFlag               *pauseFlag
-	taskConfirmed           func(context.Context, supervise.Claim)
-	taskStartDue            func(supervise.Claim)
-	launchStarted           func(c supervise.Claim) bool
-	workerEvent             func(context.Context, workerevent.Event) error
-	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
-	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error
-	workerRelease           string
-	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
-	sessionStoreFault       func(c supervise.Claim, detail string)
-	providerErrorRunReached func(c supervise.Claim, reason string)
-	claimWriteRefused       func(supervise.WriteRefusal)
-	tools                   map[string]string
-	project                 string
-	operatorToken           string
-	stateToken              string
-	secrets                 map[string]string
-	listener                listenerCredential
-	roleSide                notify.Roles
-	nats                    natsConnection
-	instructions            string
-	instructionsCopies      *instructionsCopies
-	planGuidance            string
-	hookPrompts             map[string]string
-	prompts                 *prompts.Composer
-	commandPrompts          *prompts.Composer
-	roleReferences          promptrefs.Names
-	stream                  string
-	newRuntime              runtimeFactory
-	gate                    func(ctx context.Context) error
-	launchGate              func(ctx context.Context) error
-	probe                   func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
-	clusterCheck            func(ctx context.Context) error
-	claimsCheck             func(ctx context.Context, st *store.Store) error
-	modelFallback           func(ctx context.Context) string
-	clock                   supervise.Clock
-	podStartClock           supervise.Clock
-	orphanSweep             time.Duration
-	bootCall                time.Duration
-	bootClaimClock          legionclock.Clock
-	bootCallBegan           func(call string, began, deadline time.Time)
-	podLoadSettle           time.Duration
-	releaseTiming           projectReleaseTiming
-	controllerRetry         time.Duration
-	keeperTicks             <-chan time.Time
-	claimIndexRetry         func(attempt int) time.Duration
-	stopBudget              time.Duration
-	stopBegan               func()
-	secretsEnroller         supervise.Enroller
-	secretsRegistrar        supervise.Registrar
-	pluginRelaunchable      bool
-	plugins                 *runtime.PluginInstall
-	pluginsSource           string
-	secretsLogin            *cipher.Client
-	beforeServingLatched    func(ctx context.Context)
-	checkLaunch             func(context.Context, supervise.Claim) error
-	checkProcessStart       func(context.Context, supervise.Claim) error
-	orderProcessStart       runtime.OrderProcessStart
-	codexIssues             *codexIssuePolicy
-	release                 *projectRelease
-	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	holdOutbox              func(record.OutboxRow) bool
-	outboxLaneCount         func(int)
-	beforeStartTask         func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
-	gateRegistrationRead    func(ctx context.Context, issue string)
-	beforeOutboxStatusWrite func(record.OutboxRow)
-	dropConsumedEvent       func(intake.Fact) bool
-	failOutboxFinish        func(record.OutboxRow) error
-	streamWaitBegan         func(claim.Token)
-	beforeDecision          func(claim.Token, supervise.Event)
-	streamListen            func(network, address string) (net.Listener, error)
-	fleetAlerts             func(*fleetalert.Writer)
-	totalsClock             supervise.Clock
-	beforeKeepFinal         func(stream.FinalTotals)
-	paneModes               paneuser.Modes
-	paneActs                paneActs
-	projectHold             *projectHold
+	identityAs               func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
+	knownIdentity            func(app appauth.AppRole) (runtime.GitIdentity, bool)
+	repository               func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
+	launchRepository         func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository        func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
+	recordedRepository       func(ctx context.Context, issue string) (string, error)
+	ensureWorkspace          func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
+	provisionTask            func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error)
+	prepareReview            func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	roleFile                 func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile       func(ctx context.Context) (prompts.RepositoryRole, error)
+	repositoryRoles          func(ctx context.Context, repo ghrepo.Repository, branch string) ([]stepplan.PlanRole, error)
+	controllerRepository     func(ctx context.Context) (api.ControllerRepository, error)
+	controllerSkills         func() []api.RepositorySkillFile
+	owner                    func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
+	repositories             *repositories
+	installed                *appauth.Installed
+	left                     *appauth.LeftOut
+	stepStands               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	recordStartFailure       func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
+	waitHolds                func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
+	waitTaskCurrent          func(context.Context, supervise.Claim, string) (bool, error)
+	lookHolds                func(ctx context.Context, issue string, role claim.Role, look supervise.CheckLook, lookID string) (bool, error)
+	retroWakeHolds           func(ctx context.Context, issue string) (bool, error)
+	retroAfterCloseHolds     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootHears                func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	rootTask                 func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, []byte, error)
+	designNews               func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	agentProgramRole         func(claim.Role) bool
+	taskText                 func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	reportTaskText           func(context.Context, supervise.Claim, supervise.Delivery) string
+	retireBoundReports       func(context.Context, supervise.Claim) (supervise.ReportRetirement, error)
+	readReportRetryStart     func(context.Context, supervise.Claim) (supervise.StartWork, error)
+	workingCopy              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
+	treeClosable             func(ctx context.Context, c supervise.Claim) (bool, error)
+	phaseRole                func(ctx context.Context, issue string) (claim.Role, error)
+	waitsOnChildren          func(ctx context.Context, c supervise.Claim) (bool, error)
+	cacheRepositories        func() []ghrepo.Repository
+	memoryGuardKills         *memoryGuardKills
+	agentRuns                *taskwayRuns
+	agentRegistry            *taskway.Registry
+	setAgentRuns             func(*taskwayRuns)
+	volumeReports            *volumeTrimReports
+	launchRounds             *launchRounds
+	launchMarks              *launchMarks
+	pauseFlag                *pauseFlag
+	taskConfirmed            func(context.Context, supervise.Claim)
+	taskStartDue             func(supervise.Claim)
+	launchStarted            func(c supervise.Claim) bool
+	workerEvent              func(context.Context, workerevent.Event) error
+	workerEventsWith         func(context.Context, []workerevent.Event, func(context.Context) error) error
+	workerPrompt             func(context.Context, workerevent.Event, supervise.Delivery, string) error
+	workerRelease            string
+	sessionLost              func(c supervise.Claim, cause supervise.SessionLoss, detail string)
+	sessionStoreFault        func(c supervise.Claim, detail string)
+	providerErrorRunReached  func(c supervise.Claim, reason string)
+	architectLaunchesFailing func(c supervise.Claim)
+	claimWriteRefused        func(supervise.WriteRefusal)
+	tools                    map[string]string
+	project                  string
+	operatorToken            string
+	stateToken               string
+	secrets                  map[string]string
+	listener                 listenerCredential
+	roleService              *notify.RoleServiceClient
+	nats                     natsConnection
+	callerRecords            kubernetes.Interface
+	instructions             string
+	instructionsCopies       *instructionsCopies
+	planGuidance             string
+	hookPrompts              map[string]string
+	prompts                  *prompts.Composer
+	commandPrompts           *prompts.Composer
+	roleReferences           promptrefs.Names
+	stream                   string
+	newRuntime               runtimeFactory
+	gate                     func(ctx context.Context) error
+	launchGate               func(ctx context.Context) error
+	probe                    func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	clusterCheck             func(ctx context.Context) error
+	claimsCheck              func(ctx context.Context, st *store.Store) error
+	modelFallback            func(ctx context.Context) string
+	clock                    supervise.Clock
+	podStartClock            supervise.Clock
+	orphanSweep              time.Duration
+	bootCall                 time.Duration
+	bootClaimClock           legionclock.Clock
+	bootCallBegan            func(call string, began, deadline time.Time)
+	podLoadSettle            time.Duration
+	releaseTiming            projectReleaseTiming
+	controllerRetry          time.Duration
+	keeperTicks              <-chan time.Time
+	claimIndexRetry          func(attempt int) time.Duration
+	stopBudget               time.Duration
+	stopBegan                func()
+	secretsEnroller          supervise.Enroller
+	secretsRegistrar         supervise.Registrar
+	pluginRelaunchable       bool
+	plugins                  *runtime.PluginInstall
+	pluginsSource            string
+	secretsLogin             *cipher.Client
+	beforeServingLatched     func(ctx context.Context)
+	checkLaunch              func(context.Context, supervise.Claim) error
+	checkProcessStart        func(context.Context, supervise.Claim) error
+	orderProcessStart        runtime.OrderProcessStart
+	codexIssues              *codexIssuePolicy
+	release                  *projectRelease
+	enqueue                  func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
+	holdOutbox               func(record.OutboxRow) bool
+	outboxLaneCount          func(int)
+	beforeStartTask          func(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest)
+	passedStartStop          func(ctx context.Context, row record.OutboxRow)
+	beforeStartRecord        func(ctx context.Context, row record.OutboxRow)
+	beforeStartCut           func(ctx context.Context, request supervise.RequestEnd)
+	beforeProcessStart       func(ctx context.Context, c supervise.Claim)
+	gateRegistrationRead     func(ctx context.Context, issue string)
+	beforeOutboxStatusWrite  func(record.OutboxRow)
+	dropConsumedEvent        func(intake.Fact) bool
+	failOutboxFinish         func(record.OutboxRow) error
+	streamWaitBegan          func(claim.Token)
+	beforeDecision           func(claim.Token, supervise.Event)
+	streamListen             func(network, address string) (net.Listener, error)
+	fleetAlerts              func(*fleetalert.Writer)
+	totalsClock              supervise.Clock
+	beforeKeepFinal          func(stream.FinalTotals)
+	paneModes                paneuser.Modes
+	paneActs                 paneActs
+	projectHold              *projectHold
 }
 
-func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
+func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	getenv := o.getenv
 	if getenv == nil {
 		getenv = os.Getenv
@@ -259,7 +274,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
-		return plan{}, err
+		return nil, err
 	}
 	if reads.privateNameRules != nil {
 		logPrivateNameRules(log, cfg.PrivateNameRulesFile, reads.privateNameRules)
@@ -267,23 +282,23 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	warnWhatEveryPaneReaches(cfg, reads, log)
 	paneModes := reads.tmux.pane.Modes()
 	if err := paneuser.PrepareStateDir(cfg.StateDir, paneModes, tmux.StateDirLayout(cfg.StateDir), log); err != nil {
-		return plan{}, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
+		return nil, fmt.Errorf("create state directory %s: %w", cfg.StateDir, err)
 	}
 	composer, err := prompts.NewFor(cfg.StateDir, prompts.Options{Review: promptReview(cfg)})
 	if err != nil {
-		return plan{}, fmt.Errorf("construct role prompts: %w", err)
+		return nil, fmt.Errorf("construct role prompts: %w", err)
 	}
 	var commandComposer *prompts.Composer
 	if len(cfg.ACPRoles) > 0 {
 		commandComposer, err = prompts.NewFor(cfg.StateDir, prompts.Options{Review: promptReview(cfg), TaskByCommand: true})
 		if err != nil {
-			return plan{}, fmt.Errorf("construct role prompts for tasks by command: %w", err)
+			return nil, fmt.Errorf("construct role prompts for tasks by command: %w", err)
 		}
 	}
 
 	copies, instructions, planGuidance, err := writeInstructionsCopies(cfg, reads, log)
 	if err != nil {
-		return plan{}, err
+		return nil, err
 	}
 
 	clock := o.clock
@@ -320,9 +335,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.pluginRelaunchable != nil {
 		pluginRelaunchable = *o.pluginRelaunchable
 	}
-	p := plan{
+	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
-		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		commandPrompts: commandComposer,
 		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
@@ -332,7 +347,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
-		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
+		beforeStartRecord:       o.beforeStartRecord,
+		beforeStartCut:          o.beforeStartCut,
+		beforeProcessStart:      o.beforeProcessStart,
 		outboxLaneCount:         o.outboxLaneCount,
 		beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,
@@ -341,19 +359,19 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	}
 	if cfg.Runtime.Name == "kubernetes" {
 		p.paneActs = ownActs{}
-		err = prepareSandbox(cfg, o, reads.sandbox, &p)
+		err = prepareSandbox(cfg, o, reads.sandbox, p)
 	} else {
-		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, &p)
+		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, p)
 	}
 	if err != nil {
-		return plan{}, err
+		return nil, err
 	}
 	return p, nil
 }
 
 func warnWhatEveryPaneReaches(cfg config.Config, reads bootReads, log *slog.Logger) {
 	if cfg.Runtime.Name != "kubernetes" && reads.tmux.pane == nil {
-		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user (docs/deployment.md, \"The `runtime.tmux` block\")")
+		log.Warn("legion daemon: every pane runs as this daemon's own Unix user, so an agent can read every key the daemon reads: its database URL (postgres_dsn, or LEGION_POSTGRES_DSN), its database password file, its own NATS credential and its operator token. Give the panes a Unix user of their own with runtime.tmux.pane_user")
 	}
 	if reads.nats.credential.Source() == natsauth.SourcePaneSeed {
 		log.Warn("legion daemon: this daemon connects to NATS with the pane seed every agent it launches is handed, so every agent holds the daemon's own NATS identity. Give the daemon a credential of its own with nats_daemon_nkey_seed_file or nats_daemon_service_token_file")

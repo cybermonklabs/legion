@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,7 +23,7 @@ type GoingRig struct {
 	Database *store.Store
 }
 
-func (rig GoingRig) Record(t *testing.T, words string) api.GoingRequestForTest {
+func (rig GoingRig) Record(t *testing.T, words string) going.GoingRequestForTest {
 	t.Helper()
 	request, err := api.ServerRecordGoingRequestForTest(rig.Server, context.Background(), apitest.GoingAsker, "TEST", words)
 	if err != nil {
@@ -81,12 +83,22 @@ func GoingCallOf(catalogue core.GoingCatalogue, action string, arguments map[str
 	if !held {
 		return GoingCall{}, fmt.Errorf("the catalogue holds no action %s", action)
 	}
-	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, arguments), core.CheckGoingOneOf(action, arguments)); reason != "" {
+	given := make(goingtools.Arguments, len(arguments))
+	for name, value := range arguments {
+		if err := given.Put(name, value); err != nil {
+			return GoingCall{}, fmt.Errorf("%s: encode the argument %s: %w", action, name, err)
+		}
+	}
+	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, given), going.CheckGoingOneOf(action, given)); reason != "" {
 		return GoingCall{}, fmt.Errorf("%s: %s", action, reason)
 	}
-	route, path, chosen := core.ChooseGoingRoute(entry, arguments, session)
+	route, path, chosen := going.ChooseGoingRoute(entry, given, session)
 	if !chosen {
-		return GoingCall{}, fmt.Errorf("%s: %s", action, core.GoingNoRouteReason(entry))
+		return GoingCall{}, fmt.Errorf("%s: %s", action, going.GoingNoRouteReason(entry))
 	}
-	return GoingCall{Route: route, Path: path, Body: core.GoingRequestBody(entry, route, arguments)}, nil
+	call := GoingCall{Route: route, Path: path}
+	if err := json.Unmarshal(going.GoingRequestBody(entry, route, given).JSON(), &call.Body); err != nil {
+		return GoingCall{}, fmt.Errorf("%s: read its body: %w", action, err)
+	}
+	return call, nil
 }

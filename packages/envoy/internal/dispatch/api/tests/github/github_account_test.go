@@ -70,7 +70,7 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 			(issuer, subject, state, github_user_id, github_login, access_token) values ($1, $2, 'connected', $3, $4, 'gh1:never-opened')`,
 			issuer, people.principals[person].Subject, id, person+"-gh")
 	}
-	const v1, v2 = "/api/v1/me/github-account", "/api/v2/me/github-account"
+	const path = "/api/v2/me/github-account"
 	account := func(what string, response *httptest.ResponseRecorder, state, generation string) {
 		t.Helper()
 		if response.Code != http.StatusOK {
@@ -87,11 +87,11 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 		}
 	}
 
-	first := apitest.KeyedRequest(t, handler, http.MethodDelete, v2, nil, "alice", "disconnect-1")
+	first := apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, "alice", "disconnect-1")
 	account("alice's keyed disconnect", first, github.GithubAccountUnlinkedForTest, "2")
 	signedIn("alice's keyed disconnect", recordedSignIn{person: "alice"})
 
-	machine := apitest.NewDispatchRequest(t, http.MethodDelete, v2, nil, "bob")
+	machine := apitest.NewDispatchRequest(t, http.MethodDelete, path, nil, "bob")
 	machine.Header.Set("Authorization", "Bearer agent-token")
 	machine.Header.Set(contracts.IdempotencyKeyHeader, "disconnect-2")
 	refused := httptest.NewRecorder()
@@ -102,20 +102,20 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 	}
 	signedIn("a machine credential beside bob's person")
 
-	bobs := apitest.DispatchRequest(t, handler, http.MethodGet, v2, nil, "bob")
+	bobs := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
 	account("bob's read after alice's disconnect and the machine credential", bobs, "connected", "1")
 	if got := apitest.DecodeBody[github.GitHubAccountStatusForTest](t, bobs); got.GitHubUserID == nil || *got.GitHubUserID != "20" {
 		t.Fatalf("bob's read after alice's disconnect and the machine credential: %s, want his own GitHub account 20", bobs.Body.String())
 	}
 	signedIn("bob's read", recordedSignIn{person: "bob"})
 
-	repeat := apitest.KeyedRequest(t, handler, http.MethodDelete, v2, nil, "alice", "disconnect-1")
+	repeat := apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, "alice", "disconnect-1")
 	if repeat.Code != http.StatusOK || !apitest.Replayed(repeat) || repeat.Body.String() != first.Body.String() {
 		t.Fatalf("alice's repeat under her key: %d replayed=%t %s, want her first answer %s replayed",
 			repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), first.Body.String())
 	}
 	signedIn("alice's repeat under her key", recordedSignIn{person: "alice"})
 
-	account("bob's unkeyed /api/v1 disconnect", apitest.DispatchRequest(t, handler, http.MethodDelete, v1, nil, "bob"), github.GithubAccountUnlinkedForTest, "2")
+	account("bob's unkeyed disconnect", apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, "bob"), github.GithubAccountUnlinkedForTest, "2")
 	signedIn("bob's unkeyed disconnect", recordedSignIn{person: "bob"})
 }

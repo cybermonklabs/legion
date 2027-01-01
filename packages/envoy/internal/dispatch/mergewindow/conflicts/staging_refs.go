@@ -17,3 +17,6 @@ const (
 func StagingRef(prefix, staging string, n int) string {
 	return prefix + staging + "/" + strconv.Itoa(n)
 }
+
+// IsStagingRef reports whether ref is one that StagingRef names.
+func IsStagingRef(ref string) bool { return stagingRefRule.MatchString(ref) }

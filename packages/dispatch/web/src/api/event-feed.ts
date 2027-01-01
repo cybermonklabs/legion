@@ -11,7 +11,12 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import {
+  accessSensitiveReads,
+  askThreadsIssue,
+  eventRefreshTargets,
+  unknownEventTargets,
+} from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxKey } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
@@ -93,7 +98,7 @@ export function markAskThreadsSeededByAnInFlightInbox(
 function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[] {
   const seen = new Set<string>();
   return targets.filter((target) => {
-    if (target.when !== undefined) {
+    if (target.when !== undefined || target.matchesKey !== undefined) {
       return true;
     }
     const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
@@ -117,10 +122,12 @@ export function useEventFeed({
   const queryClient = useQueryClient();
 
   useEffect(() => {
+    const live = liveSocketFor(queryClient);
     const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
     let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
     let flush: number | undefined;
     let pendingAll = false;
+    let accessChanged = false;
     let lastWholeCacheRefresh = Number.NEGATIVE_INFINITY;
     let wholeCacheTrailing: number | undefined;
     let pending: RefreshTarget[] = [];
@@ -141,6 +148,8 @@ export function useEventFeed({
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
+        if (targets === undefined || accessChanged) live.resubscribeHidden();
+        accessChanged = false;
         refreshQueries(queryClient, targets);
       }, BATCH_WINDOW_MS);
     };
@@ -162,14 +171,22 @@ export function useEventFeed({
     };
 
     const queueRefresh = (targets: readonly RefreshTarget[]) => {
+      // A discard does not wait for the batch, so no answer read before an access change stays
+      // on screen for the batch window.
+      const immediate = targets.filter(({ discardData }) => discardData === true);
+      if (immediate.length > 0) {
+        refreshQueries(queryClient, immediate);
+      }
       if (!pendingAll) {
-        pending.push(...targets);
+        pending.push(...targets.filter(({ discardData }) => discardData !== true));
       }
       scheduleFlush();
     };
 
-    const stop = liveSocketFor(queryClient).subscribeEvents({
+    const stop = live.subscribeEvents({
       since: () => (cursor === null ? null : cursor.toString()),
+      // The events missed in a gap may include a loss of access.
+      onGap: () => refreshQueries(queryClient, accessSensitiveReads),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
         if (cursor === null || !replayComplete) {
@@ -178,6 +195,7 @@ export function useEventFeed({
         const missedReplay = !replayComplete && (resumed || afterGap);
         if (!replayComplete) invalidateGitHubSnippets();
         if (missedReplay) {
+          refreshQueries(queryClient, accessSensitiveReads);
           refreshEverything();
         }
         if (!afterGap && !missedReplay) return;
@@ -200,6 +218,9 @@ export function useEventFeed({
           invalidateGitHubSnippets(
             event.payload.every_repository ? undefined : event.payload.repository_ids
           );
+        }
+        if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+          accessChanged = true;
         }
         const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
         let targets: RefreshTarget[];

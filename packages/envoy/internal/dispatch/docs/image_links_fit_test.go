@@ -79,7 +79,7 @@ func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
 				t.Fatal(err)
 			}
 			underTheOwnersLock(t, service, artifactID, func(ctx context.Context) error {
-				return service.AcceptSuggestion(ctx, artifactID, "s1", prose, alice)
+				return service.AcceptSuggestion(ctx, artifactID, "", "s1", prose, alice)
 			})
 			return ""
 		}},
@@ -135,7 +135,7 @@ func TestAnUploadPastTheBoundByItsImageLinksIsWeighedAsTheTextItStores(t *testin
 	t.Parallel()
 	renderings := func(t *testing.T, line string) (linked, unlinked string) {
 		t.Helper()
-		tree, err := pmdoc.ParseForWrite(line, nil)
+		tree, _, _, err := pmdoc.ParseWritten(line, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

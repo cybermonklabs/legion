@@ -6,25 +6,26 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	registrationKeySession = "ses_registration_key"
+	registrationKeySession = "019a0000-1234-7000-8000-000000000001"
 	registrationKeyTopic   = "notifications.team.registration-key"
 )
 
@@ -126,6 +127,19 @@ func TestBrokerRegistrationReplacesKeyOnTakeover(t *testing.T) {
 	}
 	if got, want := storedRegistrationKey(t, rig), replacement.JKT(); got != want {
 		t.Errorf("after takeover: key_thumbprint = %q, want the replacement key %q", got, want)
+	}
+}
+
+func TestBrokerRegistrationAsksAgainForTheLeaderOfTheRecordStream(t *testing.T) {
+	t.Parallel()
+	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.KnownSessionBucket)
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	rig := newBrokerRig(t)
+	rig.deps.known = openKnownSessionsOn(t, setupPublishTestClientOn(t, member.URL()).Conn, time.Now)
+	rig.deps.consumers.beforeAnswer = func() { member.Answers(testnats.AnswersFirst, testnats.AnswersNever) }
+	answer := registerWithKey(t, rig, rig.caller, "leaderless-record-stream-token")
+	if fields := registrationKeyFields(t, answer.Body.Bytes()); fields["registration_proof"] == nil {
+		t.Fatal("the registration's answer holds no proof where a server that knows no leader of the record's stream answers before the leader")
 	}
 }
 
@@ -416,6 +430,232 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 			other := httptest.NewRecorder()
 			rig.handler.ServeHTTP(other, brokerTokenRequest(t, rig.caller, http.MethodGet, path, "sandbox-attested-takeover-token", ""))
 			requireStatus(t, other, http.StatusForbidden, "only Dispatch may read the stopped principal classification")
+		})
+	}
+}
+
+func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
+	t.Parallel()
+	rig := newRegistrationKeyRig(t)
+	reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	reader.StopWatch()
+	deps := *rig.deps
+	deps.known = reader
+	routes := http.NewServeMux()
+	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
+	read := func(id string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+id+"?view=stopped-move-registration", nil)
+		req.Header.Set("Authorization", "Bearer "+accountToken)
+		answer := httptest.NewRecorder()
+		dispatch.ServeHTTP(answer, req)
+		return answer
+	}
+	checkStopped := func(id, principal, key string) {
+		t.Helper()
+		answer := read(id)
+		requireStatus(t, answer, http.StatusOK, "Dispatch reads the stopped registration")
+		fields := registrationKeyFields(t, answer.Body.Bytes())
+		if len(fields) != 3 || string(fields["session_id"]) != `"`+id+`"` ||
+			string(fields["principal"]) != `"`+principal+`"` || string(fields["key_thumbprint"]) != `"`+key+`"` {
+			t.Errorf("stopped registration = %s, want exactly session, principal and thumbprint", answer.Body)
+		}
+	}
+	const legacy = "system:serviceaccount:example-legacy:runner"
+	const legacyToken = "stopped-keyed-service"
+	rig.broker.Says(legacyToken, serviceAnswer(registrationKeySession, legacy, rig.caller.JKT()))
+	submitKeyRegistration(t, rig, rig.caller, legacyToken)
+	requireStatus(t, read(registrationKeySession), http.StatusNotFound, "live registration is not stopped")
+	stop := httptest.NewRecorder()
+	rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
+		"/v1/sessions/"+registrationKeySession, legacyToken, ""))
+	requireStatus(t, stop, http.StatusOK, "stop the legacy session")
+	if _, found := reader.Get(registrationKeySession); found {
+		t.Fatal("the reader cache must not have received the registration")
+	}
+	checkStopped(registrationKeySession, "service:"+legacy, rig.caller.JKT())
+	other := httptest.NewRecorder()
+	rig.handler.ServeHTTP(other, brokerTokenRequest(t, rig.caller, http.MethodGet,
+		"/v1/registry/"+registrationKeySession+"?view=stopped-move-registration", legacyToken, ""))
+	requireStatus(t, other, http.StatusForbidden, "the source cannot read the Dispatch-only view")
+
+	const keyless = "019a0000-1234-7000-8000-000000000002"
+	const registration = `{"session_id":"` + keyless + `","capabilities":["steer"],"topics":["` + registrationKeyTopic + `"],"delivery":{"consumer":true,"epoch":"legacy"}}`
+	shared := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, listenerBrokerOrigin+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+listenerTestToken)
+		req.Header.Set("Content-Type", "application/json")
+		answer := httptest.NewRecorder()
+		rig.daemon.ServeHTTP(answer, req)
+		return answer
+	}
+	requireStatus(t, shared(http.MethodPost, "/v1/interests/subscribe", registration), http.StatusOK, "start the shared-token session")
+	requireStatus(t, shared(http.MethodDelete, "/v1/sessions/"+keyless, ""), http.StatusOK, "stop the shared-token session")
+	wait := testwait.Context(t)
+	if !rig.deps.consumers.deletes.wait(wait) {
+		t.Fatal("the source consumer did not finish stopping")
+	}
+	checkStopped(keyless, "", "")
+	queued := readSendAnswer(t, shared(http.MethodPost, "/v1/messages/send",
+		`{"target_session":"`+keyless+`","source_session":"sender","message":"queued before move"}`))
+	if queued.status != http.StatusOK || queued.State != sessionStateStopped || queued.EventID == "" {
+		t.Fatalf("message did not queue for the exact stopped session: %+v", queued)
+	}
+	const destinationToken = "keyless-move-destination"
+	target := sessionAnswer(keyless, "ada@example.com", rig.caller.JKT())
+	target.PersonPod, target.SandboxUID = true, "019a0000-1234-7000-8000-000000000003"
+	rig.broker.Says(destinationToken, target)
+	resumed := httptest.NewRecorder()
+	rig.handler.ServeHTTP(resumed, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", destinationToken,
+		`{"session_id":"`+keyless+`","delivery":{"consumer":true,"epoch":"destination"}}`))
+	requireStatus(t, resumed, http.StatusOK, "the keyless source resumes without prior-key evidence")
+	held, found, err := reader.Read(t.Context(), keyless)
+	if err != nil || !found || held.Principal != "person:ada@example.com" || held.KeyThumbprint != rig.caller.JKT() ||
+		!slices.Contains(held.Topics, registrationKeyTopic) {
+		t.Fatalf("the moved session did not register under the new credential and keep its topic: found %t, err %v", found, err)
+	}
+	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pull.Stop()
+	message, err := pull.Next(wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(message.Data, &envelope); err != nil || envelope.EventID != queued.EventID ||
+		message.Subject != contracts.LegacyAgentSubject(keyless) {
+		t.Fatalf("the new session consumer did not receive the original message on its own subject (decode error: %v)", err)
+	}
+	if err := message.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, read("ses_no_registration"), http.StatusNotFound, "missing record is not keyless")
+	deps.known = nil
+	requireStatus(t, read(keyless), http.StatusServiceUnavailable, "unavailable leader is not keyless")
+}
+
+func TestLegacyMoveRegistrationReplacesOnlyExactStoppedKey(t *testing.T) {
+	t.Parallel()
+	const legacy = "system:serviceaccount:example-legacy:runner"
+	const sourceToken = "legacy-source"
+	const targetToken = "engineering-target"
+	const sandbox = "019a0000-1234-7000-8000-000000000003"
+	for _, tc := range []struct {
+		name, sandbox, priorPrincipal string
+		keyMatches                    bool
+		status                        int
+	}{
+		{"wrong prior key", sandbox, "service:" + legacy, false, http.StatusForbidden},
+		{"wrong prior principal", sandbox, "service:system:serviceaccount:example-legacy:other-runner", true, http.StatusForbidden},
+		{"unattested Sandbox", "", "service:" + legacy, true, http.StatusForbidden},
+		{"exact keyed move", sandbox, "service:" + legacy, true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRegistrationKeyRig(t)
+			rig.broker.Says(sourceToken, serviceAnswer(registrationKeySession, legacy, rig.caller.JKT()))
+			submitKeyRegistration(t, rig, rig.caller, sourceToken)
+			stop := httptest.NewRecorder()
+			rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
+				"/v1/sessions/"+registrationKeySession, sourceToken, ""))
+			requireStatus(t, stop, http.StatusOK, "stop the keyed source")
+			reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+			reader.StopWatch()
+			if cached, found := reader.Get(registrationKeySession); !found || cached.Principal != "service:"+legacy {
+				t.Fatal("the listener cache must start with the old registration")
+			}
+			targetDeps := *rig.deps
+			targetDeps.known = reader
+			targetDeps.consumers = setupSessionConsumers(t, rig.deps.client)
+			logger, logs := listenerRigLog(t, "destination")
+			targetRoutes := http.NewServeMux()
+			registerV1Routes(targetRoutes, &targetDeps, "destination-machine", logger)
+			targetHandler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), logger: logger}, targetRoutes)
+			replacement := ciphertokentest.NewCaller(t)
+			claims := sessionAnswer(registrationKeySession, "ada@example.com", replacement.JKT())
+			claims.PersonPod, claims.SandboxUID = true, tc.sandbox
+			priorKey := "unrelated-prior-thumbprint"
+			if tc.keyMatches {
+				priorKey = rig.caller.JKT()
+			}
+			prior, err := json.Marshal(map[string]any{"prior_registration": map[string]string{
+				"principal": tc.priorPrincipal, "key_thumbprint": priorKey,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(prior, &claims); err != nil {
+				t.Fatal(err)
+			}
+			rig.broker.Says(targetToken, claims)
+			register := func(caller *ciphertokentest.Caller, token string) *httptest.ResponseRecorder {
+				t.Helper()
+				answer := httptest.NewRecorder()
+				handler := targetHandler
+				if token == sourceToken {
+					handler = rig.handler
+				}
+				handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token,
+					`{"session_id":"`+registrationKeySession+`","delivery":{"consumer":true,"epoch":"moved"}}`))
+				return answer
+			}
+			requireHeld := func(principal, key string) {
+				t.Helper()
+				got, found, err := reader.Read(t.Context(), registrationKeySession)
+				if err != nil || !found || !got.PrincipalRecorded || got.Principal != principal || got.KeyThumbprint != key ||
+					!slices.Contains(got.Topics, registrationKeyTopic) {
+					t.Fatalf("leader after registration: principal %q, key matches=%t, topics %v, found=%t, error %v; want %q with its exact key and original topic",
+						got.Principal, got.KeyThumbprint == key, got.Topics, found, err, principal)
+				}
+			}
+			if tc.status == http.StatusOK {
+				targetDeps.afterRegistrationUnlock = func(id string) {
+					if err := reader.RecordWithin(t.Context(), session.KnownSession{
+						SessionID: id, Title: "intervening write", Topics: []string{registrationKeyTopic},
+					}, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				requireStatus(t, register(replacement, targetToken), http.StatusServiceUnavailable, "the interrupted move must retry its write")
+				targetDeps.afterRegistrationUnlock = nil
+				claims.SandboxUID = "019a0000-1234-7000-8000-000000000004"
+				rig.broker.Says("other-sandbox", claims)
+				requireStatus(t, register(rig.caller, sourceToken), http.StatusForbidden, "the old key cannot retake a pending move")
+				requireStatus(t, register(replacement, "other-sandbox"), http.StatusForbidden, "another Sandbox cannot complete a pending move")
+			}
+			answer := register(replacement, targetToken)
+			requireStatus(t, answer, tc.status, tc.name)
+			if tc.status != http.StatusOK {
+				requireHeld("service:"+legacy, rig.caller.JKT())
+				return
+			}
+			if registrationKeyFields(t, answer.Body.Bytes())["registration_proof"] == nil {
+				t.Fatal("the moved session did not receive a new proof")
+			}
+			requireHeld("person:ada@example.com", replacement.JKT())
+			requireStatus(t, register(replacement, targetToken), http.StatusOK, "retry on the new principal")
+			requireStatus(t, register(rig.caller, sourceToken), http.StatusForbidden, "old account cannot take the session back")
+			sharedRequest := httptest.NewRequest(http.MethodPost, listenerBrokerOrigin+"/v1/interests/subscribe",
+				strings.NewReader(`{"session_id":"`+registrationKeySession+`","delivery":{"consumer":true,"epoch":"unbound"}}`))
+			sharedRequest.Header.Set("Authorization", "Bearer "+listenerTestToken)
+			sharedRequest.Header.Set("Content-Type", "application/json")
+			shared := httptest.NewRecorder()
+			rig.daemon.ServeHTTP(shared, sharedRequest)
+			requireStatus(t, shared, http.StatusForbidden, "shared access cannot take the keyed session")
+			requireHeld("person:ada@example.com", replacement.JKT())
+			var audits []map[string]any
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				if line["msg"] == "listener re-keyed a session's registration" {
+					audits = append(audits, line)
+				}
+			}
+			if len(audits) != 1 || audits[0]["basis"] != session.RekeyByMove || audits[0]["held_principal"] != "service:"+legacy ||
+				audits[0]["principal"] != "person:ada@example.com" || audits[0]["held_key_thumbprint"] != rig.caller.JKT() || audits[0]["key_thumbprint"] != replacement.JKT() {
+				t.Fatalf("the move wrote audit lines %v; want one with basis %q naming both principals and both keys", audits, session.RekeyByMove)
+			}
 		})
 	}
 }
@@ -755,145 +995,6 @@ func editKnownRecord(t *testing.T, rig *brokerRig, edit func(record map[string]j
 	}
 	if _, err := kv.Update(registrationKeySession, value, entry.Revision()); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func stripKnownRecordFields(t *testing.T, rig *brokerRig, fields ...string) {
-	t.Helper()
-	editKnownRecord(t, rig, func(record map[string]json.RawMessage) {
-		for _, field := range fields {
-			delete(record, field)
-		}
-	})
-}
-
-func TestAKeyedRecordWithNoRecordedPrincipalIsKeptFromAnotherPerson(t *testing.T) {
-	t.Run("cleared for the same person, whose registration then failed", func(t *testing.T) {
-		rig := newRegistrationKeyRig(t)
-		restored, eve := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
-		signIn := boxClaims("ada@example.com", "lost-box", rig.caller)
-		signIn.Machine = ""
-		signIn.ProjectScope, signIn.Scope, signIn.SignIn = ciphertoken.ProjectScopeConsented, "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d14"
-		lost := registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "lost-box", signIn, ""}, http.StatusOK)
-		var failing atomic.Bool
-		failing.Store(true)
-		rig.deps.known.SetRegistrationWriteFault(func(context.Context, string, []byte) error {
-			if failing.Load() {
-				return errors.New("the registration's record write is refused")
-			}
-			return nil
-		})
-		t.Cleanup(func() { rig.deps.known.SetRegistrationWriteFault(nil) })
-		restore := continuityRegistration{rig.handler, restored, "restored-host", boxClaims("ada@example.com", "restored-host", restored), ""}
-		registerForContinuity(t, rig, restore, http.StatusServiceUnavailable)
-		record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
-		if err != nil || !found || record.PrincipalRecorded || record.KeyThumbprint != rig.caller.JKT() {
-			t.Fatalf("fixture: the failed registration did not leave the record cleared and keyed: %+v, %t, %v", record, found, err)
-		}
-		failing.Store(false)
-		registerForContinuity(t, rig, continuityRegistration{rig.handler, eve, "eve-box", boxClaims("eve@example.com", "eve-box", eve), ""}, http.StatusForbidden)
-		requireLeaderKey(t, rig, rig.caller.JKT(), lost, "another person changed the key of a record with no recorded principal")
-		proof := registerForContinuity(t, rig, restore, http.StatusOK)
-		if proof == "" {
-			t.Fatal("the same person's retry after the failed registration got no registration proof")
-		}
-		requireLeaderKey(t, rig, restored.JKT(), proof, "the same person's retry did not record its key and proof")
-	})
-	t.Run("written by a listener that keeps no principal", func(t *testing.T) {
-		rig := newRegistrationKeyRig(t)
-		restored, eve := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
-		lost := registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "lost-box",
-			boxClaims("ada@example.com", "lost-box", rig.caller), ""}, http.StatusOK)
-		stripKnownRecordFields(t, rig, "principal", "principal_recorded", "scope", "key_principal", "key_principal_thumbprint")
-		restore := continuityRegistration{rig.handler, restored, "restored-host", boxClaims("ada@example.com", "restored-host", restored), ""}
-		for _, refused := range []continuityRegistration{
-			{rig.handler, eve, "eve-box", boxClaims("eve@example.com", "eve-box", eve), ""},
-			restore,
-		} {
-			registerForContinuity(t, rig, refused, http.StatusForbidden)
-			requireLeaderKey(t, rig, rig.caller.JKT(), lost, "a registration without the key or proof changed a record whose key holder is unknown")
-		}
-		restore.proof = lost
-		if proof := registerForContinuity(t, rig, restore, http.StatusOK); proof == "" {
-			t.Fatal("the current proof did not move the key of a record whose key holder is unknown")
-		}
-	})
-}
-
-func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
-	for _, row := range []struct {
-		name          string
-		everyAnswer   bool
-		competing     bool
-		status        int
-		retriesLanded func(int32) bool
-		audits        int
-	}{
-		{"its retry finds its own write standing", false, false, http.StatusOK, func(n int32) bool { return n == 2 }, 1},
-		{"every retry's answer is lost too", true, false, http.StatusServiceUnavailable, func(n int32) bool { return n >= 2 }, 1},
-		{"a competing write of the same key landed instead", false, true, http.StatusOK, func(n int32) bool { return n == 2 }, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			rig := newRegistrationKeyRig(t)
-			registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "lost-box",
-				boxClaims("ada@example.com", "lost-box", rig.caller), ""}, http.StatusOK)
-			restored := ciphertokentest.NewCaller(t)
-			const principal = "person:ada@example.com"
-			var down atomic.Bool
-			var attempts atomic.Int32
-			down.Store(true)
-			rig.deps.known.SetRegistrationWriteFault(func(ctx context.Context, id string, value []byte) error {
-				if id != registrationKeySession || !down.Load() {
-					return nil
-				}
-				if attempts.Add(1) > 1 {
-					if row.everyAnswer {
-						return errors.New("the connection is still down: this attempt never reached the server")
-					}
-					return nil
-				}
-				if row.competing {
-					var fields map[string]json.RawMessage
-					if err := json.Unmarshal(value, &fields); err != nil {
-						return err
-					}
-					fields["proof_hash"] = json.RawMessage(`"` + strings.Repeat("0", 64) + `"`)
-					competing, err := json.Marshal(fields)
-					if err != nil {
-						return err
-					}
-					value = competing
-				}
-				editKnownRecord(t, rig, func(record map[string]json.RawMessage) {
-					clear(record)
-					if err := json.Unmarshal(value, &record); err != nil {
-						t.Errorf("land the lost write: %v", err)
-					}
-				})
-				return errors.New("the write landed and its answer was lost with the connection")
-			})
-			t.Cleanup(func() { rig.deps.known.SetRegistrationWriteFault(nil) })
-			restore := continuityRegistration{rig.handler, restored, "restored-host", boxClaims("ada@example.com", "restored-host", restored), ""}
-			registerForContinuity(t, rig, restore, row.status)
-			if got := attempts.Load(); !row.retriesLanded(got) {
-				t.Fatalf("the registration made %d record writes", got)
-			}
-			record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
-			if err != nil || !found || record.KeyThumbprint != restored.JKT() {
-				t.Fatalf("the leader does not hold the new key: %+v, %t, %v", record, found, err)
-			}
-			down.Store(false)
-			if proof := registerForContinuity(t, rig, restore, http.StatusOK); proof == "" {
-				t.Fatal("the host's next registration got no registration proof")
-			}
-			if row.audits == 0 {
-				if got := len(rekeyAudits(t, rig)); got != 0 {
-					t.Fatalf("the registration wrote %d audit lines for a write it did not land", got)
-				}
-				return
-			}
-			requireRekeyAudit(t, rig, principal, principal, rig.caller.JKT(), restored.JKT())
-		})
 	}
 }
 

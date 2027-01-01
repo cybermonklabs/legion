@@ -34,15 +34,15 @@ func newProbeRig(t *testing.T, tracer pgx.QueryTracer) probeRig {
 	t.Helper()
 	database := storetest.Open(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: storetest.TracedStore(t, database, tracer)})
-	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "PROBE", "name": "Probe project"}, "alice"); created.Code != http.StatusCreated {
+	if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "PROBE", "name": "Probe project"}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create the public project: status=%d body=%s", created.Code, created.Body.String())
 	}
 	var visibility string
 	if err := database.Pool.QueryRow(context.Background(), `select visibility from projects where key = 'PROBE'`).Scan(&visibility); err != nil || visibility != "public" {
 		t.Fatalf("the probe's project is %q (%v), want public", visibility, err)
 	}
-	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner`); err != nil {
-		t.Fatalf("drop comments_one_owner: %v", err)
+	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner_or_session`); err != nil {
+		t.Fatalf("drop comments_one_owner_or_session: %v", err)
 	}
 	return probeRig{handler: handler, database: database}
 }

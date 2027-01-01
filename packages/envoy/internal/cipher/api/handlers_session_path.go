@@ -64,7 +64,17 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
 		return caller{}, false
 	}
-	return caller{path: who}, true
+	ended, err := s.hasEnded(r.Context(), verified)
+	switch {
+	case err != nil:
+		logUnavailable(readCallerEnd, err)
+		refusePathForNow(w, "the broker could not read whether the caller's pod or account has ended")
+	case ended:
+		writePathRefusal(w, http.StatusForbidden, "service_ended", callerEndedMessage, sessionpath.Changed{})
+	default:
+		return caller{path: who}, true
+	}
+	return caller{}, false
 }
 
 // pathChange is one change of a session's path.
@@ -99,15 +109,15 @@ type pathAnswer struct {
 	// the database's clock. A caller does not compare it with its own clock: it sends the same request
 	// again until from_path_ended is true.
 	FromPathEnds string `json:"from_path_ends,omitempty"`
-	// Whether that time is over.
+	// Whether that time is over, or, where the broker cuts connections, whether those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended,omitempty"`
 }
 
 // pathRefusal is a refusal of a session path's routes, with the session's state where the store
 // read it.
 type pathRefusal struct {
-	// The refusal's code: invalid, not_operator, no_path, other_path, change_open, transfer_used,
-	// program_too_old, not_offered, try_again or issuer_unavailable.
+	// The refusal's code: invalid, not_operator, service_ended, no_path, other_path, change_open,
+	// transfer_used, program_too_old, not_offered, try_again or issuer_unavailable.
 	Error string `json:"error"`
 	// What was refused.
 	Message string `json:"message"`
@@ -118,7 +128,8 @@ type pathRefusal struct {
 	Change *pathChange `json:"change,omitempty"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends,omitempty"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended,omitempty"`
 }
 
@@ -127,7 +138,8 @@ type recordedPathChange struct {
 	pathChange
 	// From when on no login that was judged by from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded bool `json:"from_path_ended"`
 }
 
@@ -159,7 +171,8 @@ type changedSession struct {
 	Change *pathChange `json:"change"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended"`
 }
 

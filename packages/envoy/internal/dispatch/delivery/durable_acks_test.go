@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,15 +13,14 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -52,12 +52,12 @@ func awaitDurableAckLines(t *testing.T, lines *eventlinetest.Lines, durable stri
 
 // The delivery intake writes one line for each answer it sends its durable: an acknowledgement, a
 // hand-back of an envelope whose head row was not stored, the acknowledgement of a merge's envelope
-// that it keeps for reconcile once the head-write cap is spent, an ack line since reconcile's replay
-// applies it, and the acknowledgement that gives up one it could not keep, a give_up line and no ack
-// line. The cap is shrunk to two deliveries (capHeadWriteDeliveriesAt), and branch_commits is away,
-// so a merge's head write fails at every delivery (withoutBranchCommits), as
+// that it keeps for reconcile once the head-write cap is spent, and a hand-back of one that it
+// cannot keep, however many deliveries that takes. The cap is shrunk to two deliveries
+// (capHeadWriteDeliveriesAt), and branch_commits is away, so a merge's head write fails at every
+// delivery (withoutBranchCommits), as
 // TestAnEnvelopeWhoseHeadRowNeverStoresIsAcknowledgedAtTheCap drives it; with the table of owed
-// envelopes away too, the keep fails until twice the cap's deliveries.
+// envelopes away too, the keep fails until the table is back.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
@@ -90,23 +90,44 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		fmt.Sprintf("%d github ack 2", kept),
 		fmt.Sprintf("%d github ack 1", handled),
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 
-	if _, err := pool.Exec(ctx, "drop table delivery_owed_envelopes"); err != nil {
-		t.Fatalf("drop delivery_owed_envelopes: %v", err)
+	if _, err := pool.Exec(ctx, "alter table delivery_owed_envelopes rename to delivery_owed_envelopes_away"); err != nil {
+		t.Fatalf("take delivery_owed_envelopes away: %v", err)
 	}
-	lost := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9203, map[string]string{
+	unkept := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 9203, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": "9203", "author": "octocat", "base_ref": "integration/x",
 		"head_sha":         "7777777777777777777777777777777777777777",
 		"merge_commit_sha": "8888888888888888888888888888888888888888",
 	})
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, append(want,
-		fmt.Sprintf("%d github nak 1", lost),
-		fmt.Sprintf("%d github nak 2", lost),
-		fmt.Sprintf("%d github nak 3", lost),
-		fmt.Sprintf("%d github give_up 4", lost),
-	))
+	outcomes := func() (of []string) {
+		for _, line := range durableAckLines(t, lines, consumernames.DispatchDeliveryDurable) {
+			if outcome, isOf := strings.CutPrefix(line, fmt.Sprintf("%d github ", unkept)); isOf {
+				of = append(of, outcome)
+			}
+		}
+		return of
+	}
+	waitFor(t, func() bool { return len(outcomes()) >= 5 }, func() string {
+		return fmt.Sprintf("the event that could not be kept was answered %q, want a hand-back at more than twice the cap's deliveries", outcomes())
+	})
+	if _, err := pool.Exec(ctx, "alter table delivery_owed_envelopes_away rename to delivery_owed_envelopes"); err != nil {
+		t.Fatalf("give delivery_owed_envelopes back: %v", err)
+	}
+	awaitAcknowledged(t, natsClient)
+	var answered []string
+	waitFor(t, func() bool {
+		answered = outcomes()
+		return strings.HasPrefix(answered[len(answered)-1], "ack ")
+	}, func() string {
+		return fmt.Sprintf("the event was answered %q, want an acknowledgement at last", answered)
+	})
+	for i, outcome := range answered[:len(answered)-1] {
+		if want := fmt.Sprintf("nak %d", i+1); outcome != want {
+			t.Errorf("answer %d of the event that could not be kept is %q, want %q", i+1, outcome, want)
+		}
+	}
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
@@ -162,7 +183,7 @@ func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t
 			for i, answer := range row.want {
 				want[i] = fmt.Sprintf("%d %s", merge, answer)
 			}
-			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 		})
 	}
 }
@@ -175,7 +196,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 		windowRepo         string
 		maxDeliveries      uint64
 		githubBody         string
-		terminalTimeline   bool
+		pullNotFound       bool
 		refuseEveryFact    bool
 		refuseFirstFact    bool
 		refuseEverySave    bool
@@ -189,23 +210,25 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 		want               []string
 	}{
 		{
-			name:               "terminal timeline failure with a refused window write below the cap",
+			name:               "a pull request that GitHub does not show with a refused window write below the cap",
 			windowRepo:         "acme/widgets",
 			maxDeliveries:      2,
-			terminalTimeline:   true,
+			pullNotFound:       true,
 			refuseEveryFact:    true,
+			wantSaved:          1,
 			wantRepairs:        "42 not_applied",
 			wantWindowWarnings: 1,
 			want:               []string{"github nak 1", "github give_up 2"},
 		},
 		{
-			name:             "terminal timeline failure with a refused window write at the cap",
-			windowRepo:       "acme/widgets",
-			maxDeliveries:    1,
-			terminalTimeline: true,
-			refuseEveryFact:  true,
-			wantRepairs:      "42 not_applied",
-			want:             []string{"github give_up 1"},
+			name:            "a pull request that GitHub does not show with a refused window write at the cap",
+			windowRepo:      "acme/widgets",
+			maxDeliveries:   1,
+			pullNotFound:    true,
+			refuseEveryFact: true,
+			wantSaved:       1,
+			wantRepairs:     "42 not_applied",
+			want:            []string{"github give_up 1"},
 		},
 		{
 			name:            "window still fails and envelope saved at once",
@@ -296,7 +319,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			answerGitHub(t, fake, nil)
 			var labeled atomic.Bool
 			var reads atomic.Int32
-			if row.terminalTimeline {
+			if row.pullNotFound {
 				fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusNotFound)
 					mustEncode(t, w, map[string]string{"message": "Not Found"})
@@ -356,8 +379,8 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 			for i, answer := range row.want {
 				want[i] = fmt.Sprintf("%d %s", merge.Sequence, answer)
 			}
-			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
-			if row.terminalTimeline {
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
+			if row.pullNotFound {
 				head := readHead(t, ctx, pool, "acme/widgets", 42)
 				if head.State != "merged" || head.HeadSHA != "0000000000000000000000000000000000000042" {
 					t.Errorf("after the merge's last delivery: the head is %s at %s, want merged at 0000000000000000000000000000000000000042", head.State, head.HeadSHA)
@@ -365,7 +388,7 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 				if mergeOf42Stored(t, ctx, pool) {
 					t.Error("after GitHub answered the timeline pull read with 404, the merge has a timeline row; want none")
 				}
-				handBacks := messagesOf(logs(), "dispatch delivery: the merge window's write of an event did not commit; handing the envelope back")
+				handBacks := messagesOf(logs(), eventHandedBackLine)
 				if len(handBacks) != row.wantWindowWarnings {
 					t.Errorf("the window write logged %d hand-backs, want %d: %v", len(handBacks), row.wantWindowWarnings, handBacks)
 				}
@@ -375,17 +398,17 @@ func TestAMergeParksItsWindowEventOnlyWithItsLastAnswer(t *testing.T) {
 						!strings.Contains(cause, "complete merged PR acme/widgets#42") ||
 						!strings.Contains(cause, "pull request not found or gone") || !strings.Contains(cause, "404") ||
 						!strings.Contains(cause, "refuse_every_fact") {
-						t.Errorf("the window hand-back diagnostic is %v; want a WARN for %s naming both the terminal timeline 404 and refused window fact", record, envelope.Topic)
+						t.Errorf("the window hand-back diagnostic is %v; want a WARN for %s naming both the 404 and refused window fact", record, envelope.Topic)
 					}
 				}
-				processed := messagesOf(logs(), "dispatch delivery: process event")
-				if len(processed) != 1 || processed[0]["level"] != "WARN" || processed[0]["subject"] != envelope.Topic ||
+				processed := messagesOf(logs(), eventSavedLine)
+				if len(processed) != 1 || processed[0]["level"] != "INFO" || processed[0]["part"] != string(partPullRequest) || processed[0]["subject"] != envelope.Topic ||
 					!strings.Contains(fmt.Sprint(processed[0]["error"]), "complete merged PR acme/widgets#42") ||
 					!strings.Contains(fmt.Sprint(processed[0]["error"]), "pull request not found or gone") ||
 					!strings.Contains(fmt.Sprint(processed[0]["error"]), "404") {
-					t.Errorf("the final delivery's process diagnostic is %v; want one WARN for %s naming the terminal timeline 404", processed, envelope.Topic)
+					t.Errorf("the final delivery's process diagnostic is %v; want one line that the pull request's part is kept for %s, naming the 404", processed, envelope.Topic)
 				}
-				parks := messagesOf(logs(), "dispatch delivery: parked a merge window event; the repair pass reads what it names")
+				parks := messagesOf(logs(), windowParkedLine)
 				if len(parks) != 1 || !strings.Contains(fmt.Sprint(parks[0]["error"]), "refuse_every_fact") {
 					t.Errorf("the window park diagnostic is %v; want one park naming the refused window fact", parks)
 				}
@@ -414,61 +437,91 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 		number  = 42
 		headSHA = "4242424242424242424242424242424242424242"
 	)
-	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-	pool, ctx := deliveryTestPool(t)
-	key := seedHeadIssue(t, ctx, pool, 60)
-	seedDeliverySettings(t, ctx, pool)
-	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `update delivery_settings set last_event_at = $1 where singleton`, old); err != nil {
-		t.Fatalf("stamp an old last_event_at: %v", err)
-	}
-	refuseFirstInsert(t, ctx, pool, "merge_window_event_gaps")
-	redeliverHeadWritesSoon(t)
-	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.windowRepos = []string{deliveryRepo}
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
-	handBacks := countHandBacks(t, ctx, pool, intake, func(handBack int32) {
-		var heads int
-		if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`,
-			deliveryRepo, number, headSHA).Scan(&heads); err != nil || heads != 1 {
-			t.Errorf("before hand-back %d: %d open head rows at %s, %v; want the one the event's own work stored", handBack, heads, headSHA, err)
+	refuseGaps := func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			create function refuse_window_gap() returns trigger language plpgsql as $$
+			begin
+				raise exception 'the values of the gap are refused' using errcode = '22021';
+			end;
+			$$;
+			create trigger refuse_window_gap before insert on merge_window_event_gaps
+				for each row execute function refuse_window_gap()`); err != nil {
+			t.Fatalf("refuse each insert into merge_window_event_gaps: %v", err)
 		}
-		settings, err := GetSettings(ctx, pool)
-		if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.Equal(old) {
-			t.Errorf("before hand-back %d: last_event_at is %v, %v; want it still %v", handBack, settings.LastEventAt, err, old)
-		}
-	})
-	payload, err := json.Marshal(withTestIDs(openedForKey(number, key, headSHA), deliveryRepo, number))
-	if err != nil {
-		t.Fatalf("encode the opened payload: %v", err)
 	}
-	id := testID(t)
-	opened, err := natsClient.PublishAckWithin(testwait.Context(t), contracts.Envelope{
-		EventID: id, Source: "github", SourceEventID: id, Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "42"),
-		Payload: string(payload), GithubEvent: "pull_request", TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
-		GithubBody: `{"action":"opened","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":42,"state":"open","labels":"task"}}`,
-	})
-	if err != nil {
-		t.Fatalf("publish the opened envelope: %v", err)
+	for _, row := range []struct {
+		name      string
+		refuse    func(t *testing.T, ctx context.Context, pool *store.Pool)
+		handBacks int32
+		parked    bool
+		acks      []string
+	}{
+		{"its first park fails", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			t.Helper()
+			refuseFirstInsert(t, ctx, pool, "merge_window_event_gaps")
+		}, 1, true, []string{"nak 1", "give_up 2"}},
+		{"PostgreSQL refuses the values of its park", refuseGaps, 0, false, []string{"give_up 1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+			pool, ctx := deliveryTestPool(t)
+			key := seedHeadIssue(t, ctx, pool, 60)
+			seedDeliverySettings(t, ctx, pool)
+			old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			if _, err := pool.Exec(ctx, `update delivery_settings set last_event_at = $1 where singleton`, old); err != nil {
+				t.Fatalf("stamp an old last_event_at: %v", err)
+			}
+			row.refuse(t, ctx, pool)
+			redeliverHeadWritesSoon(t)
+			natsClient := intakeTestClient(t)
+			intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake.windowRepos = []string{deliveryRepo}
+			startIntake(t, intake)
+			awaitBoundDurable(t, natsClient)
+			handBacks := countHandBacks(t, ctx, pool, intake, func(handBack int32) {
+				var heads int
+				if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`,
+					deliveryRepo, number, headSHA).Scan(&heads); err != nil || heads != 1 {
+					t.Errorf("before hand-back %d: %d open head rows at %s, %v; want the one the event's own work stored", handBack, heads, headSHA, err)
+				}
+				settings, err := GetSettings(ctx, pool)
+				if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.Equal(old) {
+					t.Errorf("before hand-back %d: last_event_at is %v, %v; want it still %v", handBack, settings.LastEventAt, err, old)
+				}
+			})
+			payload, err := json.Marshal(withTestIDs(openedForKey(number, key, headSHA), deliveryRepo, number))
+			if err != nil {
+				t.Fatalf("encode the opened payload: %v", err)
+			}
+			id := testID(t)
+			opened, err := natsClient.PublishAckWithin(testwait.Context(t), contracts.Envelope{
+				EventID: id, Source: "github", SourceEventID: id, Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "42"),
+				Payload: string(payload), GithubEvent: "pull_request", TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+				GithubBody: `{"action":"opened","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":42,"state":"open","labels":"task"}}`,
+			})
+			if err != nil {
+				t.Fatalf("publish the opened envelope: %v", err)
+			}
+			awaitAcknowledged(t, natsClient)
+			if got := handBacks.Load(); got != row.handBacks {
+				t.Errorf("the event was handed back %d times, want %d", got, row.handBacks)
+			}
+			settings, err := GetSettings(ctx, pool)
+			if err != nil || settings.LastEventAt == nil || settings.LastEventAt.After(old) != row.parked {
+				t.Errorf("after the event: last_event_at is %v, %v; want it past %v: %t", settings.LastEventAt, err, old, row.parked)
+			}
+			if gaps := windowGapsRecorded(t, ctx, pool); (gaps == 1) != row.parked {
+				t.Errorf("after the event: %d gaps recorded, want one: %t", gaps, row.parked)
+			}
+			var want []string
+			for _, ack := range row.acks {
+				want = append(want, fmt.Sprintf("%d github %s", opened.Sequence, ack))
+			}
+			awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
+		})
 	}
-	awaitAcknowledged(t, natsClient)
-	if got := handBacks.Load(); got != 1 {
-		t.Errorf("the event was handed back %d times, want once, for its refused gap", got)
-	}
-	settings, err := GetSettings(ctx, pool)
-	if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.After(old) {
-		t.Errorf("after the event was parked: last_event_at is %v, %v; want it past %v", settings.LastEventAt, err, old)
-	}
-	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
-		t.Errorf("after the event was parked: %d gaps recorded, want one", gaps)
-	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
-		fmt.Sprintf("%d github nak 1", opened.Sequence),
-		fmt.Sprintf("%d github give_up 2", opened.Sequence),
-	})
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
@@ -499,6 +552,7 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 		} {
 			t.Run(input.name+" "+row.name, func(t *testing.T) {
 				lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+				logs := captureIntakeLogs(t)
 				pool, ctx := deliveryTestPool(t)
 				if row.refuseFirstGap {
 					refuseFirstInsert(t, ctx, pool, "merge_window_event_gaps")
@@ -507,7 +561,7 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 				natsClient := intakeTestClient(t)
 				intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
 					events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-				intake.windowRepos = []string{"acme/widgets"}
+				intake.windowRepos, intake.outcomes = []string{"acme/widgets"}, NewEventOutcomes(metrics.New())
 				startIntake(t, intake)
 				awaitBoundDurable(t, natsClient)
 				input.publish(t, natsClient)
@@ -516,11 +570,18 @@ func TestAMalformedWindowEventWritesAGiveUpLine(t *testing.T) {
 				if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
 					t.Fatalf("%d gaps recorded after the malformed review, want one", gaps)
 				}
+				if got, want := intake.outcomes.counts(), map[string]int64{"merge_window kept": 1}; !maps.Equal(got, want) {
+					t.Errorf("the counts of what was not applied are %v, want %v", got, want)
+				}
+				if parks := messagesOf(logs(), windowParkedLine); len(parks) != 1 || parks[0]["level"] != "ERROR" || parks[0]["part"] != string(partMergeWindow) ||
+					parks[0]["delivery_guid"] == "" || !strings.Contains(fmt.Sprint(parks[0]["error"]), errWindowMalformed.Error()) {
+					t.Errorf("the lines of the park are %v, want one ERROR that names the delivery and what the event lacks", parks)
+				}
 				want := make([]string, len(row.want))
 				for i, answer := range row.want {
 					want[i] = fmt.Sprintf("%d %s", event, answer)
 				}
-				awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+				awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			})
 		}
 	}
@@ -557,59 +618,10 @@ func TestAMalformedSettlementIsParkedOnlyOnceItsMarkIsStored(t *testing.T) {
 	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
 		t.Errorf("after the settlement's last delivery: %d gaps recorded, want one", gaps)
 	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
+	awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, []string{
 		fmt.Sprintf("%d github nak 1", settlement),
 		fmt.Sprintf("%d github give_up 2", settlement),
 	})
-}
-
-// The job intake acknowledges each job message as it takes it, and writes that acknowledgement's
-// line, naming its own durable. The message's run is of a repository no setting names, so the
-// intake reads nothing of it.
-//
-//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
-func TestTheJobIntakeWritesALineForEachAcknowledgement(t *testing.T) {
-	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	natsClient := intakeTestClient(t)
-	jobs := newJobIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), fakeIntakeClock(), loadedSettingsCache(t, ctx, pool))
-	jobs.ctx = ctx
-
-	wanted := jobConsumerConfig(tuningFor(t))
-	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
-		t.Fatalf("create the job durable: %v", err)
-	}
-	sub, err := jobs.subscribe(wanted.DeliverSubject)
-	if err != nil {
-		t.Fatalf("subscribe to the job durable: %v", err)
-	}
-	t.Cleanup(func() { _, _ = natsClient.DrainSubscription(sub) })
-
-	payload, err := json.Marshal(map[string]string{"kind": "job", "repo": "acme/elsewhere", "run_id": "700"})
-	if err != nil {
-		t.Fatalf("encode the job payload: %v", err)
-	}
-	id := testID(t)
-	stored, err := natsClient.PublishAckWithin(testwait.Context(t), contracts.Envelope{
-		EventID: id, Source: "github", SourceEventID: id, Topic: "notifications.github.acme.elsewhere.job.700.completed",
-		Payload: string(payload), TraceID: "test-trace", IssuedAt: time.Now().Unix(),
-	})
-	if err != nil {
-		t.Fatalf("publish the job envelope: %v", err)
-	}
-	var info *natsgo.ConsumerInfo
-	waitFor(t, func() bool {
-		info, err = natsClient.JS().ConsumerInfo(bus.Stream, wanted.Durable)
-		return err == nil && info.AckFloor.Stream >= stored.Sequence && info.NumAckPending == 0
-	}, func() string {
-		return fmt.Sprintf("the job intake has not acknowledged the job message at %d: %+v, %v", stored.Sequence, info, err)
-	})
-
-	awaitDurableAckLines(t, lines, bus.DispatchJobDurable, []string{fmt.Sprintf("%d github ack 1", stored.Sequence)})
-	if got := durableAckLines(t, lines, bus.DispatchDeliveryDurable); len(got) != 0 {
-		t.Fatalf("the job intake wrote lines naming the delivery durable: %q", got)
-	}
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
@@ -665,7 +677,7 @@ func TestAnEventThatDoesNotDecodeWritesAGiveUpLine(t *testing.T) {
 				for i, answer := range row.want {
 					want[i] = fmt.Sprintf("%d %s", event, answer)
 				}
-				awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+				awaitDurableAckLines(t, lines, consumernames.DispatchDeliveryDurable, want)
 			})
 		}
 	}

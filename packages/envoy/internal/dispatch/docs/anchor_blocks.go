@@ -4,23 +4,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// AnchorBlockBackfill counts the comments whose quote was given its block and those whose quote
-// stands in no block, or in several.
+// AnchorBlockBackfill counts the comments that were given the block of their place and those that
+// have no place, or one in no block.
 type AnchorBlockBackfill struct {
 	Comments int
 	Skipped  int
 }
 
-// BackfillAnchorBlocks gives the anchor of each comment that names no block the block of its quote.
+// BackfillAnchorBlocks gives the anchor of each comment that names no block the block of its place.
 func (s *Service) BackfillAnchorBlocks(ctx context.Context) (AnchorBlockBackfill, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	candidates, err := s.anchorBlockCandidates(ctx)
@@ -48,6 +52,7 @@ func (s *Service) anchorBlockCandidates(ctx context.Context) ([]string, error) {
 		select id::text
 		from comments
 		where anchor is not null and nullif(anchor->>'block_id', '') is null
+			and not anchor ? 'cleared_block_id'
 		order by id
 	`)
 	if err != nil {
@@ -76,7 +81,7 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	}
 	defer tx.Rollback(ctx)
 
-	switch found, err := refs.LockItemOwner(ctx, tx, refs.ItemComment, id); {
+	switch _, found, err := refs.LockItemOwner(ctx, tx, refs.ItemComment, id); {
 	case err != nil:
 		return false, false, fmt.Errorf("lock the owner of comment anchor %s: %w", id, err)
 	case !found:
@@ -84,31 +89,29 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 	}
 
 	var encoded []byte
+	row := anchoredMark{id: id}
 	switch err := tx.QueryRow(ctx, `
-		select anchor
+		select anchor, `+commentMarkType("comments")+`
 		from comments
 		where id = $1 and anchor is not null and nullif(anchor->>'block_id', '') is null
-	`, id).Scan(&encoded); {
+			and not anchor ? 'cleared_block_id'
+	`, id).Scan(&encoded, &row.markType); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, false, nil
 	case err != nil:
 		return false, false, fmt.Errorf("read comment anchor %s under its owner: %w", id, err)
 	}
-	var anchor model.Anchor
-	if err := model.DecodeAnchor(encoded, &anchor); err != nil {
+	if err := model.DecodeAnchor(encoded, &row.anchor); err != nil {
 		return false, false, fmt.Errorf("decode comment anchor block: %w", err)
 	}
 
 	joined, ledger := s.Join(ctx, tx)
 	defer ledger.Discard()
-	blockID, err := s.BlockForQuote(joined, anchor.ArtifactID, anchor.Quote)
-	var ambiguous *pmdoc.ErrTargetAmbiguous
-	switch {
-	case errors.Is(err, pmdoc.ErrTargetNotFound), errors.As(err, &ambiguous):
-		return false, true, nil
-	case err != nil:
-		return false, false, fmt.Errorf("resolve comment anchor %s: %w", id, err)
-	case blockID == "":
+	blockID, err := s.blockOfTheRowsMark(joined, row)
+	if err != nil {
+		return false, false, fmt.Errorf("find the mark of comment anchor %s: %w", id, err)
+	}
+	if blockID == "" {
 		return false, true, nil
 	}
 
@@ -116,6 +119,7 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 		update comments
 		set anchor = jsonb_set(anchor, '{block_id}', to_jsonb($2::text), true)
 		where id = $1 and nullif(anchor->>'block_id', '') is null
+			and not anchor ? 'cleared_block_id'
 	`, id, blockID)
 	if err != nil {
 		return false, false, fmt.Errorf("update comment anchor %s: %w", id, err)
@@ -124,4 +128,152 @@ func (s *Service) backfillAnchorBlock(ctx context.Context, id string) (updated, 
 		return false, false, fmt.Errorf("commit the comment anchor %s backfill: %w", id, err)
 	}
 	return command.RowsAffected() > 0, false, nil
+}
+
+func (s *Service) blockOfTheRowsMark(ctx context.Context, mark anchoredMark) (string, error) {
+	tree, err := s.docTree(ctx, mark.anchor.ArtifactID)
+	if err != nil {
+		return "", err
+	}
+	row := placeRowOf(mark, nil)
+	place, found, err := pmdoc.NewPlaceFinder(pmdoc.NewQuoteFinder(tree), []pmdoc.PlaceRow{row}).Find(row)
+	if err != nil || !found || len(place.Beside) > 0 {
+		return "", documentSchemaError(err)
+	}
+	return blockNamedFor(tree, place.Range)
+}
+
+var ErrAnchorArtifactSpellingFillGone = errors.New("the anchor artifact spelling fill has no record to keep its counts in")
+
+func (s *Service) AnchorArtifactSpellingFillDone(ctx context.Context) (bool, error) {
+	var done bool
+	if err := s.store.Pool.QueryRow(ctx, `select done from anchor_artifact_spelling_fill`).Scan(&done); err != nil {
+		return false, fmt.Errorf("read whether the anchor artifact spelling fill is finished: %w",
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
+	}
+	return done, nil
+}
+
+func (s *Service) FillAnchorArtifactSpellings(ctx context.Context) (int64, error) {
+	var done bool
+	if err := s.store.Pool.QueryRow(ctx, `select done from anchor_artifact_spelling_fill`).Scan(&done); err != nil {
+		return 0, fmt.Errorf("read the anchor artifact spelling fill's record: %w",
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
+	}
+	if done {
+		slog.Info("dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling")
+		return 0, nil
+	}
+	if err := s.store.Pool.QueryRow(ctx, `
+		update anchor_artifact_spelling_fill set started_at = coalesce(started_at, now())
+		returning started_at
+	`).Scan(new(time.Time)); err != nil {
+		return 0, fmt.Errorf("record the start of the anchor artifact spelling fill: %w",
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
+	}
+
+	var rewritten int64
+	for _, target := range []anchorSpelling{askAnchorSpelling, commentAnchorSpelling} {
+		candidates, err := target.legacy(ctx, s.store.Pool)
+		if err != nil {
+			return rewritten, err
+		}
+		for _, id := range candidates {
+			written, err := s.respellAnchorArtifact(ctx, target, id)
+			if err != nil {
+				return rewritten, err
+			}
+			if written {
+				rewritten++
+			}
+		}
+	}
+
+	var respelledComments, respelledAsks int64
+	var seconds float64
+	if err := s.store.Pool.QueryRow(ctx, `
+		update anchor_artifact_spelling_fill set done = true
+		returning comments, asks, coalesce(extract(epoch from now() - started_at), 0)
+	`).Scan(&respelledComments, &respelledAsks, &seconds); err != nil {
+		return rewritten, fmt.Errorf("record the anchor artifact spelling fill finished: %w",
+			store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
+	}
+	slog.Info("dispatch: the anchor artifact spelling fill finished",
+		"comments", respelledComments, "asks", respelledAsks,
+		"duration", time.Duration(seconds*float64(time.Second)).Round(time.Millisecond))
+	return rewritten, nil
+}
+
+type anchorSpelling struct {
+	table   string
+	kind    refs.ItemKind
+	legacy  func(ctx context.Context, q store.Queryer) (ids []string, err error)
+	respell func(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, id string) (written bool, err error)
+}
+
+var (
+	askAnchorSpelling = anchorSpelling{
+		table: "asks", kind: refs.ItemAsk, legacy: asks.LegacySpelledAnchorsUnchecked, respell: asks.RespellAnchor,
+	}
+	commentAnchorSpelling = anchorSpelling{
+		table: "comments", kind: refs.ItemComment, legacy: legacySpelledCommentAnchors, respell: respellCommentAnchor,
+	}
+)
+
+func legacySpelledCommentAnchors(ctx context.Context, q store.Queryer) ([]string, error) {
+	rows, err := q.Query(ctx, `select id::text from comments where `+store.LegacyAnchorSpelling("anchor")+` order by id`)
+	if err != nil {
+		return nil, fmt.Errorf("list the comment anchors spelled in a legacy form: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("list the comment anchors spelled in a legacy form: %w", err)
+	}
+	return ids, nil
+}
+
+func respellCommentAnchor(ctx context.Context, tx pgx.Tx, _ store.OwnerLock, id string) (bool, error) {
+	write, needed, err := refs.RespellCommentAnchor(ctx, tx, id)
+	if err != nil || !needed {
+		return false, err
+	}
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		write.Queue(b)
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("write the canonical spelling of comment anchor %s: %w", id, err)
+	}
+	return true, nil
+}
+
+func (s *Service) respellAnchorArtifact(ctx context.Context, target anchorSpelling, id string) (bool, error) {
+	table := target.table
+	var lock store.OwnerLock
+	var found bool
+	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		lock, found, err = refs.LockItemOwner(ctx, tx, target.kind, id)
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("begin the %s anchor %s spelling: %w", table, id, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if !found {
+		return false, nil
+	}
+	if written, err := target.respell(ctx, tx, lock, id); err != nil || !written {
+		return false, err
+	}
+
+	if err := tx.QueryRow(ctx, fmt.Sprintf(`
+		update anchor_artifact_spelling_fill set %s = %s + 1
+		returning %s
+	`, table, table, table)).Scan(new(int64)); err != nil {
+		return false, fmt.Errorf("count the %s anchor %s on the spelling fill's record: %w",
+			table, id, store.ProgressRowGone(ErrAnchorArtifactSpellingFillGone, err))
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("commit the %s anchor %s spelling: %w", table, id, err)
+	}
+	return true, nil
 }

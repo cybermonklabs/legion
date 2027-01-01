@@ -57,6 +57,35 @@ test("a jj that does not end is stopped at its limit, and the error names it", a
   );
 });
 
+test("a jj that fails without a word is reported with how it ended", async () => {
+  const bin = standinJjDir();
+  process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+  for (const [script, ended] of [
+    ["exit 3", "(exit code 3)"],
+    ["kill -9 $$", "(SIGKILL)"],
+  ]) {
+    await writeFile(path.join(bin, "jj"), `#!/bin/sh\n${script}\n`, { mode: 0o700 });
+    await expect(jjWithin(10_000)(["log", "-r", "@-"], bin)).rejects.toThrow(
+      `jj log -r @- failed: Command failed: jj -R ${bin} log -r @- ${ended}`
+    );
+  }
+});
+
+test("a report whose task's working copy was never made names it and the command that makes it", async () => {
+  const workspace = path.join(standinJjDir(), "legion-208.a");
+  await expect(
+    findHandoffReport({
+      ...IMPLEMENTING,
+      step: { workspace, bookmark: "legion/LEGION-208.a", phase: "implementing" },
+      env,
+      jj: jjWithin(10_000),
+      report: PUSHED,
+    })
+  ).rejects.toThrow(
+    `jj log -r @- --no-graph -T commit_id failed: the directory ${workspace} does not exist. It is the working copy of your task's branch, legion/LEGION-208.a: run the \`legion working-copy --branch legion/LEGION-208.a\` command of your brief, which makes it and prints its path, commit and push your work there, then send this call again`
+  );
+});
+
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name), "utf8")

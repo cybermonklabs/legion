@@ -32,6 +32,7 @@ required_cases_check(
     cases = "component-inputs.json",
     refuse_test_env = ["PRODUCTION_RENDER_OUT"],
     visibility = [
+        "//packages/envoy/infra/aws:__pkg__",
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/provider:__pkg__",
     ],

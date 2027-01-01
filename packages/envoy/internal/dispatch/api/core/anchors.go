@@ -2,105 +2,11 @@ package core
 
 import (
 	"context"
-	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput, kind docs.MarkKind, rowID string, actor model.Actor) (*model.Anchor, string, *docs.VersionResult, error) {
-	if input == nil {
-		return nil, "", nil, nil
-	}
-	artifact, err := s.anchorDocument(ctx, tx, owner, input)
-	if err != nil {
-		return nil, "", nil, err
-	}
-	mutation := GoingMutation(ctx)
-	if mutation != nil && kind == docs.MarkSuggestion {
-		if input.Quote == nil {
-			return nil, "", nil, ErrGoingMutation
-		}
-		ctx, err = mutation.guardDocument(ctx, artifact)
-		if err != nil {
-			return nil, "", nil, err
-		}
-	}
-
-	anchor := model.Anchor{ArtifactID: artifact.ID}
-	var anchored docs.Anchored
-	if input.Quote != nil {
-		anchor.MarkID = rowID
-		anchored, err = s.Deps.Docs.MarkQuote(ctx, artifact.ID, docs.MarkSpec{
-			Kind: kind,
-			ID:   rowID,
-			By:   actor,
-		}, *input.Quote, input.Occurrence)
-		if err != nil {
-			return &anchor, artifact.Name, nil, err
-		}
-	} else {
-		anchor.MarkID = *input.MarkID
-		anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		if err := s.Deps.Docs.JoinWrite(ctx, artifact.ID); err != nil {
-			return &anchor, artifact.Name, nil, err
-		}
-	}
-	anchor.Quote = anchored.Quote
-	if anchored.BlockID != "" {
-		anchor.BlockID = &anchored.BlockID
-	}
-
-	snapshot, err := s.Deps.Docs.SnapshotVersion(ctx, artifact.ID, actor)
-	if err != nil {
-		return &anchor, artifact.Name, nil, err
-	}
-	anchor.Version = snapshot.Version.Number
-	if snapshot.Wrote {
-		return &anchor, artifact.Name, &snapshot, nil
-	}
-	return &anchor, artifact.Name, nil, nil
-}
-
-func (s *Server) anchorDocument(ctx context.Context, q Queryer, owner Owner, input *model.AnchorInput) (model.Artifact, error) {
-	artifactRef := strings.TrimSpace(input.Artifact)
-	if artifactRef == "" {
-		return model.Artifact{}, InputErrorf("anchor.artifact", apicode.InvalidAnchor, "anchor artifact is required")
-	}
-	quotePath := input.Quote != nil && input.MarkID == nil
-	markPath := input.Quote == nil && input.MarkID != nil && input.Occurrence == nil
-	if !quotePath && !markPath {
-		refusal := Errorf(apicode.InvalidAnchor, "anchor must provide quote with optional occurrence or mark_id")
-		if input.Quote == nil && input.MarkID == nil {
-			refusal.Input = "anchor.quote"
-		}
-		return model.Artifact{}, refusal
-	}
-	if input.Quote != nil && *input.Quote == "" {
-		return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor quote must not be empty")
-	}
-	if input.MarkID != nil && strings.TrimSpace(*input.MarkID) == "" {
-		return model.Artifact{}, Errorf(apicode.InvalidAnchor, "anchor mark_id must not be empty")
-	}
-	artifact, err := s.LoadAnchorArtifact(ctx, q, owner, artifactRef)
-	if err != nil {
-		return model.Artifact{}, err
-	}
-	if artifact.Kind != "doc" {
-		return model.Artifact{}, Errorf(apicode.NotDocument, "anchors require a document artifact")
-	}
-	return artifact, nil
-}
-
-func (s *Server) LoadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
-	return LiveArtifact(s.ReadAnchorArtifact(ctx, q, owner, artifactRef))
-}
 
 func (s *Server) ReadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {

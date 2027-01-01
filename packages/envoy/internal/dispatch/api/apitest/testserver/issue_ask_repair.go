@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -23,7 +24,15 @@ func ReopenWithoutRestoring(t *testing.T, f RepairFixture, issue, status string,
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
 	AppendIssueEvent(t, f, issue, "issue.updated", status, actor)
+	SignalIssueChange(t, f, issue)
 	AwaitIssueWake(t, f, issue, handled)
+}
+
+func SignalIssueChange(t *testing.T, f RepairFixture, issue string) {
+	t.Helper()
+	other := roombus.New(f.Rooms, "another process", roombus.Options{})
+	other.PublishSignal(roombus.Signal{Change: roombus.ChangeIssue, Issue: issue})
+	other.Flush(testwait.Context(t))
 }
 
 func HandledIssueWakes(t *testing.T, f RepairFixture, issue string) map[string]int64 {
@@ -78,7 +87,7 @@ func AppendIssueEvent(t *testing.T, f RepairFixture, issue, eventType, status st
 		t.Fatalf("begin the %s event: %v", eventType, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := f.Deps.Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue), eventType, actor, map[string]any{"key": issue, "status": status})); err != nil {
+	if _, err := f.Deps.Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue), eventType, actor, model.IssueEventPayload{Issue: model.Issue{Key: issue, Status: status}})); err != nil {
 		t.Fatalf("append the %s event of %s: %v", eventType, issue, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

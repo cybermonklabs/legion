@@ -16,6 +16,7 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
+import { renderPlainHeadline } from "./plain-text";
 import { ReferenceHostIs } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
@@ -43,24 +44,6 @@ interface GitHubIssue {
 
 const CARD_BODY_CLASS = `mt-1 ${textSecondaryOnSurface}`;
 
-function cardRecord(
-  route: DispatchReferenceRoute,
-  questionDocument: string | null | undefined
-): TextSource | undefined {
-  if (route.kind === "ask" || route.kind === "comment" || route.kind === "message") {
-    return { document: questionDocument, id: route.id, issue: route.key, kind: route.kind };
-  }
-  if (route.kind === "document" && route.item !== undefined) {
-    return {
-      document: questionDocument,
-      id: route.item.id,
-      issue: undefined,
-      kind: route.item.kind,
-    };
-  }
-  return undefined;
-}
-
 interface DispatchCard {
   readonly reference: string;
   readonly route: DispatchReferenceRoute;
@@ -70,6 +53,10 @@ interface DispatchCard {
 interface GitHubReference {
   readonly href: string;
   readonly path: string;
+  // The query's path: path with owner and name in lower case. GitHub reads them in any case, so
+  // every spelling shares one query. The read keeps the link's spelling, which the proxy's
+  // installation lookup shares with the page's other reads of that repository.
+  readonly queryPath: string;
 }
 
 type ReferenceCard =
@@ -77,7 +64,7 @@ type ReferenceCard =
   | { readonly dispatch?: undefined; readonly github: GitHubReference };
 
 function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
-  const { title, deleted, description, descriptionTree, edited, questionDocument } =
+  const { title, headline, source, deleted, description, descriptionTree, edited } =
     useReferenceTarget(card.route, { text: true });
   const href = useReferenceHref(card.route);
 
@@ -89,9 +76,8 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
       >
         {deleted === null ? (
           <>
-            <span className={`block font-medium ${linkText}`}>
-              {}
-              {title ?? card.text}
+            <span className={`block font-medium ${linkText}`} data-reference-card-heading="">
+              {renderPlainHeadline(headline?.text ?? title, headline) ?? card.text}
               <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
             </span>
             {description === undefined ? null : (
@@ -100,7 +86,7 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
                 className={CARD_BODY_CLASS}
                 lines={2}
                 markdown={description}
-                source={cardRecord(card.route, questionDocument)}
+                source={source}
                 surface="dispatch-reference-card"
                 tree={descriptionTree}
                 wholeText={targetTextIsWhole(card.route)}
@@ -115,10 +101,10 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   );
 }
 
-function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
+function GitHubUnfurl({ href, path, queryPath }: GitHubReference): ReactNode {
   const issue = useQuery({
     ...GITHUB,
-    queryKey: ["github", path],
+    queryKey: ["github", queryPath],
     queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
   });
   return (
@@ -172,6 +158,7 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
         github: {
           href: span.value,
           path: `/repos/${address.owner}/${address.name}/issues/${address.number}`,
+          queryPath: `/repos/${address.owner.toLowerCase()}/${address.name.toLowerCase()}/issues/${address.number}`,
         },
         start: span.start,
       });
@@ -255,7 +242,11 @@ export function UnfurlRead({
   return (
     <section aria-label="References" className="mt-3 space-y-2">
       {card.dispatch === undefined ? (
-        <GitHubUnfurl href={card.github.href} path={card.github.path} />
+        <GitHubUnfurl
+          href={card.github.href}
+          path={card.github.path}
+          queryPath={card.github.queryPath}
+        />
       ) : (
         <DispatchUnfurl card={card.dispatch} />
       )}

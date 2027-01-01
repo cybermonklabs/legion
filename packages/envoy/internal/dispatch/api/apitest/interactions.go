@@ -89,7 +89,7 @@ func CreateInteractionIssue(t testing.TB, handler http.Handler, project, title, 
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": project, "title": title, "spec": spec,
 	}, "alice")
 	if response.Code != http.StatusCreated {
@@ -114,7 +114,7 @@ type FirstReplaceGate struct {
 	second        sync.Once
 }
 
-func (g *FirstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, markID, replacement string, actor model.Actor) error {
+func (g *FirstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) error {
 	first := false
 	g.first.Do(func() {
 		first = true
@@ -125,7 +125,7 @@ func (g *FirstReplaceGate) AcceptSuggestion(ctx context.Context, artifactID, mar
 	} else {
 		g.second.Do(func() { close(g.SecondEntered) })
 	}
-	return g.API.AcceptSuggestion(ctx, artifactID, markID, replacement, actor)
+	return g.API.AcceptSuggestion(ctx, artifactID, commentID, markID, replacement, actor)
 }
 
 func WaitForArtifactVersion(t *testing.T, handler http.Handler, artifactID string, number int) {

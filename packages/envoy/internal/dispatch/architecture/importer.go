@@ -86,14 +86,7 @@ type Importer struct {
 
 	build string
 
-	afterFlightTaken func()
-	afterSyncRefusal func()
-	afterCalledAt    func()
-
-	afterFailureSuperseded func()
-	afterPushSync          func()
-
-	afterSourcesLocked func(tx pgx.Tx)
+	importerHooks
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
@@ -216,34 +209,33 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if calledAt.IsZero() {
 		calledAt = time.Now()
 	}
-	if i.afterCalledAt != nil {
-		i.afterCalledAt()
-	}
+	i.runAfterCalledAt()
 	for {
+		started := false
 		answered := i.syncs.DoChan(key, func() (any, error) {
+			started = true
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
 			flight, err := i.flight(ctx, project, repo)
 			flight.err = err
-			i.ended.record(key, flight)
+			if !refusedAtCommit(err) {
+				i.ended.record(key, flight)
+			}
 			return flight, err
 		})
-		if i.afterFlightTaken != nil {
-			i.afterFlightTaken()
-		}
+		i.runAfterFlightTaken()
 		select {
 		case <-ctx.Done():
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			if served := flight.servedAt(); !served.Before(calledAt) {
+			ownAnswer := started || !refusedAtCommit(result.Err)
+			if served := flight.servedAt(); ownAnswer && !served.Before(calledAt) {
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
-			if i.afterSyncRefusal != nil {
-				i.afterSyncRefusal()
-			}
+			i.runAfterSyncRefusal()
 		}
 	}
 }
@@ -484,9 +476,7 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	if i.afterSourcesLocked != nil {
-		i.afterSourcesLocked(tx)
-	}
+	i.runAfterSourcesLocked(tx)
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
@@ -705,9 +695,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
 	if locked.superseded {
-		if i.afterFailureSuperseded != nil {
-			i.afterFailureSuperseded()
-		}
+		i.runAfterFailureSuperseded()
 		return model.ArchitectureSource{}, errSuperseded
 	}
 
@@ -778,11 +766,24 @@ func capFailureMessage(failure error) string {
 	return fmt.Sprintf("%s\n… and %d more problems", strings.Join(lines[:kept], "\n"), len(lines)-kept)
 }
 
+// AccessWords is the reason GitHub refused Dispatch a source, in the words of the sentinel that
+// names it, or "" for an error that is no access failure.
+func AccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
+}
+
 func IsAccessFailure(err error) bool {
-	return errors.Is(err, githubapp.ErrNoAppKey) ||
-		errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, githubapp.ErrNoContentsRead) ||
-		errors.Is(err, githubapp.ErrNoBranch)
+	return AccessWords(err) != ""
 }
 
 func snapshotFiles(files map[string][]byte) map[string]string {

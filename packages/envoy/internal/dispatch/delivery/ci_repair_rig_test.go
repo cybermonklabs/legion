@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -112,7 +113,7 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cirepair", PEM: key}, rig.gh.URL(),
 		githubapp.WithHTTPClient(rig.gh.HTTPClient(githubrate.CallerOf)), githubapp.WithRateCounter(counted),
-		githubapp.WithUserAgent(repairUserAgent), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapp.WithUserAgent(repairUserAgent), githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
@@ -121,7 +122,7 @@ func newRepairRigWithOptions(t *testing.T, options ciRigOptions) *repairRig {
 		t.Fatalf("connect the repair's bus client: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, busClient) })
-	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: busClient, Readers: cievents.Readers(), Now: rig.clock.Now, RawStream: testnatsstream.NotificationsStream}
+	rig.publisher = &lanerepair.Publisher{GitHub: client, Bus: busClient, Readers: cievents.Readers(), Now: rig.clock.Now}
 	rig.step = rig.newStep()
 	return rig
 }
@@ -224,7 +225,7 @@ func (rig *repairRig) settle() {
 		rig.t.Fatalf("read %s: %v", testnatsstream.NotificationsStream, err)
 	}
 	if info.State.LastSeq > 0 {
-		rig.awaitAckFloor(info.State.LastSeq)
+		rig.awaitRepairFloor(info.State.LastSeq)
 	}
 }
 
@@ -232,7 +233,7 @@ func (rig *repairRig) deliver(kind, id, body string) time.Time {
 	rig.t.Helper()
 	seq := rig.publishDelivery(kind, id, body)
 	rig.awaitAckFloor(seq)
-	msg, err := rig.js.GetMsg(testnatsstream.NotificationsStream, seq)
+	msg, err := rig.js.GetMsg(ciRigStream, seq)
 	if err != nil {
 		rig.t.Fatalf("read message %d: %v", seq, err)
 	}
@@ -340,35 +341,6 @@ func suiteRead(id int64) string { return fmt.Sprintf("GET /repos/%s/check-suites
 
 func listingPage(id int64, n int) string {
 	return fmt.Sprintf("GET /repos/%s/check-suites/%d/check-runs?page=%d", repairRepo, id, n)
-}
-
-type storedRunFacts struct {
-	held, stub, gone bool
-	status           string
-	readStatus       *int32
-	readAt           *time.Time
-}
-
-func (rig *repairRig) storedRun(id int64) storedRunFacts {
-	rig.t.Helper()
-	var f storedRunFacts
-	err := rig.pool.QueryRow(context.Background(), `select true, stub, gone, coalesce(status, ''), read_status, read_at
-		from ci_check_runs where check_run_id = $1`, id).Scan(&f.held, &f.stub, &f.gone, &f.status, &f.readStatus, &f.readAt)
-	if err != nil && !strings.Contains(err.Error(), "no rows") {
-		rig.t.Fatalf("read check run %d: %v", id, err)
-	}
-	return f
-}
-
-func (rig *repairRig) storedSuite(id int64) storedRunFacts {
-	rig.t.Helper()
-	var f storedRunFacts
-	err := rig.pool.QueryRow(context.Background(), `select true, stub, gone, coalesce(status, ''), read_status, read_at
-		from ci_check_suites where check_suite_id = $1`, id).Scan(&f.held, &f.stub, &f.gone, &f.status, &f.readStatus, &f.readAt)
-	if err != nil && !strings.Contains(err.Error(), "no rows") {
-		rig.t.Fatalf("read check suite %d: %v", id, err)
-	}
-	return f
 }
 
 func (rig *repairRig) head(sha string) cievents.Head {

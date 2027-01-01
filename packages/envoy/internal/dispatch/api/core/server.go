@@ -21,10 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -33,7 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -112,25 +112,18 @@ type Deps struct {
 	// request writes is read as the reference its page names.
 	Origins text.Origins
 	Docs    docs.API
-	// WhoamiOrigins is the server's origins as GET /api/v1/whoami names them: the router's one
-	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
-	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
-	// is built from. nil, where neither list is set or no router built the API, names none.
+	// WhoamiOrigins is the server's origins as GET /api/v1/whoami and GET /api/v2/me name them: the
+	// router's one origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names,
+	// so the dispatch command reads the list the page reads and the API keeps no copy of the settings
+	// it is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins       []string
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	PushCanonicalOrigin string   `json:"-" dispatch:"private"`
 	PushFormerOrigins   []string `json:"-" dispatch:"private"`
-	// ReferenceReadGate wraps each single read a read of several records runs
-	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
-	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
-	// beside endAPIV1), so a member is refused as its single read sent alone is - once /api/v1 has
-	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
-	// mounts the API with no router leaves it, wraps nothing.
-	ReferenceReadGate func(http.Handler) http.Handler
-	Routes            []Route
-	Reads             func(name string) Read
-	BoundHandlers     map[HandlerKey]http.HandlerFunc
+	Routes              []Route
+	Reads               func(name string) Read
+	BoundHandlers       map[HandlerKey]http.HandlerFunc
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -148,7 +141,7 @@ type Deps struct {
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
 	// TestHooks is the switch of the test hooks (TestHooks): on, routes() mounts each hook at its
-	// two paths (servedDeclarations) and register starts the hooks' fan-out (startTestHooks). It is
+	// two paths (ServedDeclarations) and register starts the hooks' fan-out (startTestHooks). It is
 	// empty in the production build, which holds no hook; dispatchd-test's main turns it on.
 	TestHooks TestHooks
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
@@ -160,16 +153,25 @@ type Deps struct {
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
-	// redial, after which a notice sent while it had no connection is read again. Its handlers are
-	// registered before the hub runs. Nil is a server that hears none.
+	// redial, after which a notice sent while it had no connection is read again. The sockets'
+	// access answers and the delivery hub hear their channels on it too, and events.LogWaker wakes
+	// the delivery hub and the event stream relay through it. Its handlers are registered before the
+	// hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
-	// (whileCallerResolves), each closing at the first check that refuses the caller. The check
-	// reads the identity cache (IdentityCache) and a broker token's kept answer
+	// (WhileCallerResolves). Each closes at the first check that refuses the caller.
+	//
+	// It is also how old a write's last credential resolution may be when more of its body comes
+	// (LateBodyAsk), before its first storing write takes a connection after a GitHub read or
+	// archive check, or, on a broker token, before that write commits (WithWriteCredentialCheck). A
+	// credential that no longer resolves refuses the write.
+	//
+	// The check reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
-	// and no introspection. How soon a revoked credential's sockets close at
-	// defaultCredentialCheck is said there for a broker token, and at defaultSocketCheckBound for a
-	// sign-in and a personal token.
+	// and no introspection. A late body on a person's pod's token still reads its session's move
+	// (session_moves) each time (CallerResolvesAgain). How soon a revoked credential's sockets
+	// close is said at defaultCredentialCheck for a broker token, and at DefaultSocketCheckBound
+	// for a sign-in and a personal token.
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
@@ -219,10 +221,16 @@ type Deps struct {
 	// neither Clock nor LiveSocketClock, so a test that holds a socket's reads or moves the
 	// server's clock still has its sockets pinged on the wall clock.
 	LiveSocketPingClock clock.Clock
+	// SocketAccessClock is what the check of what open sockets may see runs on, and the limit of
+	// an agent view's question whether its reader may see the agent. Nil is clock.Real(), as a
+	// deployment leaves it; only a test sets another. It is not Clock, so a test that moves the
+	// server's clock from one timer to the next meets none of the check's and cuts no question.
+	SocketAccessClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
-	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
-	// another, a clocktest fake it moves to each poll a stream has armed. It is not Clock, so a
+	// (streamGoingAnswer), and what a command run's stream measures its checks and its keepalive
+	// on (streamGoingRunEvents). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// another, a clocktest fake it moves past the waits a stream has armed. It is not Clock, so a
 	// test that holds the server's clock, as the going routes' rig does, still has its streams
 	// poll on the wall clock.
 	GoingStreamPollClock clock.Clock
@@ -235,22 +243,19 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
-	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
+	// waits before it reads where the change log or the event log stands again (untilRead). The
 	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.
 	PollClock clock.Clock
-	// ListenerRosterUncached is for end-to-end test processes only: every read of the listener's
-	// session list (route_status on an issue read, GET /api/v1/agents and GET /api/v2/agents) asks
-	// the listener rather than reading the stored answer every process shares (the route_roster
-	// row), so a test that changes the listener's sessions sees the change at its next read. A
-	// deployment leaves it false.
-	ListenerRosterUncached bool
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// TreeLocks counts in Metrics what the issue-tree locks of each server of these Deps cost: the API's
+	// writes and the boot repair's.
+	TreeLocks TreeLockSeries
 	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
 	// every access line this package writes charges: the table's routes (routeHandler), the
 	// document socket and the live socket. Nil charges nothing, as this package's tests run.
@@ -272,14 +277,15 @@ type Deps struct {
 	// answers every map 404.
 	DashboardAssets DashboardAssets
 	// Clock is the clock these timers of this package run on: the check on which a socket
-	// resolves its caller again (whileCallerResolves), a live socket's age (serveLiveSocket), the
+	// resolves its caller again (WhileCallerResolves), a live socket's age (serveLiveSocket), the
 	// delivery hub's moments and its one timer, which wakes its worker for a view's recompute, a
-	// window's expiry or the freshness verdict's crossing (register's hubClockOf), the bound on
+	// window's expiry or the freshness verdict's crossing (register's HubClockOf), the bound on
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
-	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
-	// replay (agentStreamReplayTimeout), its re-arm
+	// window, the related-item check's allowance (RelatedBounds), an agent view's wait before it asks
+	// for its replay again (agentStreamReplayTimeout), how long each such request stays open
+	// (agentStreamReplayBound), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
@@ -287,16 +293,16 @@ type Deps struct {
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
-	// (accesslog.HandlerOn), which a test hands AnswersLatency's clock too. A test that hands the
+	// (accesslog.HandlerOn). A test that hands the
 	// server a fake standing at another moment than the wall clock therefore sends its marks from
 	// that fake. This clock also runs the keyed run bound (IdempotencyRunLimit), the claim,
-	// settlement and release bookkeeping bounds (claimRequestKey, settleRequestKey,
-	// releaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, renewRequestKeyLease),
+	// settlement and release bookkeeping bounds (ClaimRequestKey, SettleRequestKey,
+	// ReleaseRequestKey), the ticker for lease renewals (keyedLeaseRenewal, RenewRequestKeyLease),
 	// and the slow-write hook's delay (slowedByTestHook). It runs the related-item check's meaning
 	// deadline (relatedMeaningAllowance) and cross-project grace (crossProjectGrace), its record
 	// and retry bounds (relatedRecordTimeout, relatedRecordRetryTimeout), the bound on embedQuery
 	// (searchEmbedTimeout), a hedged search's hedge and its keyword read's deadline
-	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (duplicateGate,
+	// (runHedgedMeaningSearch), and the near-copy gate and record bounds (DuplicateGate,
 	// nearCopyRecordTimeout). Every bound this package puts on a listener lookup runs on it, as
 	// the listener client's own window does. The deploy routes (POST /api/v1/deploys and POST
 	// /api/v2/deploys) judge a deploy's deployed_at, and stamp a deploy that names none, at
@@ -378,34 +384,33 @@ type Server struct {
 	// (list_answers.go). Every server register mounts has one; a server a test builds directly
 	// (directServer) has none, and every method of the cache takes a nil one, which keeps
 	// nothing.
-	ListAnswers               *ListAnswerCache `json:"-" dispatch:"private"`
-	ServerRouteState          `dispatch:"private"`
-	ServerSearchState         `dispatch:"private"`
-	ServerReadWorkersState    `dispatch:"private"`
-	ServerSourceMapsState     `dispatch:"private"`
-	ServerDeliveryState       `dispatch:"private"`
-	ServerDeliveryCommitState `dispatch:"private"`
-	ServerCommentsState       `dispatch:"private"`
-	ServerEventState          `dispatch:"private"`
-	ServerLiveState           `dispatch:"private"`
-	ServerWriteState          `dispatch:"private"`
-	ServerPrioritiesState     `dispatch:"private"`
-	ServerNoticeState         `dispatch:"private"`
-	ServerResultsState        `dispatch:"private"`
-	ServerQuestionsState      `dispatch:"private"`
-	ServerFenceState          `dispatch:"private"`
-	ServerAuthState           `dispatch:"private"`
-	ServerIssueMapsState      `dispatch:"private"`
-	ServerBroadcastState      `dispatch:"private"`
-	ServerGitHubState         `dispatch:"private"`
-	ServerDocumentsState      `dispatch:"private"`
-	ServerAgentsState         `dispatch:"private"`
-	ServerGoingState          `dispatch:"private"`
-	ServerIssueListState      `dispatch:"private"`
-	ServerSessionsState       `dispatch:"private"`
+	ListAnswers            *ListAnswerCache `json:"-" dispatch:"private"`
+	ServerRouteState       `dispatch:"private"`
+	ServerSearchState      `dispatch:"private"`
+	ServerReadWorkersState `dispatch:"private"`
+	ServerSourceMapsState  `dispatch:"private"`
+	ServerDeliveryState    `dispatch:"private"`
+	ServerCommentsState    `dispatch:"private"`
+	ServerEventState       `dispatch:"private"`
+	ServerLiveState        `dispatch:"private"`
+	ServerWriteState       `dispatch:"private"`
+	ServerPrioritiesState  `dispatch:"private"`
+	ServerNoticeState      `dispatch:"private"`
+	ServerResultsState     `dispatch:"private"`
+	ServerQuestionsState   `dispatch:"private"`
+	ServerFenceState       `dispatch:"private"`
+	ServerAuthState        `dispatch:"private"`
+	ServerIssueMapsState   `dispatch:"private"`
+	ServerBroadcastState   `dispatch:"private"`
+	ServerGitHubState      `dispatch:"private"`
+	ServerDocumentsState   `dispatch:"private"`
+	ServerAgentsState      `dispatch:"private"`
+	ServerGoingState       `dispatch:"private"`
+	ServerIssueListState   `dispatch:"private"`
+	ServerSessionsState    `dispatch:"private"`
 }
 
-// queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
+// Queryer is the pgx surface shared by *store.Pool and pgx.Tx, so one loader
 // serves both the plain-read and in-transaction paths. A loader that reads
 // several statements at once queues them in one batch on it (LoadArtifactDetails)
 // rather than spending a round trip on each.
@@ -421,22 +426,54 @@ type Queryer interface {
 // statements and waits for a connection add nothing to the request's db_ms, db_calls and
 // db_wait_ms, whether they run before its line is written or after. None of that work notes a
 // caller or a search on the line (accesslog.Note, accesslog.NoteSearch), so the mask takes
-// nothing else from it.
+// nothing else from it. It is without the request's auth timer too (withoutAuthTime), so its access
+// reads add nothing to that request's time, and without the write check (store.WithoutBeforeWrite), so
+// the work goes on after the request's credential has ended.
 func DetachedFrom(ctx context.Context) context.Context {
-	return accesslog.Detached(context.WithoutCancel(ctx))
+	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
-// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
-// and starts the same goroutine without a counter.
-func (s *Server) GoReadWorker(work func()) {
-	if workers := s.ReadWorkers; workers != nil {
-		workers.Go(work)
-		return
+func OnContextEnd(ctx context.Context, callback func()) func() {
+	return JoinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
+}
+
+func JoinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
+	var running duty.Work
+	running.Begin(1)
+	stop := schedule(func() {
+		defer running.Done()
+		callback()
+	})
+	return func() {
+		running.Stop()
+		if stop() {
+			running.Done()
+		}
+		running.Wait()
 	}
-	go work()
 }
 
-const MeaningSearchLimit = 4
+// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
+// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
+func (s *Server) GoReadWorker(work func()) bool {
+	s.ReadWorkers.Begin(1)
+	if !s.ReadWork.Go(func() {
+		defer s.ReadWorkers.Done()
+		work()
+	}) {
+		s.ReadWorkers.Done()
+		return false
+	}
+	return true
+}
+
+// DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
+// is zero.
+const DefaultMeaningSlots = 4
+
+// MinMeaningSlots is the fewest meaning slots with which related checks, which leave one slot to
+// searches, can run.
+const MinMeaningSlots = 2
 
 const SearchBusyRetryAfterSeconds = 1
 
@@ -450,119 +487,72 @@ const SearchBusyRetryAfterSeconds = 1
 // set server.slotWait (meaningSlotWaitBound).
 const MeaningSlotWait = 2 * time.Second
 
-// meaningSlotWaitBound is how long an interactive search waits in line for a meaning slot:
-// whatever the server was built with, else meaningSlotWait. Only a test sets the field, so a row
-// that does not mean to race the wait is not a race against 2 s of wall clock.
-func (s *Server) MeaningSlotWaitBound() time.Duration {
-	return cmp.Or(s.SlotWait, MeaningSlotWait)
-}
-
 // meaningSlots bounds concurrent query embeddings and meaning statements. An interactive search
 // waits up to meaningSlotWaitBound for a shared slot, and searches by keywords alone when none
 // came free (runKeywordBusy). A search of the present whose kinds run no meaning arm takes a
 // shared slot if one is free, and with none answers by its keyword statement (runSearch). The
 // question answerer waits for a shared slot within its deadline. Related checks also need one of
 // the relatedWork places, so those checks cannot occupy the final shared slot.
-type meaningSlots struct {
-	shared      *semaphore.Weighted
-	relatedWork *semaphore.Weighted
+//
+// filtered is the process's one extended-budget place. A search filtered by status, author or a
+// written time whose document or comment slice is above its kind's exact-read bound tries to take
+// it once, without waiting, before its count passes (meaningQueue.build), and gives it back only
+// once its meaning queue has stopped (meaningQueue.stop). Such a search spends up to 1 s on
+// documents and 4 s on comments beside its other slices, while it holds a shared slot and its
+// helpers' connections, so a few of them at once would hold every slot for seconds. A search
+// refused the place runs no count pass: it walks each such slice with the walk's first graph
+// search alone, within the slice's share of the time left, marked filter_budget.
+type MeaningSlots struct {
+	Shared      *semaphore.Weighted `json:"-" dispatch:"private"`
+	RelatedWork *semaphore.Weighted `json:"-" dispatch:"private"`
+	Filtered    *semaphore.Weighted `json:"-" dispatch:"private"`
 }
 
-// meaningSearchSlots is the process's one meaningSlots, which every route and direct server
-// caller shares; the first call makes it.
-func (s *Server) MeaningSearchSlots() meaningSlots {
-	s.MeaningSlotsOnce.Do(func() {
-		s.MeaningSlots = meaningSlots{
-			shared:      semaphore.NewWeighted(MeaningSearchLimit),
-			relatedWork: semaphore.NewWeighted(MeaningSearchLimit - 1),
-		}
-	})
-	return s.MeaningSlots
+func (s *Server) MeaningSlotCount() int {
+	return cmp.Or(s.Deps.MeaningSlots, DefaultMeaningSlots)
 }
 
-// errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
+func (s MeaningSlots) TryFilteredPlace() bool {
+	return s.Filtered.TryAcquire(1)
+}
+
+func (s MeaningSlots) ReleaseFilteredPlace() {
+	s.Filtered.Release(1)
+}
+
+// ErrMeaningSlotsBusy is WaitInteractive's answer when no shared slot came free within its wait
 // while the search's own context still ran.
-var errMeaningSlotsBusy = errors.New("no meaning-search slot came free within the wait")
+var ErrMeaningSlotsBusy = errors.New("no meaning-search slot came free within the wait")
 
-// tryInteractive takes a shared slot for an interactive search if one is free now.
-func (s meaningSlots) tryInteractive() bool {
-	return s.shared.TryAcquire(1)
+// TryInteractive takes a shared slot for an interactive search if one is free now.
+func (s MeaningSlots) TryInteractive() bool {
+	return s.Shared.TryAcquire(1)
 }
 
-// waitInteractive waits in line up to wait (meaningSlotWaitBound) for a shared slot, for an
-// interactive search that found none free (tryInteractive). It answers nil with the slot held,
-// errMeaningSlotsBusy with none held when the wait ran out, or the context's own error, with none
+// WaitInteractive waits in line up to wait (meaningSlotWaitBound) for a shared slot, for an
+// interactive search that found none free (TryInteractive). It answers nil with the slot held,
+// ErrMeaningSlotsBusy with none held when the wait ran out, or the context's own error, with none
 // held, when ctx ended first.
-func (s meaningSlots) waitInteractive(ctx context.Context, wait time.Duration) error {
+func (s MeaningSlots) WaitInteractive(ctx context.Context, wait time.Duration) error {
 	bounded, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	if err := s.shared.Acquire(bounded, 1); err != nil {
+	if err := s.Shared.Acquire(bounded, 1); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errMeaningSlotsBusy
+		return ErrMeaningSlotsBusy
 	}
 	return nil
 }
 
-// searchBusyError is the refusal of a search that found no meaning slot and whose keyword read
-// found nothing either: 503 SEARCH_BUSY with Retry-After, so a caller that asks again knows how
-// long the server wants it to wait, and no reader takes the empty keyword page for "nothing
-// matches". The message says what happened and what the answer means, and asks for no retry: a
-// refusal that tells every caller to try again multiplies the load that caused it.
-func searchBusyError() *apicode.Refused {
-	refusal := Errorf(apicode.SearchBusy,
-		"every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result")
-	refusal.RetryAfter = SearchBusyRetryAfterSeconds
-	return refusal
-}
-
-// waitForAnswerer gives the question answerer a shared slot within its own deadline.
-func (s meaningSlots) waitForAnswerer(ctx context.Context) error {
-	return s.shared.Acquire(ctx, 1)
+// WaitForAnswerer gives the question answerer a shared slot within its own deadline.
+func (s MeaningSlots) WaitForAnswerer(ctx context.Context) error {
+	return s.Shared.Acquire(ctx, 1)
 }
 
 // release returns a shared slot held by the caller.
-func (s meaningSlots) release() {
-	s.shared.Release(1)
-}
-
-// errMeaningSlotWait distinguishes a related read that never took a slot from a read
-// that started and failed or ran out of time.
-var errMeaningSlotWait = errors.New("wait for a meaning-search slot")
-
-// relatedMeaningSlot is a single goroutine's hold on the two places a related read needs.
-// The caller can defer release once, then release and take again between reads.
-type relatedMeaningSlot struct {
-	slots meaningSlots
-	held  bool
-}
-
-// take reserves a related place and a shared slot unless the hold already has both.
-// If the context ends before both are available, take leaves neither held.
-func (h *relatedMeaningSlot) take(ctx context.Context) error {
-	if h.held {
-		return nil
-	}
-	if err := h.slots.relatedWork.Acquire(ctx, 1); err != nil {
-		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
-	}
-	if err := h.slots.shared.Acquire(ctx, 1); err != nil {
-		h.slots.relatedWork.Release(1)
-		return fmt.Errorf("%w: %w", errMeaningSlotWait, err)
-	}
-	h.held = true
-	return nil
-}
-
-// release gives back the place and the slot the hold has, if it has them.
-func (h *relatedMeaningSlot) release() {
-	if !h.held {
-		return
-	}
-	h.held = false
-	h.slots.release()
-	h.slots.relatedWork.Release(1)
+func (s MeaningSlots) Release() {
+	s.Shared.Release(1)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -574,7 +564,7 @@ const LiveSocketPattern = accesslog.LiveSocketRoute
 // process's own calls by, unless a narrower kind tags the call: the results read's (ResultsCaller).
 const GitHubCaller = "api"
 
-// errCredentialExpired is the cause whileCallerResolves cancels a socket's context with once the
+// errCredentialExpired is the cause WhileCallerResolves cancels a socket's context with once the
 // credential its upgrade carried has expired (identity.ErrCredentialExpired). ygo reads CloseCode
 // off the cause and sends the document socket's peer that close frame, and the live socket reads
 // the cause itself (liveSocket.write).
@@ -619,6 +609,8 @@ func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.Refuse(code, format, args...)
 }
 
+var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
+
 func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.RefuseInput(input, code, format, args...)
 }
@@ -627,15 +619,21 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	if caller, ok := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); ok {
 		return caller.Actor, caller.Human, caller.Err
 	}
-	defer func() {
-		if err == nil {
-			HoldCaller(r.Context(), actor, human)
-		}
-	}()
+	err = s.AskCredential(r, func() error {
+		actor, human, err = s.presentedActor(r)
+		return err
+	})
+	if err == nil {
+		HoldCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+func (s *Server) presentedActor(r *http.Request) (model.Actor, bool, error) {
 	timed := AuthTimeOf(r.Context())
 	timed.Start()
 	defer timed.Stop()
-	presented, token := s.CredentialOf(r)
+	presented, token := PresentedCredential(&s.Deps, r)
 	timed.Name(presented, s.Deps.Identity, r)
 	switch presented {
 	case CredentialBrokerToken:
@@ -646,10 +644,10 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		// A credential that holds no scope, not the absence of one: the deployment's one
 		// shared token is nobody's, so it acts as no person.
-		return model.Actor{Credential: scopelessCredential}, false, nil
+		return model.Actor{Credential: ScopelessCredential}, false, nil
 	case CredentialServiceToken:
-		return s.serviceTokenActor(r, token)
-	case credentialPersonalToken:
+		return s.ServiceTokenActor(r, token)
+	case CredentialPersonalToken:
 		actor, err := s.personalTokenActor(r.Context(), token)
 		if err != nil {
 			return model.Actor{}, false, err
@@ -675,7 +673,7 @@ func (s *Server) OptionalActor(r *http.Request) (actor model.Actor, human bool, 
 	return signedInPerson(login), true, nil
 }
 
-// credentialKind is the credential a request presents, as credentialOf names it.
+// credentialKind is the credential a request presents, as PresentedCredential names it.
 type credentialKind int
 
 const (
@@ -692,19 +690,21 @@ const (
 	// credentialServiceToken is a bearer shaped as a JWT, where Dispatch verifies service-account
 	// tokens (Deps.OIDC).
 	CredentialServiceToken
-	// credentialPersonalToken is every other bearer, which only a personal token can be
+	// CredentialPersonalToken is every other bearer, which only a personal token can be
 	// (personalTokenActor).
-	credentialPersonalToken
+	CredentialPersonalToken
 )
 
-// credentialOf names the credential r presents, with the bearer token it carries where
-// optionalActor reads one, in the order optionalActor resolves them. It is the one place that
-// order is written: optionalActor resolves a request by it, and the read-only gate resolves a
-// personal token before the route does by it too (resolvePersonalToken), so the two cannot
-// disagree about which request presents one. It reads r's Authorization header and compares its
-// bearer with the shared token's values (auth.MatchesSharedAgentToken, which logs a value on its
-// way out), and asks no store, no sign-in and no verifier.
-func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
+// PresentedCredential names the credential r presents to a server of deps, with the bearer token it
+// carries where optionalActor reads one, in the order optionalActor resolves them, on r's timer. It
+// is the one place that order is written: optionalActor resolves a request by it, the read-only gate
+// resolves a personal token before the route does by it (resolvePersonalToken), and a refusal of a
+// credential's kind is observed by it (NameCredential), so none of them can disagree about which
+// credential a request presents. It reads r's Authorization header and compares its bearer with the
+// shared token's values (auth.MatchesSharedAgentToken, which logs a value on its way out), and asks
+// no store, no sign-in and no verifier.
+func PresentedCredential(deps *Deps, r *http.Request) (credentialKind, string) {
+	defer AuthTimeOf(r.Context()).Span()()
 	if _, presented := ciphertoken.Presented(r); presented {
 		return CredentialBrokerToken, ""
 	}
@@ -714,12 +714,16 @@ func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
 		return CredentialSignIn, ""
 	case token == "":
 		return credentialNoBearer, ""
-	case auth.MatchesSharedAgentToken(r, token, s.Deps.AgentTokens):
+	case auth.MatchesSharedAgentToken(r, token, deps.AgentTokens):
 		return credentialSharedToken, ""
-	case s.Deps.OIDC != nil && oidc.LooksLikeJWT(token):
+	case deps.OIDC != nil && oidc.LooksLikeJWT(token):
 		return CredentialServiceToken, token
 	}
-	return credentialPersonalToken, token
+	return CredentialPersonalToken, token
+}
+
+func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
+	return PresentedCredential(&s.Deps, r)
 }
 
 // The three credentials every request of their kind shares. Each is a fact of the deployment
@@ -727,12 +731,12 @@ func (s *Server) CredentialOf(r *http.Request) (credentialKind, string) {
 // approve, p0, settings and issue-create), the shared agent token holds none, and a verified
 // service-account token of the one bare issuer URL holds none with ServiceAccount set — and the
 // cookie's is on the dashboard's hottest path, so allocating any of them per request would be
-// waste. Nothing writes a Credential or appends to its Scopes: Holds reads, actScopes copies the
+// waste. Nothing writes a Credential or appends to its Scopes: Holds reads, ActScopes copies the
 // slice header onto the act it records, and tokenScopes builds a set of its own.
 var (
-	scopelessCredential      = &model.Credential{}
+	ScopelessCredential      = &model.Credential{}
 	serviceAccountCredential = &model.Credential{ServiceAccount: true}
-	personCredential         = &model.Credential{Scopes: model.Scopes}
+	PersonCredential         = &model.Credential{Scopes: model.Scopes}
 )
 
 // serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
@@ -765,7 +769,7 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 	return issuer, claims, extra, nil
 }
 
-// serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
+// ServiceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
 // projected service-account token. A rejected token is a 401 of its own: it
 // never falls through to the personal-token lookup, so OIDC_TOKEN_INVALID tells
 // an operator the token was verified and refused rather than simply unknown. A
@@ -775,7 +779,7 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // accepted only on a route whose caller kind names the list that holds it (callerKindFacts.services).
 // Dispatch records the actor's subject alone, so a named issuer's token must match a listed issuer
 // and subject even when the lists are empty: two trusted clusters can run accounts of one name.
-func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
+func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.Deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, Errorf(apicode.OIDCIssuerUnavailable,
@@ -805,7 +809,7 @@ func (s *Server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 }
 
 func MountedServiceList(ctx context.Context) ServiceList {
-	route, mounted := mountedRoute(ctx)
+	route, mounted := MountedRoute(ctx)
 	if !mounted {
 		return serviceListNone
 	}
@@ -824,10 +828,13 @@ func serviceCaller(issuer, subject string) string {
 
 func (s *Server) RecordedActor(r *http.Request, caller model.Actor, present bool, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveRecordedActor(r, caller, present, supplied)
-	if err == nil {
-		NoteActorSession(r, noted, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.WriteAsSession(r, caller, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
 func NoteActorSession(r *http.Request, noted string, supplied *model.Actor) {
@@ -865,7 +872,7 @@ func ActorNamesWriter(supplied *model.Actor) bool {
 	return supplied != nil && (strings.TrimSpace(supplied.ID) != "" || strings.TrimSpace(supplied.Kind) != "")
 }
 
-// actScopes is the scopes an act records of credential: the ones of model.Scopes, which an act's
+// ActScopes is the scopes an act records of credential: the ones of model.Scopes, which an act's
 // reader may ask about (ActorAct.Holds; DISPATCH_SCOPES and ActorActSchema in @legion/contracts).
 // An act records the credential's whole set, so the act of a personal token that holds p0 records
 // p0, though no reader of a recorded act asks for it: they ask for approve alone.
@@ -875,27 +882,41 @@ func ActorNamesWriter(supplied *model.Actor) bool {
 // carries, so such a credential's act records no scope.
 // No credential holds it beside another
 // scope (model.Credential), so every other credential's scopes are recorded whole, with no copy.
-func actScopes(credential *model.Credential) []string {
+func ActScopes(credential *model.Credential) []string {
 	if credential.Holds(model.ScopeLegionStatus) {
 		return nil
 	}
 	return credential.Scopes
 }
 
-// BearerSessionActor resolves the session a bearer caller acts as, and charges the request's
-// database time to it or, for a delegated token, to the session that acts for its subject. A caller
-// that may discard the answer takes ResolveBearerSession, which charges nothing, and calls NoteActorSession
-// on the branch that proceeds as that session. A check that makes no request takes SessionActorOf.
+// BearerSessionActor resolves the session a bearer caller acts as, records that it is in use, and charges
+// the request's database time to it or, for a delegated token, to the session that acts for its subject. A
+// caller that may discard the answer takes ResolveBearerSession, which records and charges nothing. A
+// check that makes no request takes SessionActorOf.
 func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, noted, err := s.ResolveBearerSession(r, authenticated, supplied)
-	if err == nil {
-		NoteActorSession(r, noted, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	return actor, err
+	if err := s.WriteAsSession(r, authenticated, noted, supplied); err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	actor, err := SessionActorOf(r.Context(), s.Database(), authenticated, supplied)
+	actor, noted, err := s.ResolveSessionOfAnyLength(r, authenticated, supplied)
+	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor, noted, nil
+}
+
+func (s *Server) ResolveSessionOfAnyLength(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+	actor, err := sessionActorOfAnyLength(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -903,10 +924,21 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 		return actor, notedSession(actor.ID, authenticated.Credential), nil
 	}
 	apiform.WarnLoneCR(r.Context(), "actor.id", actor.ID)
-	return actor, actor.ID, nil
+	return actor, strings.TrimSpace(actor.ID), nil
 }
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
+	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
+	if err == nil {
+		err = apiform.RefuseLongWriter(actor, graphstore.MaxAddressBytes)
+	}
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
+}
+
+func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	supplied = actorWithOriginLineFeeds(supplied)
 	if CredentialProvesSession(authenticated) {
 		named := ActorNamesWriter(supplied)
@@ -924,7 +956,7 @@ func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, s
 			actor.Act = &model.ActorAct{
 				Session:       authenticated.ID,
 				SessionProven: true,
-				Scopes:        actScopes(authenticated.Credential),
+				Scopes:        ActScopes(authenticated.Credential),
 			}
 		}
 		return actor, nil
@@ -945,8 +977,8 @@ func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, s
 }
 
 func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string, session string) error {
-	if authority, ok := q.(interface{ sessionAuthorityQueryer() Queryer }); ok {
-		q = authority.sessionAuthorityQueryer()
+	if refused, ok := q.(RefusedQueryer); ok && refused.Authority != nil {
+		q = refused.Authority
 	}
 	if person == nil {
 		return nil
@@ -955,6 +987,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 	if login == "" || named == "" {
 		return nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	another, err := access.SessionOfAnotherPerson(ctx, q, named, login)
 	if err != nil {
 		return err
@@ -971,10 +1004,6 @@ func PathSessionPersonRefusal(ctx context.Context, q Queryer, acting model.Actor
 		return nil
 	}
 	return refuseSessionOfAnotherPerson(ctx, q, &acting.ID, session)
-}
-
-func (s *Server) mayNameSession(ctx context.Context, person model.Actor, session string) error {
-	return PathSessionPersonRefusal(ctx, s.Database(), person, session)
 }
 
 // actorWithOriginLineFeeds is supplied, a body's actor, with each member of its origin written
@@ -1001,7 +1030,7 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 // SIGNIN_UNAVAILABLE for a person whose lapsed confirmation the sign-in issuer could not renew,
 // with the code and message identity.Refusal gives each, as identity.WriteError renders them;
 // anything else as writeHandlerError does. Only identity's own sentinels reach identity.Refusal,
-// so a service-account token's issuer outage (serviceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
+// so a service-account token's issuer outage (ServiceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
 // reads as the sign-in issuer's.
 func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
@@ -1010,6 +1039,26 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.WriteHandlerError(w, r, err)
+}
+
+// WriteSignInRefusal answers a request whose signed-in person could not be read, in form. A failure of the server is
+// logged with its cause, unless the request's own client left.
+func WriteSignInRefusal(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		if code, _ := identity.Refusal(err); code.V1Status() >= http.StatusInternalServerError {
+			slog.Warn("dispatch: caller lookup failed", append([]any{"route", accesslog.RouteOf(r.Context()), "code", code.V1Name()}, apirefusal.LogFields(err)...)...)
+		}
+	}
+	identity.WriteError(w, r, form, err)
+}
+
+func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
+	if !errors.Is(err, identity.ErrSignInUnavailable) {
+		return false
+	}
+	code, message := identity.Refusal(err)
+	WriteError(w, r, code, message)
+	return true
 }
 
 func (s *Server) RequireActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
@@ -1080,9 +1129,9 @@ func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.
 	return func(w http.ResponseWriter, r *http.Request) {
 		timed := AuthTimeOf(r.Context())
 		timed.Start()
-		r = s.ResolvePersonalToken(r)
+		r = s.resolvePersonalToken(r)
 		// Before any answer, so a refusal here or by any layer behind carries it too.
-		w = NameTokenExpiry(w, r)
+		w = nameTokenExpiry(w, r)
 		var err error
 		if actor, decided := resolvedActor(r.Context()); decided {
 			asked := facts
@@ -1091,7 +1140,7 @@ func (s *Server) RefuseLimitedToken(route ApiRoute, next http.HandlerFunc) http.
 		}
 		timed.Stop()
 		if err != nil {
-			noteLimitedCaller(r)
+			NoteLimitedCaller(r)
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -1112,7 +1161,7 @@ func LimitedCallerRefusal(actor model.Actor, facts limitedTokenFacts, messages l
 func LimitedServiceRefusal(actor model.Actor, facts limitedTokenFacts, publisherRefusal, method string, values PathValues) error {
 	if isDispatchJudge(actor) && (!hasDispatchJudgeShape(actor.Credential) ||
 		(!facts.introspection && !judgeAdmits(facts.judge, method, values))) {
-		return &apicode.Refused{Code: apicode.Unauthorized, Message: "invalid bearer token"}
+		return JudgeRefusal()
 	}
 	if LegionPublisher(actor) && (actor.Credential == nil || !actor.Credential.ReadOnly ||
 		(!facts.introspection && (method != http.MethodGet || facts.escapedPath || !facts.publisherReads))) {
@@ -1229,7 +1278,7 @@ func CutText(cut time.Time) string {
 // resolvePersonalToken is r with its personal token resolved through optionalActor and carried on
 // its context (resolvedCallerKey), its refusal included, where nothing has decided r's caller yet,
 // the server has a store, and r presents a personal token as optionalActor reads it
-// (credentialOf); any other r is answered as it is. optionalActor answers a later call with what
+// (PresentedCredential); any other r is answered as it is. optionalActor answers a later call with what
 // this carried, so the token is looked up once a request, as a DPoP proof is presented once. A
 // server with no store holds no personal token, so it resolves none here, and a row that takes no
 // credential answers as it did before the gate rather than reach for a store it lacks.
@@ -1240,11 +1289,11 @@ func CutText(cut time.Time) string {
 // resolve their caller. A sign-in is read from the store, and some sign-ins record their person
 // (Deps.Identity); the shared token and a service-account token name their caller on the
 // access-log line, and the second is verified.
-func (s *Server) ResolvePersonalToken(r *http.Request) *http.Request {
+func (s *Server) resolvePersonalToken(r *http.Request) *http.Request {
 	if _, decided := r.Context().Value(ResolvedCallerKey{}).(ResolvedCaller); decided || s.Deps.Store == nil {
 		return r
 	}
-	if presented, _ := s.CredentialOf(r); presented != credentialPersonalToken {
+	if presented, _ := PresentedCredential(&s.Deps, r); presented != CredentialPersonalToken {
 		return r
 	}
 	return s.WithResolvedCaller(r)
@@ -1268,14 +1317,14 @@ func (s *Server) ActingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 }
 
 func (s *Server) ActingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	person, err := s.personOf(r)
+	person, err := s.PersonOf(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
 	return person, err == nil
 }
 
-func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Actor, error) {
+func (s *Server) ActingPersonFrom(r *http.Request, actor model.Actor) (model.Actor, error) {
 	sent := RequestSessionSent(r)
 	if actor.Credential.TokenID != "" || actor.Credential.Session != "" {
 		apiform.WarnLoneCR(r.Context(), "session", sent)
@@ -1285,7 +1334,9 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+		if err := s.ActThroughSession(r, named); err != nil {
+			return model.Actor{}, err
+		}
 	}
 	if GoingMutation(r.Context()) != nil && actor.Act != nil && actor.Act.Agent == model.ActAgentCommandBar {
 		person.Act = actor.Act
@@ -1315,7 +1366,7 @@ func ActingPersonOf(ctx context.Context, q Queryer, actor model.Actor, sent stri
 	return personActor(actor, session), nil
 }
 
-func (s *Server) personOf(r *http.Request) (model.Actor, error) {
+func (s *Server) PersonOf(r *http.Request) (model.Actor, error) {
 	actor, _, ok := AdmittedCallerOf(r)
 	if !ok {
 		return model.Actor{}, ErrNoAdmittedCaller
@@ -1323,7 +1374,7 @@ func (s *Server) personOf(r *http.Request) (model.Actor, error) {
 	if err := RouteScopeRefusal(actor.Credential, RouteScopeSet{model.ScopePerson}); err != nil {
 		return model.Actor{}, err
 	}
-	return s.actingPersonFrom(r, actor)
+	return s.ActingPersonFrom(r, actor)
 }
 
 // personActor is the actor of the person caller's credential acts for, as actingPerson answers
@@ -1346,7 +1397,7 @@ func personActor(caller model.Actor, session string) model.Actor {
 			SessionProven: session != "" && session == credential.Session,
 			TokenID:       credential.TokenID,
 			TokenName:     credential.TokenName,
-			Scopes:        actScopes(credential),
+			Scopes:        ActScopes(credential),
 		}
 	}
 	// Proven: every credential that holds the person scope proves its person - the cookie its
@@ -1355,27 +1406,21 @@ func personActor(caller model.Actor, session string) model.Actor {
 }
 
 func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) (model.Actor, bool) {
-	acting, err := apiform.ActingSession(r.Context(), actor, supplied, s.mayNameSession)
+	acting, session, err := apiform.ActingSession(r.Context(), actor, supplied, MayNameSessionIn(s.Database()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	if named := apiform.NamedSession(supplied); acting.Act != nil && named != "" {
-		accesslog.NoteActingSession(r.Context(), named)
+	if session != "" {
+		if err := s.ActThroughSession(r, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return model.Actor{}, false
+		}
 	}
 	return acting, true
 }
 
-func ActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (model.Actor, error) {
-	return apiform.ActingSession(apiform.WithLoneCRs(ctx, func(string) {}), actor, supplied, mayNameSessionIn(q))
-}
-
-// UnchangedActSessionOf is apiform.UnchangedActingSession for a check, which reads through q.
-func UnchangedActSessionOf(ctx context.Context, q Queryer, actor model.Actor, supplied *model.Actor) (string, error) {
-	return apiform.UnchangedActingSession(ctx, actor, supplied, mayNameSessionIn(q))
-}
-
-func mayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {
+func MayNameSessionIn(q Queryer) func(ctx context.Context, person model.Actor, session string) error {
 	return func(ctx context.Context, person model.Actor, session string) error {
 		return PathSessionPersonRefusal(ctx, q, person, session)
 	}
@@ -1414,7 +1459,7 @@ func CapExceeded(w http.ResponseWriter, r *http.Request, field string, length, l
 // names the id in the message: "ask", "comment", "message", and the kinds apiform.IDPathProblem words as
 // whole uuids.
 //
-// The value it reads is the one the prefix layer left (resolveIDPrefixes): an id written as a
+// The value it reads is the one the prefix layer left (ResolveIDPrefixes): an id written as a
 // unique prefix is already the whole id by the time this runs, and what reaches here is an id
 // nothing carries or a value that is no id at all. So the refusal states the rule a caller can
 // act on - a whole uuid, or a prefix of it long enough to name one item - rather than telling
@@ -1465,7 +1510,7 @@ func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode
 }
 
 // decodeJSONBody is decodeJSON for a route that reads its body's bytes again for what the decoded
-// value cannot say, such as whether a member was there at all (replaceFieldsRefusal); it answers
+// value cannot say, such as whether a member was there at all (ReplaceFieldsRefusal); it answers
 // them.
 func DecodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	body, err := ReadJSONBody(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
@@ -1497,7 +1542,7 @@ func ReadJSONBody(r *http.Request, value any, limit int64, tooLarge *apicode.Ref
 // markdown round trips of both versions (decodeRoundTrip at /api/v1, and at /api/v2 the decoder,
 // since both rows' bodies say TextChecked), the inline one refusing its text's U+0000 as the
 // upload refuses its content's (postMarkdownRoundTrip) and the file one its bytes' as the upload
-// refuses its file part's (documentTextRefusal). Each of the four ignores a U+0000 in a member its
+// refuses its file part's (DocumentTextRefusal). Each of the four ignores a U+0000 in a member its
 // body does not declare. A body that checks its own members (routing.JSONBodyValidator: an issue write's
 // dependency list) checks them once its first JSON value decodes and before bytes after that value
 // are refused, as the decode's own type faults are.
@@ -1571,8 +1616,12 @@ type ErrorBody = apirefusal.ErrorBody
 // with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
 // /api/v1 route answers 500: a handler or helper both versions share must never return or write a
 // v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
-// decided on a path only /api/v2 takes.
+// decided on a path only /api/v2 takes. Where the Legion fence refused a transaction of the
+// request's write (FenceRefusal), it answers that refusal in place of any other code.
 func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
@@ -1580,10 +1629,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
 }
 
@@ -1630,6 +1685,12 @@ func (s *Server) Publish(ctx context.Context, committed ...model.Event) {
 	s.StoreEventDisplayTrees(ctx, committed)
 }
 
+// PublishFirst has ledger publish the events of a write before the write gives its owner back
+// (docs.Ledger.AfterPublish).
+func (s *Server) PublishFirst(ctx context.Context, ledger *docs.Ledger, written ...*model.Event) {
+	ledger.AfterPublish(func() { s.Publish(ctx, AppendedEvents(written...)...) })
+}
+
 // clock is the clock the server's timers run on and the deploy routes and every route that judges
 // an agent-state cutoff read their now from (Deps.Clock names each): Deps.Clock, clock.Real()
 // where that is nil, for a server Register builds and for one built directly alike, so no server
@@ -1668,14 +1729,18 @@ func (s *Server) PollClock() clock.Clock {
 	return clock.Real()
 }
 
-// begin opens a transaction of the shared pool. Under a boundedTransaction context it sets
+// begin opens a transaction of the shared pool. Under a BoundedTransaction context it sets
 // Postgres's limits before it answers (limitToTransactionBound), so they hold from before the
 // caller's first lock.
 func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
+	return s.BeginWith(ctx, pgx.TxOptions{})
+}
+
+func (s *Server) BeginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	tx, err := s.Deps.Store.Pool.Begin(ctx)
+	tx, err := s.Deps.Store.Pool.BeginTx(ctx, options)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
@@ -1683,16 +1748,52 @@ func (s *Server) Begin(ctx context.Context) (pgx.Tx, error) {
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
-// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn).
+// BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
+// WithTransactionBound each transaction that it opens has Postgres's limits from before its first lock.
 func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurn(ctx, opening)
+	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
+	if !bounded {
+		return fencedInTurn(ctx, opening, pool.BeginInTurn)
+	}
+	tx, err := fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnWithin(ctx, bound.start, opening)
+	})
+	if err != nil && bound.passed {
+		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
+	}
+	return tx, err
+}
+
+// BeginInTurnLoading is BeginInTurn for a write that loads something first
+// (store.Pool.BeginInTurnLoading). It sets no bound of WithTransactionBound.
+func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, opening func(ctx context.Context, tx pgx.Tx) error) (pgx.Tx, error) {
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return nil, err
+	}
+	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnLoading(ctx, load, opening)
+	})
+}
+
+type turnOpening = func(ctx context.Context, tx pgx.Tx) error
+
+func fencedInTurn(ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error)) (pgx.Tx, error) {
+	var fenced pgx.Tx
+	if _, err := begin(ctx, func(turn context.Context, tx pgx.Tx) error {
+		fenced = docs.FenceTransactionSchema(ctx, tx)
+		return opening(turn, fenced)
+	}); err != nil {
+		return nil, err
+	}
+	return fenced, nil
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
@@ -1701,23 +1802,9 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 func (s *Server) Database() Queryer {
 	pool, err := s.ReadyPool()
 	if err != nil {
-		return refusedQueryer{err}
+		return RefusedQueryer{Err: err}
 	}
 	return pool
-}
-
-type refusedQueryer struct{ err error }
-
-func (q refusedQueryer) QueryRow(context.Context, string, ...any) pgx.Row {
-	return RefusedRow{Err: q.err}
-}
-
-func (q refusedQueryer) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, q.err
-}
-
-func (q refusedQueryer) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
-	return RefusedBatch{Err: q.err}
 }
 
 // readyPool is the pool a route reads through before it opens its transaction, with the
@@ -1730,7 +1817,7 @@ func (s *Server) ReadyPool() (*store.Pool, error) {
 }
 
 // lockIssue takes the issue's owner lock and returns its lifecycle status, closed or not. It is
-// the lock requireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
+// the lock RequireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
 // issue still takes: a message, its deliveries and the agent's reply to one. The read is the
 // statement after the lock, sent with it, so it sees a close the lock's previous holder
 // committed while this one waited (store.LockOwnerAndRead).
@@ -1760,7 +1847,7 @@ func IssueStatus(ctx context.Context, key string, read OwnerRead) (string, bool,
 	return status, open, nil
 }
 
-// closedWrite says, of one write that takes the owner's lock through ownerStatus, whether a
+// ClosedWrite says, of one write that takes the owner's lock through ownerStatus, whether a
 // closed issue takes it. A closed issue still takes a comment that is not a suggestion, a
 // message, their deliveries and an agent's reply to one (takenWhenClosed); every other write that
 // asks here -- an ask, a suggestion, an upload, a document edit and a named version (before the
@@ -1771,24 +1858,24 @@ func IssueStatus(ctx context.Context, key string, read OwnerRead) (string, bool,
 // default_branch check (results.go), and a document rebuild with supplied markdown
 // (artifact_rebuild.go), which the document service refuses with docs.ErrIssueClosed
 // (docs/rebuild.go; writeHandlerError turns it into the same 409 ISSUE_CLOSED).
-type closedWrite bool
+type ClosedWrite bool
 
 const (
-	TakenWhenClosed   closedWrite = false
-	RefusedWhenClosed closedWrite = true
+	TakenWhenClosed   ClosedWrite = false
+	RefusedWhenClosed ClosedWrite = true
 )
 
 // errIssueClosed is the refusal of a write that a closed issue does not take.
 var ErrIssueClosed error = Errorf(apicode.IssueClosed, "issue is closed")
 
 // refuseClosed is the one place the writes that take the owner's lock through ownerStatus refuse
-// a closed owner: the locked checks (requireOpenOwnerStatus, lockCommentOwner, lockedComment) and
+// a closed owner: the locked checks (RequireOpenOwnerStatus, lockCommentOwner, lockedComment) and
 // the pooled pre-check a comment with mentions and an upload make before their transaction opens
-// (refuseOwnerBeforeResolving) all decide here. It is not every closed-issue refusal the API
-// makes: closedWrite names the writes that decide for themselves. open is what the owner's row
+// (refuseOwnerBeforeLocking) all decide here. It is not every closed-issue refusal the API
+// makes: ClosedWrite names the writes that decide for themselves. open is what the owner's row
 // read (ownerStatus, issueStatus): an issue is open until it closed, and a project document
 // always is.
-func RefuseClosed(open bool, write closedWrite) error {
+func RefuseClosed(open bool, write ClosedWrite) error {
 	if write == RefusedWhenClosed && !open {
 		return ErrIssueClosed
 	}
@@ -1837,4 +1924,18 @@ func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Led
 		return "", false, nil
 	}
 	return stored.Text, err == nil, err
+}
+
+func (s *Server) SettingsWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	if s.CallerHoldsScope(r, model.ScopePerson) {
+		return s.ActingPerson(w, r)
+	}
+	if !ActorNamesWriter(supplied) {
+		sent := RequestSessionSent(r)
+		apiform.WarnLoneCR(r.Context(), "session", sent)
+		if session := strings.TrimSpace(sent); session != "" {
+			supplied = &model.Actor{Kind: "session", ID: session}
+		}
+	}
+	return s.RequireActor(w, r, supplied)
 }

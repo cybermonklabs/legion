@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -83,14 +84,112 @@ func allOf(options ...nats.Option) nats.Option {
 
 var errNotDialled = errors.New("bus: an address is not dialled before nats.go's first round has ended")
 
-func skipDials(dial natsconn.DialFunc, count int) natsconn.DialFunc {
-	var dials atomic.Int64
+const firstRoundBound = 12 * time.Second
+
+// StartTries is one limit of 12 s for all the connections that one start makes in the background
+// (WithConnectInBackground): it runs from the first try of the first of them, by Clock, or by the real clock
+// where Clock is nil. Once it has passed, each server that a connection of the start has not tried is left to
+// that connection's background. A connection with no StartTries has a limit of its own. The zero value is ready
+// to use.
+type StartTries struct {
+	Clock clock.Clock
+	begun sync.Once
+	began time.Time
+}
+
+func (s *StartTries) over() bool {
+	now := cmp.Or(s.Clock, clock.Real()).Now()
+	s.begun.Do(func() { s.began = now })
+	return now.Sub(s.began) >= firstRoundBound
+}
+
+// First is the option of the connection that a start makes first, and of each one it makes beside that one.
+func (s *StartTries) First() DialOption {
+	return func(o *connectOpts) { o.firstRound = firstRound{tries: s} }
+}
+
+// After is the option of each connection that a start makes once first has returned. It tries the server that
+// first is connected to before the others, so a server that answers nothing holds the start for first alone.
+// While first is not connected, it makes each try in the background.
+func (s *StartTries) After(first *Client) DialOption {
+	return func(o *connectOpts) { o.firstRound = firstRound{tries: s, after: first} }
+}
+
+type firstRound struct {
+	tries *StartTries
+	after *Client
+}
+
+func boundFirstRound(next *nats.Options, callbacks connectCallbacks, urls []string, dialClock clock.Clock, dial natsconn.DialFunc) (bounded natsconn.DialFunc, end func()) {
+	if !next.RetryOnFailedConnect {
+		return dial, func() {}
+	}
+	failed := next.ReconnectErrCB
+	next.ReconnectErrCB = func(nc *nats.Conn, err error) {
+		if callbacks.tryFailed != nil {
+			callbacks.tryFailed()
+		}
+		if !errors.Is(err, errNotDialled) {
+			failed(nc, err)
+		}
+	}
+	skipped, begin := 0, 0
+	if after := callbacks.firstRound.after; after != nil {
+		if reached := after.ConnectedConn(); reached == nil {
+			skipped = max(len(next.Servers), 1)
+		} else if len(next.Servers) > 1 {
+			begin = max(natsconn.ServerIndex(urls, reached.ConnectedUrl()), 0)
+		}
+	}
+	switch named := natsurl.Named(urls); {
+	case skipped > 0 || len(next.Servers) < 2:
+	case callbacks.eachAddress:
+		next.Servers, skipped = slices.Concat(named[begin+1:], named[:begin+1]), len(named)-1
+	case begin > 0:
+		next.Servers = slices.Concat(named[begin:begin+1], named[:begin], named[begin+1:])
+	}
+	tries := callbacks.firstRound.tries
+	if tries == nil {
+		tries = &StartTries{Clock: dialClock}
+	}
+	var tried atomic.Int64
+	var ended atomic.Bool
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		if dials.Add(1) <= int64(count) {
+		if tried.Add(1) <= int64(skipped) {
 			return nil, errNotDialled
 		}
-		return dial(ctx, network, address)
+		if ended.Load() {
+			return dial(ctx, network, address)
+		}
+		if tries.over() {
+			return nil, errNotDialled
+		}
+		end := time.Now().Add(next.Timeout)
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		recordSocket(ctx, conn)
+		return &firstTryConn{Conn: conn, end: end}, nil
+	}, func() { ended.Store(true) }
+}
+
+type firstTryConn struct {
+	net.Conn
+	end time.Time
+}
+
+func (c *firstTryConn) SetDeadline(t time.Time) error { return c.Conn.SetDeadline(c.bounded(t)) }
+
+func (c *firstTryConn) SetReadDeadline(t time.Time) error {
+	return c.Conn.SetReadDeadline(c.bounded(t))
+}
+
+func (c *firstTryConn) bounded(t time.Time) time.Time {
+	if t.After(c.end) {
+		return c.end
 	}
+	return t
 }
 
 func connectionChanges(changed func(up bool, err error)) nats.Option {
@@ -303,6 +402,8 @@ type connectCallbacks struct {
 	asyncErr     func(*nats.Conn, error)
 	state        func(*nats.Conn, bool)
 	eachAddress  bool
+	firstRound   firstRound
+	tryFailed    func()
 	notConnected func(error)
 }
 
@@ -456,12 +557,8 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 		if callbacks.eachAddress {
 			next.IgnoreDiscoveredServers = true
-			if len(next.Servers) > 1 {
-				named := natsurl.Named(urls)
-				next.Servers = slices.Concat(named[1:], named[:1])
-				dial = skipDials(dial, len(urls)-1)
-			}
 		}
+		dial, endFirstRound := boundFirstRound(&next, callbacks, urls, dialClock, dial)
 		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
 		next.CustomDialer = attempt
 		next.SkipHostLookup = true
@@ -472,6 +569,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		result := make(chan connectionResult, 1)
 		go func() {
 			conn, err := next.Connect()
+			endFirstRound()
 			result <- connectionResult{conn: conn, err: err}
 		}()
 		select {

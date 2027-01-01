@@ -184,6 +184,17 @@ func prebuiltCommand(c Command) (string, bool, error) {
 	return filepath.Join(root, filepath.FromSlash(path)), true, nil
 }
 
+// A caller that starts a process for each test can build the commands once and name them in
+// ENVOY_TEST_SHARED_BINARIES, a list of {name, dir, target, flags, env, unread, path} with absolute
+// paths. Its flags are the stamped flags that BuildCommand builds with, which it compares exactly:
+// the two lines that packages/envoy/scripts/nats-server-stamp.sh prints for the caller's -ldflags
+// values (-buildvcs=false, and one -ldflags that adds the NATS version stamp to them), then the
+// caller's other flags. The caller runs `go build -buildvcs=false -o <path> <flags> <target>` in dir, with PWD set
+// to dir and with the PATH that its tests will have: go test puts $GOROOT/bin first, and only the
+// go of the first directory counts as the same. Nothing compares such a program with its sources,
+// or with the files that the environment points to, such as the toolchain and the file of
+// `go env -w`. So the caller builds it anew before each run, and changes none of those while the
+// tests run.
 func BuildCommand(t testing.TB, c Command) string {
 	t.Helper()
 	if path, configured, err := prebuiltCommand(c); configured {
@@ -323,6 +334,10 @@ func sharedPath(c Command, overlay string) (string, error) {
 }
 
 func runBuild(c Command, overlay string, niced bool) (string, string) {
+	var err error
+	if c.Flags, err = stampedFlags(c.Flags); err != nil {
+		return "", err.Error()
+	}
 	if path, err := sharedPath(c, overlay); err != nil {
 		return "", err.Error()
 	} else if path != "" {
@@ -336,7 +351,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	args := []string{"build", "-buildvcs=false", "-o", binary}
+	args := []string{"build", "-o", binary}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
@@ -364,7 +379,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	_, err := testgo.Output(cmd)
+	_, err = testgo.Output(cmd)
 	if cmd.Process != nil {
 		procgroup.KillLeft(cmd.Process.Pid)
 	}
@@ -375,6 +390,44 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", fmt.Sprintf("%v (go build in %s)", err, cmd.Dir)
 	}
 	return binary, ""
+}
+
+const stampHelper = "packages/envoy/scripts/nats-server-stamp.sh"
+
+func stampedFlags(flags []string) ([]string, error) {
+	var linker, rest []string
+	for i := 0; i < len(flags); i++ {
+		if value, joined := strings.CutPrefix(flags[i], "-ldflags="); joined {
+			linker = append(linker, value)
+		} else if flags[i] == "-ldflags" && i+1 < len(flags) {
+			i++
+			linker = append(linker, flags[i])
+		} else {
+			rest = append(rest, flags[i])
+		}
+	}
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	helper := ""
+	for at := dir; helper == ""; {
+		if _, err := os.Stat(filepath.Join(at, stampHelper)); err == nil {
+			helper = filepath.Join(at, stampHelper)
+		} else if parent := filepath.Dir(at); parent != at {
+			at = parent
+		} else {
+			return nil, fmt.Errorf("no %s above %s, so the build cannot take the stamp rule's flags", stampHelper, dir)
+		}
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("bash", append([]string{helper}, linker...)...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", stampHelper, err, strings.TrimSpace(stderr.String()))
+	}
+	return append(strings.Split(strings.TrimSpace(string(out)), "\n"), rest...), nil
 }
 
 type Process struct {
@@ -491,14 +544,29 @@ func (p *Process) Terminate(t testing.TB) time.Time {
 
 func (p *Process) WaitExit(t testing.TB, after string) {
 	t.Helper()
-	testwait.UntilChanged(t, fmt.Sprintf("%s to exit after %s", p.name, after), func() (*LockedBuffer, bool, <-chan struct{}) {
-		select {
-		case <-p.Exited:
-			return p.Output, true, nil
-		default:
-			return p.Output, false, p.Exited
+	exited := false
+	defer func() {
+		if !exited {
+			output := p.Output.String()
+			t.Logf("%s, which did not exit after %s, wrote:\n%s\nand answers SIGQUIT with:\n%s", p.name, after, output[max(0, len(output)-giveUpLimit):], p.stacks(len(output)))
 		}
-	})
+	}()
+	testwait.Receive(t, fmt.Sprintf("%s to exit after %s", p.name, after), p.Exited)
+	exited = true
+}
+
+const giveUpLimit = 128 << 10
+
+func (p *Process) stacks(written int) string {
+	if err := p.Cmd.Process.Signal(syscall.SIGQUIT); err != nil {
+		return err.Error()
+	}
+	end := "it still runs, so the end of this may be missing"
+	if exitedWithin(p.Exited, stopWait()) {
+		end = p.Cmd.ProcessState.String()
+	}
+	stacks := p.Output.String()[written:]
+	return fmt.Sprintf("%s\n(%s)", stacks[:min(len(stacks), giveUpLimit)], end)
 }
 
 func (p *Process) WaitForOutput(t testing.TB, lines ...string) {

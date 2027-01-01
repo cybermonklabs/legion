@@ -426,7 +426,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 	}
 	killed := errors.New("killed")
-	sel, err = names.Select(ctx, "ses-1", nil)
+	sel, err = names.Select(ctx, "ses-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	recovery := New(Config{Store: live.store, Server: live.family, Prefix: func(string) string { return "session" }, Fixed: func(string) string { return "session" },
 		Floor: func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream }, StreamID: func(context.Context) (string, error) { return "names-stream", nil },
 		Owner: "p2", SettleAge: time.Millisecond, CreateBound: testCreateBound})
-	if _, err := recovery.Select(ctx, "ses-1", create); err != nil {
+	if _, err := recovery.SelectCreating(ctx, "ses-1", create); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := names.Delete(ctx, "ses-1", nil); err != nil {
@@ -657,17 +657,15 @@ func TestTwoWritersRacingOnAThreeCopyBucketEndWithOneWriteAndOneConflict(t *test
 	}
 }
 
-func TestTheNativeOptionSavesTheStartTheServerReports(t *testing.T) {
-	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone, Boundary: 1})
+func TestANativeFirstCreateSavesTheStartTheServerReports(t *testing.T) {
+	live := newLiveStore(t, testnats.URL(t), &StoreState{Cutover: CutoverDone})
 	ctx := context.Background()
 	for i := range 3 {
 		if _, err := live.js.Publish(ctx, "names.native", fmt.Appendf(nil, "before %d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	names := live.names("p1")
-	names.cfg.NativeFirstCreate = true
-	sel, _, err := names.Ensure(ctx, "legion-go-p-github", CreateRequest{Create: live.family.create("legion-go-p-github"), First: nativeNew})
+	sel, _, err := live.names("p1").Ensure(ctx, "legion-go-p-github", CreateRequest{Create: live.family.create("legion-go-p-github"), First: nativeNew})
 	if err != nil {
 		t.Fatal(err)
 	}
