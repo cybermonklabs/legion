@@ -59,12 +59,14 @@ func TestStagingCompletedRunStartsItsBoundBeforeUnreadableJobs(t *testing.T) {
 			if s.Pushes[0].CompletedAt.IsZero() {
 				t.Fatalf("unreadable jobs prevented recording an observed completion: %+v", s)
 			}
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '31 minutes' where staging=$1`, s.ID); err != nil {
+			// Both waits after the completion end the wait for the jobs: the run has no result, and
+			// the bot tests the same commit again, rather than stall the staging on its first run.
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-interval '21 minutes' where staging=$1`, s.ID); err != nil {
 				t.Fatal(err)
 			}
 			r.step(t)
-			if got := stagingForTimeout(t, r); got.Verdict != mergebot.StagingStalled {
-				t.Fatalf("completed unreadable run retained repository authority: %+v", got)
+			if got := stagingForTimeout(t, r); got.Verdict != "" || len(got.Pushes) != 2 || got.Cancels["the push run's jobs could not be read"] != 1 {
+				t.Fatalf("a completed run whose jobs stay unreadable did not end with no result: %+v", got)
 			}
 		})
 	}

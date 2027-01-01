@@ -174,15 +174,23 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		if !read || len(list) == 0 {
 			return fmt.Sprintf("the list of checks that must pass at the staging commit %s cannot be read or is empty", l.s.SHA), false, nil
 		}
-		// The read must leave the lease the time to end the landing where it fails after the wait.
+		// The read must leave the lease the time to end the landing where it fails after the wait. A
+		// step with less of the lease left reads in a later lease while the wait lasts, and after the
+		// wait it reads with the time left, so that no short lease defers the proof past the wait.
+		waitEnded := l.s.TestedAt.IsZero() || l.now.Sub(l.s.TestedAt) >= l.b.checkWaits()
 		if !leaseLeft(ctx, landingEndReserve+checkReadBudget) {
-			return "", true, nil
+			switch {
+			case !waitEnded:
+				return "", true, nil
+			case !leaseLeft(ctx, landingEndReserve):
+				return fmt.Sprintf("the checks at the staging commit %s could not be read within %s of the staging's pass: no lease time was left to read them", l.s.SHA, l.b.checkWaits()), false, nil
+			}
 		}
 		readCtx, cancel := checkReadContext(ctx)
 		runs, statuses, err := l.reads.ChecksAt(readCtx, l.s.Repo, l.s.SHA, list)
 		cancel()
 		if err != nil {
-			if ctx.Err() == nil && (l.s.TestedAt.IsZero() || l.now.Sub(l.s.TestedAt) >= l.b.checkWaits()) {
+			if ctx.Err() == nil && waitEnded {
 				return fmt.Sprintf("the checks at the staging commit %s could not be read within %s of the staging's pass: %v", l.s.SHA, l.b.checkWaits(), err), false, nil
 			}
 			return "", false, err
@@ -191,7 +199,7 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 		switch state, wait := judged.State(); {
 		case state == RunRed:
 			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", judged.FailedNames[0], l.s.SHA), false, nil
-		case wait && (l.s.TestedAt.IsZero() || l.now.Sub(l.s.TestedAt) >= l.b.checkWaits()):
+		case wait && waitEnded:
 			return fmt.Sprintf("the required check %s did not end at the staging commit %s within %s of the staging's pass", judged.Waiting, l.s.SHA, l.b.checkWaits()), false, nil
 		case wait:
 			return "", true, nil
@@ -222,8 +230,8 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 
 // landingEndReserve is the part of the window's lease that a landing's read of the checks at the
 // staging commit leaves for the write that ends the landing when the read fails after the wait
-// (proveTested), and checkReadBudget the least time the read starts with: a step with less of the
-// lease left reads in the next lease.
+// (proveTested), and checkReadBudget the least time the read starts with while the wait lasts: a
+// step with less of the lease left then reads in the next lease.
 const (
 	landingEndReserve = 10 * time.Second
 	checkReadBudget   = 20 * time.Second
