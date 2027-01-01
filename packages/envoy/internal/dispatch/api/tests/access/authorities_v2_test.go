@@ -83,7 +83,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	change.Versions, change.Method, change.Pattern, change.Kind = routing.OnlyV2, http.MethodPatch, "/widgets/{id}", routing.KindItem
 	change.Scope = routing.ScopeDeployment
 	change.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
-	change.Authorities = []routing.AuthorityRule{{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person}}
+	change.Authorities = append(routing.AnyoneChanges("title"), routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "owner"}, Scopes: person})
 	inbox := testserver.MadeUpRow()
 	inbox.Versions, inbox.Query, inbox.List = routing.OnlyV2, widgetInboxQuery{}, routing.ListBounds{}
 	inbox.Authorities = []routing.AuthorityRule{
@@ -315,7 +315,12 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	const token = "a-persons-token-proving-one-session"
 	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
-	proved, err := testserver.CheckCaller(rig.Served, caller.Presenting(t, http.MethodPost, "/api/v2/me/capability-checks", token, nil))
+	request := caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)
+	actor, human, err := api.ServerOptionalActorForTest(rig.Served, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proved, err := api.ServerCallerOfForTest(rig.Served, core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor, Human: human})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +341,7 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 		}},
 	} {
 		t.Run(write.name, func(t *testing.T) {
-			route := requestkit.RouteMountedAtForTest(routes, http.MethodPatch, write.pattern)
+			route := api.RouteMountedAtForTest(routes, http.MethodPatch, write.pattern)
 			if route == nil {
 				t.Fatalf("the server mounts no PATCH %s", write.pattern)
 			}
@@ -357,10 +362,10 @@ func TestTheMarkRoutesHoldAProvenSessionToItsOwn(t *testing.T) {
 						}
 						step := core.NewRuleStepForTest(core.RuleStepFieldsForTest{
 							Route: route, Path: core.StepPathForTest{"kind": "agent", "id": input.session},
-							SentPath: target, Body: data,
+							SentPath: target,
 						})
 						decoded, err := api.ServerJudgeV2BodyForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
-						if err != nil || requestkit.LayerJudgementInputRefusalForTest(&decoded) != nil {
+						if err != nil || requestkit.LayerJudgementRefusalForTest(&decoded) != nil {
 							t.Fatalf("decode the mark's body: %+v, %v", decoded, err)
 						}
 						judged, err := api.ServerJudgeV2AuthoritiesForTest(rig.Served, t.Context(), rig.Database.Pool, proved, step, data)
