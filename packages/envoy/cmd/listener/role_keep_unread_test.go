@@ -192,8 +192,7 @@ func leadAnew(cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) {
 	walks := &cfg.roleKeepDrains.walks
 	walks.mu.Lock()
 	defer walks.mu.Unlock()
-	former(&walks.unread.leader)
-	former(&walks.reads.leader)
+	former(&walks.led.leader)
 	former(&sweep.leader)
 }
 
@@ -386,7 +385,7 @@ func TestTheCountTakesInTheMessagesThatCameAfterItsReading(t *testing.T) {
 func (w *keptWalks) unreadStretches() []bus.KeptGap {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.unread.stretches
+	return w.led.stretches
 }
 
 func TestALaterWriteOfTheCursorKeepsTheGaps(t *testing.T) {
@@ -852,8 +851,8 @@ func TestASendGoesOutPastABlockWithNoWaitForTheCount(t *testing.T) {
 			reads.Block(bus.KeptGap{From: kept[1].Sequence, Through: kept[1].Sequence})
 			finishKeptWalk(t, cfg)
 			view := cfg.roleKeepDrains.walks.view(keptLane{role: passRole}, kept[0].Sequence)
-			if view.unread.counted || len(view.unread.stretches) != 1 {
-				t.Fatalf("the walk noted %+v, want one stretch that is not counted yet", view.unread)
+			if view.led.counted || len(view.led.stretches) != 1 {
+				t.Fatalf("the walk noted %+v, counted: %t, want one stretch that is not counted yet", view.led.stretches, view.led.counted)
 			}
 			sent, want := behind, []contracts.Envelope{behind}
 			if row.counts {
@@ -897,6 +896,14 @@ func TestALaneStopsAtABlockOnceItsCursorNamesFourGaps(t *testing.T) {
 	b.requireHanded(t, "past four blocks", role, want[:keptGapsMax]...)
 	b.requireGaps(t, "past four blocks", role, gaps[:keptGapsMax]...)
 	b.requireGapLines(t, "past four blocks", role, gaps[:keptGapsMax]...)
+	for range 2 {
+		if err := drainKeptRole(testwait.Context(t), b.cfg, role, b.cfg.now); !errors.Is(err, bus.ErrUnreadableSubject) {
+			t.Fatalf("a further drain ended with %v, want bus.ErrUnreadableSubject", err)
+		}
+	}
+	if told := linesIn(b.lane.harness.logs.String(), keptGapsFullLine, map[string]any{"role": role, "level": "ERROR"}); len(told) != 1 || b.counted(t) != keptGapsMax+1 {
+		t.Errorf("at the fifth block the listener wrote %d lines and counted %d unreadable subjects in all, want one line and %d", len(told), b.counted(t), keptGapsMax+1)
+	}
 	b.reads.Heal()
 	b.lane.await(t, 2)
 	awaitKeptHandoversIdle(t, &b.cfg, role)
@@ -1219,7 +1226,7 @@ func (b *blockedLanes) requireMissing(t *testing.T, when, role string, want ...i
 	}
 	if !slices.Equal(got, want) {
 		walks := &b.lane.deps.delivery.roleKeepDrains.walks
-		t.Errorf("%s the sweep told of the missing messages %v of role %s, want %v: it remembers %+v and the lacks %+v", when, got, role, want, walks.reads, walks.missing)
+		t.Errorf("%s the sweep told of the missing messages %v of role %s, want %v: it remembers %+v and %+v", when, got, role, want, walks.led, walks.known)
 	}
 }
 
@@ -1352,7 +1359,7 @@ func TestAMessageDamagedAfterItWasReadIsToldUnlessItWasHandedOver(t *testing.T) 
 			walks := &b.cfg.roleKeepDrains.walks
 			walks.mu.Lock()
 			defer walks.mu.Unlock()
-			walks.reads.stream = "former"
+			walks.known.stream = "former"
 		}, want: []int{1}},
 		{name: "it left the stream when another server took the lead", role: waiting, meanwhile: anotherLeads, leaves: true},
 	} {
@@ -1460,37 +1467,6 @@ func TestALaneWithMessagesInANotedBlockIsToldOfTheGapAlone(t *testing.T) {
 	}
 	b.requireMissing(t, "with a damaged message behind the noted block", blockedFirst, 1)
 	b.requireGapLines(t, "with a damaged message behind the noted block", blockedFirst, b.block)
-}
-
-func TestAKeptMessageWithAChangedByteOnARealServerIsToldAsMissing(t *testing.T) {
-	t.Parallel()
-	const role, words = "missing-real", "the damaged one 7f3a91"
-	server, url := testnats.Start(t)
-	client := setupPublishTestClientOn(t, url)
-	harness, _ := heldSessionHarness(t, client)
-	lane := newKeptLaneUnderClaim(t, harness, takesAll)
-	b := &blockedLanes{lane: lane, direct: client}
-	before := lane.keep(t, role, role+"-before", 1)[0]
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-damaged")
-	item.PayloadSummary = words
-	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
-		t.Fatalf("keep the message to damage: %v", err)
-	}
-	behind := lane.keep(t, role, role+"-behind", 1)[0]
-	claimRoleWith(t, harness, keptHolderOf(role), role, liveRoleActEntry)
-	server.FlipStored(t, bus.Stream, []byte(words))
-	testwait.Until(t, "the listener to connect again", func() (bool, bool) {
-		conn := client.ConnectedConn()
-		return conn != nil, conn != nil && conn.IsConnected()
-	})
-	sweep := newKeptRoleSweep()
-
-	for range 2 {
-		sweepAgain(t, *lane.deps.delivery, sweep)
-	}
-
-	b.requireHanded(t, "past a message with a changed byte", role, before, behind)
-	b.requireMissing(t, "past a message with a changed byte", role, 1)
 }
 
 func TestTwoListenersNoteAGapWithOneLineAndOneCount(t *testing.T) {

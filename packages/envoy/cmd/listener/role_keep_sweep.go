@@ -235,7 +235,7 @@ func (h *keptSweepHold) readBack(ctx context.Context, client *bus.Client, end bu
 		}
 	}
 	for _, at := range rests {
-		_, stands, err := client.KeptMessageAt(ctx, at)
+		_, stands, err := client.KeptMessageAt(bus.WithUnreadableUnreported(ctx), at)
 		if err == nil && !stands {
 			err = nats.ErrMsgNotFound
 		}
@@ -263,6 +263,7 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 			slog.String("error", err.Error()))
 		return false
 	}
+	walks.waits(lane, walked, head.cursor)
 	done := func(c walkedKeptCopy) bool { return head.cursor.Standing(c.Sequence) == bus.KeptDone }
 	if len(walked) != 0 && head.cursorSeq != 0 && done(walked[0]) {
 		hold.finished(bus.KeptPosition{Sequence: head.cursorSeq, Stored: head.written})
@@ -276,7 +277,8 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 		hold.at(lane.role, reason, walked[first:], head.cursor.Gaps)
 	}
 	triesGaps := len(walked) != 0 && len(head.cursor.Gaps) != 0
-	if !head.left && !triesGaps && (!head.newestUnread || first < 0 && !walks.lacksPast(lane, head.cursor.Kept)) {
+	_, untold := cfg.roleKeepDrains.notes.Load(lane.cursorSubject())
+	if !head.left && !triesGaps && !untold && (!head.newestUnread || first < 0 && !walks.lacksPast(lane, head.cursor.Kept)) {
 		return false
 	}
 	cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep found copies left on a role's kept lane",
@@ -316,7 +318,7 @@ func (s *keptRoleSweep) begin(ctx context.Context, cfg listenerDeliveryHandlerCo
 	if s.from == 0 {
 		return nil
 	}
-	_, stands, err := cfg.client.KeptMessageAt(ctx, s.mark)
+	_, stands, err := cfg.client.KeptMessageAt(bus.WithUnreadableUnreported(ctx), s.mark)
 	if errors.Is(err, bus.ErrUnreadableSubject) {
 		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep cannot read the message its walk start rests on, so it walks every kept copy",
 			slog.Uint64("from", s.from),
@@ -501,7 +503,7 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 }
 
 func walkedCopyWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, wait keptLaneWait, now time.Time, unread error) (bool, error) {
-	ctx = bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, wait.lane.role)
+	ctx = bus.WithUnreadableUnreported(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, wait.lane.role))
 	left := slices.DeleteFunc(slices.Clone(wait.walked), func(listed walkedKeptCopy) bool {
 		return listed.Sequence < wait.from || wait.cursor.Standing(listed.Sequence) != bus.KeptOwed
 	})

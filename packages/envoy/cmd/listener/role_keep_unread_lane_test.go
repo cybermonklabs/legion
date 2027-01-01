@@ -65,7 +65,7 @@ func TestABlockThatIsFoundDuringTheCountIsCountedToo(t *testing.T) {
 		if filter == bus.KeptFilter() && asked.Add(1) == 2 {
 			walks := &b.cfg.roleKeepDrains.walks
 			b.reads.Block(late)
-			walks.noteUnread(walks.view(keptLane{role: blockedNone}, 0).unread.leader, late)
+			walks.noteUnread(walks.view(keptLane{role: blockedNone}, 0).led.leader, late)
 		}
 	}
 	b.onInfo.Store(&found)
@@ -90,15 +90,15 @@ func TestWhatAFormerLeaderCouldNotReadIsForgottenAtTheCount(t *testing.T) {
 	b.reads.Block(b.block)
 	finishKeptWalk(t, b.cfg)
 	walks := &b.cfg.roleKeepDrains.walks
-	if view := walks.view(keptLane{role: blockedFirst}, 0); len(view.unread.stretches) != 1 {
-		t.Fatalf("the walk noted %+v, want one stretch", view.unread)
+	if view := walks.view(keptLane{role: blockedFirst}, 0); len(view.led.stretches) != 1 {
+		t.Fatalf("the walk noted %+v, want one stretch", view.led.stretches)
 	}
 	leadAnew(b.cfg, newKeptRoleSweep())
 
 	counted := countUnreadKept(testwait.Context(t), b.cfg)
 
-	if view := walks.view(keptLane{role: blockedFirst}, 0); !counted || len(view.unread.stretches) != 0 {
-		t.Errorf("after a count that another leader answered, to be told: %t, the listener still notes %+v, want the lanes told and nothing noted", counted, view.unread)
+	if view := walks.view(keptLane{role: blockedFirst}, 0); !counted || len(view.led.stretches) != 0 {
+		t.Errorf("after a count that another leader answered, to be told: %t, the listener still notes %+v, want the lanes told and nothing noted", counted, view.led.stretches)
 	}
 }
 

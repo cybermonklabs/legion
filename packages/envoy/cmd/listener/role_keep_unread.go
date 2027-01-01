@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
@@ -28,29 +29,44 @@ const (
 		"Restart no server of the hub before somebody has looked. A person decides what is done"
 	keptCursorGoneLine = "listener kept role drain can no longer learn how far this role's messages were handed over: the record left the stream before a server could read it. " +
 		"The role's messages from before the record have left too, and some of them may have reached nobody. Those from after it go out now"
+	keptGapsFullLine = "listener kept role drain stops before a part of the stream that this server cannot read: the role's record names as many such parts already as it can. " +
+		"The role's later messages wait until another server leads the stream or this one can read one of the parts again. " +
+		"Restart no server of the hub before somebody has looked. A person decides what is done"
+	keptHubPage  = "follow the hub page, section \"A storage error, or a server that lacks messages\""
+	keptPartLine = "listener goes past a part of the stream whose kept messages this server cannot read. " +
+		"While it cannot, a single damaged message of a role can go untold. " +
+		"That ends once another server leads the stream or this one gets a new disk: " + keptHubPage
+	keptMissingLine = "listener kept role sweep misses kept messages of this role: the server that leads the stream counts them and cannot read them. " +
+		"They can stay undelivered. Another server of the hub may still have them whole, and a restart can delete that copy: " +
+		"restart no server of the hub before somebody has looked, and " + keptHubPage
 )
-
-const keptMissingLine = "listener kept role sweep misses kept messages of this role: the server that leads the stream counts them and cannot read them. " +
-	"Nobody hands them over by itself. Another server of the hub may still have them whole, and a restart can delete that copy: " +
-	"restart no server of the hub before somebody has looked, and follow the hub page, section \"A storage error, or a server that lacks messages\""
 
 type keptMissing struct{ lack, told uint64 }
 
-type keptUnread struct {
-	leader     bus.StreamLeader
+type keptUnderLeader struct {
+	leader   bus.StreamLeader
+	through  uint64
+	subjects map[string][]uint64
+	missing  map[keptLane]keptMissing
+
 	stretches  []bus.KeptGap
 	noted      int
+	closed     uint64
+	closedKept uint64
 	counted    bool
+	countRests bool
+	countPause time.Duration
 	lack       map[keptLane]uint64
 	unnumbered bool
 	records    map[keptLane]bool
+	full       map[keptLane]bool
 }
 
-func (u keptUnread) next(leader bus.StreamLeader, after, before uint64) (bus.KeptGap, bool) {
-	if !u.leader.Is(leader) {
+func (k *keptUnderLeader) next(leader bus.StreamLeader, after, before uint64) (bus.KeptGap, bool) {
+	if !k.leader.Is(leader) {
 		return bus.KeptGap{}, false
 	}
-	for _, stretch := range u.stretches {
+	for _, stretch := range k.stretches {
 		if stretch.Through > after && stretch.From <= before {
 			stretch.From = max(stretch.From, after+1)
 			return stretch, true
@@ -59,136 +75,135 @@ func (u keptUnread) next(leader bus.StreamLeader, after, before uint64) (bus.Kep
 	return bus.KeptGap{}, false
 }
 
-type keptReads struct {
-	leader   bus.StreamLeader
-	stream   string
-	through  uint64
-	subjects map[string][]uint64
-	lost     map[keptLane][]uint64
-	former   map[keptLane][]uint64
+func (k *keptUnderLeader) add(subject string, seq uint64) {
+	read := k.subjects[subject]
+	if at, found := slices.BinarySearch(read, seq); !found {
+		k.subjects[subject] = slices.Insert(read, at, seq)
+	}
 }
 
-func (r *keptReads) begin(leader bus.StreamLeader) {
-	stream := leader.Stream
-	if leader.Name == "" {
-		stream = r.stream
-	}
-	r.setAside(bus.KeptGap{Through: math.MaxUint64})
-	former := r.former
-	if stream == "" || stream != r.stream {
-		former = map[keptLane][]uint64{}
-	}
-	*r = keptReads{leader: leader, stream: stream, subjects: map[string][]uint64{}, lost: map[keptLane][]uint64{}, former: former}
+func (k *keptUnderLeader) lackOn(count bus.KeptCount, subject string) uint64 {
+	read := k.subjects[subject]
+	first, _ := slices.BinarySearch(read, count.First)
+	after, _ := slices.BinarySearch(read, count.Last+1)
+	return count.Subjects[subject] - min(count.Subjects[subject], uint64(after-first))
 }
 
-func (r *keptReads) setAside(where bus.KeptGap) {
-	aside := func(lane keptLane, read []uint64) []uint64 {
-		return slices.DeleteFunc(read, func(seq uint64) bool {
-			if !where.Holds(seq) {
-				return false
+func (k *keptUnderLeader) lackOf(count bus.KeptCount) map[keptLane]uint64 {
+	lack := map[keptLane]uint64{}
+	for subject := range count.Subjects {
+		if lane, ok := keptLaneOf(subject); ok {
+			if missing := k.lackOn(count, subject); missing != 0 {
+				lack[lane] = missing
 			}
-			r.former[lane] = append(r.former[lane], seq)
-			return true
-		})
-	}
-	for subject, read := range r.subjects {
-		if lane, isLane := keptLaneOf(subject); isLane {
-			r.subjects[subject] = aside(lane, read)
-		} else {
-			r.subjects[subject] = slices.DeleteFunc(read, where.Holds)
 		}
 	}
-	for lane, lost := range r.lost {
-		r.lost[lane] = aside(lane, lost)
+	return lack
+}
+
+type keptOwedCopy struct {
+	lane     keptLane
+	sequence uint64
+}
+
+type keptOnStream struct {
+	stream string
+	former map[keptLane][]uint64
+	owed   map[keptOwedCopy]bool
+}
+
+func (k *keptOnStream) readBefore(lane keptLane, seq uint64) {
+	if k.former == nil {
+		k.former = map[keptLane][]uint64{}
+	}
+	k.former[lane] = append(k.former[lane], seq)
+}
+
+func (w *keptWalks) leadLocked(leader bus.StreamLeader) {
+	if !w.led.leader.Is(leader) {
+		w.beginLocked(leader)
 	}
 }
 
-func (r *keptReads) loseFormer(unread func(seq uint64) bool) {
-	for lane, former := range r.former {
-		read := r.subjects[lane.subject()]
-		r.former[lane] = slices.DeleteFunc(former, func(seq uint64) bool {
-			if seq > r.through || unread(seq) {
-				return false
-			}
-			if _, again := slices.BinarySearch(read, seq); !again && !slices.Contains(r.lost[lane], seq) {
-				r.lost[lane] = append(r.lost[lane], seq)
-			}
-			return true
-		})
-		if len(r.former[lane]) == 0 {
-			delete(r.former, lane)
+func (w *keptWalks) beginLocked(leader bus.StreamLeader) {
+	w.loseLocked(bus.KeptGap{Through: math.MaxUint64}, nil)
+	if leader.Name != "" {
+		if leader.Stream == "" || w.known.stream != "" && w.known.stream != leader.Stream {
+			w.known = keptOnStream{}
 		}
+		w.known.stream = leader.Stream
 	}
+	w.led = keptUnderLeader{leader: leader, subjects: map[string][]uint64{}}
 }
 
-func (r *keptReads) lose(where bus.KeptGap, listed map[string][]uint64) {
-	for subject, read := range r.subjects {
+func (w *keptWalks) loseLocked(where bus.KeptGap, listed map[string][]uint64) {
+	for subject, read := range w.led.subjects {
 		lane, isLane := keptLaneOf(subject)
-		r.subjects[subject] = slices.DeleteFunc(read, func(seq uint64) bool {
+		w.led.subjects[subject] = slices.DeleteFunc(read, func(seq uint64) bool {
 			if !where.Holds(seq) {
 				return false
 			}
 			if _, again := slices.BinarySearch(listed[subject], seq); again {
 				return false
 			}
-			if isLane && !slices.Contains(r.lost[lane], seq) {
-				r.lost[lane] = append(r.lost[lane], seq)
+			if isLane {
+				w.known.readBefore(lane, seq)
 			}
 			return true
 		})
 	}
 }
 
-func (r *keptReads) add(subject string, seq uint64) {
-	read := r.subjects[subject]
-	if at, found := slices.BinarySearch(read, seq); !found {
-		r.subjects[subject] = slices.Insert(read, at, seq)
-	}
-}
-
-func (r *keptReads) lack(count bus.KeptCount, subject string) uint64 {
-	read := r.subjects[subject]
-	first, _ := slices.BinarySearch(read, count.First)
-	after, _ := slices.BinarySearch(read, count.Last+1)
-	return count.Subjects[subject] - min(count.Subjects[subject], uint64(after-first))
-}
-
-func (r *keptReads) leaveOut(stretch bus.KeptGap) (left uint64) {
-	for subject, read := range r.subjects {
-		kept := slices.DeleteFunc(read, stretch.Holds)
+func (w *keptWalks) leaveOutLocked(gone bus.KeptGap) (left uint64) {
+	for subject, read := range w.led.subjects {
+		kept := slices.DeleteFunc(read, gone.Holds)
 		left += uint64(len(read) - len(kept))
-		if r.subjects[subject] = kept; len(kept) == 0 {
-			delete(r.subjects, subject)
+		if w.led.subjects[subject] = kept; len(kept) == 0 {
+			delete(w.led.subjects, subject)
 		}
 	}
-	for lane, lost := range r.lost {
-		if r.lost[lane] = slices.DeleteFunc(lost, stretch.Holds); len(r.lost[lane]) == 0 {
-			delete(r.lost, lane)
+	for lane, former := range w.known.former {
+		if w.known.former[lane] = slices.DeleteFunc(former, gone.Holds); len(w.known.former[lane]) == 0 {
+			delete(w.known.former, lane)
 		}
 	}
-	for lane, former := range r.former {
-		if r.former[lane] = slices.DeleteFunc(former, stretch.Holds); len(r.former[lane]) == 0 {
-			delete(r.former, lane)
-		}
-	}
+	maps.DeleteFunc(w.known.owed, func(owed keptOwedCopy, _ bool) bool { return gone.Holds(owed.sequence) })
 	return left
 }
 
-func (w *keptWalks) leadLocked(leader bus.StreamLeader) {
-	if !w.unread.leader.Is(leader) {
-		w.unread = keptUnread{leader: leader}
+func (w *keptWalks) waits(lane keptLane, walked []walkedKeptCopy, cursor bus.KeptRoleCursor) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.known.owed == nil {
+		w.known.owed = map[keptOwedCopy]bool{}
 	}
-	if !w.reads.leader.Is(leader) {
-		w.reads.begin(leader)
-		w.missing = nil
+	for _, listed := range walked {
+		if at := (keptOwedCopy{lane: lane, sequence: listed.Sequence}); cursor.Standing(listed.Sequence) == bus.KeptOwed {
+			w.known.owed[at] = true
+		} else {
+			delete(w.known.owed, at)
+		}
 	}
+}
+
+func (w *keptWalks) owes(lane keptLane, seq uint64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.known.owed[keptOwedCopy{lane: lane, sequence: seq}]
+}
+
+func (w *keptWalks) handed(lane keptLane, seq uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.known.owed, keptOwedCopy{lane: lane, sequence: seq})
+	w.known.readBefore(lane, seq)
 }
 
 func (w *keptWalks) noteUnread(leader bus.StreamLeader, stretch bus.KeptGap) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.leadLocked(leader)
-	stretches := slices.DeleteFunc(slices.Clone(w.unread.stretches), func(noted bus.KeptGap) bool {
+	stretches := slices.DeleteFunc(slices.Clone(w.led.stretches), func(noted bus.KeptGap) bool {
 		if noted.From > stretch.Through+1 || noted.Through+1 < stretch.From {
 			return false
 		}
@@ -198,38 +213,38 @@ func (w *keptWalks) noteUnread(leader bus.StreamLeader, stretch bus.KeptGap) {
 	stretches = append(stretches, stretch)
 	slices.SortFunc(stretches, func(a, b bus.KeptGap) int { return cmp.Compare(a.From, b.From) })
 	w.notes++
-	w.unread = keptUnread{leader: leader, stretches: stretches, noted: w.notes, unnumbered: w.unread.unnumbered, records: w.unread.records}
-	w.reads.setAside(stretch)
+	w.led.stretches, w.led.noted, w.led.counted, w.led.lack = stretches, w.notes, false, nil
+	w.loseLocked(stretch, nil)
 }
 
 func (w *keptWalks) goesPastCursors() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return !w.unread.unnumbered && len(w.unread.stretches) != 0
+	return !w.led.unnumbered && len(w.led.stretches) != 0
 }
 
 func (w *keptWalks) lanesThatLack() []keptLane {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return slices.Collect(maps.Keys(w.unread.lack))
+	return slices.Collect(maps.Keys(w.led.lack))
 }
 
 func (w *keptWalks) lacksPast(lane keptLane, kept uint64) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.unread.lack[lane] != 0 && w.unread.stretches[len(w.unread.stretches)-1].Through > kept
+	return w.led.lack[lane] != 0 && w.led.stretches[len(w.led.stretches)-1].Through > kept
 }
 
 func (w *keptWalks) namesNoCursor() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.unread.unnumbered = true
+	w.led.unnumbered = true
 }
 
 func (w *keptWalks) pastUnread(leader bus.StreamLeader, next uint64) uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if stretch, noted := w.unread.next(leader, max(next, 1)-1, max(next, 1)); noted {
+	if stretch, noted := w.led.next(leader, max(next, 1)-1, max(next, 1)); noted {
 		return stretch.Through + 1
 	}
 	return next
@@ -238,24 +253,24 @@ func (w *keptWalks) pastUnread(leader bus.StreamLeader, next uint64) uint64 {
 func (w *keptWalks) forgetUnread(leader bus.StreamLeader) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.unread.leader.Is(leader) || len(w.unread.stretches) == 0 {
+	if !w.led.leader.Is(leader) || len(w.led.stretches) == 0 {
 		return
 	}
 	w.walks = slices.DeleteFunc(w.walks, func(walk *keptCopyWalk) bool {
-		_, passed := w.unread.next(walk.leader, max(walk.from, 1)-1, walk.through)
+		_, passed := w.led.next(walk.leader, max(walk.from, 1)-1, walk.through)
 		return passed || walk.running
 	})
-	w.unread, w.missing, w.reopened = keptUnread{}, nil, true
-	w.reads.begin(bus.StreamLeader{})
+	w.beginLocked(bus.StreamLeader{})
+	w.reopened = true
 	w.tellLocked()
 }
 
 func (w *keptWalks) openedAgain(ctx context.Context, client *bus.Client, leader bus.StreamLeader) bool {
 	w.mu.Lock()
-	unread := w.unread
+	led := w.led
 	w.mu.Unlock()
-	if unread.leader.Is(leader) {
-		for _, stretch := range unread.stretches {
+	if led.leader.Is(leader) {
+		for _, stretch := range led.stretches {
 			if answers, err := client.AnswersKeptSearch(ctx, stretch.From); err == nil && answers {
 				w.forgetUnread(leader)
 				break
@@ -277,24 +292,35 @@ func (w *keptWalks) walkAnew(walk *keptCopyWalk, awaited *keptWalkAwaited) {
 }
 
 func (w *keptWalks) recordUnread(lane keptLane, err error) error {
-	if !errors.Is(err, bus.ErrUnreadableSubject) {
-		return err
+	if errors.Is(err, bus.ErrUnreadableSubject) && w.tellsOfRecord(lane) {
+		return reportedUnread(err)
 	}
+	return err
+}
+
+func (w *keptWalks) tellsOfRecord(lane keptLane) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.unread.records == nil {
-		w.unread.records = map[keptLane]bool{}
+	if w.led.records == nil {
+		w.led.records = map[keptLane]bool{}
 	}
-	told, seen := w.unread.records[lane]
-	w.unread.records[lane] = seen || len(w.unread.stretches) != 0
-	switch {
-	case told:
-		return err
-	case !w.unread.records[lane]:
+	told, seen := w.led.records[lane]
+	w.led.records[lane] = seen || len(w.led.stretches) != 0
+	if !w.led.records[lane] {
 		w.reopened = true
-		return err
 	}
-	return reportedUnread(err)
+	return !told && w.led.records[lane]
+}
+
+func (w *keptWalks) stopsHere(lane keptLane) (first bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.led.full == nil {
+		w.led.full = map[keptLane]bool{}
+	}
+	first = !w.led.full[lane]
+	w.led.full[lane] = true
+	return first
 }
 
 func reportedUnread(err error) error {
@@ -303,6 +329,65 @@ func reportedUnread(err error) error {
 		unread.Report()
 	}
 	return err
+}
+
+func keptWalkEnd(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bus.KeptPosition, bus.StreamLeader, error) {
+	ctx = bus.WithUnreadableUnreported(ctx)
+	end, leader, unread := cfg.client.NewestKeptPosition(ctx)
+	if !errors.Is(unread, bus.ErrUnreadableSubject) {
+		return end, leader, unread
+	}
+	count, err := cfg.client.CountKept(ctx)
+	if err != nil {
+		return bus.KeptPosition{}, bus.StreamLeader{}, err
+	}
+	if count.Leader.Name == "" {
+		return bus.KeptPosition{}, bus.StreamLeader{}, reportedUnread(unread)
+	}
+	walks := &cfg.roleKeepDrains.walks
+	for _, at := range walks.closesAt(count) {
+		stored, err := cfg.client.StoredMessageAt(ctx, bus.KeptFilter(), at)
+		switch {
+		case err == nil:
+			walks.closed(count, at)
+			return bus.KeptPosition{Sequence: at, Stored: stored.Time}, count.Leader, nil
+		case !errors.Is(err, nats.ErrMsgNotFound) && !errors.Is(err, bus.ErrUnreadableSubject):
+			return bus.KeptPosition{}, bus.StreamLeader{}, err
+		}
+	}
+	return bus.KeptPosition{}, bus.StreamLeader{}, reportedUnread(unread)
+}
+
+func keptOn(count bus.KeptCount) (kept uint64) {
+	for _, on := range count.Subjects {
+		kept += on
+	}
+	return kept
+}
+
+func (w *keptWalks) closesAt(count bus.KeptCount) []uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.led.leader.Is(count.Leader) && w.led.closed != 0 && keptOn(count) <= w.led.closedKept {
+		return []uint64{w.led.closed, count.Last}
+	}
+	return []uint64{count.Last}
+}
+
+func (w *keptWalks) closed(count bus.KeptCount, at uint64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.leadLocked(count.Leader)
+	w.led.closed, w.led.closedKept = at, keptOn(count)
+}
+
+func (w *keptWalks) closedAt(leader bus.StreamLeader) uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.led.leader.Is(leader) {
+		return 0
+	}
+	return w.led.closed
 }
 
 func nextReadableKept(ctx context.Context, cfg listenerDeliveryHandlerConfig, leader bus.StreamLeader, next, end uint64) (bus.StoredMessage, error) {
@@ -318,6 +403,12 @@ func nextReadableKept(ctx context.Context, cfg listenerDeliveryHandlerConfig, le
 			return bus.StoredMessage{}, reportedUnread(err)
 		}
 		through, endErr := cfg.client.UnreadKeptThrough(ctx, from, end)
+		if closed := walks.closedAt(leader); errors.Is(endErr, bus.ErrUnreadableSubject) && closed != 0 {
+			if from > closed {
+				return bus.StoredMessage{}, nats.ErrMsgNotFound
+			}
+			through, endErr = closed, nil
+		}
 		if endErr != nil && !errors.Is(endErr, bus.ErrUnreadableSubject) {
 			return bus.StoredMessage{}, endErr
 		}
@@ -332,7 +423,7 @@ func nextReadableKept(ctx context.Context, cfg listenerDeliveryHandlerConfig, le
 			return bus.StoredMessage{}, errKeptWalkLeaderChanged
 		}
 		walks.noteUnread(leader, bus.KeptGap{From: from, Through: through})
-		cfg.logger.LogEvent(slog.LevelWarn, "listener goes past a part of the stream whose kept messages this server cannot read",
+		cfg.logger.LogEvent(slog.LevelWarn, keptPartLine,
 			slog.Uint64("from_sequence", from),
 			slog.Uint64("through_sequence", through),
 			slog.String("leader", leader.Name))
@@ -346,7 +437,7 @@ func (w *keptWalks) remember(walk *keptCopyWalk) {
 		return
 	}
 	w.leadLocked(walk.leader)
-	if max(walk.began, 1) > w.reads.through+1 {
+	if max(walk.began, 1) > w.led.through+1 {
 		return
 	}
 	listed := maps.Clone(walk.cursors)
@@ -362,33 +453,34 @@ func (w *keptWalks) remember(walk *keptCopyWalk) {
 			listed[keptLane{role: role, keepFor: keepFor}.subject()] = sequences
 		}
 	}
-	w.reads.lose(bus.KeptGap{From: max(walk.began, 1), Through: walk.through}, listed)
+	w.loseLocked(bus.KeptGap{From: max(walk.began, 1), Through: walk.through}, listed)
 	for subject, sequences := range listed {
 		for _, seq := range sequences {
-			w.reads.add(subject, seq)
+			w.led.add(subject, seq)
 		}
 	}
-	w.reads.through = max(w.reads.through, walk.through)
+	w.led.through = max(w.led.through, walk.through)
 }
 
 var errKeptCountVoid = errors.New("the listener came to another part of the stream that this server cannot read")
 
-func (w *keptWalks) countDue() (keptUnread, bool) {
+func (w *keptWalks) countDue() (keptUnderLeader, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.unread, len(w.unread.stretches) != 0 && !w.unread.counted && !w.countRests
+	return w.led, len(w.led.stretches) != 0 && !w.led.counted && !w.led.countRests
 }
 
-func (w *keptWalks) countLater(ctx context.Context, clk clock.Clock) {
+func (w *keptWalks) countLater(ctx context.Context, clk clock.Clock, leader bus.StreamLeader) {
 	w.mu.Lock()
-	w.countPause = roleKeepDrainBackoff(w.countPause)
-	pause := w.countPause
-	w.countRests = true
+	w.led.countPause, w.led.countRests = roleKeepDrainBackoff(w.led.countPause), true
+	pause := w.led.countPause
 	w.mu.Unlock()
 	go func() {
 		slept := clk.Sleep(ctx, pause)
 		w.mu.Lock()
-		w.countRests = false
+		if w.led.leader.Is(leader) {
+			w.led.countRests = false
+		}
 		w.mu.Unlock()
 		if slept == nil {
 			w.wake()
@@ -396,110 +488,116 @@ func (w *keptWalks) countLater(ctx context.Context, clk clock.Clock) {
 	}()
 }
 
-func (w *keptWalks) readsFrom(counting keptUnread) (uint64, error) {
+func (w *keptWalks) countsLocked(counting keptUnderLeader) error {
+	switch {
+	case !w.led.leader.Is(counting.leader):
+		return errKeptWalkLeaderChanged
+	case w.led.noted != counting.noted:
+		return errKeptCountVoid
+	}
+	return nil
+}
+
+func (w *keptWalks) readsFrom(counting keptUnderLeader) (uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	switch {
-	case !w.unread.leader.Is(counting.leader):
-		return 0, errKeptWalkLeaderChanged
-	case w.unread.noted != counting.noted:
-		return 0, errKeptCountVoid
-	}
-	w.leadLocked(counting.leader)
-	return w.reads.through + 1, nil
+	return w.led.through + 1, w.countsLocked(counting)
 }
 
 func (w *keptWalks) readUp(leader bus.StreamLeader, from, through uint64, stored bus.StoredMessage) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.reads.leader.Is(leader) || w.reads.through+1 != from {
+	if !w.led.leader.Is(leader) || w.led.through+1 != from {
 		return
 	}
-	if w.reads.through = through; stored.Sequence != 0 {
-		w.reads.add(stored.Subject, stored.Sequence)
+	if w.led.through = through; stored.Sequence != 0 {
+		w.led.add(stored.Subject, stored.Sequence)
 	}
 }
 
 func (w *keptWalks) leftBefore(leader bus.StreamLeader, first, counted uint64) (countAgain bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.reads.leader.Is(leader) {
+	if !w.led.leader.Is(leader) {
 		return false
 	}
 	if counted > 1 {
-		w.reads.leaveOut(bus.KeptGap{Through: counted - 1})
+		w.leaveOutLocked(bus.KeptGap{Through: counted - 1})
 	}
-	return first > counted && w.reads.leaveOut(bus.KeptGap{Through: first - 1}) != 0
+	return first > counted && w.leaveOutLocked(bus.KeptGap{Through: first - 1}) != 0
 }
 
-func (w *keptWalks) counts(counting keptUnread, count bus.KeptCount) error {
+func (w *keptWalks) lackNow(counting keptUnderLeader, count bus.KeptCount) (map[keptLane]uint64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	switch {
-	case !w.unread.leader.Is(counting.leader):
-		return errKeptWalkLeaderChanged
-	case w.unread.noted != counting.noted:
-		return errKeptCountVoid
+	return w.led.lackOf(count), w.countsLocked(counting)
+}
+
+func (w *keptWalks) counts(counting keptUnderLeader, lack map[keptLane]uint64) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.countsLocked(counting); err != nil {
+		return err
 	}
-	w.unread.lack, w.unread.counted, w.countPause = w.reads.lackOf(count), true, 0
+	w.led.lack, w.led.counted, w.led.countPause = lack, true, 0
 	w.tellLocked()
 	return nil
 }
 
-func (r *keptReads) lackOf(count bus.KeptCount) map[keptLane]uint64 {
-	lack := map[keptLane]uint64{}
-	for subject := range count.Subjects {
-		if lane, ok := keptLaneOf(subject); ok {
-			if missing := r.lack(count, subject); missing != 0 {
-				lack[lane] = missing
-			}
-		}
-	}
-	return lack
-}
-
-func (w *keptWalks) lostBefore(count bus.KeptCount, first, end uint64) (lost map[keptLane][]uint64, whole bool) {
+func (w *keptWalks) notReturned(count bus.KeptCount, first, end uint64) (lost map[keptLane][]uint64, whole bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.reads.leader.Is(count.Leader) || w.reads.through < end || len(w.unread.stretches) != 0 && !w.unread.counted {
+	if !w.led.leader.Is(count.Leader) || w.led.through < end || len(w.led.stretches) != 0 && !w.led.counted {
 		return nil, false
 	}
 	if count.First > 1 {
-		w.reads.leaveOut(bus.KeptGap{Through: count.First - 1})
+		w.leaveOutLocked(bus.KeptGap{Through: count.First - 1})
 	}
 	if first > count.First {
-		w.reads.lose(bus.KeptGap{From: count.First, Through: first - 1}, nil)
+		w.loseLocked(bus.KeptGap{From: count.First, Through: first - 1}, nil)
 	}
-	w.reads.loseFormer(func(seq uint64) bool {
-		_, unread := w.unread.next(count.Leader, seq-1, seq)
-		return unread
-	})
-	return maps.Clone(w.reads.lost), true
+	lost = map[keptLane][]uint64{}
+	for lane, former := range w.known.former {
+		read := w.led.subjects[lane.subject()]
+		w.known.former[lane] = slices.DeleteFunc(former, func(seq uint64) bool {
+			if _, noted := w.led.next(count.Leader, seq-1, seq); noted || seq > w.led.through {
+				return false
+			}
+			_, again := slices.BinarySearch(read, seq)
+			if !again && !slices.Contains(lost[lane], seq) {
+				lost[lane] = append(lost[lane], seq)
+			}
+			return again
+		})
+	}
+	return lost, true
 }
 
 func (w *keptWalks) missingSince(count bus.KeptCount, lost, accounted, unsettled map[keptLane][]uint64) map[keptLane]uint64 {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.reads.leader.Is(count.Leader) {
+	if !w.led.leader.Is(count.Leader) {
 		return nil
 	}
-	for lane, sequences := range accounted {
-		for _, seq := range sequences {
-			w.reads.add(lane.subject(), seq)
+	for lane, sequences := range lost {
+		w.known.former[lane] = slices.DeleteFunc(w.known.former[lane], func(seq uint64) bool {
+			return slices.Contains(sequences, seq) && !slices.Contains(unsettled[lane], seq)
+		})
+		for _, seq := range accounted[lane] {
+			w.led.add(lane.subject(), seq)
 		}
 	}
-	w.reads.lost = unsettled
 	missing, tell := map[keptLane]keptMissing{}, map[keptLane]uint64{}
-	for lane, lack := range w.reads.lackOf(count) {
-		former := w.missing[lane]
-		told := min(max(former.told, w.unread.lack[lane]), lack)
+	for lane, lack := range w.led.lackOf(count) {
+		former := w.led.missing[lane]
+		told := min(max(former.told, w.led.lack[lane]), lack)
 		sinceBefore := lack - min(lack, uint64(len(lost[lane])-len(accounted[lane])))
 		if twice := min(former.lack, sinceBefore); twice > told {
 			tell[lane], told = twice-told, twice
 		}
 		missing[lane] = keptMissing{lack: lack, told: told}
 	}
-	w.missing = missing
+	w.led.missing = missing
 	return tell
 }
 
@@ -522,6 +620,9 @@ func keptAccountedFor(ctx context.Context, cfg listenerDeliveryHandlerConfig, la
 	case !errors.Is(err, bus.ErrUnreadableSubject):
 		return err == nil, err
 	}
+	if cfg.roleKeepDrains.walks.owes(lane, seq) {
+		return false, nil
+	}
 	cursor, err := cfg.client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
 	return err == nil && cursor.Cursor.Standing(seq) == bus.KeptDone, err
 }
@@ -532,7 +633,7 @@ func reportMissingKept(ctx context.Context, cfg listenerDeliveryHandlerConfig, c
 	if err != nil {
 		return
 	}
-	lost, whole := walks.lostBefore(count, first, end)
+	lost, whole := walks.notReturned(count, first, end)
 	if !whole {
 		return
 	}
@@ -558,9 +659,8 @@ func reportMissingKept(ctx context.Context, cfg listenerDeliveryHandlerConfig, c
 func (w *keptWalks) forgetFormer(leader bus.StreamLeader) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.unread.leader.Is(leader) {
-		w.unread, w.missing = keptUnread{}, nil
-		w.reads.begin(bus.StreamLeader{})
+	if w.led.leader.Is(leader) {
+		w.beginLocked(bus.StreamLeader{})
 		w.tellLocked()
 	}
 }
@@ -584,16 +684,29 @@ func countUnreadKept(ctx context.Context, cfg listenerDeliveryHandlerConfig) (co
 			if ctx.Err() == nil {
 				cfg.logger.LogEvent(slog.LevelWarn, "listener could not count the kept messages that this server cannot read",
 					slog.String("error", err.Error()))
-				walks.countLater(ctx, cfg.clk())
+				walks.countLater(ctx, cfg.clk(), counting.leader)
 			}
 			return counted
 		}
 	}
 }
 
-func countUnreadKeptOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig, counting keptUnread) error {
+func leaveOutLanesThatEndBefore(ctx context.Context, client *bus.Client, lack map[keptLane]uint64, part uint64) error {
+	for lane := range lack {
+		last, err := client.LastStoredMessage(bus.WithUnreadableUnreported(ctx), lane.subject())
+		switch {
+		case err == nil && last.Sequence < part:
+			delete(lack, lane)
+		case err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, nats.ErrMsgNotFound):
+			return fmt.Errorf("read the newest kept message of role %s: %w", lane.role, err)
+		}
+	}
+	return nil
+}
+
+func countUnreadKeptOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig, counting keptUnderLeader) error {
 	walks := &cfg.roleKeepDrains.walks
-	end, leader, err := cfg.client.NewestKeptPosition(ctx)
+	end, leader, err := keptWalkEnd(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("read the newest kept message: %w", err)
 	}
@@ -621,13 +734,21 @@ func countUnreadKeptOnce(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		if err != nil {
 			return fmt.Errorf("read the first kept message: %w", err)
 		}
-		if !walks.leftBefore(counting.leader, first.Sequence, count.First) {
-			return walks.counts(counting, count)
+		if walks.leftBefore(counting.leader, first.Sequence, count.First) {
+			continue
 		}
+		lack, err := walks.lackNow(counting, count)
+		if err == nil {
+			err = leaveOutLanesThatEndBefore(ctx, cfg.client, lack, counting.stretches[0].From)
+		}
+		if err == nil {
+			err = walks.counts(counting, lack)
+		}
+		return err
 	}
 }
 
-func readKeptUpTo(ctx context.Context, cfg listenerDeliveryHandlerConfig, counting keptUnread, until, end uint64) error {
+func readKeptUpTo(ctx context.Context, cfg listenerDeliveryHandlerConfig, counting keptUnderLeader, until, end uint64) error {
 	walks, clk := &cfg.roleKeepDrains.walks, cfg.clk()
 	for {
 		if walks.askWaits(clk) {
@@ -663,12 +784,12 @@ func (e *keptUnreadAhead) Error() string {
 func (e *keptUnreadAhead) Is(target error) bool { return target == bus.ErrUnreadableSubject }
 
 func (v keptWalkView) ahead(lane keptLane, part keptWalkPart, after, before uint64) *keptUnreadAhead {
-	stretch, noted := v.unread.next(part.walk.leader, after, before)
+	stretch, noted := v.led.next(part.walk.leader, after, before)
 	if !noted {
 		return nil
 	}
-	ahead := &keptUnreadAhead{stretch: stretch, leader: part.walk.leader, lack: v.unread.lack[lane]}
-	if !v.unread.counted {
+	ahead := &keptUnreadAhead{stretch: stretch, leader: part.walk.leader, lack: v.led.lack[lane]}
+	if !v.led.counted {
 		ahead.awaited = &keptWalkAwaited{news: v.news, unread: &stretch}
 	}
 	return ahead
@@ -686,15 +807,19 @@ func nextKeptCopyInGap(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 	if gap.From > gap.Through {
 		return bus.StoredMessage{}, true, nil
 	}
-	owned := bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role)
-	view, unread := cfg.roleKeepDrains.walks.view(lane, gap.From-1), false
+	walks := &cfg.roleKeepDrains.walks
+	owned := bus.WithUnreadableUnreported(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, lane.role))
+	view := walks.view(lane, gap.From-1)
+	slices.SortStableFunc(view.parts, func(a, b keptWalkPart) int { return cmp.Compare(a.began, b.began) })
+	next, walking, unread := gap.From, false, false
 parts:
 	for _, part := range view.parts {
-		if part.began > gap.From {
-			continue
+		if part.began > next {
+			break
 		}
+		walking = walking || part.running
 		read := min(part.through, gap.Through)
-		if stretch, noted := view.unread.next(part.walk.leader, gap.From-1, gap.Through); noted {
+		if stretch, noted := view.led.next(part.walk.leader, next-1, gap.Through); noted {
 			read, unread = min(read, stretch.From-1), true
 		}
 		for _, listed := range part.copies {
@@ -703,7 +828,7 @@ parts:
 			}
 			stored, stands, err := cfg.client.KeptMessageAt(owned, listed.KeptPosition)
 			if errors.Is(err, bus.ErrUnreadableSubject) {
-				cfg.roleKeepDrains.walks.walkAnew(part.walk, &keptWalkAwaited{news: view.news, from: gap.From})
+				walks.walkAnew(part.walk, &keptWalkAwaited{news: view.news, from: gap.From})
 				return bus.StoredMessage{}, false, nil
 			}
 			if err != nil {
@@ -717,10 +842,13 @@ parts:
 			}
 			return stored, false, nil
 		}
-		if read < gap.Through {
+		if read < next {
 			continue
 		}
-		if stands, _ := part.stands(ctx, cfg.client); stands {
+		if stands, _ := part.stands(ctx, cfg.client); !stands {
+			continue
+		}
+		if next = read + 1; next > gap.Through {
 			return bus.StoredMessage{}, true, nil
 		}
 	}
@@ -728,7 +856,10 @@ parts:
 		return bus.StoredMessage{}, false, nil
 	}
 	first, err := cfg.client.FirstStoredSequence(ctx)
-	return bus.StoredMessage{}, err == nil && first > gap.Through, nil
+	if ended = err == nil && first > gap.Through; !ended && !walking {
+		walks.ask(&keptWalkAwaited{news: view.news, from: next})
+	}
+	return bus.StoredMessage{}, ended, nil
 }
 
 func newestKeptUnread(err error, lane keptLane) bool {
@@ -777,19 +908,27 @@ func (l *keptLook) next(ctx context.Context, after uint64) (bus.StoredMessage, e
 func goPastUnreadCursor(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, head keptLaneHead, unread error) (keptLaneHead, error) {
 	walks := &cfg.roleKeepDrains.walks
 	view := walks.view(lane, 0)
-	if len(view.unread.stretches) == 0 {
+	if len(view.led.stretches) == 0 {
 		walks.ask(&keptWalkAwaited{news: view.news, from: 1})
 		return head, unread
 	}
-	block := view.unread.stretches[len(view.unread.stretches)-1]
-	at := slices.IndexFunc(view.parts, func(part keptWalkPart) bool {
-		return part.walk.leader.Is(view.unread.leader) && part.through > block.Through
-	})
-	if view.unread.unnumbered || at < 0 || slices.ContainsFunc(view.parts, func(part keptWalkPart) bool { return part.newestCursor > block.Through }) {
+	block := view.led.stretches[len(view.led.stretches)-1]
+	if view.led.unnumbered || slices.ContainsFunc(view.parts, func(part keptWalkPart) bool { return part.newestCursor > block.Through }) {
 		return head, unread
 	}
-	if stands, err := view.parts[at].stands(ctx, cfg.client); !stands {
+	end, leader, err := keptWalkEnd(ctx, cfg)
+	if err != nil || !leader.Is(view.led.leader) {
 		return head, cmp.Or(err, unread)
+	}
+	newer, err := recordLiesBehind(ctx, cfg, lane, view, block.Through, end)
+	switch {
+	case err != nil:
+		return head, err
+	case newer:
+		return readKeptLaneHead(ctx, cfg.client, lane)
+	case walks.view(lane, 0).led.noted != view.led.noted:
+		walks.wake()
+		return goPastUnreadCursor(ctx, cfg, lane, head, unread)
 	}
 	cursor := &roleKeepLaneCursor{cfg: cfg, role: lane.role, subject: lane.cursorSubject()}
 	for gap := (bus.KeptGap{Through: block.Through, Cursor: block.Through}); ; {
@@ -798,7 +937,7 @@ func goPastUnreadCursor(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return head, err
 		}
 		if opened {
-			walks.forgetUnread(view.unread.leader)
+			walks.forgetUnread(leader)
 			walks.sweepAgain()
 			return readKeptLaneHead(ctx, cfg.client, lane)
 		}
@@ -806,7 +945,7 @@ func goPastUnreadCursor(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			cfg.client.CountUnreadKept(1)
 			cfg.logger.Error(keptCursorGapLine, lane.logged(
 				slog.Uint64("through_sequence", gap.Through),
-				slog.String("leader", view.unread.leader.Name))...)
+				slog.String("leader", leader.Name))...)
 		})
 		if err == nil {
 			return readKeptLaneHead(ctx, cfg.client, lane)
@@ -816,12 +955,46 @@ func goPastUnreadCursor(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return head, unread
 		}
 		named := bus.NamedLastSequence(err)
-		holding, noted := view.unread.next(view.unread.leader, named-min(named, 1), named)
-		if named == 0 || !noted || cursor.seq != 0 {
+		holding, noted := view.led.next(leader, named-min(named, 1), named)
+		switch {
+		case named == 0 || cursor.seq != 0:
+			return head, err
+		case !noted && named <= end.Sequence:
+			return head, unread
+		case !noted:
 			return head, err
 		}
 		block, cursor.seq, gap = holding, named, bus.KeptGap{Through: holding.Through, Cursor: named}
 	}
+}
+
+func recordLiesBehind(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, view keptWalkView, part uint64, end bus.KeptPosition) (bool, error) {
+	next, leader := part+1, view.led.leader
+	for _, walked := range view.parts {
+		if !walked.walk.leader.Is(leader) || walked.from > next || !walked.running && walked.through < next {
+			continue
+		}
+		if walked.running {
+			return false, &keptWalkAwaited{news: view.news, from: next}
+		}
+		if walked.walk.endStands(ctx, cfg.client) {
+			next = walked.through + 1
+		}
+	}
+	for range keptSearchMessages {
+		if next > end.Sequence {
+			return false, nil
+		}
+		stored, err := nextReadableKept(ctx, cfg, leader, next, end.Sequence)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return false, nil
+		}
+		if err != nil || stored.Subject == lane.cursorSubject() {
+			return err == nil, err
+		}
+		next = stored.Sequence + 1
+	}
+	return false, &keptWalkAwaited{news: view.news, from: next}
 }
 
 func (l keptLane) logged(attrs ...slog.Attr) []slog.Attr {
@@ -835,14 +1008,14 @@ func (l keptLane) logged(attrs ...slog.Attr) []slog.Attr {
 func (w *keptWalks) formerCursor(leader bus.StreamLeader, count bus.KeptCount, subject string, gap bus.KeptGap, newest uint64) (at uint64, known bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.reads.leader.Is(leader) || !count.Leader.Is(leader) || w.reads.through < newest || w.reads.lack(count, subject) != 0 {
+	if !w.led.leader.Is(leader) || !count.Leader.Is(leader) || w.led.through < newest || w.led.lackOn(count, subject) != 0 {
 		return 0, false
 	}
-	read := w.reads.subjects[subject]
+	read := w.led.subjects[subject]
 	if behind, _ := slices.BinarySearch(read, gap.Cursor+1); behind != 0 {
 		at = read[behind-1]
 	}
-	_, broken := w.unread.next(leader, max(at, count.First)-1, gap.Cursor)
+	_, broken := w.led.next(leader, max(at, count.First)-1, gap.Cursor)
 	return at, !broken
 }
 
@@ -983,7 +1156,7 @@ func (r *keptLaneReader) nextAtEnd(ctx context.Context, kept uint64) (bus.Stored
 		switch {
 		case blocked:
 		case !newestKeptUnread(err, r.lane):
-			return stored, kept, reportedUnread(err)
+			return stored, kept, err
 		case len(r.cursor.cursor.Gaps) != 0:
 			return bus.StoredMessage{}, kept, nats.ErrMsgNotFound
 		default:
@@ -1039,7 +1212,13 @@ func (r *keptLaneReader) goPast(ctx context.Context, kept uint64, ahead *keptUnr
 		walks.sweepAgain()
 		return kept, nil
 	case len(r.cursor.openGaps()) >= keptGapsMax:
-		r.cfg.client.CountUnreadKept(1)
+		if r.cfg.roleKeepDrains.walks.stopsHere(r.lane) {
+			r.cfg.client.CountUnreadKept(1)
+			r.cfg.logger.Error(keptGapsFullLine, r.lane.logged(
+				slog.Uint64("from_sequence", stretch.From),
+				slog.Uint64("through_sequence", stretch.Through),
+				slog.String("leader", ahead.leader.Name))...)
+		}
 		return kept, fmt.Errorf("the lane's cursor names %d gaps already: %w", keptGapsMax, ahead)
 	}
 	err = r.cursor.note(ctx, bus.KeptRoleCursor{Kept: stretch.Through, Gaps: []bus.KeptGap{stretch}}, func() {

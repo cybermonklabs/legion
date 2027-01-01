@@ -360,6 +360,15 @@ func (s *keptLaneHandover) outlasts(ctx context.Context, err error) bool {
 	return s.guard.held
 }
 
+func (s *keptLaneHandover) awaitsWalk(awaited *keptWalkAwaited) (done bool) {
+	if s.cfg.sweeping {
+		return true
+	}
+	s.cfg.roleKeepDrains.walks.ask(awaited)
+	s.awaited, s.pause = awaited, 0
+	return false
+}
+
 func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	role, cfg := s.lane.role, s.cfg
 	const (
@@ -391,6 +400,9 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 			break
 		}
 		head, headErr = readHead()
+	}
+	if awaited, waits := errors.AsType[*keptWalkAwaited](headErr); waits {
+		return s.awaitsWalk(awaited)
 	}
 	if headErr != nil && !head.newestUnread {
 		return !s.retry(ctx, laneRead, keptLaneHeadReadBound(), cfg.roleKeepDrains.walks.recordUnread(s.lane, headErr))
@@ -476,12 +488,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	case roleKeepLaneDrained, roleKeepCopyWaits:
 		return true
 	case roleKeepAwaitsWalk:
-		if cfg.sweeping {
-			return true
-		}
-		cfg.roleKeepDrains.walks.ask(result.awaited)
-		s.awaited, s.pause = result.awaited, 0
-		return false
+		return s.awaitsWalk(result.awaited)
 	case roleKeepDrainFailed:
 		if errors.Is(failure, bus.ErrUnreadableSubject) {
 			return true
