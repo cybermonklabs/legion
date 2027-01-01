@@ -79,15 +79,25 @@ func exitOnError(err error) {
 }
 
 func git(args ...string) ([]byte, error) {
-	output, err := exec.Command("git", args...).Output()
+	return gitOutput(exec.Command("git", args...), args[0])
+}
+
+func gitOutput(cmd *exec.Cmd, command string) ([]byte, error) {
+	output, err := cmd.Output()
 	if err == nil {
 		return output, nil
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return nil, fmt.Errorf("git %s: %w: %s", args[0], err, bytes.TrimSpace(exit.Stderr))
+		return nil, fmt.Errorf("git %s: %w: %s", command, err, bytes.TrimSpace(exit.Stderr))
 	}
-	return nil, fmt.Errorf("git %s: %w", args[0], err)
+	return nil, fmt.Errorf("git %s: %w", command, err)
+}
+
+func gitArchive(ref string, paths ...string) *exec.Cmd {
+	cmd := exec.Command("git", append([]string{"-c", "core.attributesFile=" + os.DevNull, "-c", "core.autocrlf=false", "archive", "--format=tar", ref}, paths...)...)
+	cmd.Env = append(os.Environ(), "GIT_ATTR_NOSYSTEM=1")
+	return cmd
 }
 
 func commit(ref string) (string, error) {
@@ -252,7 +262,7 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 }
 
 func daemonSources(ref string) (map[string]string, error) {
-	archive, err := git("archive", "--format=tar", ref, daemon)
+	archive, err := gitOutput(gitArchive(ref, daemon), "archive")
 	if err != nil {
 		return nil, err
 	}

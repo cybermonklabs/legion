@@ -43,6 +43,7 @@ go_test(
     tools = [
         "go_stdlib",
         "jj",
+        "tar",
     ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
