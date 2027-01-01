@@ -7,39 +7,50 @@ import (
 	"testing"
 )
 
-func TestCampaignHoldsACopysRunsUntilTheWordOnItsWalkDepth(t *testing.T) {
-	t.Parallel()
-	const word = "dispatch://example/comment/walk-depth"
-	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"walk-depth-missed"}})
-	err := tc.run(tc.start...)
-	st := tc.stateNow()
-	held := copyOfState(st, 1, tableCopyPrepared)
-	key := held.Instance + "@" + stampUTC(testCampaignSnapshot)
+func testWaitsForTheWalkDepth(t *testing.T, tc *testCampaign, err error, shape string) {
+	t.Helper()
 	var exit exitStatusError
-	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), "-walk-depth "+key+"=REFERENCE") {
-		t.Fatalf("the campaign ended with %v, want a wait for -walk-depth %s=REFERENCE; it printed:\n%s", err, key, &tc.out)
+	if !errors.As(err, &exit) || exit.status != campaignExitWaits || !strings.Contains(err.Error(), campaignWalkDepthWait) {
+		t.Fatalf("the campaign ended with %v, want a wait for %s; it printed:\n%s", err, campaignWalkDepthWait, &tc.out)
 	}
-	if j := jobOfState(st, "prod-32", shapeKindFirst); j == nil || j.State != jobQueued {
-		t.Errorf("prod-32's first run is %+v, want it queued until a word on the depth", j)
-	}
-	if result := testCampaignResult(t, tc); !strings.Contains(result, "-walk-depth "+key+"=REFERENCE") {
-		t.Errorf("the result does not post the copy that waits for a word on its depth:\n%s", result)
-	}
-	if err := tc.run("-state", tc.state, "-resume", "-walk-depth", key+"="+word+","+tableVectorArmsEnv+"=off"); err == nil || !strings.Contains(err.Error(), tableVectorArmsEnv) {
-		t.Errorf("a word that sets %s ended with %v, want its refusal: the shapes table sets it", tableVectorArmsEnv, err)
-	}
-	_ = tc.run("-state", tc.state, "-resume", "-walk-depth", key+"="+word+",DISPATCH_WALK_DEPTH=150")
-	if run := jobOfState(tc.stateNow(), "prod-32", shapeKindFirst); !slices.Contains(tc.cluster.jobs[run.Name].args, "DISPATCH_WALK_DEPTH=150") {
-		t.Errorf("with the word, prod-32's first run is %+v, want it made with DISPATCH_WALK_DEPTH=150; the campaign printed:\n%s", run, &tc.out)
+	if j := jobOfState(tc.stateNow(), shape, shapeKindFirst); j == nil || j.State != jobQueued {
+		t.Errorf("%s's first run is %+v, want it queued until the word on the depth", shape, j)
 	}
 }
 
-func TestCampaignGivesEachRunTheWalkDepthThatItsCopyChose(t *testing.T) {
-	t.Parallel()
-	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"walk-depth-chosen"}})
-	_ = tc.run(tc.start...)
-	run := jobOfState(tc.stateNow(), "prod-32", shapeKindFirst)
-	if run == nil || !slices.Contains(tc.cluster.jobs[run.Name].args, "DISPATCH_WALK_DEPTH=100") {
-		t.Errorf("prod-32's first run is %+v, want it made with DISPATCH_WALK_DEPTH=100, the depth of its copy's prepare.json; the campaign printed:\n%s", run, &tc.out)
+func testFirstRunWalks(t *testing.T, tc *testCampaign, shape, setting string) {
+	t.Helper()
+	run := jobOfState(tc.stateNow(), shape, shapeKindFirst)
+	if run == nil || tc.cluster.jobs[run.Name] == nil || !slices.Contains(tc.cluster.jobs[run.Name].args, setting) {
+		t.Errorf("%s's first run is %+v, want it made with %s; the campaign printed:\n%s", shape, run, setting, &tc.out)
 	}
+}
+
+func TestCampaignHoldsItsRunsUntilTheWordOnTheWalkDepthWhereACopyChoseNone(t *testing.T) {
+	t.Parallel()
+	const word = "dispatch://example/comment/walk-depth"
+	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"walk-depth-missed"}})
+	testWaitsForTheWalkDepth(t, tc, tc.run(tc.start...), "prod-32")
+	if result := testCampaignResult(t, tc); !strings.Contains(result, campaignWalkDepthWait) {
+		t.Errorf("the result does not say that the runs wait for a word on the depth:\n%s", result)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-walk-depth", word+","+tableVectorArmsEnv+"=off"); err == nil || !strings.Contains(err.Error(), tableVectorArmsEnv) {
+		t.Errorf("a word that sets %s ended with %v, want its refusal: the shapes table sets it", tableVectorArmsEnv, err)
+	}
+	_ = tc.run("-state", tc.state, "-resume", "-walk-depth", word+",DISPATCH_WALK_DEPTH=150")
+	testFirstRunWalks(t, tc, "prod-32", "DISPATCH_WALK_DEPTH=150")
+}
+
+func TestCampaignHoldsItsRunsWhereTwoCopiesChoseDifferentWalkDepths(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"walk-depth-chosen"}, tableCopyAPrime: {"walk-depth-deeper"}})
+	testWaitsForTheWalkDepth(t, tc, tc.run(tc.start...), "n4-48-inrow")
+}
+
+func TestCampaignGivesEachRunTheWalkDepthThatItsCopiesChose(t *testing.T) {
+	t.Parallel()
+	tc := newTestCampaign(t, map[string][]string{tableCopyPrepared: {"walk-depth-chosen"}, tableCopyAPrime: {"walk-depth-chosen"}})
+	_ = tc.run(tc.start...)
+	testFirstRunWalks(t, tc, "prod-32", "DISPATCH_WALK_DEPTH=100")
+	testFirstRunWalks(t, tc, "n4-48-inrow", "DISPATCH_WALK_DEPTH=100")
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -88,7 +89,10 @@ func (c *campaign) heldForInput(j *campaignJob) bool {
 }
 
 func (c *campaign) inputWaits() []string {
-	waits := append(c.searchIndexWaits(), c.walkDepthWaits()...)
+	waits := c.searchIndexWaits()
+	if slices.ContainsFunc(c.st.Jobs, c.heldForWalkDepth) {
+		waits = append(waits, fmt.Sprintf("no run is made (%s): the word on the campaign's one depth of the graph walk, %s", c.st.WalkDepth.Breaks, campaignWalkDepthWait))
+	}
 	for _, j := range c.st.Jobs {
 		if c.heldForNeighbourHours(j) {
 			waits = append(waits, fmt.Sprintf("%s's %s run %s is not made, since the calibrated hour does not stand for the other databases' load (%s): -resume reads the hours again, with -neighbour-releases FILE where a release came; a new calibration needs a new campaign",

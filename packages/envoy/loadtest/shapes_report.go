@@ -1969,7 +1969,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 				case r.LateCause == runLateForSearchIndexFix:
 					o.reason = fmt.Sprintf("goes to the next dump: late for INFRA-7302's fix of its copy's search index build, until which its copy makes no clone, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.LateCause == runLateForWalkDepth:
-					o.reason = fmt.Sprintf("goes to the next dump: late for the word on how deep its copy's graphs are walked, until which its copy makes no run, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
+					o.reason = fmt.Sprintf("goes to the next dump: late for the word on how deep the campaign's runs walk the meaning graphs, until which no run is made, its clone planned in wave %d for %s, past its start_by %s; it counts toward no stop and no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case r.RecallWait:
 					o.reason = fmt.Sprintf("goes to the next dump: late from its own steps only because its case's verdicts waited on a recall check that counts toward no hold, its clone planned in wave %d for %s, past its start_by %s; it counts toward no hold", w.Wave, stamp(r.CloneStart), stamp(r.StartBy))
 				case o.ownSteps:
@@ -3594,8 +3594,8 @@ that a run, a -derived move or a -plan names:
     that is moved) late from its own steps; one the campaign marked late_cause for_load_ruling
     is late for INFRA-7170's architect's ruling on a database not idle at the first dump's hour with no replayed series, or one the neighbour profile holds because the catalog snapshot cannot read it,
     one it marked for_search_index_fix late for INFRA-7302's fix of its copy's search index
-    build, and one it marked for_walk_depth late for the word on how deep its copy's graphs are
-    walked, each counting toward no stop and no hold;
+    build, and one it marked for_walk_depth late for the word on how deep the campaign's runs
+    walk the meaning graphs, each counting toward no stop and no hold;
   - every other late run, of any kind and for any cause, goes to the next dump; a second run and
     its two controls, which start in one wave of their case on clones of one copy, go there
     together where any of the three is late;

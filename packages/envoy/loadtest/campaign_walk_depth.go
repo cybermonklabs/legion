@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -10,13 +11,13 @@ import (
 	"time"
 )
 
-// campaignWalkDepth is how deep the runs' server walks a meaning graph on one prepared copy: the settings that
-// the copy's own reading chose, or those of the word that came where the reading chose none.
+// campaignWalkDepth is how deep the server of every run walks a meaning graph: one depth for the whole campaign,
+// since its shapes are compared with each other. Breaks says why the queued runs wait for a word on it.
 type campaignWalkDepth struct {
-	Result      string            `json:"result"`
-	Breaks      string            `json:"breaks,omitempty"`
 	DispatchEnv map[string]string `json:"dispatch_env,omitempty"`
-	Word        string            `json:"word,omitempty"`
+	From        string            `json:"from,omitempty"`
+	Breaks      string            `json:"breaks,omitempty"`
+	HeldAt      *time.Time        `json:"held_at,omitempty"`
 	WordAt      *time.Time        `json:"word_at,omitempty"`
 }
 
@@ -29,23 +30,45 @@ type campaignGraphReads struct {
 	} `json:"graph_reads"`
 }
 
+const campaignWalkDepthWait = "-walk-depth REFERENCE[,NAME=VALUE]..."
+
 var campaignWalkDepthValue = regexp.MustCompile(`^[A-Za-z0-9._:/-]{0,64}$`)
 
-func (c *campaign) walkDepthRead(r campaignGraphReads) *campaignWalkDepth {
+// takeWalkDepth takes the depth that a prepared copy chose for the campaign, or holds its runs where the copy
+// chose none or another than the campaign's.
+func (c *campaign) takeWalkDepth(d *campaignDump, cp *campaignCopy, r campaignGraphReads) {
 	if r.GraphReads == nil {
-		return nil
+		return
 	}
-	depth := r.GraphReads.Depth
-	h := &campaignWalkDepth{Result: depth.Result, DispatchEnv: depth.DispatchEnv}
-	switch err := c.walkDepthEnv(depth.DispatchEnv); {
+	depth, who := r.GraphReads.Depth, fmt.Sprintf("dump %d's copy %s", d.Index, cp.Key)
+	env, why := depth.DispatchEnv, ""
+	switch err := c.walkDepthEnv(env); {
 	case depth.Result == "missed":
-		h.Breaks = "no depth of its graph walk finds enough of the exact answers"
+		why = "no depth of the graph walk finds enough of the exact answers on " + who
 	case depth.Result != "chosen" && depth.Result != "deeper":
-		h.Breaks = "its prepare has no reading of the depth of the graph walk"
+		why = "there is no reading of the depth of the graph walk on " + who
 	case err != nil:
-		h.Breaks, h.DispatchEnv = "the depth that passed cannot be set: "+err.Error(), nil
+		why = "the depth that passed on " + who + " cannot be set: " + err.Error()
+	case c.st.WalkDepth == nil:
+		c.st.WalkDepth = &campaignWalkDepth{DispatchEnv: env, From: who + " (" + depth.Result + ")"}
+		c.say("every run walks the meaning graphs with %s, which %s", walkDepthText(env), c.st.WalkDepth.From)
+		return
+	case c.st.WalkDepth.From == "":
+		why = who + " chose " + walkDepthText(env)
+	case !maps.Equal(c.st.WalkDepth.DispatchEnv, env):
+		why = fmt.Sprintf("%s chose %s, and the campaign's runs so far have %s, from %s", who, walkDepthText(env), walkDepthText(c.st.WalkDepth.DispatchEnv), c.st.WalkDepth.From)
+	default:
+		return
 	}
-	return h
+	if c.st.WalkDepth == nil {
+		c.st.WalkDepth = &campaignWalkDepth{}
+	}
+	h, at := c.st.WalkDepth, c.now()
+	if h.Breaks == "" {
+		h.HeldAt, h.WordAt = &at, nil
+	}
+	h.Breaks = strings.TrimPrefix(h.Breaks+"; "+why, "; ")
+	c.say("FOR INFRA-7302'S ARCHITECT AND INFRA-7170'S ARCHITECT: no further run is made: %s. The runs wait for the word on the one depth of the campaign, -resume %s", why, campaignWalkDepthWait)
 }
 
 func (c *campaign) walkDepthEnv(env map[string]string) error {
@@ -61,53 +84,24 @@ func (c *campaign) walkDepthEnv(env map[string]string) error {
 	return nil
 }
 
-func (h *campaignWalkDepth) text() string {
+func walkDepthText(env map[string]string) string {
 	var set []string
-	for _, name := range slices.Sorted(maps.Keys(h.DispatchEnv)) {
-		set = append(set, name+"="+h.DispatchEnv[name])
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		set = append(set, name+"="+env[name])
 	}
 	return cmp.Or(strings.Join(set, " "), "no setting, so the server's own depth")
 }
 
-func (c *campaign) walkDepthHolds(d *campaignDump, cp *campaignCopy) bool {
-	h := c.searchIndexCopy(d, cp).WalkDepth
-	return h != nil && h.Breaks != "" && h.Word == ""
-}
+func (c *campaign) walkDepthHolds() bool { return c.st.WalkDepth != nil && c.st.WalkDepth.Breaks != "" }
 
 func (c *campaign) heldForWalkDepth(j *campaignJob) bool {
-	if j.Role != campaignRoleShape || j.State != jobQueued {
-		return false
-	}
-	d := c.st.Dumps[j.Dump-1]
-	cp, _ := c.copyOf(d, j.Shape)
-	return c.walkDepthHolds(d, cp)
+	return j.Role == campaignRoleShape && j.State == jobQueued && c.walkDepthHolds()
 }
 
-func walkDepthWait(d *campaignDump, cp *campaignCopy) string {
-	return fmt.Sprintf("-walk-depth %s@%s=REFERENCE[,NAME=VALUE]...", cp.Instance, stampUTC(d.Snapshot))
-}
-
-func (c *campaign) walkDepthWaits() []string {
-	var waits []string
-	for _, d := range c.st.Dumps {
-		for _, cp := range d.Copies {
-			if slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
-				serving, _ := c.copyOf(d, j.Shape)
-				return j.Dump == d.Index && c.heldForWalkDepth(j) && c.searchIndexCopy(d, serving) == cp
-			}) {
-				waits = append(waits, fmt.Sprintf("the copy %s makes no run (%s): the word on the depth, %s", cp.Key, cp.WalkDepth.Breaks, walkDepthWait(d, cp)))
-			}
-		}
-	}
-	return waits
-}
-
-func (c *campaign) walkDepthOf(v string) (*campaignDump, *campaignCopy, string, map[string]string, error) {
-	key, word, _ := strings.Cut(v, "=")
-	instance, snapshot, _ := strings.Cut(key, "@")
-	ref, settings, more := strings.Cut(word, ",")
-	when, err := time.Parse(time.RFC3339, snapshot)
-	env, ok := map[string]string{}, err == nil && instance != "" && strings.TrimSpace(ref) != ""
+func (c *campaign) walkDepthWord(v string) error {
+	ref, settings, more := strings.Cut(v, ",")
+	env := map[string]string{}
+	ok := strings.TrimSpace(ref) != "" && !strings.Contains(ref, "=")
 	if more {
 		for setting := range strings.SplitSeq(settings, ",") {
 			name, value, set := strings.Cut(setting, "=")
@@ -115,17 +109,16 @@ func (c *campaign) walkDepthOf(v string) (*campaignDump, *campaignCopy, string, 
 		}
 	}
 	if !ok {
-		return nil, nil, "", nil, fmt.Errorf("-walk-depth %q is not COPY@SNAPSHOT=REFERENCE[,NAME=VALUE]...: the copy's instance, its dump's RFC 3339 snapshot, where the word was posted, and the server's settings, none for its own depth", v)
+		return fmt.Errorf("-walk-depth %q is not REFERENCE[,NAME=VALUE]...: where the word was posted, and the server's settings, none for its own depth", v)
 	}
 	if err := c.walkDepthEnv(env); err != nil {
-		return nil, nil, "", nil, fmt.Errorf("-walk-depth %q: %w", v, err)
+		return fmt.Errorf("-walk-depth %q: %w", v, err)
 	}
-	for _, d := range c.st.Dumps {
-		for _, cp := range d.Copies {
-			if d.Snapshot.Equal(when) && cp.Instance == instance && c.walkDepthHolds(d, cp) && cp.WalkDepth != nil {
-				return d, cp, ref, env, nil
-			}
-		}
+	if !c.walkDepthHolds() {
+		return errors.New("-walk-depth comes where the campaign's runs wait for a word on the depth, and none waits for it")
 	}
-	return nil, nil, "", nil, fmt.Errorf("-walk-depth %q names no copy of the campaign on the dump of that snapshot whose runs wait for a word on the depth", v)
+	h, at := c.st.WalkDepth, c.now()
+	c.say("the word on the depth (%s): every run from now on walks the meaning graphs with %s; they waited since %s", ref, walkDepthText(env), h.Breaks)
+	h.DispatchEnv, h.From, h.Breaks, h.WordAt = env, "the word of "+stampUTC(at)+", "+ref, "", &at
+	return nil
 }

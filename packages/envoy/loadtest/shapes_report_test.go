@@ -1750,7 +1750,7 @@ func TestShapesReportCountsNoStopOrHoldForARunLateForTheWordOnItsWalkDepth(t *te
 	sum, _ := runShapesReportIn(t, root, []string{"-plan", writePlan(t, root, testDump2, late), "-plan", writePlan(t, root, testDump3, late)},
 		on(shared("a", 3000, passingLines()), testDump1, testCopy, "first", 1))
 	if a := shapeNamed(t, sum, "a"); a.Held || a.Stopped != "" {
-		t.Errorf("a: held=%v stopped=%q, want no hold and no stop: each of its late runs waited for the word on how deep its copy's graphs are walked", a.Held, a.Stopped)
+		t.Errorf("a: held=%v stopped=%q, want no hold and no stop: each of its late runs waited for the word on how deep the campaign's runs walk the meaning graphs", a.Held, a.Stopped)
 	}
 }
 
