@@ -3771,8 +3771,13 @@ const absentOID = "4294967295"
 // a security label on such a database. The others are of the same kind: a subscription of a database
 // that does not exist, with a comment on it; a shared dependency of a tablespace on a role that does not
 // exist; and a role membership, a privilege on a parameter, and an owner of the database or of a
-// tablespace, where the role does not exist. The proof counts such rows of each shared catalog, and
-// names the count. It named before a dependency of no object, in pg_depend, which it reads whole.
+// tablespace, where the role does not exist. Its probe of 578cbaa7 found a shared dependency of another
+// database whose object is a database, subscription, tablespace or role that does not exist (G1 to G4);
+// the same row of this database (G5) and of a shared object (G6) the proof saw, and must still see. So
+// sharedCells names each cell of the references that the shared catalogs' rows hold, and
+// sharedCellProbes writes a row into each cell that the proof counts or reads; each must change that
+// cell's count, or add the line of the read that it names. The proof named before a dependency of no
+// object, in pg_depend, which it reads whole.
 // PostgreSQL 18 writes pg_init_privs only at initdb, in an extension's script and in a binary upgrade;
 // SECURITY LABEL needs a label provider, which the test server loads none of; and only PostgreSQL
 // writes the rest; so those probes write the catalog row, as a superuser's migration can. The proof
@@ -3810,8 +3815,7 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
 	count := func(name, rows string) string {
 		return queryText(t, dsn, "select format('  changed count "+name+" from %s to %s', n, n + 1) from (select count(*) from "+rows+") c(n)")
 	}
-	orphan := func(name string) string { return "  changed count " + name + " from 0 to 1" }
-	orphanSubscription := `insert into pg_catalog.pg_subscription select (jsonb_populate_record(s, '{"oid": ` + absentOID + `, "subdbid": ` + absentOID + `}')).* from pg_catalog.pg_subscription s where s.subname = 'probe_sub';` + "\n"
+	orphanSubscription := subscriptionProbe(`'subdbid', ` + absentOID)
 	const state = `select row((select count(*) from pg_roles where rolname = 'probe_gap_role'),
   (select count(*) from pg_proc where proname = 'probe_gap'), (select count(*) from pg_class where relname = 'probe_gap'),
   (select count(*) from pg_trigger where tgname = 'probe_gap'),
@@ -3829,13 +3833,14 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
   (select initprivs from pg_init_privs where classoid = 'pg_proc'::regclass and objoid = 'pg_catalog.pg_read_file(text)'::regprocedure),
   (select count(*) from pg_seclabel), (select count(*) from pg_shseclabel),
   (select inhparent::regclass::text from pg_inherits where inhrelid = 'probe_part_2_i'::regclass),
-  (select count(*) from pg_shdescription), (select count(*) from pg_shdepend where dbid = 0),
+  (select count(*) from pg_shdescription), (select count(*) from pg_shdepend),
   (select string_agg(coalesce(nspacl::text, '-'), ',' order by nspname) from pg_namespace where nspname ~ '^pg_temp_'),
   (select count(*) from pg_sequence), (select count(*) from pg_partitioned_table), (select count(*) from pg_attribute where attnum < 0),
   (select count(*) from pg_depend where objid = ` + absentOID + `),
-  (select count(*) from pg_shdepend where ` + absentOID + ` in (dbid, objid, refobjid)), (select count(*) from pg_db_role_setting where setdatabase = ` + absentOID + `),
+  (select count(*) from pg_shdepend where ` + absentOID + ` in (dbid, classid, objid, refclassid, refobjid)),
+  (select count(*) from pg_db_role_setting where ` + absentOID + ` in (setdatabase, setrole)),
   (select count(*) from pg_subscription where oid = ` + absentOID + `), (select count(*) from pg_auth_members where oid = ` + absentOID + `),
-  (select datdba from pg_database where datname = current_database()), (select count(*) from pg_parameter_acl where oid = ` + absentOID + `),
+  (select row(datdba, dattablespace) from pg_database where datname = current_database()), (select count(*) from pg_parameter_acl where oid = ` + absentOID + `),
   (select count(*) from pg_tablespace where oid = ` + absentOID + `),
   (select count(*) from probe))::text`
 	original := queryText(t, dsn, state)
@@ -3845,7 +3850,11 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
 		t.Fatal(err)
 	}
 	defer pool.Close()
-	for _, tc := range []struct{ name, sql, want string }{
+	cellCount := func(cell string) string {
+		return "  changed count " + strings.TrimPrefix(sharedCells[cell], "counted by ") + " from 0 to 1"
+	}
+	const otherDependency = "pg_shdepend (classid, objid) where dbid is another database and classid is a shared catalog"
+	cases := []struct{ name, sql, want string }{
 		{"a row of data", "insert into probe (issue, a) values ('LEGION-1', 1);\n", ""},
 		{"a DO block that makes only a missing trigger", makeMissingFence, ""},
 		{"a temporary table that the migration makes and drops", "create temporary table probe_gap (a integer);\ndrop table probe_gap;\n", ""},
@@ -3902,42 +3911,39 @@ func TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade(t *testin
 			count("pg_attribute system", "pg_attribute where attnum < 0")},
 		{"a dependency of no object, which the proof reads in pg_depend", "insert into pg_catalog.pg_depend values ('pg_class'::regclass, " + absentOID + ", 0, 'pg_class'::regclass, 'public.probe'::regclass, 0, 'n');\n",
 			"  added dependency 1259/" + absentOID + "/0 depends on table public.probe"},
-		{"a shared dependency of a subscription that does not exist", "insert into pg_catalog.pg_shdepend values (0, 'pg_subscription'::regclass, " + absentOID + ", 0, 'pg_authid'::regclass, " + me + ", 'o');\n",
-			orphan("pg_shdepend of no database or shared object")},
-		{"a comment in pg_shdescription on a subscription that does not exist", "insert into pg_catalog.pg_shdescription values (" + absentOID + ", 'pg_subscription'::regclass, 'probe');\n",
-			orphan("pg_shdescription of no shared object")},
-		{"a shared dependency of a database that does not exist", "insert into pg_catalog.pg_shdepend values (" + absentOID + ", 'pg_class'::regclass, 'public.probe'::regclass, 0, 'pg_authid'::regclass, " + me + ", 'o');\n",
-			orphan("pg_shdepend of no database or shared object")},
-		{"a setting of a database that does not exist", "insert into pg_catalog.pg_db_role_setting values (" + absentOID + ", 0, '{work_mem=8MB}');\n",
-			orphan("pg_db_role_setting of no database or role")},
-		{"a security label on a database that does not exist", "insert into pg_catalog.pg_shseclabel values (" + absentOID + ", 'pg_database'::regclass, 'probe_provider', 'probe');\n",
-			orphan("pg_shseclabel of no shared object")},
-		{"a subscription of a database that does not exist", orphanSubscription, orphan("pg_subscription of no database or role")},
+		{"G2: a shared dependency of another database whose object is a subscription that does not exist", shdependProbe(otherDatabase, "'pg_subscription'::regclass", absentOID, "'pg_authid'::regclass", probeRole),
+			cellCount(otherDependency)},
+		{"G3: a shared dependency of another database whose object is a tablespace that does not exist", shdependProbe(otherDatabase, "'pg_tablespace'::regclass", absentOID, "'pg_authid'::regclass", probeRole),
+			cellCount(otherDependency)},
+		{"G4: a shared dependency of another database whose object is a role that does not exist", shdependProbe(otherDatabase, "'pg_authid'::regclass", absentOID, "'pg_authid'::regclass", probeRole),
+			cellCount(otherDependency)},
+		{"G5: the row of G1 with this database, which the proof sees", shdependProbe(thisDatabase, "'pg_database'::regclass", absentOID, "'pg_authid'::regclass", probeRole), anyChange},
+		{"G6: the row of G1 of a shared object (dbid 0), which the proof sees", shdependProbe("0", "'pg_database'::regclass", absentOID, "'pg_authid'::regclass", probeRole), anyChange},
 		{"a comment on a subscription of a database that does not exist", orphanSubscription + "insert into pg_catalog.pg_shdescription values (" + absentOID + ", 'pg_subscription'::regclass, 'probe');\n",
-			orphan("pg_shdescription of no shared object")},
-		{"a shared dependency of a tablespace on a role that does not exist", "insert into pg_catalog.pg_shdepend select 0, 'pg_tablespace'::regclass, t.oid, 0, 'pg_authid'::regclass, " + absentOID + ", 'a' from pg_catalog.pg_tablespace t where t.spcname = 'pg_default';\n",
-			orphan("pg_shdepend of no database or shared object")},
-		{"a role membership of a role that does not exist", "insert into pg_catalog.pg_auth_members values (" + absentOID + ", " + absentOID + ", " + me + ", " + me + ", false, true, true);\n",
-			orphan("pg_auth_members of no role")},
-		{"an owner of the database that does not exist", "update pg_catalog.pg_database set datdba = " + absentOID + " where datname = current_database();\n",
-			orphan("pg_database of no role or tablespace")},
-		{"a privilege on a parameter of a role that does not exist", "insert into pg_catalog.pg_parameter_acl values (" + absentOID + ", 'probe.gap', array[pg_catalog.makeaclitem(" + absentOID + ", " + me + ", 'SET', false)]);\n",
-			orphan("pg_parameter_acl of no role")},
-		{"an owner of a tablespace that does not exist", `insert into pg_catalog.pg_tablespace select (jsonb_populate_record(t, '{"oid": ` + absentOID + `, "spcname": "probe_gap", "spcowner": ` + absentOID + `}')).* from pg_catalog.pg_tablespace t where t.spcname = 'pg_default';` + "\n",
-			orphan("pg_tablespace of no role")},
-	} {
+			cellCount("pg_shdescription (classoid, objoid) where classoid is a shared catalog")},
+	}
+	for _, cell := range slices.Sorted(maps.Keys(sharedCellProbes)) {
+		probe := sharedCellProbes[cell]
+		want := strings.ReplaceAll(probe.line, "{role}", userObject)
+		if want == "" {
+			want = cellCount(cell)
+		}
+		cases = append(cases, struct{ name, sql, want string }{"a row in the cell " + cell, probe.sql, want})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			proof := recordProof{Version: 20990101000000, Migration: filepath.Base(recordedProbe), FileSHA256: fileSum(tc.sql), Previous: unnamedRelease}
 			var out strings.Builder
 			err := proveRecord(ctx, &out, pool, proof, tc.sql)
-			if tc.want == "" {
+			switch tc.want {
+			case "":
 				want := "record 20990101000000: its migration changed nothing in the schema of previous release " + unnamedRelease + " ("
 				if err != nil || !strings.HasPrefix(out.String(), want) {
 					t.Errorf("proveRecord = %v with output %q, want nil and %q", err, out.String(), want)
 				}
-			} else {
+			default:
 				prefix := "record 20990101000000 does not accept migration " + filepath.Base(recordedProbe) + ": it changed the schema of previous release " + unnamedRelease + ":\n"
-				if err == nil || !strings.HasPrefix(err.Error(), prefix) || !slices.Contains(strings.Split(err.Error(), "\n"), tc.want) {
+				if err == nil || !strings.HasPrefix(err.Error(), prefix) || tc.want != anyChange && !slices.Contains(strings.Split(err.Error(), "\n"), tc.want) {
 					t.Errorf("proveRecord = %v, want %q and the line %q", err, prefix, tc.want)
 				}
 				if out.Len() != 0 {
@@ -4084,63 +4090,339 @@ var catalogExclusions = map[string]string{
 	"pg_subscription_rel":   "replication state: the apply worker writes the sync state and position of each table of a subscription",
 }
 
-// sharedOrphans says how the record proof takes the rows of a shared catalog that refer to an object
-// that does not exist, which only a direct write of the catalog makes: count names the proof's count of
-// such rows, and checks says which references the count checks; or, where count is empty, none says
-// why the catalog needs no such count.
-type sharedOrphans struct{ count, checks, none string }
-
-// sharedObject is what the counts of sharedCatalogOrphans take as a shared object that exists.
-const sharedObject = "a role, role membership, database, parameter privilege or tablespace, or a subscription of a database, that exists"
-
-// sharedCatalogOrphans names each shared catalog, whose rows belong to the whole server, and how the
-// record proof takes its rows that refer to an object that does not exist. The reads and counts that
-// catalogReads lists leave out the rows of other databases, which the replay's other tests change, and
-// a row can name a database or subscription that does not exist; these counts take it.
-// TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot requires each shared catalog on the test server to
-// be here, with a count that the proof's query makes, or with a reason that it needs none.
-var sharedCatalogOrphans = map[string]sharedOrphans{
-	"pg_auth_members":       {"pg_auth_members of no role", "the role, the member and the grantor", ""},
-	"pg_authid":             {"", "", "a role refers to no other object"},
-	"pg_database":           {"pg_database of no role or tablespace", "the owner, the tablespace, and the grantor and each grantee other than PUBLIC of each privilege", ""},
-	"pg_db_role_setting":    {"pg_db_role_setting of no database or role", "the database, unless 0 (every database), and the role, unless 0 (every role)", ""},
-	"pg_parameter_acl":      {"pg_parameter_acl of no role", "the grantor and each grantee other than PUBLIC of each privilege", ""},
-	"pg_replication_origin": {"", "", "a replication origin refers to no other object"},
-	"pg_shdepend":           {"pg_shdepend of no database or shared object", "the database (dbid), unless 0; where dbid is 0, the object, as " + sharedObject + "; and the object it depends on, as such a shared object", ""},
-	"pg_shdescription":      {"pg_shdescription of no shared object", "the object, as " + sharedObject, ""},
-	"pg_shseclabel":         {"pg_shseclabel of no shared object", "the object, as " + sharedObject, ""},
-	"pg_subscription":       {"pg_subscription of no database or role", "the database and the owner", ""},
-	"pg_tablespace":         {"pg_tablespace of no role", "the owner, and the grantor and each grantee other than PUBLIC of each privilege", ""},
+// sharedColumn is a column of a shared catalog (relisshared) whose type can hold the OID of an object:
+// oid, oid[], oidvector, aclitem[] or a reg* type. own says that it is the catalog's primary key alone,
+// the row's own OID; target is the catalog that pg_get_catalog_foreign_keys says it refers to, and
+// optional says that the function lets it be 0.
+type sharedColumn struct {
+	catalog, column, typ, target string
+	optional, own                bool
 }
 
-// sharedOrphanProblems names each catalog of shared, the shared catalogs on the server, that orphans
-// gives neither a count nor a reason, or both; whose count is named for another table, says not which
-// references it checks, or is not among query's counts; and each catalog that orphans lists but shared
-// lacks.
-func sharedOrphanProblems(orphans map[string]sharedOrphans, shared []string, query string) []string {
+// sharedColumnsQuery lists each sharedColumn on the server, in the order of the catalogs and columns.
+const sharedColumnsQuery = `with keys as (
+  select f.fktable::pg_catalog.oid as fktable, f.fkcols[1] as col, f.pktable::pg_catalog.text as target, f.is_opt
+    from pg_catalog.pg_get_catalog_foreign_keys() f where pg_catalog.cardinality(f.fkcols) = 1 and not f.is_array
+)
+select c.relname::pg_catalog.text, a.attname::pg_catalog.text, a.atttypid::pg_catalog.regtype::pg_catalog.text,
+  coalesce(k.target, ''), coalesce(k.is_opt, false),
+  exists (select from pg_catalog.pg_index x where x.indrelid = c.oid and x.indisprimary and x.indnatts = 1 and x.indkey[0] = a.attnum)
+  from pg_catalog.pg_class c join pg_catalog.pg_attribute a on a.attrelid = c.oid
+  left join keys k on k.fktable = c.oid and k.col = a.attname::pg_catalog.text
+ where c.relisshared and c.relkind = 'r' and a.attnum > 0 and not a.attisdropped
+   and (a.atttypid::pg_catalog.regtype::pg_catalog.text in ('oid', 'oid[]', 'oidvector', 'aclitem[]')
+        or a.atttypid::pg_catalog.regtype::pg_catalog.text ~ '^reg')
+ order by c.relname, a.attnum`
+
+func sharedColumns(ctx context.Context, t *testing.T, db catalogQuerier) []sharedColumn {
+	t.Helper()
+	rows, err := db.Query(ctx, sharedColumnsQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (sharedColumn, error) {
+		var c sharedColumn
+		err := row.Scan(&c.catalog, &c.column, &c.typ, &c.target, &c.optional, &c.own)
+		return c, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(columns) == 0 {
+		t.Fatal("the listing of the shared catalogs' columns that can hold an OID read no column")
+	}
+	return columns
+}
+
+// sharedCell is a cell of the references that the rows of the shared catalogs hold to other objects.
+// name is the catalog, the reference (a column, or a class column and its object column) and, where the
+// catalog has a column of a database or the reference is a class and an object, which rows: those whose
+// database is 0, this database or another database that exists (a database that does not exist is the
+// cell of the column of a database), and those whose class is a shared catalog, a catalog of a database
+// or no catalog. count is the name of the record proof's count of the cell's rows whose reference names
+// no object; own says that the cell is the catalog's own OID; a cell with neither is a column that the
+// test cannot tell what it refers to.
+type sharedCell struct {
+	name, count string
+	own         bool
+}
+
+// sharedCellsOf makes the cells of columns: one for each column of the row's own OID, each column of a
+// database, and each column that the test cannot tell what it refers to; and, for each other reference,
+// one for each scope of its catalog's column of a database and each kind of class. It names the problems
+// it finds in columns.
+func sharedCellsOf(columns []sharedColumn) ([]sharedCell, []string) {
+	targets := map[string]string{"pg_authid": "role", "pg_class": "shared object", "pg_database": "database", "pg_tablespace": "tablespace"}
+	databases, objects := map[string]sharedColumn{}, map[string]bool{}
+	var problems []string
+	for _, c := range columns {
+		switch c.target {
+		case "pg_database":
+			if d, found := databases[c.catalog]; found {
+				problems = append(problems, "pg_catalog."+c.catalog+" has two columns of a database, "+d.column+" and "+c.column)
+			}
+			databases[c.catalog] = c
+		case "pg_class":
+			objects[c.catalog+" "+strings.Replace(c.column, "class", "obj", 1)] = true
+		}
+	}
+	var cells []sharedCell
+	for _, c := range columns {
+		reference, target := c.column, targets[c.target]
+		switch {
+		case c.own:
+			cells = append(cells, sharedCell{name: c.catalog + " " + c.column, own: true})
+			continue
+		case c.target == "" && objects[c.catalog+" "+c.column]:
+			continue
+		case c.target == "pg_class":
+			object := strings.Replace(c.column, "class", "obj", 1)
+			if !slices.ContainsFunc(columns, func(o sharedColumn) bool {
+				return o.catalog == c.catalog && o.column == object && o.target == "" && !o.own
+			}) {
+				problems = append(problems, "pg_catalog."+c.catalog+"."+c.column+" refers to pg_class, but the catalog has no column "+object+" of the object")
+			}
+			reference = "(" + c.column + ", " + object + ")"
+		case c.typ == "aclitem[]":
+			target = "role"
+		case c.target == "":
+			cells = append(cells, sharedCell{name: c.catalog + " " + c.column})
+			continue
+		case target == "":
+			target = c.target
+		}
+		scopes, classes := []string{""}, []string{""}
+		if d, found := databases[c.catalog]; found && d.column != c.column {
+			scopes = []string{"this database", "another database"}
+			if d.optional {
+				scopes = append([]string{"0"}, scopes...)
+			}
+		}
+		if c.target == "pg_class" {
+			classes = []string{"a shared catalog", "a catalog of a database", "no catalog"}
+		}
+		for _, scope := range scopes {
+			for _, class := range classes {
+				var where []string
+				if scope != "" {
+					where = append(where, databases[c.catalog].column+" is "+scope)
+				}
+				if class != "" {
+					where = append(where, c.column+" is "+class)
+				}
+				qualifier := ""
+				if len(where) > 0 {
+					qualifier = " where " + strings.Join(where, " and ")
+				}
+				cells = append(cells, sharedCell{name: c.catalog + " " + reference + qualifier, count: c.catalog + " " + reference + " of no " + target + qualifier})
+			}
+		}
+	}
+	return cells, problems
+}
+
+const (
+	ownOID          = "own: the row's own OID, which refers to no other object"
+	readThisObject  = "read: the proof reads every row of pg_shdepend, and names an object of this database that does not exist by its IDs"
+	readOtherObject = "read: the proof reads every row of pg_shdepend, and names an object of another database by that database and the object's IDs: the object is in that database's catalogs, which the proof cannot read"
+)
+
+// sharedCells says, for each cell of the references that the rows of the shared catalogs hold, how the
+// record proof takes the cell's rows whose reference names no object, which only a direct write of the
+// catalog makes: "counted by" its count of them, "read:" by the read of the whole catalog, or, with the
+// reason, "own:" the row's own OID or "limit:" the proof cannot.
+// TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot makes the cells from the test server's catalogs
+// (sharedCellsOf) and requires each to be here, with the count that the test names it and that the
+// proof's query makes, and each counted or read cell to have a probe in sharedCellProbes.
+var sharedCells = map[string]string{
+	"pg_auth_members oid":                               ownOID,
+	"pg_auth_members roleid":                            "counted by pg_auth_members roleid of no role",
+	"pg_auth_members member":                            "counted by pg_auth_members member of no role",
+	"pg_auth_members grantor":                           "counted by pg_auth_members grantor of no role",
+	"pg_authid oid":                                     ownOID,
+	"pg_database oid":                                   ownOID,
+	"pg_database datdba":                                "counted by pg_database datdba of no role",
+	"pg_database dattablespace":                         "counted by pg_database dattablespace of no tablespace",
+	"pg_database datacl":                                "counted by pg_database datacl of no role",
+	"pg_db_role_setting setdatabase":                    "counted by pg_db_role_setting setdatabase of no database",
+	"pg_db_role_setting setrole where setdatabase is 0": "counted by pg_db_role_setting setrole of no role where setdatabase is 0",
+	"pg_db_role_setting setrole where setdatabase is this database":    "counted by pg_db_role_setting setrole of no role where setdatabase is this database",
+	"pg_db_role_setting setrole where setdatabase is another database": "counted by pg_db_role_setting setrole of no role where setdatabase is another database",
+	"pg_parameter_acl oid":          ownOID,
+	"pg_parameter_acl paracl":       "counted by pg_parameter_acl paracl of no role",
+	"pg_replication_origin roident": ownOID,
+	"pg_shdepend dbid":              "counted by pg_shdepend dbid of no database",
+	"pg_shdepend (classid, objid) where dbid is 0 and classid is a shared catalog":                                "counted by pg_shdepend (classid, objid) of no shared object where dbid is 0 and classid is a shared catalog",
+	"pg_shdepend (classid, objid) where dbid is 0 and classid is a catalog of a database":                         "counted by pg_shdepend (classid, objid) of no shared object where dbid is 0 and classid is a catalog of a database",
+	"pg_shdepend (classid, objid) where dbid is 0 and classid is no catalog":                                      "counted by pg_shdepend (classid, objid) of no shared object where dbid is 0 and classid is no catalog",
+	"pg_shdepend (classid, objid) where dbid is this database and classid is a shared catalog":                    "counted by pg_shdepend (classid, objid) of no shared object where dbid is this database and classid is a shared catalog",
+	"pg_shdepend (classid, objid) where dbid is this database and classid is a catalog of a database":             readThisObject,
+	"pg_shdepend (classid, objid) where dbid is this database and classid is no catalog":                          "counted by pg_shdepend (classid, objid) of no shared object where dbid is this database and classid is no catalog",
+	"pg_shdepend (classid, objid) where dbid is another database and classid is a shared catalog":                 "counted by pg_shdepend (classid, objid) of no shared object where dbid is another database and classid is a shared catalog",
+	"pg_shdepend (classid, objid) where dbid is another database and classid is a catalog of a database":          readOtherObject,
+	"pg_shdepend (classid, objid) where dbid is another database and classid is no catalog":                       "counted by pg_shdepend (classid, objid) of no shared object where dbid is another database and classid is no catalog",
+	"pg_shdepend (refclassid, refobjid) where dbid is 0 and refclassid is a shared catalog":                       "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is 0 and refclassid is a shared catalog",
+	"pg_shdepend (refclassid, refobjid) where dbid is 0 and refclassid is a catalog of a database":                "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is 0 and refclassid is a catalog of a database",
+	"pg_shdepend (refclassid, refobjid) where dbid is 0 and refclassid is no catalog":                             "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is 0 and refclassid is no catalog",
+	"pg_shdepend (refclassid, refobjid) where dbid is this database and refclassid is a shared catalog":           "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is this database and refclassid is a shared catalog",
+	"pg_shdepend (refclassid, refobjid) where dbid is this database and refclassid is a catalog of a database":    "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is this database and refclassid is a catalog of a database",
+	"pg_shdepend (refclassid, refobjid) where dbid is this database and refclassid is no catalog":                 "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is this database and refclassid is no catalog",
+	"pg_shdepend (refclassid, refobjid) where dbid is another database and refclassid is a shared catalog":        "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is another database and refclassid is a shared catalog",
+	"pg_shdepend (refclassid, refobjid) where dbid is another database and refclassid is a catalog of a database": "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is another database and refclassid is a catalog of a database",
+	"pg_shdepend (refclassid, refobjid) where dbid is another database and refclassid is no catalog":              "counted by pg_shdepend (refclassid, refobjid) of no shared object where dbid is another database and refclassid is no catalog",
+	"pg_shdescription (classoid, objoid) where classoid is a shared catalog":                                      "counted by pg_shdescription (classoid, objoid) of no shared object where classoid is a shared catalog",
+	"pg_shdescription (classoid, objoid) where classoid is a catalog of a database":                               "counted by pg_shdescription (classoid, objoid) of no shared object where classoid is a catalog of a database",
+	"pg_shdescription (classoid, objoid) where classoid is no catalog":                                            "counted by pg_shdescription (classoid, objoid) of no shared object where classoid is no catalog",
+	"pg_shseclabel (classoid, objoid) where classoid is a shared catalog":                                         "counted by pg_shseclabel (classoid, objoid) of no shared object where classoid is a shared catalog",
+	"pg_shseclabel (classoid, objoid) where classoid is a catalog of a database":                                  "counted by pg_shseclabel (classoid, objoid) of no shared object where classoid is a catalog of a database",
+	"pg_shseclabel (classoid, objoid) where classoid is no catalog":                                               "counted by pg_shseclabel (classoid, objoid) of no shared object where classoid is no catalog",
+	"pg_subscription oid":                                        ownOID,
+	"pg_subscription subdbid":                                    "counted by pg_subscription subdbid of no database",
+	"pg_subscription subowner where subdbid is this database":    "counted by pg_subscription subowner of no role where subdbid is this database",
+	"pg_subscription subowner where subdbid is another database": "counted by pg_subscription subowner of no role where subdbid is another database",
+	"pg_tablespace oid":                                          ownOID,
+	"pg_tablespace spcowner":                                     "counted by pg_tablespace spcowner of no role",
+	"pg_tablespace spcacl":                                       "counted by pg_tablespace spcacl of no role",
+}
+
+// cellProbe is a migration that writes one row into a cell of sharedCells, whose reference names no
+// object, with absentOID where it can. line is the line of the proof's refusal that it must make, with
+// {role} for the test role as pg_describe_object names it; where line is empty, it is the cell's count,
+// from 0 to 1.
+type cellProbe struct{ sql, line string }
+
+const (
+	probeRole     = "(select oid from pg_roles where rolname = current_user)"
+	thisDatabase  = "(select oid from pg_database where datname = current_database())"
+	otherDatabase = "(select oid from pg_database where datname = 'template1')"
+	authid        = "'pg_authid'::regclass"
+	// anyChange is the want of a gap case that the proof must refuse, whatever it names.
+	anyChange = "any change"
+)
+
+func shdependProbe(database, class, object, refclass, refobject string) string {
+	return "insert into pg_catalog.pg_shdepend values (" + database + ", " + class + ", " + object + ", 0, " + refclass + ", " + refobject + ", 'o');\n"
+}
+
+// subscriptionProbe inserts a copy of gapFixture's subscription probe_sub with OID absentOID and the
+// columns in fields, the arguments of a jsonb_build_object.
+func subscriptionProbe(fields string) string {
+	return "insert into pg_catalog.pg_subscription select (pg_catalog.jsonb_populate_record(s, pg_catalog.jsonb_build_object('oid', " + absentOID + ", " + fields +
+		"))).* from pg_catalog.pg_subscription s where s.subname = 'probe_sub';\n"
+}
+
+// sharedCellProbes writes a row into each cell of sharedCells that the record proof counts or reads.
+// TestTheRecordProofNamesEachChangeOutsideTheObjectsTheDatabaseMade runs the proof with each.
+var sharedCellProbes = map[string]cellProbe{
+	"pg_auth_members roleid":    {sql: "insert into pg_catalog.pg_auth_members values (" + absentOID + ", " + absentOID + ", " + probeRole + ", " + probeRole + ", false, true, true);\n"},
+	"pg_auth_members member":    {sql: "insert into pg_catalog.pg_auth_members values (" + absentOID + ", 'pg_monitor'::regrole, " + absentOID + ", " + probeRole + ", false, true, true);\n"},
+	"pg_auth_members grantor":   {sql: "insert into pg_catalog.pg_auth_members values (" + absentOID + ", 'pg_monitor'::regrole, " + probeRole + ", " + absentOID + ", false, true, true);\n"},
+	"pg_database datdba":        {sql: "update pg_catalog.pg_database set datdba = " + absentOID + " where datname = current_database();\n"},
+	"pg_database dattablespace": {sql: "update pg_catalog.pg_database set dattablespace = " + absentOID + " where datname = current_database();\n"},
+	"pg_database datacl": {sql: "update pg_catalog.pg_database set datacl = array[pg_catalog.makeaclitem(" + absentOID + ", " + probeRole +
+		", 'CONNECT', false)] where datname = current_database();\n"},
+	"pg_db_role_setting setdatabase":                                   {sql: "insert into pg_catalog.pg_db_role_setting values (" + absentOID + ", 0, '{work_mem=8MB}');\n"},
+	"pg_db_role_setting setrole where setdatabase is 0":                {sql: "insert into pg_catalog.pg_db_role_setting values (0, " + absentOID + ", '{work_mem=8MB}');\n"},
+	"pg_db_role_setting setrole where setdatabase is this database":    {sql: "insert into pg_catalog.pg_db_role_setting values (" + thisDatabase + ", " + absentOID + ", '{work_mem=8MB}');\n"},
+	"pg_db_role_setting setrole where setdatabase is another database": {sql: "insert into pg_catalog.pg_db_role_setting values (" + otherDatabase + ", " + absentOID + ", '{work_mem=8MB}');\n"},
+	"pg_parameter_acl paracl": {sql: "insert into pg_catalog.pg_parameter_acl values (" + absentOID + ", 'probe.gap', array[pg_catalog.makeaclitem(" + absentOID + ", " + probeRole +
+		", 'SET', false)]);\n"},
+	"pg_shdepend dbid": {sql: shdependProbe(absentOID, "'pg_class'::regclass", "'public.probe'::regclass", authid, probeRole)},
+	"pg_shdepend (classid, objid) where dbid is 0 and classid is a shared catalog":             {sql: shdependProbe("0", "'pg_subscription'::regclass", absentOID, authid, probeRole)},
+	"pg_shdepend (classid, objid) where dbid is 0 and classid is a catalog of a database":      {sql: shdependProbe("0", "'pg_class'::regclass", "'public.probe'::regclass", authid, probeRole)},
+	"pg_shdepend (classid, objid) where dbid is 0 and classid is no catalog":                   {sql: shdependProbe("0", absentOID, "1", authid, probeRole)},
+	"pg_shdepend (classid, objid) where dbid is this database and classid is a shared catalog": {sql: shdependProbe(thisDatabase, "'pg_subscription'::regclass", absentOID, authid, probeRole)},
+	"pg_shdepend (classid, objid) where dbid is this database and classid is a catalog of a database": {shdependProbe(thisDatabase, "'pg_class'::regclass", absentOID, authid, probeRole),
+		"  added shared dependency 1259/" + absentOID + "/0 depends on {role}"},
+	"pg_shdepend (classid, objid) where dbid is this database and classid is no catalog":          {sql: shdependProbe(thisDatabase, absentOID, "1", authid, probeRole)},
+	"pg_shdepend (classid, objid) where dbid is another database and classid is a shared catalog": {sql: shdependProbe(otherDatabase, "'pg_database'::regclass", absentOID, authid, probeRole)},
+	"pg_shdepend (classid, objid) where dbid is another database and classid is a catalog of a database": {shdependProbe(otherDatabase, "'pg_class'::regclass", absentOID, authid, probeRole),
+		"  added shared dependency in database template1: 1259/" + absentOID + "/0 depends on {role}"},
+	"pg_shdepend (classid, objid) where dbid is another database and classid is no catalog": {sql: shdependProbe(otherDatabase, absentOID, "1", authid, probeRole)},
+	"pg_shdepend (refclassid, refobjid) where dbid is 0 and refclassid is a shared catalog": {sql: shdependProbe("0", "'pg_database'::regclass", thisDatabase, authid, absentOID)},
+	"pg_shdepend (refclassid, refobjid) where dbid is 0 and refclassid is a catalog of a database": {sql: shdependProbe("0", "'pg_database'::regclass", thisDatabase,
+		"'pg_class'::regclass", "'public.probe'::regclass")},
+	"pg_shdepend (refclassid, refobjid) where dbid is 0 and refclassid is no catalog": {sql: shdependProbe("0", "'pg_database'::regclass", thisDatabase, absentOID, "1")},
+	"pg_shdepend (refclassid, refobjid) where dbid is this database and refclassid is a shared catalog": {sql: shdependProbe(thisDatabase, "'pg_class'::regclass", "'public.probe'::regclass",
+		authid, absentOID)},
+	"pg_shdepend (refclassid, refobjid) where dbid is this database and refclassid is a catalog of a database": {sql: shdependProbe(thisDatabase, "'pg_class'::regclass", "'public.probe'::regclass",
+		"'pg_class'::regclass", "'public.probe'::regclass")},
+	"pg_shdepend (refclassid, refobjid) where dbid is this database and refclassid is no catalog": {sql: shdependProbe(thisDatabase, "'pg_class'::regclass", "'public.probe'::regclass",
+		absentOID, "1")},
+	"pg_shdepend (refclassid, refobjid) where dbid is another database and refclassid is a shared catalog": {sql: shdependProbe(otherDatabase, "'pg_class'::regclass", "'pg_catalog.pg_class'::regclass",
+		authid, absentOID)},
+	"pg_shdepend (refclassid, refobjid) where dbid is another database and refclassid is a catalog of a database": {sql: shdependProbe(otherDatabase, "'pg_class'::regclass", "'pg_catalog.pg_class'::regclass",
+		"'pg_class'::regclass", "'public.probe'::regclass")},
+	"pg_shdepend (refclassid, refobjid) where dbid is another database and refclassid is no catalog": {sql: shdependProbe(otherDatabase, "'pg_class'::regclass", "'pg_catalog.pg_class'::regclass",
+		absentOID, "1")},
+	"pg_shdescription (classoid, objoid) where classoid is a shared catalog":        {sql: "insert into pg_catalog.pg_shdescription values (" + absentOID + ", 'pg_subscription'::regclass, 'probe');\n"},
+	"pg_shdescription (classoid, objoid) where classoid is a catalog of a database": {sql: "insert into pg_catalog.pg_shdescription values ('public.probe'::regclass, 'pg_class'::regclass, 'probe');\n"},
+	"pg_shdescription (classoid, objoid) where classoid is no catalog":              {sql: "insert into pg_catalog.pg_shdescription values (1, " + absentOID + ", 'probe');\n"},
+	"pg_shseclabel (classoid, objoid) where classoid is a shared catalog":           {sql: "insert into pg_catalog.pg_shseclabel values (" + absentOID + ", 'pg_database'::regclass, 'probe_provider', 'probe');\n"},
+	"pg_shseclabel (classoid, objoid) where classoid is a catalog of a database":    {sql: "insert into pg_catalog.pg_shseclabel values ('public.probe'::regclass, 'pg_class'::regclass, 'probe_provider', 'probe');\n"},
+	"pg_shseclabel (classoid, objoid) where classoid is no catalog":                 {sql: "insert into pg_catalog.pg_shseclabel values (1, " + absentOID + ", 'probe_provider', 'probe');\n"},
+	"pg_subscription subdbid":                                    {sql: subscriptionProbe(`'subdbid', ` + absentOID)},
+	"pg_subscription subowner where subdbid is this database":    {sql: subscriptionProbe(`'subdbid', ` + thisDatabase + `, 'subname', 'probe_sub_gap', 'subowner', ` + absentOID)},
+	"pg_subscription subowner where subdbid is another database": {sql: subscriptionProbe(`'subdbid', ` + otherDatabase + `, 'subname', 'probe_sub_gap', 'subowner', ` + absentOID)},
+	"pg_tablespace spcowner": {sql: `insert into pg_catalog.pg_tablespace select (jsonb_populate_record(t, '{"oid": ` + absentOID + `, "spcname": "probe_gap", "spcowner": ` + absentOID +
+		`}')).* from pg_catalog.pg_tablespace t where t.spcname = 'pg_default';` + "\n"},
+	"pg_tablespace spcacl": {sql: "insert into pg_catalog.pg_tablespace values (" + absentOID + ", 'probe_gap', " + probeRole + ", array[pg_catalog.makeaclitem(" + absentOID + ", " + probeRole +
+		", 'CREATE', false)], null);\n"},
+}
+
+// sharedCellProblems names each cell of cells, the cells on the server, that matrix does not list; that
+// it lists as counted by a count other than the cell's, or by one that is not among query's counts; as
+// read, where the cell is no reference or reads says not that the proof reads every row of its catalog;
+// as the row's own OID where it is not, or with no reason; or as anything else. It names each counted or
+// read cell that probes writes no row into, or whose read probe names no line; and each cell that matrix
+// or probes lists but cells lacks.
+func sharedCellProblems(cells []sharedCell, matrix map[string]string, probes map[string]cellProbe, reads map[string]catalogRead, query string) []string {
 	counts := ""
 	if i := strings.Index(query, "select 'count'"); i >= 0 {
 		counts = query[i:]
 	}
 	var problems []string
-	for _, catalog := range shared {
-		orphan := orphans[catalog]
+	named := map[string]bool{}
+	for _, cell := range cells {
+		named[cell.name] = true
+		status, listed := matrix[cell.name]
+		catalog, _, _ := strings.Cut(cell.name, " ")
+		count, counted := strings.CutPrefix(status, "counted by ")
+		read, isRead := strings.CutPrefix(status, "read: ")
+		own, isOwn := strings.CutPrefix(status, "own: ")
+		limit, isLimit := strings.CutPrefix(status, "limit: ")
 		switch {
-		case orphan.count == "" && orphan.none == "":
-			problems = append(problems, "pg_catalog."+catalog+" is a shared catalog, but the record proof counts none of its rows that refer to an object that does not exist, and the test gives no reason that it need not")
-		case orphan.count != "" && orphan.none != "":
-			problems = append(problems, "pg_catalog."+catalog+" has a count of its rows that refer to an object that does not exist ("+orphan.count+") and a reason that it needs none ("+orphan.none+")")
-		case orphan.count != "" && !strings.HasPrefix(orphan.count, catalog+" "):
-			problems = append(problems, "pg_catalog."+catalog+"'s count of its rows that refer to an object that does not exist, "+orphan.count+", is named for another table")
-		case orphan.count != "" && orphan.checks == "":
-			problems = append(problems, "pg_catalog."+catalog+"'s count of its rows that refer to an object that does not exist, "+orphan.count+", says not which references it checks")
-		case orphan.count != "" && !strings.Contains(counts, "select 'count', '"+orphan.count+"', "):
-			problems = append(problems, "pg_catalog."+catalog+"'s count of its rows that refer to an object that does not exist, "+orphan.count+", is not among the record proof's counts")
+		case !listed:
+			problems = append(problems, "the rows of "+cell.name+" are neither counted nor read by the record proof, and the test gives no reason")
+		case counted && count != cell.count:
+			problems = append(problems, cell.name+" is listed as counted by "+count+", but its count is "+cmp.Or(cell.count, "none")+" on this server")
+		case counted && !strings.Contains(counts, "select 'count', '"+count+"', "):
+			problems = append(problems, cell.name+"'s count, "+count+", is not among the record proof's counts")
+		case isRead && (read == "" || cell.count == ""):
+			problems = append(problems, cell.name+" is listed as read with no word on how, or it is no reference")
+		case isRead && !strings.HasPrefix(reads[catalog].how, "every row"):
+			problems = append(problems, cell.name+" is listed as read, but the record proof does not read every row of pg_catalog."+catalog)
+		case isOwn && (own == "" || !cell.own):
+			problems = append(problems, cell.name+" is listed as the row's own OID, but it is not, or the test gives no reason")
+		case isLimit && limit == "":
+			problems = append(problems, cell.name+" is listed as a limit with no reason")
+		case !counted && !isRead && !isOwn && !isLimit:
+			problems = append(problems, cell.name+" is listed as "+status+", which is neither counted by, read, own nor limit")
+		}
+		if probe, probed := probes[cell.name]; listed && (counted || isRead) && !probed {
+			problems = append(problems, cell.name+" has no probe that writes a row into it")
+		} else if isRead && probed && probe.line == "" {
+			problems = append(problems, cell.name+" has a probe that names no line of the read")
 		}
 	}
-	for listed := range orphans {
-		if !slices.Contains(shared, listed) {
-			problems = append(problems, "pg_catalog."+listed+" is listed as a shared catalog, but it is not one on this server")
+	for listed := range matrix {
+		if !named[listed] {
+			problems = append(problems, listed+" is listed, but it is not a cell on this server")
+		}
+	}
+	for probed := range probes {
+		if !named[probed] {
+			problems = append(problems, "the probe of "+probed+" writes into a cell that is not on this server")
 		}
 	}
 	slices.Sort(problems)
@@ -4195,11 +4477,6 @@ func pgCatalogTables(ctx context.Context, t *testing.T, db catalogQuerier) []str
 	return catalogTables(ctx, t, db, "relnamespace = 'pg_catalog'::pg_catalog.regnamespace", "pg_catalog's tables")
 }
 
-func sharedCatalogs(ctx context.Context, t *testing.T, db catalogQuerier) []string {
-	t.Helper()
-	return catalogTables(ctx, t, db, "relisshared", "the shared catalogs")
-}
-
 func catalogTables(ctx context.Context, t *testing.T, db catalogQuerier, where, what string) []string {
 	t.Helper()
 	rows, err := db.Query(ctx, "select relname from pg_catalog.pg_class where "+where+" and relkind = 'r' order by relname")
@@ -4222,11 +4499,14 @@ func catalogTables(ctx context.Context, t *testing.T, db catalogQuerier, where, 
 // count it, and a read of not every row to say which rows it leaves out. Four controls show that the
 // check fails: a table made in pg_catalog in a transaction that rolls back, as a later PostgreSQL could
 // add one, a query that no longer names pg_ts_config_map, a query that no longer counts pg_attrdef, and
-// a read of pg_attrdef, which is not every row, that says not which rows it leaves out. It also lists
-// each shared catalog on the test server (relisshared) and requires each to be in sharedCatalogOrphans,
-// with a count that the query makes of its rows that refer to an object that does not exist, or with a
-// reason that it needs none. Two controls show that this check fails: the list without pg_shdepend, and
-// a query that no longer makes the count of pg_shseclabel.
+// a read of pg_attrdef, which is not every row, that says not which rows it leaves out. It also makes
+// the cells of the references that the shared catalogs' rows hold from the test server's catalogs
+// (sharedCellsOf), and requires each cell to be in sharedCells: counted, with the count that the test
+// names it and that the query makes; read, where the test says that the query reads every row of the
+// catalog; or with a reason. Each counted or read cell must have a probe in sharedCellProbes. For each
+// cell, a control shows that the check fails without its entry, without its count in the query, and
+// without its probe; others show that it fails on a read of pg_shdepend that takes not every row, and
+// on a column that a later PostgreSQL adds.
 func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 	t.Parallel()
 	dsn := testdb.PlainDatabase(t, "rollback_check_catalogs")
@@ -4284,26 +4564,68 @@ func TestTheRecordProofReadsEachCatalogTableOrSaysWhyNot(t *testing.T) {
 			t.Errorf("problems = %q, want %q", got, want)
 		}
 	})
-	t.Run("each shared catalog counts its rows that refer to an object that does not exist or says why it need not", func(t *testing.T) {
-		shared := sharedCatalogs(ctx, t, conn)
-		if problems := sharedOrphanProblems(sharedCatalogOrphans, shared, catalogSchema); len(problems) > 0 {
-			t.Errorf("the record proof's counts of the rows of the %d shared catalogs that refer to an object that does not exist:\n%s", len(shared), strings.Join(problems, "\n"))
+	t.Run("each reference that a shared catalog's rows hold is counted or read in each cell, or has a reason", func(t *testing.T) {
+		columns := sharedColumns(ctx, t, conn)
+		cells, problems := sharedCellsOf(columns)
+		if len(problems) > 0 {
+			t.Fatalf("the shared catalogs' columns on the test server:\n%s", strings.Join(problems, "\n"))
 		}
-		t.Run("a shared catalog that the list leaves out", func(t *testing.T) {
-			orphans := maps.Clone(sharedCatalogOrphans)
-			delete(orphans, "pg_shdepend")
-			got := sharedOrphanProblems(orphans, shared, catalogSchema)
-			want := []string{"pg_catalog.pg_shdepend is a shared catalog, but the record proof counts none of its rows that refer to an object that does not exist, and the test gives no reason that it need not"}
+		if problems := sharedCellProblems(cells, sharedCells, sharedCellProbes, catalogReads, catalogSchema); len(problems) > 0 {
+			t.Errorf("the record proof's take of the %d cells of the references that the shared catalogs' rows hold:\n%s", len(cells), strings.Join(problems, "\n"))
+		}
+		check := func(t *testing.T, got, want []string) {
+			t.Helper()
 			if !slices.Equal(got, want) {
 				t.Errorf("problems = %q, want %q", got, want)
 			}
+		}
+		for _, cell := range cells {
+			t.Run("a control that breaks the cell "+cell.name, func(t *testing.T) {
+				matrix := maps.Clone(sharedCells)
+				delete(matrix, cell.name)
+				check(t, sharedCellProblems(cells, matrix, sharedCellProbes, catalogReads, catalogSchema),
+					[]string{"the rows of " + cell.name + " are neither counted nor read by the record proof, and the test gives no reason"})
+				if count, counted := strings.CutPrefix(sharedCells[cell.name], "counted by "); counted {
+					query := strings.ReplaceAll(catalogSchema, "select 'count', '"+count+"'", "select 'count', '"+count+" elsewhere'")
+					check(t, sharedCellProblems(cells, sharedCells, sharedCellProbes, catalogReads, query),
+						[]string{cell.name + "'s count, " + count + ", is not among the record proof's counts"})
+				}
+				if _, probed := sharedCellProbes[cell.name]; probed {
+					probes := maps.Clone(sharedCellProbes)
+					delete(probes, cell.name)
+					check(t, sharedCellProblems(cells, sharedCells, probes, catalogReads, catalogSchema), []string{cell.name + " has no probe that writes a row into it"})
+				}
+			})
+		}
+		t.Run("a read of pg_shdepend that takes not every row", func(t *testing.T) {
+			reads := maps.Clone(catalogReads)
+			read := reads["pg_shdepend"]
+			read.how = "each row of this database"
+			reads["pg_shdepend"] = read
+			var want []string
+			for _, cell := range cells {
+				if strings.HasPrefix(sharedCells[cell.name], "read: ") {
+					want = append(want, cell.name+" is listed as read, but the record proof does not read every row of pg_catalog.pg_shdepend")
+				}
+			}
+			if len(want) == 0 {
+				t.Fatal("no cell is listed as read: the control has nothing to break")
+			}
+			slices.Sort(want)
+			check(t, sharedCellProblems(cells, sharedCells, sharedCellProbes, reads, catalogSchema), want)
 		})
-		t.Run("a count that the query no longer makes", func(t *testing.T) {
-			name := sharedCatalogOrphans["pg_shseclabel"].count
-			got := sharedOrphanProblems(sharedCatalogOrphans, shared, strings.ReplaceAll(catalogSchema, "select 'count', '"+name+"'", "select 'count', '"+name+" elsewhere'"))
-			want := []string{"pg_catalog.pg_shseclabel's count of its rows that refer to an object that does not exist, " + name + ", is not among the record proof's counts"}
-			if !slices.Equal(got, want) {
-				t.Errorf("problems = %q, want %q", got, want)
+		t.Run("a column that a later PostgreSQL adds", func(t *testing.T) {
+			for _, added := range []sharedColumn{
+				{catalog: "pg_shdepend", column: "probe_ref", typ: "oid"},
+				{catalog: "pg_tablespace", column: "probe_owner", typ: "regrole", target: "pg_authid"},
+				{catalog: "pg_database", column: "probe_thing", typ: "oid", target: "pg_probe"},
+			} {
+				more, problems := sharedCellsOf(append(slices.Clone(columns), added))
+				if len(problems) > 0 {
+					t.Fatalf("sharedCellsOf = %q", problems)
+				}
+				check(t, sharedCellProblems(more, sharedCells, sharedCellProbes, catalogReads, catalogSchema),
+					[]string{"the rows of " + added.catalog + " " + added.column + " are neither counted nor read by the record proof, and the test gives no reason"})
 			}
 		})
 	})
