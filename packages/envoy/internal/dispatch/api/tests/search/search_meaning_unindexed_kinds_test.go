@@ -184,8 +184,11 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 			t.Errorf("%s, every meaning slot held, asked the embedder for %q, want no embedding call", row.target, text)
 		default:
 		}
-		api.ServerDetachedForTest(served).Wait()
-		if record := oneSearchRecord(t, database, "id = $1::uuid", answer.record); record.Shape != core.SearchShapeKeywordForTest {
+		record := testwait.Until(t, row.target+"'s own search record (the records of its id)", func() ([]testserver.StoredSearchRecord, bool) {
+			records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", answer.record)
+			return records, len(records) == 1
+		})[0]
+		if record.Shape != core.SearchShapeKeywordForTest {
 			t.Errorf("%s ran the shape %q, want %q", row.target, record.Shape, core.SearchShapeKeywordForTest)
 		}
 	}
