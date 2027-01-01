@@ -24,7 +24,7 @@ import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server, ServerWebSocket } from "bun";
 
 import { coveredByContract, isJsonMediaType, mediaTypeOf, offContract } from "./contract";
-import { type Ask, type Endpoint, respond } from "./endpoint";
+import { type Answer, type Ask, type Endpoint, respond } from "./endpoint";
 import { FAKE_TOKEN_HEADER } from "./launch";
 import { answerTo, type LiveClientFrame } from "./live";
 import { person, type World } from "./world";
@@ -76,7 +76,7 @@ const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/refer
 
 /** A refusal of a request for `path` in the form Dispatch writes it (`apirefusal.Write`): `code`
  *  and `error` as JSON, or under an /api/v2 root a problem whose title is the status's text. */
-function refusalFor(path: string, code: string, error: string, status: number): Sending {
+export function refusalFor(path: string, code: string, error: string, status: number): Answer {
   if (!PROBLEM_ROOTS.some((root) => path === root || path.startsWith(`${root}/`))) {
     return { body: { code, error }, status };
   }
@@ -434,6 +434,7 @@ export function startFake(options: FakeOptions): Fake {
         : Buffer.from(await request.arrayBuffer());
       const ask: Ask = {
         body,
+        headers: request.headers,
         method: request.method,
         path: url.pathname,
         query: url.searchParams,
