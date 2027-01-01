@@ -24,7 +24,6 @@ export interface JudgeFacts {
   subject: string;
   evidence: { link: string; text: string }[];
   cannotRead?: string;
-  readErrors?: string[];
 }
 
 function readOptions(ask: Record<string, unknown>): { label: string; description: string }[] {
