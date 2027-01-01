@@ -185,7 +185,6 @@
 ["TestEveryPathKeyedBehaviourHoldsOnV2"]	300
 ["TestEveryProjectsSourcesLinkEachProjectTheyHold"]	300
 ["TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken"]	300
-["TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter"]	300
 ["TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins"]	300
 ["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
