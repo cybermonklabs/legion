@@ -10,19 +10,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func RequireCreateProject(ctx context.Context, q Queryer, caller model.Actor, tie ProjectTie, project string) error {
+func RequireCreateProject(ctx context.Context, q Queryer, caller IssueWriter, project string) error {
 	viewer, carried := ViewerFrom(ctx)
 	if !carried {
 		var err error
-		if viewer, err = access.Resolve(ctx, q, caller); err != nil {
+		if viewer, err = access.Resolve(ctx, q, caller.Caller); err != nil {
 			return err
 		}
 	}
-	if tie.Tied() {
+	if tie := caller.CallerProject; tie.Tied() {
 		private, found, err := ProjectVisibility(ctx, q, project)
 		if err != nil {
 			return err
@@ -44,16 +42,13 @@ func (s *Server) AuthorizeStoredIssue(w http.ResponseWriter, r *http.Request, st
 	var issue struct {
 		Project string `json:"project"`
 	}
-	caller, _, admitted := AdmittedCallerOf(r)
-	tie, err := s.CallerProject(r)
-	switch {
-	case err != nil:
-	case !admitted:
-		err = ErrNoAdmittedCaller
-	default:
-		if err = json.Unmarshal(stored, &issue); err == nil {
-			err = RequireCreateProject(r.Context(), s.Database(), caller, tie, issue.Project)
-		}
+	caller, _, _ := AdmittedCallerOf(r)
+	writer, err := s.IssueWriterAs(r, caller, caller)
+	if err == nil {
+		err = json.Unmarshal(stored, &issue)
+	}
+	if err == nil {
+		err = RequireCreateProject(r.Context(), s.Database(), writer, issue.Project)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
