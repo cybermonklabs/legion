@@ -34,6 +34,15 @@ PACKAGES = {
 }
 
 
+def nearest_declared_part(package):
+    while package:
+        part = next((part for part, directories in MODULE['PARTS'].items() if package in directories), None)
+        if part:
+            return part
+        package = package.rpartition('/')[0]
+    return MODULE['REST']
+
+
 def load_tests(loader, tests, pattern):
     separate = set(os.environ.get("MAIN_CACHE_SEPARATE", "").split())
     if not separate:
@@ -46,11 +55,10 @@ class MainGroupsTest(unittest.TestCase):
         declared = [(part, directory) for part, directories in MODULE['PARTS'].items() for directory in directories]
         self.assertTrue(declared, 'PARTS declares no directory, so no routing is read')
         for part, directory in declared:
-            parent = directory.rpartition('/')[0]
             packages = {
                 directory: part,
                 f'{directory}/new-tomorrow': part,
-                f'{directory}-new-tomorrow': MODULE['part_of'](f'//{parent}:test'),
+                f'{directory}-new-tomorrow': nearest_declared_part(directory.rpartition('/')[0]),
             }
             for package, group in packages.items():
                 for prefix in ('', '@', '@@'):
