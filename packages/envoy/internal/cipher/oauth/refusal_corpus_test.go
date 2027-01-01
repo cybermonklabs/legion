@@ -3,6 +3,7 @@ package oauth_test
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -86,6 +87,9 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidScope, "A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeDeploys, oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
+	{oauth2.ErrServerError, "", nil, "exchange.go"},
+	{oauth2.ErrInvalidRequest, "Token is not valid or has expired.", nil, "authelia.com/provider/oauth2 handler/rfc8693/access_token_type_handler.go"},
+	{oauth2.ErrInvalidGrant, "No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.", nil, "pane_sessions.go"},
 }
 
 type policyRefusal struct {
@@ -119,6 +123,7 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s's tokens all name the session %s, which every pod of it may use, so its pods are registered for no name", []any{exchange.ErrSessionFixed, corpusAccount, exchange.FixedSessions("example-probe>example-probe-sender")}, kubernetesSource},
 	{"%w: the registration of %s names a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusAccount, 230, corpusSessionRule}, kubernetesSource},
 	{"%w: the registration of %s names a session %s", []any{exchange.ErrSessionInvalid, corpusAccount, exchange.DaemonSessionRule}, kubernetesSource},
+	{"%w: the registration of %s names a session %s", []any{exchange.ErrSessionInvalid, corpusAccount, exchange.PersonPodSessionRule}, kubernetesSource},
 	{"%w: %s ran %s, whose job is written in %s; an entry lists the workflow a job runs in", []any{exchange.ErrNoEntry, corpusRepository, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, "cybermonklabs/actions/.github/workflows/build.yaml@refs/heads/main"}, githubSource},
 	{"%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", []any{exchange.ErrClaimMissing, "example-org/other/" + corpusWorkflow + "@" + corpusRef, corpusRepository, corpusRef}, githubSource},
 	{"%w: no entry lists the workflow %s of %s on %s", []any{exchange.ErrNoEntry, corpusWorkflow, corpusRepository, corpusRef}, githubSource},
@@ -158,6 +163,7 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s named a session of %d bytes; %s", []any{exchange.ErrSessionInvalid, corpusRepository + "/" + corpusWorkflow, 230, corpusSessionRule}, policySource},
 	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusMachine, exchange.DaemonSessionRule}, policySource},
 	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusRepository + "/" + corpusWorkflow, exchange.DaemonSessionRule}, policySource},
+	{"%w: %s named a session %s", []any{exchange.ErrSessionInvalid, corpusMachine, exchange.PersonPodSessionRule}, policySource},
 	{"%w: the subject token carries no %s claim", []any{exchange.ErrClaimMissing, "repository"}, policySource},
 	{"%w: the subject token's %s claim is not a non-empty string", []any{exchange.ErrClaimMissing, "sub"}, policySource},
 	{"%w: %s's entry names no project, and the request named %s", []any{exchange.ErrProjectsFixed, corpusAccount, oauthwire.JoinProjects([]string{"DSP", "INFRA"})}, policySource},
@@ -168,6 +174,11 @@ var policyRefusals = []policyRefusal{
 	{"%w: %s's machine login was decided with member kind %d", []any{exchange.ErrApproverKindUnknown, corpusPerson, int(exchange.ApproverUnknown)}, policySource},
 	{"%w: %s is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead", []any{exchange.ErrRestrictedSignIn, corpusPerson}, policySource},
 	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
+}
+
+var heldRefusals = []policyRefusal{
+	{"%[1]s's credentials are held by Dispatch; they work again when %[1]s signs in to Dispatch, or when Dispatch can confirm %[1]s with Google again", []any{corpusPerson}, "../hold/verdict.go"},
+	{"Google's Workspace Directory no longer confirms %s; their credentials work again once it does", []any{corpusPerson}, "../hold/verdict.go"},
 }
 
 var corpusCodes = map[string]*oauth2.RFC6749Error{
@@ -242,6 +253,10 @@ func corpusDescriptions(t *testing.T) []string {
 	for _, refusal := range policyRefusals {
 		err := fmt.Errorf(refusal.format, refusal.args...)
 		out = append(out, oauth2.ErrInvalidRequest.WithHintf("The subject token was refused: %s.", err).GetDescription())
+	}
+	for _, refusal := range heldRefusals {
+		held := &oauth2.RFC6749Error{ErrorField: oauthwire.MembershipHeld, DescriptionField: fmt.Sprintf(refusal.format, refusal.args...), CodeField: http.StatusBadRequest}
+		out = append(out, held.GetDescription())
 	}
 	recorder := httptest.NewRecorder()
 	oauth.WriteRefusal(recorder, &oauth.Refusal{Status: 429, Code: "RATE_LIMITED", Message: corpusRateLimit})
