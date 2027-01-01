@@ -13,6 +13,7 @@ export const LEFT_OUT = {
   graph: "the reference graph now",
   issueReferences: "the issue's references now",
   coverage: "the spec's coverage now",
+  legion: "what Legion does with the issue now",
   liveness: "whether an agent runs now",
   unreadThreads: "unread threads",
   credentialRequests: "credential requests",

@@ -9,7 +9,7 @@ import type {
   IssueCoverage,
   IssueReferencesAnswer,
 } from "@legion/contracts";
-import type { ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
+import type { IssueReadV2, ReferenceSummaryV2 } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { actorText, deletedMark, editedMark, withEditedMark } from "../actor-text";
 import { textHead } from "../ask-answer";
@@ -154,6 +154,14 @@ export function issueCoverageOrReason(
   cut?: ReadCut
 ): Promise<IssueCoverage | string> {
   return presentOrUnavailable(cut, LEFT_OUT.coverage, () => client.issueCoverage(key));
+}
+
+export function legionStateOrReason(
+  client: DispatchClient,
+  key: string,
+  cut?: ReadCut
+): Promise<IssueReadV2 | string> {
+  return presentOrUnavailable(cut, LEFT_OUT.legion, () => client.issueLegion(key));
 }
 
 export async function graphSections(

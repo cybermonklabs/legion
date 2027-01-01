@@ -3077,6 +3077,61 @@ async function fieldOptionNames(user: UserEvent, label: string): Promise<string[
   return names;
 }
 
+test("the Type filter counts Check-ins after their rows have been read", async () => {
+  const user = userEvent.setup();
+  const quiet = replyRow("quiet", {
+    check_in: {
+      id: "check-in-1",
+      mark: { kind: "", since: null },
+      next_due_at: null,
+      state: "paused",
+    },
+  });
+  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation(async (query) => {
+    const read = await answerMyInbox(query);
+    if (!query?.check_ins) return read;
+    return {
+      ...read,
+      answer: {
+        ...read.answer,
+        items: [
+          {
+            at: read.asOf,
+            kind: "thread",
+            thread: { ...quiet, issue_status: "todo" },
+            type: "thread",
+          },
+        ],
+        total: 1,
+      },
+    };
+  });
+  const { queryClient, unmount } = renderInbox("/");
+  try {
+    await waitFor(() =>
+      expect(queryClient.getQueryState(inboxThreadsQuery().queryKey)?.status).toBe("success")
+    );
+    await openFilterFields(user);
+    await user.click(screen.getByRole("button", { name: "Filter by type" }));
+    const list = await screen.findByRole("listbox", { name: "Type options" });
+    await within(list).findByRole("option", { name: "Threads, 0 rows" });
+    const option = within(list).getByRole("option", { name: /^Check-ins/ });
+    expect(getMyInbox.mock.calls.some(([query]) => query?.check_ins)).toBe(false);
+    expect(option).toHaveAccessibleName("Check-ins");
+    expect(option).toHaveTextContent("Check-ins");
+    expect(option).not.toHaveTextContent("0");
+
+    await user.click(option);
+    await waitFor(() => expect(rowIds()).toEqual(["reply:quiet"]));
+    expect(getMyInbox.mock.calls.some(([query]) => query?.check_ins)).toBe(true);
+    if (screen.queryByRole("listbox", { name: "Type options" })) await user.keyboard("{Escape}");
+    expect(await fieldOptionNames(user, "Type")).toContain("Check-ins, 1 rows");
+  } finally {
+    unmount();
+    getMyInbox.mockRestore();
+  }
+});
+
 const COUNTED = /, \d+ rows?$/;
 
 test("no field draws a count while the thread read is out or refused, the Type list's ask types included, and the read's counts once it answers", async () => {
@@ -3116,6 +3171,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
           "Decision",
           "Approval",
           "Threads",
+          "Check-ins",
         ]);
         for (const label of ["Priority level", "Assignee"]) {
           const names = await fieldOptionNames(user, label);
@@ -3145,6 +3201,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Decision, 0 rows",
         "Approval, 0 rows",
         "Threads, 2 rows",
+        "Check-ins",
       ]);
       const priorities = await fieldOptionNames(user, "Priority level");
       expect(priorities.length, "Priority level's values").toBeGreaterThan(0);
@@ -3238,8 +3295,14 @@ test.each([
       const allCounted = dismissed === "answered" && answers === "answered";
       expect(await fieldOptionNames(user, "Type")).toEqual(
         allCounted
-          ? ["Question, 1 rows", "Decision, 0 rows", "Approval, 0 rows", "Threads, 2 rows"]
-          : ["Question", "Decision", "Approval", "Threads"]
+          ? [
+              "Question, 1 rows",
+              "Decision, 0 rows",
+              "Approval, 0 rows",
+              "Threads, 2 rows",
+              "Check-ins",
+            ]
+          : ["Question", "Decision", "Approval", "Threads", "Check-ins"]
       );
     } finally {
       unmount();
@@ -3554,7 +3617,7 @@ test.each(["held", "refused"] as const)(
       });
       await user.keyboard("{Escape}");
       for (const [label, values] of [
-        ["Type", 4],
+        ["Type", 5],
         ["Priority level", 5],
         ["Urgency", 5],
       ] as const) {
@@ -3567,6 +3630,9 @@ test.each(["held", "refused"] as const)(
           },
           `${label}, replies ${how}`
         ).toEqual({ notes: 0, values });
+        if (label === "Type") {
+          expect(within(listbox).getByRole("option", { name: /^Check-ins$/ })).toBeVisible();
+        }
         await user.keyboard("{Escape}");
       }
     } finally {

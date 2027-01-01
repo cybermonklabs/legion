@@ -19,6 +19,7 @@ import {
   reviewArtifact,
   rewriteAsk,
   snoozeAsk,
+  uploadIssueFile,
   withOpenedAsk,
 } from "./api";
 import { badgeOf, rewriteRule, rewriteText } from "./ask-card";
@@ -26,6 +27,7 @@ import { CARD_PARTS, drawnParts, expectOnePlaceEach, settledParts, watchParts } 
 import { recordClipboard } from "./clipboard";
 import { readsDocument } from "./document-reads";
 import { releaseModelCalls, setModelRules } from "./fake-model-helpers";
+import { versionPath } from "./file-kinds";
 import { listOf, listTrigger, pickFromList } from "./filters";
 import { expectNoteOverTheHead, expectWholeReason, headBand } from "./head-note";
 import { attachShot, drawer } from "./inbox-drawer";
@@ -1357,6 +1359,11 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
     project: "CARD",
     title: "Lease mirror: hand a refused lease back",
   });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode(LEASE_MAP),
+    contentType: "image/svg+xml",
+    name: "lease-map",
+  });
   const ask = await createAsk(
     issue.key,
     {
@@ -1367,11 +1374,14 @@ test("at 1440 px nothing under a picture in the question moves when the picture 
   );
   const gate = Promise.withResolvers<void>();
   let asked = 0;
-  await page.route(/\/artifacts\/lease-map\/versions\/1/u, async (route) => {
-    asked += 1;
-    await gate.promise;
-    await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
-  });
+  await page.route(
+    ({ pathname }) => pathname === versionPath(artifact),
+    async (route) => {
+      asked += 1;
+      await gate.promise;
+      await route.fulfill({ body: LEASE_MAP, contentType: "image/svg+xml" });
+    }
+  );
   const card = await openCard(page, 1440, ask.id);
   const picture = card.locator("[data-ask-question]").getByRole("img", { name: "Lease map" });
   await expect(picture, "the picture in the question").toHaveCount(1);

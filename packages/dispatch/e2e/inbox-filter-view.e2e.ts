@@ -181,3 +181,28 @@ test("the Threads tab's Filter and View list their fields as rows at 1440 and 39
     `the section switch ${Math.round(inner.x)} to ${Math.round(inner.x + inner.width)} px in the panel ${Math.round(box.x)} to ${Math.round(box.x + box.width)} px`
   ).toEqual({ left: true, right: true });
 });
+
+// SLOW(>=2s): a row of each kind seeded, and the Inbox read once in a window that takes a finger.
+test("by touch, a tap just above a field's search box goes to the box, and the field stays open", async ({
+  browser,
+}) => {
+  await seedEveryField();
+  await withAlice(
+    browser,
+    async (page) => {
+      await page.goto("/?assignee=everyone");
+      const panel = await openFilterPanel(page);
+      const field = panel.getByRole("button", { exact: true, name: "Filter by project" });
+      await field.press("Enter");
+      const search = panel.getByRole("combobox");
+      await expect(search).toBeFocused();
+      await search.blur();
+      const box = await search.boundingBox();
+      if (box === null) throw new Error("the field's search box is not drawn");
+      await page.touchscreen.tap(box.x + box.width / 2, box.y - 2);
+      await expect(field).toHaveAttribute("aria-expanded", "true");
+      await expect(search).toBeFocused();
+    },
+    { hasTouch: true, viewport: { height: 844, width: 390 } }
+  );
+});

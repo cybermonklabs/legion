@@ -5,6 +5,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickNamed } from "../../__tests__/list-picks";
 import {
@@ -79,6 +80,9 @@ const NO_TOOLTIPS: PageWords = {
 };
 
 test("the question is drawn whole, with its picture", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary([pictureDocument("rollout-png")])
+  );
   const view = draw(
     <Body
       ask={openAsk({
@@ -93,6 +97,7 @@ test("the question is drawn whole, with its picture", async () => {
     expect(body.getByText("The map shows both.")).toBeTruthy();
     expect(await body.findByRole("img", { name: "Rollout map" })).toBeTruthy();
   } finally {
+    getIssueSummary.mockRestore();
     view.unmount();
   }
 });
