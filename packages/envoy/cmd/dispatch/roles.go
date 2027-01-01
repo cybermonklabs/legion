@@ -65,6 +65,7 @@ const (
 	jobOwedIndexBuild
 	jobIndexBuildOverdueCheck
 	jobSearchIndexCompaction
+	jobSearchPagesWarm
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
 	jobTermStatisticsRefresh
@@ -76,7 +77,6 @@ const (
 	jobHNSWFreeze
 	jobEditNotices
 	jobBlockIndexReconciliation
-	jobDecisionStep
 	jobRefsFormsReconciliation
 	jobIssueAskRepair
 	jobGitHubReadsCopy
@@ -103,7 +103,6 @@ const (
 	jobSearchUpkeepRecount
 	jobSuggestionOutcomeSweep
 	jobCheckStates
-	jobDeliveryChangesAge
 	jobMaintenanceSweep
 	jobDeliveryResume
 	jobRegistryPrune
@@ -166,6 +165,7 @@ var jobs = [...]struct {
 	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
 	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
 	jobSearchIndexCompaction:          {"search index compaction", workerRole, nil, []string{"search-index-compaction"}},
+	jobSearchPagesWarm:                {"search pages warm-up", workerRole, nil, []string{"search-pages-warm"}},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
@@ -177,7 +177,6 @@ var jobs = [...]struct {
 	jobHNSWFreeze:                     {"HNSW freeze", workerRole, []string{"HNSW freeze"}, []string{hnswfreeze.Lease}},
 	jobEditNotices:                    {"edit notices", workerRole, []string{"edit notices"}, []string{"edit-notices"}},
 	jobBlockIndexReconciliation:       {"block index reconciliation", workerRole, []string{"block index"}, []string{docs.BlockIndexLease}},
-	jobDecisionStep:                   {"decision step", workerRole, nil, nil},
 	jobRefsFormsReconciliation:        {"refs forms reconciliation", workerRole, []string{"refs forms"}, []string{docs.RefsFormsLease}},
 	jobIssueAskRepair:                 {"issue ask repair", workerRole, []string{"issue ask repair"}, []string{"issue-ask-repair"}},
 	jobGitHubReadsCopy:                {"GitHub reads copy", workerRole, nil, nil},
@@ -204,7 +203,6 @@ var jobs = [...]struct {
 	jobSearchUpkeepRecount:            {"search upkeep recount", workerRole, nil, nil},
 	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
 	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
-	jobDeliveryChangesAge:             {"delivery changes age", workerRole, nil, nil},
 	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{conversations.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},

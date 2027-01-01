@@ -71,12 +71,25 @@ func noCluster(t *testing.T) accountgate.Opener {
 	}
 }
 
+// The comparison's Job names a list of the stores to come. Without that list the command asks nobody and fails.
+func TestAccountGateReadersNeedTheListThatTheCommandNames(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub", "--stores", filepath.Join(t.TempDir(), "stores.json")}
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if want := "envoy-infra accounts-compare: the list of the stores that this deploy makes: "; !strings.HasPrefix(stderr.String(), want) || stdout.Len() != 0 {
+		t.Errorf("stdout %q, stderr %q, want it to start with %q", stdout.String(), stderr.String(), want)
+	}
+}
+
 func TestAccountGateCompareIsACommandOfThisBinary(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	open := func() (kubernetes.Interface, error) { return nil, errors.New("no cluster here") }
 	args := []string{"accounts-compare", "--namespace", "envoy", "--statefulset", "envoy-nats", "--service", "envoy-hub"}
-	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), open); code != 1 {
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t, func(o *openers) { o.cluster = open })); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra accounts-compare: no cluster here\n"; stderr.String() != want || stdout.Len() != 0 {
@@ -99,6 +112,14 @@ func noStore(t *testing.T) seed.Stores {
 	}}}
 }
 
+func closed(t *testing.T, opened ...func(o *openers)) openers {
+	o := openers{stores: noStore(t), routes: noHub(t), stack: noStack(t), cluster: noCluster(t)}
+	for _, open := range opened {
+		open(&o)
+	}
+	return o
+}
+
 type brokenStdout struct{}
 
 func (brokenStdout) Write([]byte) (int, error) {
@@ -108,7 +129,7 @@ func (brokenStdout) Write([]byte) (int, error) {
 // If this test fails because it is brittle, delete it.
 func TestVersionItCannotPrintExitsOne(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 1 {
+	if code := run(context.Background(), []string{"--version"}, brokenStdout{}, &stderr, closed(t)); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if want := "envoy-infra: could not print the version: write /dev/stdout: bad file descriptor\n"; stderr.String() != want {
@@ -120,7 +141,7 @@ func TestVersionStandsAlone(t *testing.T) {
 	const canary = "SUCANARYNOTASEED"
 	var stdout, stderr bytes.Buffer
 	args := []string{"--version", canary}
-	if code := run(t.Context(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 2 {
+	if code := run(t.Context(), args, &stdout, &stderr, closed(t)); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
 	if stdout.Len() != 0 {
@@ -133,7 +154,7 @@ func TestVersionStandsAlone(t *testing.T) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
 	stderr.Reset()
-	if code := run(t.Context(), args[:1], &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 ||
+	if code := run(t.Context(), args[:1], &stdout, &stderr, closed(t)); code != 0 ||
 		strings.TrimSpace(stdout.String()) == "" || stderr.Len() != 0 {
 		t.Fatalf("version with the extra argument removed exited %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
@@ -142,7 +163,7 @@ func TestVersionStandsAlone(t *testing.T) {
 func TestECSTaskARNRefusesMissingMetadata(t *testing.T) {
 	t.Setenv("ECS_CONTAINER_METADATA_URI_V4", "")
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"ecs-task-arn"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+	code := run(t.Context(), []string{"ecs-task-arn"}, &stdout, &stderr, closed(t))
 	if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "ECS_CONTAINER_METADATA_URI_V4") {
 		t.Fatalf("ecs-task-arn outside ECS = exit %d, stdout %q, stderr %q, want exit 1 with a missing metadata error", code, stdout.String(), stderr.String())
 	}
@@ -150,7 +171,7 @@ func TestECSTaskARNRefusesMissingMetadata(t *testing.T) {
 
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0", code)
 	}
 	for _, line := range []string{
@@ -193,7 +214,7 @@ func TestHelpNamesVersion(t *testing.T) {
 			t.Fatalf("root help does not advertise %s", command)
 		}
 		var stdout, stderr bytes.Buffer
-		code := run(t.Context(), []string{command, "--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+		code := run(t.Context(), []string{command, "--help"}, &stdout, &stderr, closed(t))
 		if code != 0 || stdout.Len() != 0 {
 			t.Fatalf("%s help exited %d, stdout %q, stderr %q", command, code, stdout.String(), stderr.String())
 		}
@@ -210,7 +231,7 @@ func TestHelpNamesVersion(t *testing.T) {
 		stderr.Reset()
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		code = run(ctx, args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+		code = run(ctx, args, &stdout, &stderr, closed(t))
 		var result struct{ Result, Stage string }
 		err := json.Unmarshal(stdout.Bytes(), &result)
 		if code != 2 || stderr.Len() != 0 || err != nil || result.Result != "unknown" || result.Stage != "configuration" {
@@ -232,7 +253,7 @@ func TestHelpNamesVersion(t *testing.T) {
 			{nil, 1},
 		} {
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), append([]string{command}, row.extra...), &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+			code := run(t.Context(), append([]string{command}, row.extra...), &stdout, &stderr, closed(t))
 			if code != row.code || stdout.Len() != 0 {
 				t.Fatalf("%s %v exited %d, want %d without a task ARN, stdout %q, stderr %q", command, row.extra, code, row.code, stdout.String(), stderr.String())
 			}
@@ -243,14 +264,14 @@ func TestHelpNamesVersion(t *testing.T) {
 func TestHelpFindsAWSRoleToken(t *testing.T) {
 	const command = "aws-role-token"
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(t.Context(), []string{"--help"}, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("root help exited %d, want 0", code)
 	}
 	if !slices.Contains(strings.Fields(stderr.String()), command) {
 		t.Errorf("root help omits %s", command)
 	}
 	stderr.Reset()
-	if code := run(t.Context(), []string{command, "--help"}, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(t.Context(), []string{command, "--help"}, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("%s help exited %d, want 0", command, code)
 	}
 	const audience, token = "help-fixture", "fixture.help.role-token"
@@ -289,7 +310,7 @@ func TestHelpFindsAWSRoleToken(t *testing.T) {
 	check := func(want int) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), checkArgs, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != want ||
+		if code := run(t.Context(), checkArgs, &stdout, &stderr, closed(t)); code != want ||
 			stdout.Len() != 0 || stderr.Len() != 0 {
 			t.Fatalf("documented readiness command exited %d, want %d and no output", code, want)
 		}
@@ -308,7 +329,7 @@ func TestHelpFindsAWSRoleToken(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheCommandKnowsBothStores(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, stores, noHub(t), noStack(t), noCluster(t))
+	code := run(context.Background(), []string{"seed", "check", "--store", "elsewhere", "--name", "example"}, &stdout, &stderr, closed(t, func(o *openers) { o.stores = stores }))
 	if code != 2 {
 		t.Fatalf("exit %d, want 2", code)
 	}
@@ -325,7 +346,7 @@ func TestRoutesOpensTheHubItIsGiven(t *testing.T) {
 		return nil, errors.New("no kubeconfig here")
 	}
 	code := run(context.Background(), []string{"routes", "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", filepath.Join(t.TempDir(), "r.json")},
-		&stdout, &stderr, noStore(t), open, noStack(t), noCluster(t))
+		&stdout, &stderr, closed(t, func(o *openers) { o.routes = open }))
 	if code != 2 || opened.Namespace != "envoy" || opened.StatefulSet != "envoy-nats" || opened.Kubectl != "kubectl" {
 		t.Fatalf("exit %d, opened %+v; want 2 and envoy/envoy-nats through kubectl", code, opened)
 	}
@@ -339,7 +360,7 @@ func TestRenderPrintsToStdout(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	args := []string{"render", "metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS",
 		"--logical-name-prefix", "example-bus", "--json"}
-	if code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t)); code != 0 {
+	if code := run(context.Background(), args, &stdout, &stderr, closed(t)); code != 0 {
 		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `"logicalName": "example-bus-route-disconnect-filter"`) || stderr.Len() != 0 {
@@ -381,7 +402,7 @@ func TestRenderNatsStartScriptWithACallout(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		args := []string{"render", "nats-start-script", "--authorization-file", path,
 			"--config-header", "x", "--server-arg", "-js", "--config-path", "/tmp/n.conf"}
-		code := run(context.Background(), args, &stdout, &stderr, noStore(t), noHub(t), noStack(t), noCluster(t))
+		code := run(context.Background(), args, &stdout, &stderr, closed(t))
 		return stdout.String(), stderr.String(), code
 	}
 

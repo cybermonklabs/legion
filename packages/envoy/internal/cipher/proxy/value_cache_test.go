@@ -1213,9 +1213,9 @@ func (g *gatedGrants) AirlockConnection(ctx context.Context, placeholder string)
 	return g.fakeGrants.AirlockConnection(ctx, placeholder)
 }
 
-func (g *gatedGrants) AirlockReleasable(ctx context.Context, grantID string) error {
+func (g *gatedGrants) AirlockCheck(ctx context.Context, grantID string) (string, error) {
 	g.wait("release " + grantID)
-	return g.fakeGrants.AirlockReleasable(ctx, grantID)
+	return g.fakeGrants.AirlockCheck(ctx, grantID)
 }
 
 func (g *gatedGrants) AirlockValues(ctx context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {

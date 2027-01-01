@@ -6,12 +6,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/proxy.go
 +++ b/packages/envoy/internal/cipher/proxy/proxy.go
-@@ -60,7 +60,7 @@
- // stops waiting for them. They can still end a call when they answer. If a connection read
+@@ -62,7 +62,7 @@
  // crosses a grid moment, one catch-up read starts when it returns.
  // Generation changes trigger a separate policy check with its own deadline (decideWithin).
+ // Cached values that only aged out are checked without minting (carriedValues).
 -const watchInterval = 13 * time.Second
 +const watchInterval = 14 * time.Second
  
  // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
- // generation of a grant on each pod, and the policy version that says whether what a pod holds was
+ // generation of a grant on each pod, a check with no value read where the watch of carried calls

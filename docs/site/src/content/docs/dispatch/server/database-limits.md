@@ -106,6 +106,7 @@ Requests for which Dispatch builds no line, such as checks on `/healthz`, scrape
 It only measures: it refuses no request for the time its caller spent.
 A request under `/assets/` for a file that this build does not have has a line when Dispatch looks for the file among those of other builds, which the database keeps.
 It is charged to its `address`, since Dispatch reads no sign-in for it.
+A read of a script's source map has a line too, and is charged to its caller as a request of the API is.
 The caller is the first of these that applies:
 
 - `person`: a signed-in person, by login.
@@ -178,7 +179,6 @@ A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`, or through the registry of its advisory locks, `advisorystore`.
-The move of the delivery changes (`delivery.DrainPending`) queues its lock wait itself: it sends the lift of the default, the lock, the restore of the bound that was in force and the move together.
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch

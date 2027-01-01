@@ -49,6 +49,7 @@ const (
 	KeyDirVar                     = internal.KeyDirVar
 	RoleKeyFile                   = internal.RoleKeyFile
 	IdentityKubernetes            = internal.IdentityKubernetes
+	IdentityOIDC                  = internal.IdentityOIDC
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions

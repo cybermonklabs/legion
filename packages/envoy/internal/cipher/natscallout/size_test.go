@@ -39,7 +39,7 @@ var sizedKinds = []config.NATSServiceKind{
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
 	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
+	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -67,7 +67,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	r := &sizeRig{placementRig: newPlacementRig(t, kinds...)}
 	r.session = newSession(t, "01234567-89ab-7cde-8f01-23456789abcd", 15*time.Minute)
 	r.session.answer.Person, r.session.answer.Service = "", "example-fleet"
-	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration", Binding: "binding"}
+	r.session.answer.Records = oauthwire.TokenRecords{Request: "request", Credential: "credential", SignIn: "sign-in", Registration: "registration"}
 	r.deps.Introspect = introspector(r.session)
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Legacy, Link: linkOf("ses_a")}, nil, nil)
 	r.deps.Label = readLabel(newLabel(t, labelKey(1)))

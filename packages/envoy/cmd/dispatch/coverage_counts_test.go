@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
@@ -101,18 +100,6 @@ const coverageApplication = "dispatch-coverage"
 func coverageOptions(options dispatchOptions) dispatchOptions {
 	options.Env = namedApplication(options.Env, coverageApplication)
 	return options
-}
-
-// requireRecountHeld waits for a backend of the coverage server (coverageOptions) running the
-// recount of the components to queue behind hold, so no other backend's lock wait answers for it.
-func requireRecountHeld(t *testing.T, database *store.Store, hold pgx.Tx) {
-	t.Helper()
-	statement := embedqueue.RecountStatementOf("component")
-	if statement == "" {
-		t.Fatal("embedqueue counts no group of kind component, so no recount reads components")
-	}
-	t.Log("waiting for the server's recount to wait on the hold")
-	storetest.WaitForSessionBehind(t, database, hold, coverageApplication, statement)
 }
 
 func requireHeld(t *testing.T, hold pgx.Tx, what string) { //nolint:unused,nolintlint // used by the twobuild rows
@@ -508,61 +495,6 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_SERVER_URL":              "http://" + devSignInHost,
 }}
 
-func TestAServerListensBeforeItsRecountEnds(t *testing.T) {
-	t.Parallel()
-	for _, run := range []struct {
-		name    string
-		options dispatchOptions
-	}{{"no embedder", dispatchOptions{}}, {"the dev embedder", devEmbedderOptions}} {
-		t.Run(run.name, func(t *testing.T) {
-			t.Parallel()
-			database := coverageDatabase(t)
-			hold := coverageHold(t, database, "components")
-			process := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), coverageOptions(run.options))
-			requireRecountHeld(t, database, hold)
-			requireHealthy(t, process)
-			answer := process.coverage(t)
-			var kept model.SearchCoverage
-			if err := json.Unmarshal(answer.body, &kept); err != nil || answer.status != http.StatusOK ||
-				kept.Kinds.Issue.Items != 3 || kept.Kinds.DocumentBlock.Items != 2 {
-				t.Fatalf("while the recount is held the coverage route answers %s, want 200 with the counts the writes kept: 3 issues and 2 document windows", answer)
-			}
-			process.awaitLinesQueuedSoFar(t)
-			if process.loggedLine(coverageRecountedLine) {
-				t.Fatal("the recount ended while it was held")
-			}
-
-			endHold(t, hold)
-			process.awaitLoggedLine(t, coverageRecountedLine)
-			requireCoverageIsMains(t, process, database)
-		})
-	}
-}
-
-func TestARecountCutOffByAStopRunsAgainAtTheNextStart(t *testing.T) {
-	t.Parallel()
-	database := coverageDatabase(t)
-	// With no count kept, only a recount can make the route's counts main's again.
-	if _, err := database.Pool.Exec(context.Background(), `truncate search_coverage_counts, search_coverage_deltas`); err != nil {
-		t.Fatalf("empty the kept counts: %v", err)
-	}
-	hold := coverageHold(t, database, "components")
-	first := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, database), coverageOptions(dispatchOptions{}))
-	first.waitHealthy(t)
-	requireRecountHeld(t, database, hold)
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
-	if first.loggedLine(coverageRecountedLine) {
-		t.Fatalf("a recount cut off by a stop logged its end:\n%s", first.Output.String())
-	}
-	endHold(t, hold)
-
-	second := startDispatchProcess(t, storetest.CoverageClockDSN(t, database))
-	second.waitHealthy(t)
-	second.awaitLoggedLine(t, coverageRecountedLine)
-	requireCoverageIsMains(t, second, database)
-}
-
 func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -622,7 +554,19 @@ func upkeepSQLBool(t *testing.T, db *store.Store, sql string, args ...any) bool 
 
 func upkeepWaitFor(t *testing.T, db *store.Store, what, sql string, args ...any) {
 	t.Helper()
-	testwait.Eventually(t, what, func() bool { return upkeepSQLBool(t, db, sql, args...) })
+	upkeepWaitNudging(t, db, what, func(context.Context) error { return nil }, sql, args...)
+}
+
+func upkeepWaitNudging(t *testing.T, db *store.Store, what string, nudge func(context.Context) error, sql string, args ...any) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, what, func() (error, bool) {
+		var yes bool
+		if err := db.Pool.QueryRow(reading, sql, args...).Scan(&yes); err != nil || yes {
+			return err, yes
+		}
+		return nudge(reading), false
+	})
 }
 
 func readUpkeepCoverage(t *testing.T, p *dispatchProcess, path string) model.SearchCoverage {
@@ -667,11 +611,8 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 
 func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...any) {
 	t.Helper()
-	testwait.Eventually(t, what, func() bool {
-		if upkeepSQLBool(t, db, sql, args...) {
-			return true
-		}
-		upkeepExec(t, db, `select pg_notify('dispatch_test_block_index', '')`)
-		return false
-	})
+	upkeepWaitNudging(t, db, what, func(ctx context.Context) error {
+		_, err := db.Pool.Exec(ctx, `select pg_notify('dispatch_test_block_index', '')`)
+		return err
+	}, sql, args...)
 }

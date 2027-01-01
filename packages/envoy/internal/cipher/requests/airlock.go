@@ -1390,6 +1390,46 @@ func (m *Machine) AirlockValues(ctx context.Context, grantID string) (map[string
 	return got.values, got.version, err
 }
 
+// AirlockCheck runs AirlockValues' release checks of grantID and reads no value: the record chain,
+// the policy re-check, the max-grant, the profile fingerprint, the kind and the one-live-token tag
+// (releaseChecks), with the same grant ends and refusals as AirlockValues. It holds the committed
+// policy through the check without requiring a full value-release validation. It reads and mints
+// no value, writes no grant.used row, and answers the policy version the checks ran under.
+// The proxy uses it to decide carried calls at a policy switch and to watch a grant whose cached
+// values have aged out (carriedValues). The watch sees the same grant ends without asking GitHub
+// to mint a new token.
+//
+// A minted kind's grant is checked as mintedValues checks it before it mints: a kind this broker
+// serves, on a pod that can mint its token, a grant that is live and of the kind's entry. No token
+// is minted, and the version answered is the one mintedValues answers.
+func (m *Machine) AirlockCheck(ctx context.Context, grantID string) (string, error) {
+	if kind, id, minted := m.mintedKindOfGrant(grantID); minted {
+		set, err := m.airlockSet(ctx)
+		if err != nil {
+			return "", err
+		}
+		digest, served := kind.entry(set)
+		if !served || m.MintedTokens == nil || m.MintedKey == "" {
+			return "", ErrGrantNotLive
+		}
+		grant, err := kind.Grants.MintedByID(ctx, id)
+		if _, err := liveMinted(digest, grant, err); err != nil {
+			return "", err
+		}
+		if set == nil {
+			return "", nil
+		}
+		return set.ValuesVersion(), nil
+	}
+	return fenced(ctx, m, func(ctx context.Context) (string, error) {
+		checked, err := m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false)
+		if err != nil {
+			return "", err
+		}
+		return checked.set.ValuesVersion(), nil
+	})
+}
+
 // airlockValuesUnder is one run of AirlockValues under set, the set it captured.
 func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grantID string) (map[string]AirlockSecret, string, error) {
 	checked, err := m.preflight(ctx, set, grantID, "", "airlock")
@@ -1433,24 +1473,6 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 		return nil, "", err
 	}
 	return values, checked.set.ValuesVersion(), nil
-}
-
-// AirlockReleasable runs the release checks AirlockValues runs before it reads a value (preflight),
-// at the head's revision as they do, and answers their refusal, nil where a release of the grant is
-// allowed now. It reads and mints no value, so a provider that is slow or down holds it up nowhere, and
-// it ends a grant the checks end, as every release does. It releases nothing, so unlike a release it
-// needs no full validation of the head: after a reread of one name it would else wait for a listing of
-// the whole store, and an open call would end for that wait. The proxy asks it of the grant of a call
-// that is open when a policy activates. A minted grant has no such checks: its connection read answers
-// for it.
-func (m *Machine) AirlockReleasable(ctx context.Context, grantID string) error {
-	if _, _, minted := m.mintedKindOfGrant(grantID); minted {
-		return nil
-	}
-	_, err := fenced(ctx, m, func(ctx context.Context) (grantRelease, error) {
-		return m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false)
-	})
-	return err
 }
 
 // gitHubScopesBySlot is, by slot, the installation each slot of a GitHub name's value is of

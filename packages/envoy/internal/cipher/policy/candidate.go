@@ -183,7 +183,7 @@ func (c *Current) prepareBeside(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = c.readValues(ctx, func() error { return c.lock(context.WithoutCancel(ctx)) }, reads, first, nil)
+	_ = c.readValues(ctx, func() error { return c.lock(context.WithoutCancel(ctx)) }, reads, first, nil, readCause{})
 	return nil
 }
 
@@ -411,7 +411,7 @@ func (c *Current) SelectPrepared(ctx context.Context, head policyrev.Head) (bool
 	}
 	bounded, end := c.clk.WithTimeout(ctx, switchReads)
 	defer end()
-	_ = c.readValues(bounded, c.lockNow, reads, false, nil)
+	_ = c.readValues(bounded, c.lockNow, reads, false, nil, readCause{})
 	if bounded.Err() != nil && ctx.Err() == nil {
 		c.unsettled.Store(true)
 		select {

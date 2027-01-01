@@ -7,12 +7,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -544,7 +544,7 @@
+@@ -586,7 +586,7 @@
  		return
  	case askAllowed:
  		read = "release"
--		err = s.grants.AirlockReleasable(ctx, grant.GrantID)
+-		_, err = s.grants.AirlockCheck(ctx, grant.GrantID)
 +		// MUTANT: the release checks are not asked.
  	case askValues:
- 		reading.values, err = s.valuesFor(ctx, grant)
+ 		reading.values, err = s.carriedValues(ctx, grant)
  	}

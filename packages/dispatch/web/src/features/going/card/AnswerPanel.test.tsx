@@ -3,6 +3,7 @@ import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SEARCH_FAILED,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
@@ -284,6 +285,13 @@ test("a failed answer says why in words, and names the full answer only where th
     "Dispatch could not reach the model."
   );
   expect(screen.queryByTestId("going-answer-open")).toBeNull();
+});
+
+test("an answer whose search failed names the search and not the model", () => {
+  draw(answerOf([failure(GOING_ERROR_SEARCH_FAILED)]));
+  expect(screen.getByTestId("going-answer-error").textContent).toBe(
+    "The search for this answer failed."
+  );
 });
 
 test("a failed answer offering Open in panel names the full answer as its step", () => {

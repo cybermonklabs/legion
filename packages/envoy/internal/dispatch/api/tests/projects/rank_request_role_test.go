@@ -48,36 +48,6 @@ func newRankRig(t *testing.T) *testserver.PrivateProjectRig {
 	return rig
 }
 
-func routesOnRequests(t *testing.T, database *store.Store, served *api.ServerForTest, names ...string) http.Handler {
-	t.Helper()
-	deps := served.Deps
-	deps.Store = storetest.Request(t, database)
-	onRequests := map[string]http.HandlerFunc{}
-	for _, route := range api.ServerRoutesForTest(testserver.DirectServer(deps)) {
-		onRequests[route.Method+" "+route.Pattern] = route.Handler
-	}
-	mux := http.NewServeMux()
-	for _, route := range api.ServerRoutesForTest(served) {
-		name := route.Method + " " + route.Pattern
-		if !slices.Contains(names, name) {
-			continue
-		}
-		answer := onRequests[name]
-		route.Handler = func(w http.ResponseWriter, r *http.Request) {
-			viewer, err := served.CallerViewer(r)
-			if err != nil {
-				t.Errorf("read what the caller of %s sees: %v", name, err)
-				return
-			}
-			answer(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{
-				Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open,
-			})))
-		}
-		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
-	}
-	return mux
-}
-
 func rankOutsiderOn(t *testing.T, rig *testserver.PrivateProjectRig) (*store.Pool, store.Viewer) {
 	t.Helper()
 	return storetest.Request(t, rig.Database).Pool, store.Viewer{Person: rankOutsider, Sees: []string{apitest.BrokerTestProject}, Open: true}
@@ -106,7 +76,7 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	}
 
 	apitest.SeedExec(t, rig.Database, "close the stored revisions to requests", `alter table delivery_rank_project_revisions enable row level security`)
-	handler := routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
+	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 	for _, reader := range rankReaders {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
 		apitest.RequireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
@@ -169,7 +139,7 @@ func TestARankOrderReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot(t *testing.T) 
 			apitest.SeedExec(t, rig.Database, "an issue to do", `update issues set status = 'todo' where key = $1`, key)
 			handler := rig.Handler
 			if test.login == "a request" {
-				handler = routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
+				handler = testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 			}
 			read := func(reader string) *httptest.ResponseRecorder {
 				if reader == apitest.SnapshotReader && test.neverSigned {
@@ -248,7 +218,7 @@ func TestAPlanAnnouncesTheMergeThatItBindsToAnIssueThatItsWriterDoesNotSee(t *te
 			before := readHidden()
 
 			answer := httptest.NewRecorder()
-			routesOnRequests(t, rig.Database, rig.Served, "PUT /api/"+version+"/issues/{key}/plans/{id}").ServeHTTP(answer,
+			testserver.RoutesOnRequests(t, rig.Database, rig.Served, "PUT /api/"+version+"/issues/{key}/plans/{id}").ServeHTTP(answer,
 				rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{
 					Method: http.MethodPut, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + "/plans/" + uuid.NewString(),
 				}}), testserver.TourRequest{As: rig.Daemon, Body: map[string]any{
@@ -350,7 +320,7 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 	} {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
-		run := issues.NewIssueRunForTest(keys)
+		run := issues.NewIssueRunForTest(ctx, keys)
 		if err := reader.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
 			issues.IssueRunQueueForTest(&run, batch)
@@ -381,7 +351,7 @@ func TestIssueReadsAnswerTheRankRevisionsThatTheirReaderSees(t *testing.T) {
 	seen := map[string]int64{revised: 4100041, unrevised: 0}
 	every := maps.Clone(seen)
 	every[hidden] = 9700097
-	handler := routesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues", "GET /api/v1/issues/{key}", "GET /api/v2/issues/{key}")
+	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/issues", "GET /api/v1/issues/{key}", "GET /api/v2/issues/{key}")
 	for _, reader := range rankReaders {
 		want := seen
 		if reader.insider {

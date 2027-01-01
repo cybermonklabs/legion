@@ -1,11 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type {
+  Comment,
+  GraphReferences,
+  IssueAskRow,
+  IssueCoverage,
+  IssueDecisions,
+  IssueDetails,
+  IssueReferences,
+  MyRepliesResponse,
+} from "@legion/contracts";
 import { QueryClient, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
+import { documentReadHandler } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
@@ -17,16 +27,6 @@ import {
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { issueQuery, myRepliesKey } from "../../api/queries";
-import type {
-  Comment,
-  GraphReferences,
-  IssueAskRow,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  IssueReferences,
-  MyRepliesResponse,
-} from "../../api/types";
 import asksOpenBody from "../dashboard/fixtures/asks-open.json";
 import changesBody from "../dashboard/fixtures/changes.json";
 import coverageBody from "../dashboard/fixtures/coverage.json";
@@ -172,9 +172,10 @@ function serve(store: Store): void {
       throw new Error("no thread read here");
     })
   );
+  const recordOf = (id: string) => store.issue.artifacts?.find((each) => each.id === id);
   answerRequests(
-    artifactRecordHandler((id) => store.issue.artifacts?.find((each) => each.id === id)),
-    http.get("/api/v1/artifacts/:id/blocks", () => Response.json([])),
+    artifactRecordHandler(recordOf),
+    documentReadHandler(recordOf),
     http.get("/api/v1/issues/:key/references", () =>
       Response.json({
         linked_from: [],
@@ -254,7 +255,7 @@ function entry(): string | undefined {
 }
 
 function count(): Promise<HTMLElement> {
-  return screen.findByRole("button", { name: /^Waiting on you \(/ });
+  return screen.findByRole("button", { name: /^Waiting on you · / });
 }
 
 async function pressCount(user: UserEvent, by: "pointer" | "Enter"): Promise<void> {
@@ -287,7 +288,7 @@ async function focusOn(key: string, what: string): Promise<void> {
 
 async function expectCounts(length: number, { list = true }: { list?: boolean } = {}) {
   await waitFor(() => {
-    expect(screen.getByTestId("issue-whose-turn").textContent).toBe(`Waiting on you (${length})`);
+    expect(screen.getByTestId("issue-whose-turn").textContent).toBe(`Waiting on you · ${length}`);
     if (list) {
       expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe(String(length));
     }

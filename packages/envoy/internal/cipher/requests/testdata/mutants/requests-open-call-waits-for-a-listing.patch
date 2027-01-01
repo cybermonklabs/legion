@@ -5,12 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/requests/airlock.go
 +++ b/packages/envoy/internal/cipher/requests/airlock.go
-@@ -1343,7 +1343,7 @@
- 		return nil
+@@ -1422,7 +1422,7 @@
+ 		return set.ValuesVersion(), nil
  	}
- 	_, err := fenced(ctx, m, func(ctx context.Context) (grantRelease, error) {
--		return m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false)
-+		return m.releaseChecks(ctx, m.live(), grantID, "", "airlock", true) // MUTANT: as a release.
- 	})
- 	return err
- }
+ 	return fenced(ctx, m, func(ctx context.Context) (string, error) {
+-		checked, err := m.releaseChecks(ctx, m.live(), grantID, "", "airlock", false)
++		checked, err := m.releaseChecks(ctx, m.live(), grantID, "", "airlock", true) // MUTANT: as a release.
+ 		if err != nil {
+ 			return "", err
+ 		}

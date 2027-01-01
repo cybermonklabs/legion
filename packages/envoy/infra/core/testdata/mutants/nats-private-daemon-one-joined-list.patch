@@ -3,7 +3,7 @@
 # must fail: TestPrivateProjectsDaemonHoldsADaemonsRightsAlone/publish_into_every_inbox
 --- a/packages/envoy/infra/core/nats_callout.go
 +++ b/packages/envoy/infra/core/nats_callout.go
-@@ -145,11 +145,12 @@
+@@ -156,12 +156,13 @@
  
  func daemonGrantRefusal(u User) (field, entry string, wide bool) {
  	daemon := natsgrant.Daemon()
@@ -13,8 +13,9 @@
 -			return slices.Contains(daemon.Publish, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
 +			return slices.Contains(both, e) || natsgrant.DeletesDaemonEarlierConsumer(e)
  		},
--		func(e string) bool { return slices.Contains(daemon.Subscribe, e) || e == daemonEngineSubjects })
-+		func(e string) bool { return slices.Contains(both, e) || e == daemonEngineSubjects })
+ 		func(e string) bool {
+-			return slices.Contains(daemon.Subscribe, e) || e == natsgrant.DaemonEngineSubjects
++			return slices.Contains(both, e) || e == natsgrant.DaemonEngineSubjects
+ 		})
  }
  
- func grantRefusal(u User, publishes, hears func(entry string) bool) (field, entry string, wide bool) {

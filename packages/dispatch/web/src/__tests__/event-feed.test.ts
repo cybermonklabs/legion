@@ -8,7 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
+import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
 import { api } from "../api/client";
 import { subscribeReload } from "../api/event-compatibility";
 import {
@@ -43,19 +43,16 @@ import {
 } from "../api/queries";
 import { ownQuery, refreshQueries } from "../api/query-refresh";
 import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
-import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
-  askQuery,
   blockQuery,
-  commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-  messageQuery,
-} from "../features/refs/reference-target";
+} from "../features/refs/reference-queries";
+import { askQuery, commentQuery, messageQuery } from "../features/refs/reference-target";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2407,6 +2404,12 @@ test.each(["step.recorded", "plan.recorded"] as const)(
   }
 );
 
+test("a check-in reminder refreshes nothing and requests no reload", () => {
+  const incoming = eventsByType["check_in.reminded"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+});
+
 test.each(["access_group.changed", "github_repository.invalidated"] as const)(
   "a live %s requests no reload",
   (type) => {
@@ -2461,6 +2464,31 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     "check.state_changed",
     { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
     { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
+  ),
+  "check_in.changed": event(
+    "check_in.changed",
+    {
+      change: "created",
+      check_in_id: "check-in-1",
+      session_id: "s1",
+      state: "active",
+      thread_id: "comment-1",
+    },
+    { notify: false }
+  ),
+  "check_in.reminded": event(
+    "check_in.reminded",
+    {
+      check_in_id: "check-in-1",
+      due_at: "2026-12-30T12:00:00Z",
+      inserted_at: "2026-12-30T12:00:00.000000Z",
+      issue: "CORE-1",
+      recorded_at: "2026-12-30T12:00:01Z",
+      session_id: "s1",
+      text: "What merged since the last check-in?",
+      thread_id: "comment-1",
+    },
+    { actor: { id: "s1", kind: "session" }, issue_key: null, notify: false, project: "", seq: 0 }
   ),
   "node.changed": event(
     "node.changed",

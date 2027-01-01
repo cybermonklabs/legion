@@ -32,6 +32,7 @@ import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+import { issueIsUnread } from "../../components/list/UnreadDot";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -45,15 +46,12 @@ import {
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
-  pressClearance,
   pressClearanceAbove,
   pressClearanceStack,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
-import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
 import { ISSUES_NOT_LOADED, useIssueTableActions } from "./issues-table-actions";
@@ -85,8 +83,6 @@ import {
   ISSUE_ROW_ATTRIBUTE,
   ISSUE_ROWS_WAIT,
   type Item,
-  isEpic,
-  matchesFilters,
   matchesSearch,
   NOBODY_FACET,
   narrowsNothing,
@@ -104,10 +100,10 @@ import {
 } from "./issues-table-page";
 import { GroupRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
-import { issueIsUnread } from "./UnreadDot";
 import { usePriorityPick } from "./usePriorityPick";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
+const STACKED_ON_A_PHONE = ["key", "title"] as const;
 /** Status offers Done before the closed issues it would count are read. */
 const DONE_UNLOADED: ReadonlyMap<string, readonly string[]> = new Map([["status", ["done"]]]);
 /** The rows a table read in pages draws while the view asks for more than its read answers: none,
@@ -167,14 +163,13 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
  * `IssueTableStatusWaiting` keeps while the rest of the issues loads), Toolbar
  * (`IssueTableToolbar`: search, filters, the chips of every narrowing that is on - the chip of a
  * table showing only some rows among them - columns and view), Feedback (the line that says how a
- * table action went; an interrupted action's Finish and Dismiss; the warning that an epic's
- * creation got no answer, with Dismiss; and the warning that an epic of that title exists, with
- * Create anyway and Cancel new epic), Table (the rows, in their own box that scrolls sideways with
- * its key columns pinned at the left, the data-table exception of the Layout rule in
- * `packages/dispatch/ARCHITECTURE.md`, then the pager) and, while rows are ticked, Selection
- * (`IssueTableSelection`, over the page rather than in it). The action dialogs open over it. Each
- * group lays out its own entries; which rows' labels the reader opened is the table's
- * (`OpenedLabelsContext`), since a row the window stops drawing loses its own state.
+ * table action went, and an interrupted action's Finish and Dismiss), Table (the rows, in their
+ * own box that scrolls sideways with its key columns pinned at the left, the data-table exception
+ * of the Layout rule in `packages/dispatch/ARCHITECTURE.md`, then the pager) and, while rows are
+ * ticked, Selection (`IssueTableSelection`, over the page rather than in it). The question that
+ * Start next asks opens over it. Each group lays out its own entries; which rows' labels the
+ * reader opened is the table's (`OpenedLabelsContext`), since a row the window stops drawing
+ * loses its own state.
  */
 export function IssuesTable({
   empty,
@@ -301,18 +296,10 @@ export function IssuesTable({
   // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
-  const {
-    all,
-    allItems,
-    ancestry,
-    doneLoaded,
-    epics,
-    everyIssue,
-    issues,
-    listingError,
-    missingParents,
-    registry,
-  } = useIssueTableItems(listing, { openRead, readsRegistry, wantsDone });
+  const { allItems, doneLoaded, everyIssue, issues, listingError, registry } = useIssueTableItems(
+    listing,
+    { openRead, readsRegistry, wantsDone }
+  );
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
@@ -333,40 +320,23 @@ export function IssuesTable({
   // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
   const listingPress = useReadPress(false, () => listingError?.refetch());
-  const epicsPress = useReadPress(false, () => ancestry.refetch());
   const firstPress = useReadPress(false, () =>
-    Promise.all([
-      issues.refetch(),
-      userState.refetch(),
-      missingParents.length > 0 ? ancestry.refetch() : undefined,
-    ])
+    Promise.all([issues.refetch(), userState.refetch()])
   );
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
   const picked = view.selection;
-  const items = useMemo(() => {
-    const shown = allItems.filter(
-      ({ issue }) =>
-        (picked === null || picked.keys.has(issue.key)) &&
-        (!flags.needsYou || issue.open_asks > 0) &&
-        (!flags.unread || issueIsUnread(issue, userState.data?.[issue.key]?.last_read_seq ?? 0))
-    );
-    if (grouping[0] !== "epic") return shown;
-    // An epic is an ordinary row, except where it is already a group's heading. A heading is
-    // made by the children the table lists — the same filters and search it applies to every
-    // row — so an epic none of the listed rows belongs to keeps its own row rather than leaving
-    // the view with nothing to show it, select it or act on it.
-    const headings = new Set(
-      shown
-        .filter(
-          (item) =>
-            !isEpic(item.issue) && matchesFilters(item, filters) && matchesSearch(item, search)
-        )
-        .map(({ epicKey }) => epicKey)
-    );
-    return shown.filter(({ issue }) => !isEpic(issue) || !headings.has(issue.key));
-  }, [allItems, filters, flags.needsYou, flags.unread, grouping, picked, search, userState.data]);
+  const items = useMemo(
+    () =>
+      allItems.filter(
+        ({ issue }) =>
+          (picked === null || picked.keys.has(issue.key)) &&
+          (!flags.needsYou || issue.open_asks > 0) &&
+          (!flags.unread || issueIsUnread(issue, userState.data?.[issue.key]?.last_read_seq ?? 0))
+      ),
+    [allItems, flags.needsYou, flags.unread, picked, userState.data]
+  );
   // What the table is narrowed to, and the way back to every row: removing the chip clears
   // `only=` and leaves every other control where the reader set it. It is a chip of the control
   // row, beside the flags' and the columns', drawn by the same `filterChips` and named as they
@@ -426,17 +396,17 @@ export function IssuesTable({
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
   // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
   // the table for a landing of the bar's hand-off (`MarkedList`'s `bar`, below), and where the
-  // press that answers a dialog the bar opened arms that hand-off (`armAtBar`, below).
+  // press that answers a dialog the bar opened arms that hand-off (`confirmQuestion`, below).
   const barRef = useRef<HTMLElement>(null);
   // The bar's hand-off (`useLastMarkedPlace`): the checkbox of the issue marked last while the
   // table lists it, drawing its row first where the window has not (`drawRow`, below), out of
-  // sight or not. After a press that took that issue out of the view - off the list, or out of
-  // what the filters show, as Take out of epic does under the Epic
-  // filter: a row with any part of its mark in sight at its place, else the nearest before it,
-  // else the nearest after it. With no issue marked, as after a select-all from the table's head:
-  // the first row the reader can see below the sticky head. Each mark is shown whole at its
-  // nearest edge. `head` is a header cell: the cells stick, and the `thead` does not
-  // (`DataTable`). Else the table's own stop, with no scroll. A row the window has not drawn is
+  // sight or not. After a press that took that issue out of the view - off this page of the list,
+  // as Start next does to a row of a later page: a row with any part of its mark in sight at its
+  // place, else the nearest before it, else the nearest after it. With no issue marked, as after
+  // a select-all from the table's head: the first row the reader can see below the sticky head.
+  // Each mark is shown whole at its nearest edge. `head` is a header cell: the cells stick, and
+  // the `thead` does not (`DataTable`). Else the table's own stop, with no scroll. A row the
+  // window has not drawn is
   // out of their sight, so it is never where the focus lands in the place of an issue that went.
   // What the table's own actions say is leaving, read through a ref because they are read after
   // this hook (`useIssueTableActions`, below) and assigned there: each issue an action's writes
@@ -480,20 +450,16 @@ export function IssuesTable({
     return null;
   };
   // A control of the table's head - a column filter, or the list it opened in a portal of its
-  // own - goes with the table when a press in it sends the List back to its skeleton. Each notice
-  // under the toolbar is a container of its own for this hand-off (`HAND_OFF_CONTAINER`): the
-  // interrupted action's, with Finish and Dismiss; the unanswered epic's, with Dismiss; and the
-  // possible duplicate's, with Create anyway and Cancel new epic. A control a commit takes out of
-  // a notice that stays hands the focus to the control now at its place in that notice, else the
-  // one before it there: the other notices' controls are not counted. Each of these takes the
-  // focus only while the reader can see it; where none is in sight, the main content's own stop
-  // takes it with no scroll (`useFocusPlace`). Where the head or the notice holds no other
-  // control - it went with its control, as a notice goes with the button that answers it - this
-  // hand-off walks back over the main content from where that control stood (`walkBackInRegion`):
-  // to the control now at its place where neither of the two stands in a row (`atPlaceOf`) - after
-  // a notice that went, the first control of the notice after it - else to the nearest control
+  // own - goes with the table when a press in it sends the List back to its skeleton. The notice
+  // under the toolbar, the interrupted action's with Finish and Dismiss, is a container of its own
+  // for this hand-off (`HAND_OFF_CONTAINER`). The head takes the focus only on a control the
+  // reader can see; where none is in sight, the main content's own stop takes it with no scroll
+  // (`useFocusPlace`). Where the head or the notice holds no other control - it went with its
+  // control, as the notice goes with the button that answers it - this hand-off walks back over
+  // the main content from where that control stood (`walkBackInRegion`): to the control now at its
+  // place where neither of the two stands in a row (`atPlaceOf`), else to the nearest control
   // before it that the reader can see and that takes no typed text, so never into the search box.
-  // Only the head and the notices are counted: the selection bar, the rows and the dialogs each
+  // Only the head and the notice are counted: the selection bar, the rows and the dialog each
   // hand the focus on themselves. The handler sits on the List's section, which stays in every
   // branch, beside the capture handlers that arm it at a press inside the section (`armOnPress`):
   // React bubbles a column filter's portalled list's events to it too.
@@ -586,17 +552,7 @@ export function IssuesTable({
     notice,
     moved,
     leaving,
-    duplicateEpic,
-    setDuplicateEpic,
-    unansweredEpic,
-    dismissUnansweredEpic,
-    moveTo,
     startNext,
-    newEpic,
-    renameEpic,
-    mergeEpic,
-    naming,
-    cancelNaming,
     confirming,
     cancelConfirming,
     confirmed,
@@ -606,7 +562,6 @@ export function IssuesTable({
     dismiss,
   } = useIssueTableActions({
     listing,
-    issues: all,
     items: allItems,
     clearSelection: () => setSelection({}),
   });
@@ -616,49 +571,17 @@ export function IssuesTable({
   // the commit that lets an action's rows go would be read with the previous render's answer.
   leavingNow.current = leaving;
   // The bar's hand-off reads the press that armed it (`armHandOff`), and a press in a dialog is a
-  // press outside the bar. So the press that answers a dialog a press on the bar's own actions
-  // opened - the confirm of the List's question where the bar asked it (`origin` "bar"), and the
-  // submit of the name dialog the bar's New epic from these opened - arms the hand-off at the bar's
-  // root as well, as a pick in a list portalled out of the bar is armed there, before the action
-  // runs and holds that press (`perform`): the bar's going once the action's read settles is the
-  // reader's doing, and its hand-off puts the focus at the place of the row marked last rather
-  // than leave it on the page's body. A Cancel, an Escape, the confirm of a question no bar action
-  // opened and the rename dialog's submit arm nothing at the bar.
-  const armAtBar = (control: Element) => {
+  // press outside the bar. So the confirm of the question that the bar's Start next asked arms the
+  // hand-off at the bar's root as well, before the action runs and holds that press (`perform`):
+  // the bar's going once the action's read settles is the reader's doing, and its hand-off puts
+  // the focus at the place of the row marked last rather than leave it on the page's body. A
+  // Cancel or an Escape arms nothing at the bar.
+  const confirmQuestion = (control: HTMLButtonElement) => {
     const bar = barRef.current;
     if (bar !== null) armHandOff(control, bar);
-  };
-  // The element an epic group's Epic actions are drawn in, from the press on that group's Merge…
-  // (`askMerge`). A press in a dialog is a press outside the group's heading line too, so the
-  // confirm of a question the merge asked (`origin` "merge") arms the hand-off at those actions
-  // as well, as the bar's questions arm it at the bar: the line's going, once the merge has moved
-  // the epic's last issue out, is the reader's doing, and the table's hand-off hands the focus to
-  // the heading line now at that line's place (`issues-table-rows.tsx`'s `EpicActions`).
-  const mergeActions = useRef<Element | null>(null);
-  const askMerge = (from: string, into: string, actions: Element | null) => {
-    mergeActions.current = actions;
-    mergeEpic?.(from, into);
-  };
-  const confirmQuestion = (control: HTMLButtonElement) => {
-    if (confirming?.origin === "bar") armAtBar(control);
-    else if (confirming?.origin === "merge" && mergeActions.current !== null) {
-      armHandOff(control, mergeActions.current);
-    }
     confirmed();
   };
-  const nameNewEpic = (keys: readonly string[], name: string, control: HTMLElement) => {
-    armAtBar(control);
-    void newEpic?.(keys, { title: name });
-  };
 
-  // How many parents the walk could not read: every one of them when the walk itself failed,
-  // else the ones it named. The rest of the rows keep the epic they were read with.
-  const unreadableAncestors =
-    missingParents.length === 0
-      ? 0
-      : ancestry.isError
-        ? missingParents.length
-        : (ancestry.data?.unreadable.length ?? 0);
   const pageCount = table.getPageCount();
   // Held until the whole read of a listing read in pages is in: a link to the table's tenth page
   // of rows names rows the first page may not reach.
@@ -736,16 +659,6 @@ export function IssuesTable({
                 </Button>
               </p>
             ) : null}
-            {unreadableAncestors > 0 ? (
-              <p className={ERROR_LINE} role="alert">
-                Could not load {unreadableAncestors}{" "}
-                {unreadableAncestors === 1 ? "ancestor" : "ancestors"}; affected rows show Unknown
-                epic.{" "}
-                <Button onClick={epicsPress.onClick} variant="link">
-                  Retry loading ancestors
-                </Button>
-              </p>
-            ) : null}
             {wantsDone && everyIssue.isPending ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
                 Loading closed issues…
@@ -761,7 +674,7 @@ export function IssuesTable({
                 total={issues.total ?? 0}
               />
             ) : (
-              <IssueTableStatus epics={epics} items={allItems} table={table} />
+              <IssueTableStatus items={allItems} table={table} />
             )}
           </>
         ) : null}
@@ -803,38 +716,6 @@ export function IssuesTable({
                 </div>
               </section>
             ) : null}
-            {unansweredEpic ? (
-              <div {...HAND_OFF_CONTAINER}>
-                <LandedWithoutAnswer what={`The epic “${unansweredEpic}”`}>
-                  The selected issues have not been moved. Find the epic in the project before
-                  moving them.{" "}
-                  <Button onClick={dismissUnansweredEpic} variant="link">
-                    Dismiss
-                  </Button>
-                </LandedWithoutAnswer>
-              </div>
-            ) : null}
-            {duplicateEpic && newEpic ? (
-              <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
-                <p>{duplicateEpic.message}</p>
-                <div
-                  className={`flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
-                >
-                  <Button
-                    onClick={() =>
-                      void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
-                    }
-                    pending={busy}
-                    variant="link"
-                  >
-                    Create anyway
-                  </Button>
-                  <Button onClick={() => setDuplicateEpic(undefined)} variant="link">
-                    Cancel new epic
-                  </Button>
-                </div>
-              </div>
-            ) : null}
           </div>
         ) : null}
       </div>
@@ -873,7 +754,7 @@ export function IssuesTable({
               pager={ISSUE_TABLE_PAGER}
               scrollTestId="issues-table-scroll"
               size="compact"
-              stackColumn="title"
+              stackColumns={STACKED_ON_A_PHONE}
               trailingWidth={actions}
               unread={unread}
               waits={loadingRest ? ISSUE_ROWS_WAIT : undefined}
@@ -881,24 +762,13 @@ export function IssuesTable({
               {({ group, index, measure, row }) =>
                 row === undefined ? (
                   <GroupRow
-                    busy={busy}
                     columns={visibleColumns}
                     viewportWidth={boxWidth}
                     continued={group.continued}
-                    epics={epics}
                     grouping={grouping[0] ?? ""}
                     index={index}
                     measure={measure}
-                    onMerge={mergeEpic === undefined ? undefined : askMerge}
                     shown={group.shown}
-                    onRename={renameEpic}
-                    onStartAll={(key) =>
-                      startNext(
-                        allItems
-                          .filter((item) => item.epicKey === key)
-                          .map((item) => item.issue.key)
-                      )
-                    }
                     row={group.row}
                   />
                 ) : (
@@ -930,45 +800,19 @@ export function IssuesTable({
             }
             returnFocus={returnFocus}
             table={table}
-            epics={epics}
             busy={busy}
-            unansweredEpic={unansweredEpic}
             unread={unread}
             startNext={startNext}
-            moveTo={moveTo}
-            newEpic={newEpic}
           />
           {confirming === undefined ? null : (
             <ConfirmDialog
-              changes={confirming.changes}
-              confirmLabel={confirming.confirmLabel}
-              key={confirming.title}
+              confirmLabel="Start next"
               onCancel={cancelConfirming}
               onConfirm={confirmQuestion}
-              title={confirming.title}
+              title="Start these next?"
             >
-              {confirming.body}
+              {`${confirming.count} issues move to the head of Legion's queue, one write each.`}
             </ConfirmDialog>
-          )}
-          {naming === undefined ? null : naming.kind === "new" ? (
-            newEpic === undefined ? null : (
-              <EpicNameDialog
-                key="new-epic"
-                onCancel={cancelNaming}
-                onSubmit={(name, control) => nameNewEpic(naming.keys, name, control)}
-                submitLabel="Create epic"
-                title="Name the new epic"
-              />
-            )
-          ) : (
-            <EpicNameDialog
-              initial={naming.title}
-              key={`rename-${naming.key}`}
-              onCancel={cancelNaming}
-              onSubmit={(name) => renameEpic(naming.key, name)}
-              submitLabel="Rename epic"
-              title="Rename the epic"
-            />
           )}
         </AllInContext.Provider>
       ) : null}

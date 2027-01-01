@@ -743,13 +743,13 @@ updates as sessions follow and leave.
 ## Opening the Inbox as a drawer
 
 You don't have to leave a page to answer an ask. The `i` key opens the Inbox as a drawer over
-whatever page you're on, and so does a header button, which differs by screen width:
+whatever page you're on, and so does a **Peek** button, whose place differs by screen width:
 
-- **On a phone or a narrow window**, the sidebar collapses into a top header whose **Inbox**
-  badge (or **Inbox N**, once something is waiting) opens the drawer instead of navigating.
-- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and keeps
-  its own count; a separate **Peek** button beside it, with no count of its own, opens the drawer
-  instead.
+- **On a phone or a narrow window**, the sidebar collapses into a top header. **Peek** stands there
+  beside the **Inbox** badge (or **Inbox N**, once something is waiting), which opens the Inbox page.
+- **On a wide screen**, the sidebar's **Inbox** link still navigates to the Inbox page and shows
+  its own count. Point at it or focus it, and a **Peek** button takes the count's place; it opens
+  the drawer instead. On a touch screen **Peek** always shows beside the count.
 
 The drawer holds no second column at any width: every row is a card. The actions are the same:
 answer, ask back, snooze, read a thread or open a row
@@ -765,7 +765,9 @@ the page underneath never moves. The **Search asks** box is the drawer's own: th
 you type there, and it narrows the drawer alone. The thread order and the bands you folded are
 shared with the page as well, since they belong to your browser.
 
-`Escape` closes the drawer before it closes anything else behind it, and returns focus to the
+With the focus inside a card, such as in a thread's reply box or on its **Send**, `Escape` goes
+back to the card's row, and the words stay in the box. From the row, `Escape` leaves the row. The
+next `Escape` closes the drawer before it closes anything else behind it, and returns focus to the
 button that opened it. Clicking outside the drawer closes it too. The button isn't offered on the
 Inbox page itself, since the page already shows everything the drawer would.
 

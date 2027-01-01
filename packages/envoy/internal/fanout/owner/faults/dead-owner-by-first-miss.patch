@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/owner/look.go b/packages/envoy/internal/fanout/owner/look.go
+--- a/packages/envoy/internal/fanout/owner/look.go
++++ b/packages/envoy/internal/fanout/owner/look.go
+@@ -143,7 +143,7 @@
+ 	gone := make([]bool, len(listed))
+ 	each(len(listed), func(i int) {
+ 		entry, err := p.liveness.ReadFromLeader(ctx, listed[i])
+-		gone[i] = err == nil && entry.Kind == bus.LeaderMarker
++		gone[i] = err != nil || entry.Kind == bus.LeaderMarker
+ 	})
+ 	var live []string
+ 	for i, process := range listed {

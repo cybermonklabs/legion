@@ -61,18 +61,15 @@ type attempt struct {
 	done                     bool
 	granted                  bool
 	refused                  bool
+	keys                     *KeyAnswer
 	rankGrants               []string
 	ownerGrant               string
+	site                     takeSite
 	ownerGrants              map[string]struct{}
-	site                     string
 }
 
 func newAttempt(t Take) *attempt {
-	a := &attempt{take: t, metrics: activeMetrics.Load()}
-	if recording() {
-		a.site = callSite()
-	}
-	return a
+	return &attempt{take: t, metrics: activeMetrics.Load(), site: siteOfTake()}
 }
 
 func (a *attempt) context(ctx context.Context) context.Context {
@@ -144,8 +141,13 @@ func (t *Take) unheld(state *connection) func(yield func(int, lockID) bool) {
 		mode = Exclusive
 	}
 	return func(yield func(int, lockID) bool) {
+		place := 0
 		for idx, id := range t.members {
 			id.mode = mode
+			if t.modes != nil {
+				id.mode = t.modes[place]
+			}
+			place++
 			if state != nil && t.statement.Scope == Transaction && state.holdsTransaction(id) {
 				continue
 			}
@@ -189,11 +191,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 	}
 	var waits uint8
 	var holds [3]*hold
-	rec := state != nil && recording()
-	var held, takes []Taken
-	if rec {
-		held = state.heldClasses()
-	}
+	record := newTakeRecord(a, state)
 	for idx, id := range t.unheld(state) {
 		row, key := id.row, id.key
 		if timers != nil && waits&(1<<idx) == 0 {
@@ -208,10 +206,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			if timers != nil {
 				h.metric = timers.hold
 			}
-			if rec {
-				h.class, h.site = classOf(ctx, row, key), a.site
-				takes = append(takes, Taken{h.class, h.site})
-			}
+			h.recorded = record.take(ctx, row, key)
 			holds[idx] = h
 		}
 		h := holds[idx]
@@ -227,12 +222,13 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			h.end(at)
 		}
 	}
-	if len(takes) != 0 {
-		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried})
-	}
+	record.end()
 }
 
 func (a *attempt) hasGrant(key string) bool {
+	if a.keys != nil {
+		return a.keys.grants(key)
+	}
 	if a.take.statement.Mode != Tried || a.take.answersGrants {
 		return true
 	}
@@ -256,11 +252,11 @@ type lockID struct {
 }
 
 type hold struct {
-	row         *Row
-	started     time.Time
-	metric      *metrics.Histogram
-	ended       atomic.Bool
-	class, site string
+	row      *Row
+	recorded recordedTake
+	started  time.Time
+	metric   *metrics.Histogram
+	ended    atomic.Bool
 }
 
 func (h *hold) end(at time.Time) {
@@ -561,7 +557,8 @@ func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQ
 
 // TraceBatchStart starts the connection's count of the batch's traced answers (TraceBatchQuery),
 // whose next statement RefreshLiftedPrepares takes for the one a 0A000 answers while no query is
-// open on the connection, and marks the takes of a part that Batch.Send sent as traced. It sets no
+// open on the connection, and marks the takes of a part that Batch.Send sent as traced, and each
+// statement over keys of the part's batch, those of its later parts included. It sets no
 // S: pgx calls it before deallocation and preparation. The opening T0 query's rewriter later arms
 // this part's write capture; the part reads S from that capture at its first answer
 // (sentPart.readS).
@@ -572,18 +569,33 @@ func (tracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 		for _, a := range p.attempts {
 			a.traced = true
 		}
+		for _, k := range p.keys {
+			k.attempt.traced = true
+		}
 	}
 	return ctx
 }
 
+// TraceBatchQuery times and records each take of a part that Batch.Send sent as pgx reads it
+// (attempt.finish). A take that is the first statement of its pgx batch, which pgx answers no
+// complete result but a failure that is not the server's, a fatal one of the server's, or one that
+// closed the connection, holds nothing: pgx did not send that pgx batch, or the connection broke or
+// ended, or the part's context ended, before the take answered. It observes no wait and starts no
+// hold, and counts as cancelled where the part's context ended (attempt.cancel), as a statement
+// over keys first in its pgx batch does (Batch.QueueKeys). A take that fails on the server, not
+// fatally, with its connection left open keeps its own failure and its wait.
 func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
 	s := tracked(conn)
 	if s.batch != nil && s.batchIndex < s.batch.Len() {
-		q := s.batch.QueuedQueries[s.batchIndex]
+		q, first := s.batch.QueuedQueries[s.batchIndex], s.batchIndex == 0
 		s.batchIndex++
 		if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil {
 			if a := p.openTake(q.SQL); a != nil {
-				a.finish(ctx, conn, s, time.Now(), data.Err, true)
+				if first && data.CommandTag.String() == "" && p.heldNothing(conn, data.Err) {
+					p.unrun(a, s, data.Err)
+				} else {
+					a.finish(ctx, conn, s, time.Now(), data.Err, true)
+				}
 			}
 		}
 	}
@@ -595,9 +607,11 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 // TraceBatchEnd ends one pgx batch of a part that Batch.Send sent. Where the part's context ended
 // the batch, each take of the part that has not answered is cancelled (attempt.cancel). Otherwise
 // a take whose statement has not run stays open on the connection, for a later pgx batch of the
-// same transaction that runs it to time and record it, as a sender that sends the part as several
-// pgx batches does. The end of the transaction or of the connection abandons each take still open
-// (connection.endTx), and so does the close of the part's results.
+// same transaction that runs it to time and record it, as a sender that keeps Batch.Send's rule
+// and sends the part as several pgx batches does. The close of the part's results abandons each
+// take still open, and so does the end of its connection (connection.endTx). Where the part's
+// context ended the batch, each statement over keys of the part's batch (QueueKeys) that has not
+// answered is cancelled too, in this part or a later one.
 func (tracer) TraceBatchEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchEndData) {
 	s := tracked(conn)
 	if p, _ := ctx.Value(batchKey{}).(*sentPart); p != nil && s.batch != nil {

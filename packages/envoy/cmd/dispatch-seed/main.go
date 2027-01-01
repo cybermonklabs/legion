@@ -16,10 +16,7 @@
 // server started on the seeded database rewrites none of those; a server that rewrote them would
 // make the two sides of a before-and-after measurement two different data sets. Each asks and
 // ask_followers row names its ask's node, and no issue holds an ask the server's ask repair
-// (api.RunIssueAskRepair) would withdraw or restore, so neither the decisions step's first phase
-// (graphcensus.BackfillObjects) nor that repair acts on a seeded row. No block ask names its issue's
-// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
-// and /healthz answers decisions_step_owed 0. Where the schema has meaning vectors, the seed
+// (usecases.RunIssueAskRepair) would withdraw or restore. Where the schema has meaning vectors, the seed
 // creates the partition of each project that may have one (expert-press has two private projects,
 // which have none) after creating its projects and before writing vectors, so the
 // server's first partition pass has no seeded vectors to move or owners to repair. The release
@@ -34,10 +31,10 @@
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
 // figures are production's own, per issue Legion worked: they are sized so that the admission page
-// of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
+// of the project at --scale 1 is at least production INFRA's (legionPlan.page).
 //
-// The seed opens every connection with statement_timeout=0: openSeedStore opens its store with
-// store.WithNoStatementTimeout, which sends that startup parameter in place of the role's
+// The seed opens every connection with statement_timeout=0: openSeedStore puts that setting in the
+// configuration of its store, so each connection sends it at its start in place of the role's
 // default, and every pool the store opens copies it. The role that migrates
 // the database gets a 30 s default (migration 20261224031500_role_statement_timeout), which bounds
 // a server's statements, while the seed is a one-off bulk load of a database it alone writes, whose
@@ -78,6 +75,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/pgdsn/pgdsnflag"
 )
 
@@ -219,11 +217,7 @@ func Seed(ctx context.Context, options Options) error {
 	if out == nil {
 		out = io.Discard
 	}
-	var opts []store.OpenOption
-	if options.ApplicationName != nil {
-		opts = append(opts, store.WithApplicationName(*options.ApplicationName))
-	}
-	database, err := openSeedStore(ctx, options.DatabaseURL, opts...)
+	database, err := openSeedStore(ctx, options.DatabaseURL, options.ApplicationName)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
@@ -241,6 +235,12 @@ func Seed(ctx context.Context, options Options) error {
 		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes: %w", err)
 		}
+	}
+	if held, err := schemaCarriesTable(ctx, database, "embedding_queue"); err != nil {
+		return err
+	} else if !held {
+		return errors.New("the database has no table embedding_queue, in which the seed writes each text that waits for its vector; " +
+			"migrate it to legion-envoy-v65.6.0 or later, or seed it without --no-migrate")
 	}
 	return withLaterObjects(ctx, database, func() error {
 		_, err := seed(ctx, database, options.Sizes, out)
@@ -360,8 +360,27 @@ func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer
 
 var seedTables = []string{"projects", "issues"}
 
-func openSeedStore(ctx context.Context, databaseURL string, opts ...store.OpenOption) (*store.Store, error) {
-	return store.Open(ctx, databaseURL, append(opts, store.WithNoStatementTimeout())...)
+func openSeedStore(ctx context.Context, databaseURL string, applicationName *string) (*store.Store, error) {
+	config, err := seedConfig(databaseURL, applicationName)
+	if err != nil {
+		return nil, err
+	}
+	return store.OpenConfig(ctx, config)
+}
+
+// seedConfig is what the store reads in databaseURL, with no statement timeout and with applicationName where one is
+// given. It sets them on the configuration and leaves the URL alone: pgx reads some URLs in another way than net/url.
+func seedConfig(databaseURL string, applicationName *string) (*pgxpool.Config, error) {
+	config, err := store.ReadConfig(databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	params := config.ConnConfig.RuntimeParams
+	if applicationName != nil {
+		pgdsn.SetRuntimeParam(params, "application_name", *applicationName)
+	}
+	pgdsn.SetRuntimeParam(params, "statement_timeout", "0")
+	return config, nil
 }
 
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {

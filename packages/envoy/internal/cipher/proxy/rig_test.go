@@ -213,7 +213,7 @@ const noAcmeValue = "the broker released no " + githubAcmeSlot + " value for " +
 var databaseDown = errors.New("failed to connect to `user=broker database=broker`: 10.20.0.7:5432 (db.internal): dial error: timeout")
 
 // fakeGrants is the proxy's GrantSource: the reads of requests.Machine, answered from maps a
-// row writes, and a count of how often the values were read.
+// row writes, and a count of how often the values were read and the grants checked.
 type fakeGrants struct {
 	mu          sync.Mutex
 	connections map[string]requests.AirlockConnection
@@ -222,6 +222,7 @@ type fakeGrants struct {
 	valuesErr   error
 	releaseErr  error
 	valueCalls  map[string]int
+	checkCalls  map[string]int
 	connCalls   int
 	// version is the version of the values this process hands out now (requests.Machine's
 	// PolicyVersion), which every read of them answers as the one it ran under. A row moves it to play
@@ -267,6 +268,7 @@ func newFakeGrants() *fakeGrants {
 		refusals:    map[string]error{},
 		values:      map[string]map[string]requests.AirlockSecret{testGrantID: storedValues(workerName, workerValue)},
 		valueCalls:  map[string]int{},
+		checkCalls:  map[string]int{},
 		version:     "policy-v1",
 		access:      map[string]string{},
 		rules:       testRules(),
@@ -421,15 +423,6 @@ func (f *fakeGrants) AirlockConnection(ctx context.Context, placeholder string) 
 	return conn, nil
 }
 
-// AirlockReleasable is the release checks of AirlockValues with no value read, so it runs under the
-// policy at the head as they do.
-func (f *fakeGrants) AirlockReleasable(context.Context, string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.learnLocked()
-	return f.releaseErr
-}
-
 // AirlockValues runs under the policy at the head, as the broker's release checks do, so it switches
 // this process first.
 func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[string]requests.AirlockSecret, string, error) {
@@ -446,6 +439,19 @@ func (f *fakeGrants) AirlockValues(_ context.Context, grantID string) (map[strin
 	held := map[string]requests.AirlockSecret{}
 	maps.Copy(held, f.values[grantID])
 	return held, f.version, nil
+}
+
+// AirlockCheck runs the fake's release checks under the policy at the head and records the check
+// separately from value reads (checkReads).
+func (f *fakeGrants) AirlockCheck(_ context.Context, grantID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.learnLocked()
+	f.checkCalls[grantID]++
+	if f.releaseErr != nil {
+		return "", f.releaseErr
+	}
+	return f.version, nil
 }
 
 func (f *fakeGrants) PolicyVersion() string {
@@ -491,6 +497,13 @@ func (f *fakeGrants) valueReads(grantID string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.valueCalls[grantID]
+}
+
+// checkReads is how often grantID was checked with no value read (AirlockCheck).
+func (f *fakeGrants) checkReads(grantID string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.checkCalls[grantID]
 }
 
 // refuseConnection is what the broker answers for a placeholder from here on: the refusal a

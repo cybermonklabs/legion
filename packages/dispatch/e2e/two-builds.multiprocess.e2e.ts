@@ -69,6 +69,13 @@ import {
 } from "./test";
 import { PNG_RED } from "./tiny-pictures";
 import {
+  type ErrorAnswers,
+  endedCodeNames,
+  noErrorAnswers,
+  recordErrorAnswer,
+  refusalsOf,
+} from "./two-builds-answers";
+import {
   type Dist,
   distCommit,
   lazyFiles,
@@ -520,6 +527,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const machinesPage = hasChunk(dist, "MachinesPage");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
@@ -655,10 +663,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/machines",
-      shows: (page) => [
-        heading(page, "Machines"),
-        page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
-      ],
+      shows: (page) =>
+        machinesPage
+          ? [
+              heading(page, "Machines"),
+              page.locator(`[data-testid="machine-row"][data-machine="${machine}"]`),
+            ]
+          : [
+              heading(page, "Agents"),
+              page
+                .getByTestId("agents-machine-heading")
+                .getByRole("link", { exact: true, name: machine }),
+            ],
       url: "/machines",
     },
     {
@@ -698,6 +714,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       after: async (page) => {
+        const composer = page.getByRole("form", { name: "Comment composer" });
+        const draft = composer.getByRole("textbox", { exact: true, name: "Comment" });
+        await draft.fill(`[@${session.title}](dispatch://agent/${session.session_id})`);
+        try {
+          await expect(composer.getByRole("list", { name: "Mention targets" })).toHaveText(
+            `session:${session.session_id}`
+          );
+        } finally {
+          await draft.clear();
+        }
         if (!drawsDatePicker) return;
         const field = commentField(page);
         await field.pressSequentially("@date");
@@ -938,7 +964,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/credentials/machine",
-      shows: (page) => [heading(page, "Enter machine login code")],
+      shows: (page) => [
+        heading(page, "Machine logins").or(heading(page, "Enter machine login code")),
+      ],
       url: "/credentials/machine",
     },
     {
@@ -1047,21 +1075,14 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
-interface VisitReads {
-  readonly ended: { readonly route: string; readonly said: string }[];
-  readonly refused: string[];
+interface VisitReads extends ErrorAnswers {
   readonly unanswered: Set<Request>;
 }
-
-const endedCodes = [
-  ["API_V1_ENDED", "/api/v1/"],
-  ["API_ROUTE_ENDED", "/api/v2/"],
-] as const;
 
 function watchReads(page: Page, dist: Dist) {
   const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
   const visitOf = new WeakMap<Request, VisitReads>();
-  const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
+  const nextVisit = (): VisitReads => ({ ...noErrorAnswers(), unanswered: new Set() });
   let visit = nextVisit();
   let leaving = false;
   page.on("framenavigated", (frame) => {
@@ -1090,22 +1111,16 @@ function watchReads(page: Page, dist: Dist) {
     const reads = visitOf.get(request);
     if (reads === undefined) return;
     if (response.status() >= 400) {
-      const { pathname } = new URL(request.url());
-      const route = `${request.method()} ${pathname}`;
-      const body: { readonly code?: string; readonly error?: string } | null = await response
-        .json()
-        .catch(() => null);
-      if (
-        releasePage &&
-        response.status() === 410 &&
-        endedCodes.some(([code, prefix]) => body?.code === code && pathname.startsWith(prefix))
-      ) {
-        reads.ended.push({ route, said: body?.error ?? "" });
-      } else {
-        reads.refused.push(
-          `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
-        );
-      }
+      recordErrorAnswer(
+        reads,
+        {
+          body: await response.text().catch(() => null),
+          method: request.method(),
+          pathname: new URL(request.url()).pathname,
+          status: response.status(),
+        },
+        releasePage
+      );
     }
     reads.unanswered.delete(request);
   });
@@ -1139,7 +1154,7 @@ async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly st
   await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
   await expect(page.locator("#root")).not.toBeEmpty();
   await expect(page.getByTestId("error-boundary")).toHaveCount(0);
-  return reads.refused;
+  return refusalsOf(reads);
 }
 
 interface ExcusedVisit {
@@ -1153,7 +1168,7 @@ function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
 
 function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
   const said = [
-    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodes.map(([code]) => code).join(" or ")}`,
+    `${where}: ${excused.length} visits excused for a route that answered 410 ${endedCodeNames}`,
     ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
   ].join("\n");
   test.info().annotations.push({ description: said, type: "excused visits" });

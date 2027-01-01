@@ -1,9 +1,10 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -405,7 +405,7 @@
- 		if err == nil {
- 			r.Answer = Answer{Outcome: Stored, Seq: ack.Sequence}
- 			pos.seq, pos.at = ack.Sequence, r.At
+@@ -558,7 +558,7 @@
+ 		if answer := classify(ack, err); answer.Outcome == Stored {
+ 			r.Answer = answer
+ 			pos.seq, pos.condition, pos.at = ack.Sequence, ack.Sequence, r.At
 -			if r.isRemoval() {
 +			if false {
  				own := r

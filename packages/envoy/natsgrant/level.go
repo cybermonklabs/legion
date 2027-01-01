@@ -109,6 +109,10 @@ func builderOwner(name, key string) ConsumerOwner {
 		return TopologyOwner()
 	case writerFanout:
 		return FanoutOwner()
+	case writerCatchupStore:
+		return CatchupStoreOwner()
+	case "SessionWatch":
+		return SessionWatchOwner()
 	}
 	return ConsumerOwner{}
 }

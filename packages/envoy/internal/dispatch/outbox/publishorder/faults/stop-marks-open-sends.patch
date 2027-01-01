@@ -1,0 +1,12 @@
+# stop-marks-open-sends: a stopped pass that counts a send with no answer as sent violates nothingLost.
+--- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
++++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
+@@ -415,7 +415,7 @@
+   /// if it had asked after the stop, so it reaches no other state.
+   action shutDown(p: str, putOff: Set[int]): bool = {
+     val q = process.get(p)
+-    val counts = counted(p)
++    val counts = counted(p).union(DESTS.map(d => copies(q.out.get(d).events, d)).flatten())
+     val marks = complete(p, counts)
+     all {
+       stops > 0, q.take > 0, mine(p) implies waiting == Set(), putOff.subseteq(mayPutOff(p)),

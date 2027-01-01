@@ -53,7 +53,7 @@ func CheckVersions(ctx context.Context, databaseURL string) (*pgmigrate.VersionC
 }
 
 func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
-	migrations, err := checkedEmbeddedMigrations()
+	migrations, err := embeddedMigrations()
 	if err != nil {
 		return nil, fmt.Errorf("migrations refused: %w", err)
 	}

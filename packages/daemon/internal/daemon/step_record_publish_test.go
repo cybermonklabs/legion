@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -598,7 +599,7 @@ func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
 	rig := newStepRecordRigOf(t, start, nil)
 	var puts []map[string]json.RawMessage
 	path := "/api/v2/issues/" + stepIssue + "/steps/" + start.ID
-	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 		if req.Method != http.MethodPut || req.URL.Path != path {
 			t.Errorf("got %s %s, want PUT %s", req.Method, req.URL.Path, path)

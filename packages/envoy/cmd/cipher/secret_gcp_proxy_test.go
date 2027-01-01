@@ -75,11 +75,11 @@ func (gcpAirlockGrant) AirlockValues(_ context.Context, grantID string) (map[str
 	}, gcpAirlockPolicy, nil
 }
 
-func (gcpAirlockGrant) AirlockReleasable(_ context.Context, grantID string) error {
+func (gcpAirlockGrant) AirlockCheck(_ context.Context, grantID string) (string, error) {
 	if grantID != gcpAirlockGrantID {
-		return requests.ErrGrantNotLive
+		return "", requests.ErrGrantNotLive
 	}
-	return nil
+	return gcpAirlockPolicy, nil
 }
 
 func (gcpAirlockGrant) PolicyVersion() string { return gcpAirlockPolicy }

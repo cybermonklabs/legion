@@ -412,7 +412,7 @@ func TestMatchingFollowersUseOnlyARealFullValidation(t *testing.T) {
 // new revision, which takes neither the previous revision's validation nor a fresh one: the
 // observation stays the previous revision's, at its time, and the reread lists nothing. A Create
 // on that revision runs with no load, being exempt from the age bound, and so does the check of an open
-// call's grant, which releases nothing (AirlockReleasable). An approval and a release each find no full
+// call's grant, which releases nothing (AirlockCheck). An approval and a release each find no full
 // validation of the head, take the one catch-up load, exactly one listing, whose own listing start
 // validates the new revision, and run.
 //
@@ -447,7 +447,7 @@ func TestPartialReadsNeverRefreshFullValidation(t *testing.T) {
 			case "create":
 				_, err = m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "read it", "SHARED_KEY"), "")
 			case "open call":
-				err = m.AirlockReleasable(t.Context(), grantID)
+				_, err = m.AirlockCheck(t.Context(), grantID)
 			case "approval":
 				_, err = m.ApplyDecision(t.Context(), *req.RecordID, true, approver)
 			case "release":

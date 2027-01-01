@@ -3,7 +3,10 @@
 // which reads that grant once each watch interval on the proxy's own clock (Options.Clock) and
 // checks every call of the grant against that one reading in memory (carryRefusal). A call depends
 // on the grant its connection's password proves, and on the grant it is handled for when that is
-// another grant of the connection's enrollment, so such a call is a member of two entries.
+// another grant of the connection's enrollment, so such a call is a member of two entries. Where
+// the values this pod holds for a grant are spent by their time alone, the watch checks the grant
+// with no value read, which mints nothing (carriedValues): a value's next token is minted for the
+// next request that needs it, and not for a call that carries one already.
 // broker_airlock_carried_calls counts the open calls, and broker_airlock_carried_grants the
 // entries.
 package proxy
@@ -486,11 +489,12 @@ func (s *Server) armWatch(g *grantWatch, started time.Time) bool {
 // readCarried is one read of a grant for the calls that depend on it, presenting placeholder, and
 // it is the one authoritative read of the grant those calls get in its interval: the connection
 // read every request makes for itself (AirlockConnection), the hold of the grant's person, and what
-// release asks: the grant's values (valuesFor), which answers from what this pod holds unless the
+// release asks: the grant's values (carriedValues), which answers from what this pod holds unless the
 // live policy version has moved or a name has been reread, so it reads the grant again exactly when
 // a policy change could have ended it - a retag, a raised tier, a narrowed requesters list - which
 // the connection read never sees; or the checks of that release alone, which a call open at a switch
 // is decided by (follow.go).
+// When only a value's age prompts the check, the watch runs the grant checks without minting.
 //
 // Any error of one of these reads that is no refusal of the grant decides no end of a call, with the
 // error logged where grantRefusal logs one, once for the read and not once for each call: a read
@@ -515,6 +519,17 @@ func (s *Server) armWatch(g *grantWatch, started time.Time) bool {
 // deadline still say whether the person may be served, so such a read must not skip them. Every
 // grant of one enrollment acts for the enrollment's one person, so a call depending on two grants
 // is held to that person's hold by either reading.
+//
+// A connection read paused by a requesters group with no fresh read (pausedRead) is the one failed
+// read that is read on from: its refusal is logged as any other's and ends nothing, and the grant
+// that comes with it is checked as a live read's is, its person's hold, its names and, when values
+// is set, its values at their normal due reread or check (carriedValues). The pause comes from a
+// name of a requester role, the one the connection read checks, and a fresh read that no longer
+// lists the person for another name of the grant, one with no requester role, is a real end that
+// only the values read finds: the values read answers it (requests' release checks, whose end
+// beats a pause, run by AirlockValues and AirlockCheck alike) and so ends the calls, where stopping
+// at the pause would carry them on. A values read that finds the grant paused too ends nothing
+// (carryRead), and a request on the connection is still refused 503 by its own read.
 //
 // The reads and the hold check run under a bound of their own, taken as the read starts
 // (grantReads) from watch, the entry's context, which the end of the grant's last call ends: a
@@ -571,9 +586,9 @@ func (s *Server) readRest(ctx context.Context, reading *grantReading, operator s
 		return
 	case askAllowed:
 		read = "release"
-		err = s.grants.AirlockReleasable(ctx, grant.GrantID)
+		_, err = s.grants.AirlockCheck(ctx, grant.GrantID)
 	case askValues:
-		reading.values, err = s.valuesFor(ctx, grant)
+		reading.values, err = s.carriedValues(ctx, grant)
 	}
 	if err != nil {
 		reading.releaseCut = s.carryRead(ctx, read, err)

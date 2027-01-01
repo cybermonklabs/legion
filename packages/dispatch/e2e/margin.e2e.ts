@@ -142,6 +142,7 @@ test("the selection bar comments, suggests, and asks on marks that both users se
       "Suggest",
       "Ask",
       "Define",
+      "Quote reply q",
     ]);
     await barAction(alicePage, "Comment");
     const cancelledComposer = alicePage.getByRole("form", { name: "Comment composer" });
@@ -1091,7 +1092,7 @@ test.describe("margin ask reads", () => {
     const whole = issueAskReads(issue.key).whole;
     let refusedReads = 0;
     await page.route(whole, async (route) => {
-      await route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } });
+      await route.fulfill({ status: 503, json: { code: "UNAVAILABLE", error: "no" } });
       refusedReads += 1;
     });
     const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);

@@ -1,5 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentStreamFrame, IssueDetails, LiveServerFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { discardPendingEdits, readKeptRows } from "@legion/proof-editor/pending-store";
@@ -43,7 +43,6 @@ import { useThreadLists } from "../features/issue-page/threads/ThreadList";
 import { commentThreadsQuery, THREADS_PAGE } from "../features/issue-page/threads/thread-reads";
 import { KeptEditsLine, KeptEditsPanel } from "../features/kept-edits/KeptEdits";
 import { PersonPage } from "../features/people/PersonPage";
-import { type ListingRead, useIssueTableItems } from "../features/project/issues-table-data";
 import { pushDeviceQuery } from "../features/push/browser-push";
 import { PushBrowser } from "../features/push/PushBrowser";
 import { type StepsCatchUpStart, useStepsCatchUp } from "../features/steps/steps-catch-up";
@@ -62,7 +61,6 @@ import { APP_QUERY_DEFAULTS, askSignInAgain, DispatchQueryClient } from "./query
 import { refreshQueries } from "./query-refresh";
 import { backgroundRead, readingAs } from "./read-purpose";
 import { issueReferencesPageQuery } from "./reference-reads";
-import type { IssueDetails, IssueSummary, LiveServerFrame } from "./types";
 
 interface Sent {
   readonly path: string;
@@ -210,41 +208,12 @@ test("the text and the name of a document with kept edits keep the purpose of th
 
     expect(sent.map(({ path, read }) => [path, read])).toEqual([
       [`/api/v1/artifacts/${id}/text`, "background"],
-      [`/api/v1/artifacts/${id}`, "background"],
+      [`/api/v2/artifacts/${id}`, "background"],
     ]);
   } finally {
     view.unmount();
     await discardPendingEdits((await readKeptRows(id, "alice")).map(({ key }) => key));
   }
-});
-
-test("each parent above a table's issues keeps the purpose of its read", async () => {
-  answerWith((url) => {
-    const key = url.pathname.split("/").at(-1);
-    return Response.json({ key, parent: key === "CORE-2" ? "CORE-3" : null });
-  });
-  const openRead: ListingRead = {
-    allIn: true,
-    data: [{ claim: null, key: "CORE-1", parent: "CORE-2", title: "Row" } as IssueSummary],
-    isError: false,
-    isPending: false,
-    refetch: async () => undefined,
-    total: 1,
-  };
-  const listing = { project: "CORE" };
-  const client = page();
-
-  const view = inBackground(() =>
-    renderHook(
-      () =>
-        useIssueTableItems(listing, { openRead, readsRegistry: false, wantsDone: false }).ancestry,
-      { wrapper: around(client) }
-    )
-  );
-
-  await waitFor(() => expect(view.result.current.data?.ancestors).toHaveLength(2));
-  expect(words("/issues/CORE-")).toEqual(times(2, "background"));
-  view.unmount();
 });
 
 test.each([

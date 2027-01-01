@@ -22,13 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const RecipientPreference = `return=representation; include="dispatch-recipients"`
 const canonicalWriteValueHeader = "Dispatch-Canonical-Write-Value"
 
 const StoredWriteRecipients = StoredSuccessorValue + "write recipients"
@@ -131,7 +129,7 @@ func (w *WriteRecipientWriter) Unwrap() http.ResponseWriter { return w.ResponseW
 func wantsWriteRecipients(r *http.Request) bool {
 	for _, value := range r.Header.Values("Prefer") {
 		for _, preference := range strings.Split(value, ",") {
-			if strings.TrimSpace(preference) == RecipientPreference {
+			if strings.TrimSpace(preference) == routing.RecipientPreference {
 				return true
 			}
 		}
@@ -141,7 +139,7 @@ func wantsWriteRecipients(r *http.Request) bool {
 
 func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 	if status < 200 || status >= 300 {
-		WriteJSON(w.ResponseWriter, status, body)
+		routing.WriteJSON(w.ResponseWriter, status, body)
 		return
 	}
 	encoded, err := json.Marshal(body)
@@ -155,7 +153,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 			Recipients *model.WriteRecipients `json:"write_recipients"`
 		}
 		if json.Unmarshal(encoded, &hydrated) == nil && hydrated.Recipients != nil {
-			WriteJSON(w.ResponseWriter, status, body)
+			routing.WriteJSON(w.ResponseWriter, status, body)
 			return
 		}
 	}
@@ -167,7 +165,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		if status == http.StatusNoContent {
 			w.ResponseWriter.WriteHeader(status)
 		} else {
-			WriteJSON(w.ResponseWriter, status, body)
+			routing.WriteJSON(w.ResponseWriter, status, body)
 		}
 		return
 	}
@@ -176,7 +174,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		recipients.Known = false
 	}
 	if object {
-		WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: encoded, Recipients: recipients})
+		routing.WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: encoded, Recipients: recipients})
 		return
 	}
 	mergeWriteVary(w.Header(), []string{"Prefer"})
@@ -194,12 +192,12 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		return
 	}
 	if preferred {
-		w.Header().Set("Preference-Applied", RecipientPreference)
+		w.Header().Set("Preference-Applied", routing.RecipientPreference)
 	}
 	if status == http.StatusNoContent {
 		status = http.StatusOK
 	}
-	WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
+	routing.WriteJSON(w.ResponseWriter, status, writeValueResponse{Value: body, writeRecipientFields: writeRecipientFields{Recipients: recipients}})
 }
 
 type RecipientJSON struct {
@@ -677,7 +675,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 			body = append(encoded, '\n')
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Del("Content-Length")
-			w.Header().Set("Preference-Applied", RecipientPreference)
+			w.Header().Set("Preference-Applied", routing.RecipientPreference)
 		}
 	}
 	w.WriteHeader(status)
@@ -688,6 +686,8 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
+// RefreshWriteRecipients is a kept answer whose top-level write_recipients holds whom its events reach now, in place of
+// whom they reached when it was kept; an answer without that member is answered as it is.
 func (s *Server) RefreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := TopLevelMember(body, "write_recipients")
 	if !found {
@@ -729,6 +729,19 @@ func TopLevelMember(body []byte, name string) (start, end int, found bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// WithProtectedProjects is frame, a delivery that holds an event, with the keys of protected in that event
+// (access.ProtectedProjects.AddTo). A frame of an item that no hidden project protects stays as it is.
+func WithProtectedProjects(frame []byte, protected access.ProtectedProjects) ([]byte, error) {
+	if len(protected.Keys) == 0 {
+		return frame, nil
+	}
+	start, end, found := TopLevelMember(frame, "event")
+	if !found {
+		return nil, errors.New("name the projects that protect a delivery: its frame holds no event")
+	}
+	return slices.Concat(frame[:start], []byte(protected.AddTo(string(frame[start:end]))), frame[end:]), nil
 }
 
 func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current map[string]json.RawMessage) *model.WriteRecipients {

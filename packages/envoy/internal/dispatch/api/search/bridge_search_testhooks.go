@@ -44,6 +44,8 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
+var WarmSearchPagesForTest = warmSearchPages
+
 func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
 	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
 }
@@ -51,8 +53,6 @@ func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) se
 const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
 
 const MeaningVectorIndexBuildHeldLineForTest = meaningVectorIndexBuildHeldLine
-
-var FillPacingPauseForTest = FillPacing.Pause
 
 var ParseSearchKindsForTest = parseSearchKinds
 

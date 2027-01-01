@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "description": "Empty for no mark; silent while a reminder to the check-in's session has no later post of that session in the thread; not_reminded once a due time passed more than 10 minutes ago with no reminder; paused while the check-in is paused.",
+      "enum": [
+        "",
+        "silent",
+        "not_reminded",
+        "paused"
+      ],
+      "type": "string"
+    },
+    "since": {
+      "description": "For silent, the recorded_at of the first reminder with no later post; for not_reminded, the due time that passed. Null for no mark and for paused.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "since"
+  ],
+  "type": "object"
+}

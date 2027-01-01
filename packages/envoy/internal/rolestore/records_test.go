@@ -63,7 +63,7 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 		small = `{"v":1,"side":"service","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1,"roles":["ACME.reviewer"]}`
 		rest  = `{"v":1,"side":"listener","from":null,"started_at":null,"leases_lost_at":null,"restored_at":null,"number":1}`
 	)
-	service, listener := roleservice.Group{Side: roleservice.SideService}, roleservice.Group{Side: roleservice.SideListener}
+	service, listener := roleservice.Group{Side: roleservice.SideService, Number: 1}, roleservice.Group{Side: roleservice.SideListener, Number: 1}
 	inSmall := map[string]bool{"ACME.reviewer": true}
 	for name, c := range map[string]struct {
 		small, rest string
@@ -113,6 +113,9 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 		"the marker was deleted":       func(t *testing.T) { r.drop(t, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey) },
 		"the marker has another text":  marker("private"),
 		"the marker is an empty value": marker(""),
+
+		"the marker is a time in another zone": marker("2026-12-31T16:05:09.12345678+02:00"),
+		"the marker's fraction ends in a zero": marker("2026-12-31T14:05:09.123456780Z"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r.empty(t, projectsStream)

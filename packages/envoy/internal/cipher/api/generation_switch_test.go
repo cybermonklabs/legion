@@ -174,22 +174,19 @@ func (ts *testServer) switchLogins(t *testing.T, serving, next map[string]policy
 	}
 }
 
-// registrationRoutes are the routes on which a registrar registers a pod's or an actor's session, each with
-// the table it writes and a body it accepts.
+// registrationRoutes lists the registrar routes guarded by the policy generation.
+// Kubernetes and named issuer workloads use the same registration route.
 var registrationRoutes = []struct {
 	name, path, rows string
-	body             func(*testing.T, *pilotRig) map[string]any
+	body             func(*testing.T, *testServer) map[string]any
 }{
-	{"a pod", "/v1/oauth/exchange/pod-sessions", `select pod_uid from oauth_pod_sessions`, func(t *testing.T, r *pilotRig) map[string]any {
+	{"a pod", "/v1/oauth/exchange/pod-sessions", `select pod_uid from oauth_pod_sessions`, func(t *testing.T, r *testServer) map[string]any {
 		return map[string]any{"pod_token": r.rolesPodToken(t, "pod-uid-overtaken"), "session": "implementer-g1"}
-	}},
-	{"an actor", "/v1/oauth/exchange/actor-bindings", `select session from oauth_actor_bindings`, func(t *testing.T, r *pilotRig) map[string]any {
-		return r.binding(t, testPilot.Person)
 	}},
 }
 
 // TestARegistrationAnActivationOvertakesIsCheckedUnderTheNewPolicy: a generation activates once a
-// pod's or an actor's registration has had its registrar checked, and before it writes. The registrar
+// pod's registration has had its registrar checked, and before it writes. The registrar
 // is checked again under the new policy: one it still logs in registers, and one it logs in no more
 // is refused as a registrar that calls after the activation is, and nothing is written.
 //
@@ -211,7 +208,7 @@ func TestARegistrationAnActivationOvertakesIsCheckedUnderTheNewPolicy(t *testing
 		} {
 			t.Run(route.name+", under a policy that "+next.name, func(t *testing.T) {
 				t.Parallel()
-				r := newPilotRig(t)
+				r := newTestServer(t)
 				body, err := json.Marshal(route.body(t, r))
 				if err != nil {
 					t.Fatal(err)
@@ -219,7 +216,7 @@ func TestARegistrationAnActivationOvertakesIsCheckedUnderTheNewPolicy(t *testing
 				sent := &overtakenBody{Reader: bytes.NewReader(body), activate: r.switchLogins(t, listed, next.logins)}
 				generation := r.deps.Enroll.Live.Get().Head.ProfileGeneration
 				request := httptest.NewRequest(http.MethodPost, route.path, sent)
-				request.Header.Set("Authorization", r.registrar["Authorization"])
+				request.Header.Set("Authorization", "Bearer "+r.accountToken(t, daemonAccount, "", time.Hour))
 				w := httptest.NewRecorder()
 				r.handler.ServeHTTP(w, request)
 				if served := r.deps.Enroll.Live.Get().Head.ProfileGeneration; served != generation+1 {
@@ -236,7 +233,7 @@ func TestARegistrationAnActivationOvertakesIsCheckedUnderTheNewPolicy(t *testing
 	}
 }
 
-// TestARegistrationItsCallerLeavesIsNoFailure: a pod's or an actor's registration waits for the policy's
+// TestARegistrationItsCallerLeavesIsNoFailure: a pod's registration waits for the policy's
 // head, which an activation holds, and its caller hangs up. That says nothing of the broker: the answer
 // is counted cancelled and not failed, and nothing is written.
 //
@@ -247,7 +244,7 @@ func TestARegistrationItsCallerLeavesIsNoFailure(t *testing.T) {
 	for _, route := range registrationRoutes {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
-			r := newPilotRig(t)
+			r := newTestServer(t)
 			body, err := json.Marshal(route.body(t, r))
 			if err != nil {
 				t.Fatal(err)
@@ -265,7 +262,7 @@ func TestARegistrationItsCallerLeavesIsNoFailure(t *testing.T) {
 			ctx, hangUp := context.WithCancel(t.Context())
 			defer hangUp()
 			request := httptest.NewRequest(http.MethodPost, route.path, bytes.NewReader(body)).WithContext(ctx)
-			request.Header.Set("Authorization", r.registrar["Authorization"])
+			request.Header.Set("Authorization", "Bearer "+r.accountToken(t, daemonAccount, "", time.Hour))
 			w, answered := httptest.NewRecorder(), make(chan int, 1)
 			go func() {
 				r.handler.ServeHTTP(w, request)

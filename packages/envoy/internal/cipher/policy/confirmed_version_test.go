@@ -67,7 +67,7 @@ func TestRereadReusesOnlyTheMatchingValidationRead(t *testing.T) {
 			}
 			c.inputs.Store(in)
 			lk := Lookup{Secret: Secret{Name: name, Source: TypeSource(TypeGoogleLogin, confirmationSource)}, Served: true, version: "1"}
-			if err := c.readValues(t.Context(), func() error { return c.lock(t.Context()) }, []valueRead{read}, false, &lk); err != nil {
+			if err := c.readValues(t.Context(), func() error { return c.lock(t.Context()) }, []valueRead{read}, false, &lk, readCause{reread: name}); err != nil {
 				t.Fatal(err)
 			}
 			if c.values[name].decoded != read.key || c.values[name].refused {

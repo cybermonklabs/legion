@@ -5,12 +5,12 @@
 # must fail: TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone/as-answered/listener
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -111,7 +111,7 @@
- 	if err != nil {
- 		return Permissions{}, err
- 	}
--	grant.Publish = slices.Concat(grant.Publish, KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
-+	grant.Publish = slices.Concat(grant.Publish, KVRead(bus.RoleGroupsBucket), []string{
+@@ -145,7 +145,7 @@
+ // stream's leader: the info of each store, which says whether the hub has it, and the two records that
+ // say who serves a role, each in both of its copies.
+ func RoleListenerReads() []string {
+-	reads := slices.Concat(KVRead(bus.RoleGroupsBucket), KVRead(bus.RoleGroupsCopyBucket), []string{
++	reads := slices.Concat(KVRead(bus.RoleGroupsBucket), []string{
  		jsAPI + "STREAM.INFO." + kvStream + bus.RoleLeasesBucket,
  		jsAPI + "STREAM.INFO." + kvStream + bus.RoleSuccessionBucket,
  		jsAPI + "STREAM.INFO." + kvStream + bus.RoleOutcomesBucket,

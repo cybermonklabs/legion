@@ -14,6 +14,14 @@ load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 harness_test(
+    name = "dispatch_build_test_test",
+    size = "small",
+    src = "dispatch-build-test.test.sh",
+    data = ["dispatch-build-test.sh"],
+    tags = ["block-network"],
+)
+
+harness_test(
     name = "scoped_daemon_proof_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
@@ -280,7 +288,7 @@ exports_files(
     ],
 )
 
-_AIRLOCK_MUTANTS_APPLY_PARTS = 4
+_AIRLOCK_MUTANTS_APPLY_PARTS = 8
 
 # keep
 [
@@ -348,6 +356,9 @@ _GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.g
     "login-level-3",
     "login-level-4",
     "login-level-5",
+    "login-level-6",
+    "login-level-7",
+    "login-level-8",
     "login-level-none",
     "login-level-none-queued",
     "no-callout-before-timeout",
@@ -438,10 +449,10 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
+        "//packages/envoy/consumernames:consumernames_test_shard_1",
+        "//packages/envoy/internal/bus:bus_test_shard_1",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
@@ -601,7 +612,7 @@ tool_harness_test(
 go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/consumernames:consumernames_test"],
+    deps = ["//packages/envoy/consumernames:consumernames_test_shard_1"],
 )
 
 # keep
@@ -609,8 +620,8 @@ go_srcs(
     name = "forced_order_linked_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/consumernames:consumernames_test",
-        "//packages/envoy/internal/bus:bus_test",
+        "//packages/envoy/consumernames:consumernames_test_shard_1",
+        "//packages/envoy/internal/bus:bus_test_shard_1",
     ],
 )
 
@@ -619,8 +630,8 @@ go_srcs(
     name = "forced_order_dispatch_go_srcs",
     testonly = True,
     deps = [
-        "//packages/envoy/cmd/dispatch:dispatch_test",
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/dispatch:dispatch_test_shard_1",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/internal/dispatch/legion:legion_test",
     ],
 )
@@ -693,7 +704,7 @@ go_module_seed(
     ],
     module = "packages/envoy",
     deps = [
-        "//packages/envoy/cmd/listener:listener_test",
+        "//packages/envoy/cmd/listener:listener_test_shard_1",
         "//packages/envoy/internal/lastseqfault:lastseqfault_test",
     ],
 )
@@ -784,7 +795,7 @@ go_srcs(
 go_srcs(
     name = "lastseqfault_listener_go_srcs",
     testonly = True,
-    deps = ["//packages/envoy/cmd/listener:listener_test"],
+    deps = ["//packages/envoy/cmd/listener:listener_test_shard_1"],
 )
 
 # keep
@@ -963,6 +974,14 @@ dispatch_release_build(
     name = "issue_create_producer",
     recipe = dispatch_release_recipe("dispatch_issue_create_source"),
     source = "@dispatch_issue_create_source//:release",
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+dispatch_release_build(
+    name = "dispatch_recipient_order_previous",
+    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+    recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
+    source = "@dispatch_recipient_order_previous_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 

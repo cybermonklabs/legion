@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,7 +51,7 @@ const askBlockQuery = `
 	select artifact_id::text, block_id from document_blocks
 	where node_kind = $1 and node_address = $2 and type = any($3)`
 
-func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
+func askHoldsState(ctx context.Context, q store.Queryer, reads model.Viewer, who model.Actor, target stateTarget, cache *refs.QuestionBlocksCache) error {
 	if graphstore.AddressKind(target.end.Kind, target.end.Id) != refs.BlockNodeKind {
 		return nil
 	}
@@ -67,7 +68,7 @@ func askHoldsState(ctx context.Context, q store.Queryer, who model.Actor, target
 		return fmt.Errorf("read the ask of the block %s %s: %w", target.end.Kind, target.end.Id, err)
 	}
 	if questions.HasPendingCopies() {
-		if questions, err = refs.QuestionMapCopies(ctx, q, who, questions); err != nil {
+		if questions, err = refs.QuestionMapCopies(ctx, q, reads, who, questions); err != nil {
 			return fmt.Errorf("read the copied ask of the block %s %s: %w", target.end.Kind, target.end.Id, err)
 		}
 	}
@@ -130,6 +131,15 @@ type nodeStateWritten struct {
 	Previous string                `json:"previous" enum:"live,gone,proposed,settled,overtaken"`
 }
 
+func (written *nodeStateWritten) nodes() (live, gone []string) {
+	if written.Node.State == graphstore.StateGone {
+		return nil, []string{written.Node.Address}
+	}
+	return []string{written.Node.Address}, nil
+}
+
+var withholdsStoredNodeState = graphkit.WithholdsStoredGraphNodes((*nodeStateWritten).nodes)
+
 func stateWritten(target stateTarget, node graphstore.Node, previous string) nodeStateWritten {
 	return nodeStateWritten{
 		Node:     graphkit.ReasoningEnd{Address: target.address, Kind: target.kind, State: node.State, Visibility: node.Visibility},
@@ -166,7 +176,13 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	ctx, key, id := r.Context(), r.PathValue("key"), r.PathValue("id")
-	tx, err := s.Begin(ctx)
+	reader, err := s.GraphReader(ctx, proving)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	reader = reader.Reader()
+	tx, err := issuekit.Of(s.Server).BeginReasoningWrite(ctx, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -177,12 +193,6 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader, err := s.GraphReader(ctx, proving)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reader = reader.Reader()
 	found, end, err := findWrittenNode(ctx, tx, reader, key, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -197,7 +207,12 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := askHoldsState(ctx, tx, reader, target, s.QuestionBlocksCache); err != nil {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := askHoldsState(ctx, tx, viewer, reader, target, s.QuestionBlocksCache); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -231,7 +246,7 @@ func (s *Server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	s.Publish(ctx, changed...)
-	core.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
+	routing.WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 
 type nodeStateInput struct {
@@ -392,7 +407,7 @@ func (s *Server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, issueProposed{Issue: key, Nodes: nodes})
+	routing.WriteJSON(w, http.StatusOK, issueProposed{Issue: key, Nodes: nodes})
 }
 
 func (s *Server) readIssueProposed(ctx context.Context, reader model.Actor, key string) ([]refs.Target, map[refs.Target]refs.ExcerptedNode, error) {

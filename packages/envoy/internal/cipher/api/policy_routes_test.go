@@ -77,6 +77,9 @@ func TestEveryRouteIsClassifiedForThePolicyLine(t *testing.T) {
 		"Dispatch's answer about a project": {
 			"GET /v1/project-repositories",
 		},
+		"the group sync writes a stored snapshot that no admission decision reads": {
+			"PUT /v1/groups",
+		},
 		"the broker's configuration, answered 200 whatever revision is committed, so it shows nothing of an activation": {
 			"GET /v1/settings",
 		},

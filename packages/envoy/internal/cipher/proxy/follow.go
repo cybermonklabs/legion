@@ -6,7 +6,7 @@
 // policy's calls again at once. One the new policy refuses, or that is not decided in time, ends.
 //
 // A call is decided again by the new policy's rules, the grant's own record, the hold of its person
-// and whether a release of the grant is still allowed (GrantSource.AirlockReleasable): who may have the
+// and whether a release of the grant is still allowed (GrantSource.AirlockCheck): who may have the
 // secret, its tier, the approvals, the profile's fingerprint. No value is read for that: the call's
 // request has left with the value it has, so a provider that is slow or down neither ends a call nor
 // holds up the end of one. A check that is not answered in time leaves the call undecided. What only

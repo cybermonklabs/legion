@@ -119,6 +119,9 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	if err := restoreAgentRuns(ctx, st, claims, registry); err != nil {
 		return err
 	}
+	if err := p.taskEnds.restore(ctx, st, registry.Runs()); err != nil {
+		return err
+	}
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
 		p.agentRegistry, p.agentRuns = registry, newTaskwayRuns()
 		p.agentProgramRole = func(role claim.Role) bool {
@@ -170,7 +173,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	listener, err := stream.Listen(draining, p.stream,
 		hello, stream.Options{
 			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
-			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
+			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
+			NegotiateModelTotalsOnConnect: true,
 		})
 	if err != nil {
 		cancel()

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -43,8 +45,10 @@ type ResolvedMention struct {
 
 	title            string
 	attemptSessionID string
+	holderEpoch      uint64
 	redirect         *handoffRedirect[ResolvedMention]
 	unheldRole       string
+	nobodyHolds      bool
 	// namesExactly has the attempt name this session, or none, in place of the one it named before.
 	// Without it an attempt keeps the first session it named.
 	namesExactly bool
@@ -61,7 +65,8 @@ func (s *Server) resolveMentionTarget(ctx context.Context, target, delivery stri
 func resolvedMention(target, delivery string, found DeliveryTarget) ResolvedMention {
 	item := ResolvedMention{
 		Target: target, Delivery: delivery, ResolveError: found.resolveError,
-		title: found.title, attemptSessionID: found.sessionID, unheldRole: found.unheldRole,
+		title: found.title, attemptSessionID: found.sessionID, holderEpoch: found.holderEpoch,
+		unheldRole: found.unheldRole, nobodyHolds: found.nobodyHolds,
 	}
 	if found.redirect != nil {
 		item.redirect = &handoffRedirect[ResolvedMention]{
@@ -89,11 +94,13 @@ type SendOutcome struct {
 	sendMade        bool
 	destination     string
 	answer          *rolesend.Answer
+	roundTrip       time.Duration
 }
 
 func (outcome SendOutcome) observeDelivered(fence model.Fence) {
 	if outcome.destination != "" {
 		fence.Delivered(outcome.destination)
+		fence.Acknowledged(outcome.roundTrip)
 	}
 }
 
@@ -115,6 +122,7 @@ type resolvedDelivery struct {
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
 	anyPrivate     bool
+	protected      access.ProtectedProjects
 
 	throughRoleService bool
 }
@@ -138,7 +146,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 	if routeRole(d.route) == "" && target.redirect == nil {
 		session = core.Deref(target.SessionID)
 	}
-	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate)
+	frame, err := s.agentFrame(ctx, d.frame, session, d.project, d.anyPrivate, d.protected)
 	if err != nil {
 		slog.Error("dispatch: filter session delivery audience", apirefusal.LogFields(err)...)
 		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}
@@ -166,12 +174,14 @@ func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) S
 	}
 	input.DirectSend, input.Project = d.directSend, d.project
 	input.LimitPassed = d.sendLimitPassed
+	sentAt := time.Now()
 	send, err := s.Deps.Envoy.Send(ctx, input)
+	roundTrip := time.Since(sentAt)
 	if errors.Is(err, dispatchenvoy.ErrSendLimit) {
 		return SendOutcome{notSent: true}
 	}
 	outcome := sendAnswer(d.resolvedDelivery, send, err)
-	outcome.sendMade = true
+	outcome.sendMade, outcome.roundTrip = true, roundTrip
 	return outcome
 }
 
@@ -211,7 +221,7 @@ func keptForIssueRole(target ResolvedMention, issueKey *string) (kept ResolvedMe
 		return target, false
 	}
 	return ResolvedMention{
-		Target: target.Target, Delivery: target.Delivery,
+		Target: target.Target, Delivery: target.Delivery, nobodyHolds: target.nobodyHolds,
 		redirect: &handoffRedirect[ResolvedMention]{keepForRole: target.unheldRole, listenerAnswer: target},
 	}, true
 }
@@ -264,6 +274,7 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 		return refusedWith(&kept.listenerAnswer)
 	}
 	carried, _ := model.EventBody(d.body)
+	sentAt := time.Now()
 	published, err := s.Deps.Envoy.PublishToRole(ctx, dispatchenvoy.RolePublishInput{
 		Role:           kept.keepForRole,
 		Post:           d.post,
@@ -280,12 +291,12 @@ func (s *Server) publishForRole(ctx context.Context, d PreparedDelivery) SendOut
 	if err != nil {
 		return SendOutcome{failure: listenerFailureText(err), sendMade: true}
 	}
-	destination := "role_forward"
+	roundTrip, destination := time.Since(sentAt), "role_forward"
 	if published.Kept {
 		destination = "role_kept"
 	}
 	return SendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session,
-		destination: destination, sendMade: true}
+		destination: destination, sendMade: true, roundTrip: roundTrip}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
@@ -311,9 +322,11 @@ func (s *Server) KeptRoleHolder(ctx context.Context, target string) (KeptRoleRep
 		return KeptRoleReplier{}, nil
 	}
 	if err != nil {
-		slog.Warn("dispatch: the Envoy listener did not say who holds a role",
-			append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
-		return KeptRoleReplier{}, core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
+		refusal := core.Errorf(apicode.EnvoyUnavailable, "the Envoy listener did not say who holds %s", role)
+		return KeptRoleReplier{}, core.DependencyRefusal(ctx, err, refusal, func() {
+			s.Log().WarnContext(ctx, "dispatch: the Envoy listener did not say who holds a role",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx), "role", role}, apirefusal.LogFields(err)...)...)
+		})
 	}
 	if holder.State != dispatchenvoy.StateLive {
 		return KeptRoleReplier{}, nil
@@ -437,7 +450,7 @@ func commentDeliveryReceipt(
 
 const (
 	untriedSupersededText      = "not sent: a later attempt of this mention superseded it"
-	possiblySentSupersededText = "superseded by a later attempt of this mention; it may already have been delivered"
+	possiblySentSupersededText = "superseded by a later attempt of this mention; it " + rolesend.PossiblyDeliveredWords
 )
 
 func mentionSupersededText(untried bool) string {
@@ -704,8 +717,16 @@ func (s *Server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 	s.retryCommentMention(w, r, actor, input)
 }
 
+func mentionTargets(ctx context.Context, q core.Queryer, comment string) ([]string, error) {
+	rows, err := q.Query(ctx, `select target from comment_mentions where comment_id = $1 order by target`, comment)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
-	if !conversationkit.ValidDelivery(input.Delivery) {
+	if !listenerwire.IsDeliveryMode(input.Delivery) {
 		core.WriteError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		return
 	}
@@ -722,27 +743,11 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemComment))
 		return
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
+	targets, err := mentionTargets(r.Context(), s.Deps.Store.Pool, comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows.Close()
 	if len(targets) == 0 {
 		core.WriteError(w, r, apicode.CommentNotFound, "comment has no mentions")
 		return
@@ -794,7 +799,7 @@ func (s *Server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	core.WriteJSON(w, http.StatusCreated, attempt)
+	routing.WriteJSON(w, http.StatusCreated, attempt)
 }
 
 func intentsOfRetry(committed retriedIntent) []string {
@@ -984,29 +989,11 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
-	rows, err := tx.Query(r.Context(), `
-		select target from comment_mentions where comment_id = $1 order by target
-	`, comment.ID)
+	targets, err := mentionTargets(r.Context(), tx, comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	targets := []string{}
-	for rows.Next() {
-		var target string
-		if err := rows.Scan(&target); err != nil {
-			rows.Close()
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		targets = append(targets, target)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	rows.Close()
 	target := ""
 	if input.Target == nil {
 		if len(targets) != 1 {
@@ -1096,7 +1083,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, reply)
+		routing.WriteJSON(w, http.StatusOK, reply)
 		return
 	}
 	if attempt.State == "failed" && input.Error != nil {
@@ -1108,7 +1095,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, attempt)
+		routing.WriteJSON(w, http.StatusOK, attempt)
 		return
 	}
 	if input.Error != nil {
@@ -1139,7 +1126,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		s.Publish(r.Context(), event)
-		core.WriteJSON(w, http.StatusOK, attempt)
+		routing.WriteJSON(w, http.StatusOK, attempt)
 		return
 	}
 	author, err := json.Marshal(actor)
@@ -1269,7 +1256,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	s.Publish(r.Context(), event)
 	s.PublishUnnamed(r.Context(), receipts...)
 	conversationkit.Of(s.Server).StoreBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
-	core.WriteJSON(w, http.StatusCreated, conversationkit.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
+	routing.WriteJSON(w, http.StatusCreated, conversationkit.CommentWriteResponse{ShapedComment: texttrees.NewShapedComment(reply, texttrees.Wanted(r)), AskWaitingOn: waitingOn})
 }
 
 func replyReceiptActor(requestedBy *model.Actor, author model.Actor) model.Actor {

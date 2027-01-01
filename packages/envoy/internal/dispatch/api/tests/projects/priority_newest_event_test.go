@@ -145,7 +145,7 @@ func seedNewestEventCorpus(t *testing.T) newestEventCorpus {
 		apitest.SeededProject(newestEventOtherProject, numbers[newestEventOtherProject], base),
 	})
 	apitest.CopySeededRows(t, database, "issues", apitest.SeededIssueColumns, issues)
-	apitest.CopySeededRows(t, database, "events", apitest.SeededEventColumns, eventRows)
+	apitest.CopySeededEvents(t, database, eventRows)
 	apitest.CopySeededRows(t, database, "priority_nodes", apitest.SeededNodeColumns, nodes)
 	apitest.CopySeededRows(t, database, "priority_tuples", apitest.SeededTupleColumns, tuples)
 	return corpus
@@ -230,7 +230,7 @@ func TestPriorityNewestEventAnswersMainsTime(t *testing.T) {
 			t.Errorf("the newest event over %s answers\n%v\nwant main's\n%v", scope.name, got, want)
 		}
 
-		body, _, err := api.ServerReadPrioritiesForTest(corpus.served, context.Background(), scope.projects, false)
+		body, _, err := api.ServerReadPrioritiesForTest(corpus.served, context.Background(), nil, scope.projects, false)
 		if err != nil {
 			t.Fatalf("read the priorities over %s: %v", scope.name, err)
 		}

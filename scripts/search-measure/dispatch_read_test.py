@@ -50,12 +50,10 @@ class ReadOnlyDispatchTest(unittest.TestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.socket = os.path.join(self.directory, "socket")
-        self.proxy = self.serve(socketserver.ThreadingUnixStreamServer(self.socket, StandIn))
+        self.proxy = socketserver.ThreadingUnixStreamServer(self.socket, StandIn)
+        self.proxy.requests, self.proxy.answers = [], []
+        serving(self, self.proxy)
         self.sleep = self.enterContext(patch("dispatch_read.time")).sleep
-
-    def serve(self, server):
-        server.requests, server.answers = [], []
-        return serving(self, server)
 
     def environment(self, **names):
 
@@ -610,6 +608,28 @@ class TheLocalCommandRoute(unittest.TestCase):
             self.assertEqual(run.call_count, 1)
             self.assertEqual(refused.exception.status, 404)
 
+    def command_on_path(self, url, *, states_status):
+        """This class's environment with a stand-in `dispatch` first on PATH. It reads each route from url and
+        prints a refusal's message; where states_status is true, it also states the refusal's status on standard
+        error, as `dispatch api` does."""
+        path = self.enterContext(tempfile.TemporaryDirectory())
+        command = Path(path) / "dispatch"
+        command.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys, urllib.request, urllib.error\n"
+            "route = sys.argv[sys.argv.index('--path') + 1]\n"
+            f"base = {url!r}\n"
+            "try:\n"
+            "    sys.stdout.write(urllib.request.urlopen(base + route).read().decode())\n"
+            "except urllib.error.HTTPError as answer:\n"
+            "    import json\n"
+            "    told = json.loads(answer.read().decode())\n"
+            + ("    sys.stderr.write('dispatch: status: %d\\n' % answer.code)\n" if states_status else "")
+            + "    sys.stdout.write(told.get('message', told['code']))\n"
+            "    raise SystemExit(1)\n")
+        command.chmod(0o755)
+        return self.environment(PATH=f"{path}:{os.environ['PATH']}")
+
     def test_a_real_command_on_the_path_retries_a_503_and_stops_on_a_404(self):
         """The client's own path, end to end: a real server, a real `dispatch` on PATH that
         states its status, and this client's retry loop.
@@ -625,29 +645,13 @@ class TheLocalCommandRoute(unittest.TestCase):
         server, url = loopback(self, (503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
                                (200, b'{"key": "INFRA-1"}'),
                                (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'))
-        with tempfile.TemporaryDirectory() as path:
-            command = Path(path) / "dispatch"
-            command.write_text(
-                "#!/usr/bin/env python3\n"
-                "import sys, urllib.request, urllib.error\n"
-                "route = sys.argv[sys.argv.index('--path') + 1]\n"
-                f"base = {url!r}\n"
-                "try:\n"
-                "    sys.stdout.write(urllib.request.urlopen(base + route).read().decode())\n"
-                "except urllib.error.HTTPError as answer:\n"
-                "    import json\n"
-                "    told = json.loads(answer.read().decode())\n"
-                "    sys.stderr.write('dispatch: status: %d\\n' % answer.code)\n"
-                "    sys.stdout.write(told.get('message', told['code']))\n"
-                "    raise SystemExit(1)\n")
-            command.chmod(0o755)
-            with self.environment(PATH=f"{path}:{os.environ['PATH']}"):
-                client = ReadOnlyDispatch()
-                self.assertTrue(client.cli, "this read must go through the command, not a bearer")
-                self.assertEqual(client.get("/api/v2/issues/INFRA-1", tries=3)["key"], "INFRA-1")
-                self.assertEqual(len(server.requests), 2, "the 503 was not asked again")
-                with self.assertRaises(DispatchRefused) as refused:
-                    client.get("/api/v2/issues/INFRA-2", tries=3)
+        with self.command_on_path(url, states_status=True):
+            client = ReadOnlyDispatch()
+            self.assertTrue(client.cli, "this read must go through the command, not a bearer")
+            self.assertEqual(client.get("/api/v2/issues/INFRA-1", tries=3)["key"], "INFRA-1")
+            self.assertEqual(len(server.requests), 2, "the 503 was not asked again")
+            with self.assertRaises(DispatchRefused) as refused:
+                client.get("/api/v2/issues/INFRA-2", tries=3)
         self.assertEqual(refused.exception.status, 404)
         self.assertEqual(len(server.requests), 3, "the 404 was asked again, and must not be")
 
@@ -660,29 +664,14 @@ class TheLocalCommandRoute(unittest.TestCase):
         """
         server, url = loopback(self, (503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
                                *[(404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')] * 3)
-        with tempfile.TemporaryDirectory() as path:
-            command = Path(path) / "dispatch"
-            command.write_text(
-                "#!/usr/bin/env python3\n"
-                "import sys, urllib.request, urllib.error\n"
-                "route = sys.argv[sys.argv.index('--path') + 1]\n"
-                f"base = {url!r}\n"
-                "try:\n"
-                "    sys.stdout.write(urllib.request.urlopen(base + route).read().decode())\n"
-                "except urllib.error.HTTPError as answer:\n"
-                "    import json\n"
-                "    told = json.loads(answer.read().decode())\n"
-                "    sys.stdout.write(told.get('message', told['code']))\n"
-                "    raise SystemExit(1)\n")
-            command.chmod(0o755)
-            with self.environment(PATH=f"{path}:{os.environ['PATH']}"):
-                client = ReadOnlyDispatch()
-                with self.assertRaises(DispatchRefused) as refused:
-                    client.get("/api/v2/issues/INFRA-1", tries=3)
-                self.assertEqual(refused.exception.status, 404, "the word decided, as it must here")
-                self.assertEqual(len(server.requests), 1)
-                with self.assertRaises(DispatchUnanswered):
-                    client.get("/api/v2/issues/INFRA-2", tries=3)
+        with self.command_on_path(url, states_status=False):
+            client = ReadOnlyDispatch()
+            with self.assertRaises(DispatchRefused) as refused:
+                client.get("/api/v2/issues/INFRA-1", tries=3)
+            self.assertEqual(refused.exception.status, 404, "the word decided, as it must here")
+            self.assertEqual(len(server.requests), 1)
+            with self.assertRaises(DispatchUnanswered):
+                client.get("/api/v2/issues/INFRA-2", tries=3)
         self.assertEqual(len(server.requests), 4, "the word said 503, so the 404 was asked again")
 
     def test_one_word_with_two_statuses_stops_on_the_409_and_tries_the_500_again(self):
@@ -820,15 +809,25 @@ class TheLocalCommandRoute(unittest.TestCase):
                     client.get(ISSUE_PATH, tries=1)
             self.assertIn("no session for this host", refused.exception.body)
 
-    def test_a_token_file_keeps_the_bearer_route(self):
+    def token_file(self, contents):
         with tempfile.NamedTemporaryFile("w", suffix=".token", delete=False) as handle:
-            handle.write("a-token\n")
-            named = handle.name
-        self.addCleanup(os.unlink, named)
-        with self.environment(DISPATCH_TOKEN_FILE=named):
+            handle.write(contents)
+        self.addCleanup(os.unlink, handle.name)
+        return handle.name
+
+    def test_a_token_file_keeps_the_bearer_route(self):
+        with self.environment(DISPATCH_TOKEN_FILE=self.token_file("a-token\n")):
             client = ReadOnlyDispatch()
             self.assertFalse(client.cli)
             self.assertEqual(client.token, "a-token")
+
+    def test_a_token_file_with_no_valid_bearer_is_refused_before_any_read(self):
+        for contents, reason in (("\n", "bearer file is empty"), ("a token\n", "invalid bearer file contents"),
+                                 ("a-\x7ftoken\n", "invalid bearer file contents")):
+            with self.subTest(contents=contents), self.environment(DISPATCH_TOKEN_FILE=self.token_file(contents)):
+                with self.assertRaises(RuntimeError) as refused:
+                    ReadOnlyDispatch()
+                self.assertEqual(str(refused.exception), f"DISPATCH_TOKEN_FILE: {reason}")
 
     def test_the_busy_codes_of_the_command_are_tried_again(self):
         for text in (b"DATABASE_BUSY: the database is busy", b"REQUEST_TIMEOUT: it took too long"):

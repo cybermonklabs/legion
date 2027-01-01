@@ -450,7 +450,7 @@ func TestAirlockValuesEndsAGrantWhoseAirlockEntryChanged(t *testing.T) {
 // policy activates refuses what a release would, and ends the grant as one does, but reads no value,
 // so a provider that does not answer holds it up nowhere.
 //
-// Control: have AirlockReleasable call airlockValues, and each check reads the value once.
+// Control: have AirlockCheck call airlockValues, and each check reads the value once.
 func TestAReleaseIsCheckedWithoutReadingAValue(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
@@ -458,23 +458,85 @@ func TestAReleaseIsCheckedWithoutReadingAValue(t *testing.T) {
 	check := func() error {
 		t.Helper()
 		before := fixtureStore(m).Calls("read")
-		err := m.AirlockReleasable(t.Context(), grantID)
+		_, err := m.AirlockCheck(t.Context(), grantID)
 		if reads := fixtureStore(m).Calls("read") - before; reads != 0 {
 			t.Errorf("the check read the store %d times; want none", reads)
 		}
 		return err
 	}
 	if err := check(); err != nil {
-		t.Fatalf("AirlockReleasable of a grant that releases = %v; want nil", err)
+		t.Fatalf("AirlockCheck of a grant that releases = %v; want nil", err)
 	}
 
 	rollProfiles(t, m, rulesProfiles(t, bound(rule("AUTO_TOKEN", "slack"))))
 	if err := check(); !errors.Is(err, ErrGrantNotLive) {
-		t.Fatalf("AirlockReleasable after the entry changed = %v; want ErrGrantNotLive", err)
+		t.Fatalf("AirlockCheck after the entry changed = %v; want ErrGrantNotLive", err)
 	}
 	if by, audits := endedForGood(t, m, grantID); by != GrantEndedActor || audits != 1 {
 		t.Fatalf("grant revoked_by = %q with %d grant.revoked rows by it; want %s and 1, as a release ends it", by, audits, GrantEndedActor)
 	}
+}
+
+// TestAirlockCheckMakesAirlockValuesChecksAndReleasesNothing: the proxy's check of a grant with no
+// value read answers the live policy version of a live grant and writes no grant.used row, where
+// AirlockValues, the control, writes one: the check releases nothing. It makes AirlockValues'
+// release checks, so it ends a grant whose profile moved to another kind as AirlockValues ends it,
+// and refuses a grant revoked since its release.
+func TestAirlockCheckMakesAirlockValuesChecksAndReleasesNothing(t *testing.T) {
+	t.Parallel()
+	used := func(t *testing.T, m *Machine, grantID string) int {
+		t.Helper()
+		var rows int
+		if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, grantID).Scan(&rows); err != nil {
+			t.Fatalf("count the grant.used rows: %v", err)
+		}
+		return rows
+	}
+	released := func(t *testing.T) (*Machine, string, string) {
+		t.Helper()
+		m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
+		_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
+		if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{}); err != nil {
+			t.Fatalf("Values: %v", err)
+		}
+		return m, enr, grantID
+	}
+
+	t.Run("a live grant, then its entry changed", func(t *testing.T) {
+		t.Parallel()
+		m, _, grantID := released(t)
+		before := used(t, m, grantID)
+		if version, err := m.AirlockCheck(t.Context(), grantID); err != nil || version != m.PolicyVersion() {
+			t.Fatalf("AirlockCheck of a live grant = %q, %v; want the live policy version %q", version, err, m.PolicyVersion())
+		}
+		if got := used(t, m, grantID) - before; got != 0 {
+			t.Fatalf("AirlockCheck wrote %d grant.used rows; want none, since it releases nothing", got)
+		}
+		if _, _, err := m.AirlockValues(t.Context(), grantID); err != nil {
+			t.Fatalf("AirlockValues: %v", err)
+		}
+		if got := used(t, m, grantID) - before; got != 1 {
+			t.Fatalf("AirlockValues, the control, wrote %d grant.used rows; want one, or this count sees none", got)
+		}
+
+		rollProfiles(t, m, rulesProfiles(t, bound(rule("AUTO_TOKEN", "slack"))))
+		if version, err := m.AirlockCheck(t.Context(), grantID); !errors.Is(err, ErrGrantNotLive) || version != "" {
+			t.Fatalf("AirlockCheck after the entry changed = %q, %v; want ErrGrantNotLive and no version", version, err)
+		}
+		if by, audits := endedForGood(t, m, grantID); by != GrantEndedActor || audits != 1 {
+			t.Fatalf("grant revoked_by = %q with %d grant.revoked rows by it; want %s and 1, as AirlockValues ends it", by, audits, GrantEndedActor)
+		}
+	})
+	t.Run("a revoked grant", func(t *testing.T) {
+		t.Parallel()
+		m, enr, grantID := released(t)
+		if err := m.RevokeGrant(t.Context(), grantID, enr, nil); err != nil {
+			t.Fatalf("RevokeGrant: %v", err)
+		}
+		if version, err := m.AirlockCheck(t.Context(), grantID); !errors.Is(err, ErrGrantNotLive) || version != "" {
+			t.Fatalf("AirlockCheck of a revoked grant = %q, %v; want ErrGrantNotLive and no version", version, err)
+		}
+	})
 }
 
 // TestTheSweeperDeletesThePlaceholdersOfGrantsThatHaveEnded: the rows of a live grant stay; the

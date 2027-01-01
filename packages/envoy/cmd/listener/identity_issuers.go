@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -72,11 +73,11 @@ func (a *listenerAWSIdentity) issues(raw string) bool {
 	return err == nil && issuer == a.issuer
 }
 
-func (a listenerAPIAuth) admitsAWSRole(r *http.Request, raw string) (string, error) {
+func (a listenerAPIAuth) admitsAWSRole(r *http.Request, raw string) (string, time.Time, error) {
 	ctx, cancel := a.serviceIdentityContext(r.Context())
 	defer cancel()
 	role, err := a.aws.verifier.VerifyRole(ctx, raw, a.aws.roles)
-	return role.ARN, err
+	return role.ARN, role.Expiry, err
 }
 
 type namedListenerIdentities struct {
@@ -102,21 +103,21 @@ func newNamedListenerIdentities(getenv func(string) string, issuers []oidc.Named
 	return &namedListenerIdentities{accounts: accounts, verifier: oidc.NewVerifierSet(issuers, audience, listenerDiscoveryOptions...)}, nil
 }
 
-func (a listenerAPIAuth) admitsNamedIdentity(r *http.Request, raw string) (string, error) {
+func (a listenerAPIAuth) admitsNamedIdentity(r *http.Request, raw string) (string, time.Time, error) {
 	ctx, cancel := a.serviceIdentityContext(r.Context())
 	defer cancel()
 	issuer, claims, err := a.named.verifier.Verify(ctx, raw)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	if claims.Subject == "" || strings.Contains(claims.Subject, "=") || awsoidc.ValidRoleARN(claims.Subject) {
-		return "", identityRefusal(nil, "invalid_subject")
+		return "", time.Time{}, identityRefusal(nil, "invalid_subject")
 	}
 	principal := claims.Subject + "=" + issuer
 	if len(a.named.accounts) != 0 && !slices.Contains(a.named.accounts, principal) {
-		return "", identityRefusal(nil, "not_listed")
+		return "", time.Time{}, identityRefusal(nil, "not_listed")
 	}
-	return principal, nil
+	return principal, claims.Expiry, nil
 }
 
 func listenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string, aws *listenerAWSIdentity, named *namedListenerIdentities) (string, error) {

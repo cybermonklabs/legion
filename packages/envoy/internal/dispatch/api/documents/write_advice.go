@@ -31,12 +31,18 @@ func (s *Server) supersededApprovalAdvice(
 	if review, queued := ledger.PendingReview(artifactID); queued {
 		return supersededBy(&review, version)
 	}
-	var approval *displaymodel.SupersededApproval
+	stored, held := ledger.StoredReview(artifactID)
+	approval := supersededBy(stored, version)
+	if held && approval == nil {
+		return nil
+	}
 	var gates []displaymodel.SupersededApprovalGate
 	readErr, lostErr := documentkit.ReadOnSavepoint(ctx, tx, documentkit.ReadUnderBound(ctx, documentkit.Of(s.Server).BoundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
-		if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
-			return err
+		if !held {
+			if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
+				return err
+			}
 		}
 		gates, err = supersededApprovalGates(ctx, adviceTx, artifactID)
 		return err
@@ -112,6 +118,9 @@ func (s *Server) movedApprovalRequestAdvice(
 	issueKey string,
 	artifactID string,
 ) *displaymodel.MovedApprovalRequest {
+	if ledger.Asks.Approval(artifactID) == nil && ledger.Asks.Requestless(artifactID) {
+		return nil
+	}
 	var moved *displaymodel.MovedApprovalRequest
 	readErr, lostErr := documentkit.ReadOnSavepoint(ctx, tx, documentkit.ReadUnderBound(ctx, documentkit.Of(s.Server).BoundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error

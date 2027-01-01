@@ -159,7 +159,7 @@ AGENT_SECRETS_MACHINE_* / AGENT_SECRETS_POOL_* settings reads them from
                              pool also needs AGENT_SECRETS_MACHINE_TOKEN_FILE, AGENT_SECRETS_POOL_AUDIENCE
                              and AGENT_SECRETS_POOL_ACCOUNT. aws uses regional AWS Security Token
                              Service to issue an RS256 identity token for the machine's role.
-                             kubernetes and github-actions cannot enroll a machine session.
+                             kubernetes, oidc and github-actions cannot enroll a machine session.
                              With no setting, the client finds its Google identity using the
                              broker's exchange audience and the external_account file
                              GOOGLE_APPLICATION_CREDENTIALS names or the Google metadata server.

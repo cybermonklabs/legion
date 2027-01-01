@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const walkedAge = 49 * time.Hour
@@ -464,11 +465,13 @@ func (r *expiryRig) awaitStartJudged(t *testing.T) {
 
 func (r *expiryRig) awaitStartsJudged(t *testing.T, sessions int) {
 	t.Helper()
-	testwait.Eventually(t, "the judgement beside each relay's start to end", func() bool {
-		r.relays.runs.mu.Lock()
-		defer r.relays.runs.mu.Unlock()
-		return r.relays.runs.n == sessions
-	})
+	testwait.Eventually(t, "the judgement beside each relay's start to end", func() bool { return r.startsJudged(sessions) })
+}
+
+func (r *expiryRig) startsJudged(sessions int) bool {
+	r.relays.runs.mu.Lock()
+	defer r.relays.runs.mu.Unlock()
+	return r.relays.runs.n == sessions
 }
 
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
@@ -611,6 +614,58 @@ func (r *expiryRig) requireFrameNames(t *testing.T, frame relayedFrame, want ...
 	key := lossKey{StreamID: header.Get("Envoy-Gap-Stream-Id"), Sequence: sequence}
 	r.requireReported(t, fmt.Sprintf("by the frame of stream sequence %d", frame.seq), key, want...)
 	return key
+}
+
+func TestTheWalkOwesNothingToASessionThatTheNewSideServes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		moves func(t *testing.T, rig *expiryRig, records *moveRecords)
+		owed  bool
+	}{
+		{name: "its move has ended there", moves: func(t *testing.T, rig *expiryRig, records *moveRecords) {
+			rig.leave(t)
+			records.put(t, expirySession, moveEnded(native.SideNative, false))
+			records.look(t)
+		}},
+		{name: "its open move permits the delete of the old consumer", moves: func(t *testing.T, rig *expiryRig, records *moveRecords) {
+			records.put(t, expirySession, moveDeletes)
+			records.look(t)
+			rig.awaitNoConsumer(t, expirySession)
+		}},
+		{name: "its move has ended there, and the listener has not looked at the records yet", moves: func(t *testing.T, rig *expiryRig, records *moveRecords) {
+			rig.leave(t)
+			records.put(t, expirySession, moveEnded(native.SideNative, false))
+		}},
+		{name: "its open move can still go back", owed: true, moves: func(t *testing.T, _ *expiryRig, records *moveRecords) {
+			records.put(t, expirySession, moveOpen)
+			records.look(t)
+		}},
+		{name: "its program names the new side, and no record says so", owed: true, moves: func(t *testing.T, _ *expiryRig, records *moveRecords) {
+			records.look(t)
+			records.delivery.paths.Hear(expirySession, true)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newExpiryRig(t)
+			records := followMoves(t, rig.sessionConsumerRig)
+			rig.relays.setOwned(endlessTerm())
+			row.moves(t, rig, records)
+			mail := session.ExpiryKey{StreamID: rig.streamID(t), Sequence: rig.store(t, rig.inbox())}
+			rig.pass(t, walkedAge)
+			if through := rig.readPlace(t).Through; through < mail.Sequence {
+				t.Fatalf("the walk stands at %d, want it past the session's mail at %d", through, mail.Sequence)
+			}
+			record, found, err := rig.deps.known.Read(testwait.Context(t), expirySession)
+			if err != nil || !found {
+				t.Fatalf("read the session's record: found %t, %v", found, err)
+			}
+			if owed := record.Expiry.Owes(mail); owed != row.owed {
+				t.Errorf("the record owes the session its mail: %t, want %t", owed, row.owed)
+			}
+		})
+	}
 }
 
 func TestASecondLossAfterAToldOneIsTold(t *testing.T) {
@@ -2089,7 +2144,7 @@ func TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference(t *te
 			reference := storeCIEnvelope(t, js, ciReference(t, copied, item, place))
 			dropCICopies(t, js)
 			if row.closed {
-				rig.closeRecords(t)
+				closeRecords(t, rig.deps.known)
 			}
 			if !row.expired {
 				rig.store(t, rig.inbox())
@@ -2131,7 +2186,7 @@ func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 		}, true},
 		{"the records are not open", both, both, func(t *testing.T, rig *expiryRig) {
 			t.Helper()
-			rig.closeRecords(t)
+			closeRecords(t, rig.deps.known)
 		}, true},
 		{"the listener has no store of records", both, both, func(_ *testing.T, rig *expiryRig) { rig.serve(nil) }, true},
 	} {

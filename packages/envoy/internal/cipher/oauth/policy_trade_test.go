@@ -307,7 +307,7 @@ func TestASignInWaitsForItsPersonBeforeItSharesTheHead(t *testing.T) {
 	}
 }
 
-// TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder: a pod's or an actor's registration whose
+// TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder: a pod's registration whose
 // registrar was checked under a policy that is no longer the committed one writes nothing. One whose
 // registrar was checked under the committed policy keeps it committed until the registration is, here
 // while it waits for another write of the same name.
@@ -333,23 +333,11 @@ func TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder(t *testing.T) {
 			_, err := tx.Exec(t.Context(), `insert into pod_session_registrars (session_name, registrar) values ($1, $2)`, roleA, registrar)
 			return err
 		}},
-		{"an actor", "oauth_actor_bindings", func(t *testing.T, f *signInFixture) func(context.Context, *policy.Set) error {
-			binding := pilotBinding(t, newKey(t), 1)
-			return func(ctx context.Context, under *policy.Set) error {
-				_, err := f.provider.RegisterActorBinding(ctx, under, registrar, binding)
-				return err
-			}
-		}, func(t *testing.T, f *signInFixture, tx pgx.Tx) error {
-			other := pilotBinding(t, newKey(t), 1)
-			other.Registrar, other.Owner = registrar, pilotOwner
-			_, _, err := f.store.RegisterActorBinding(oauthstore.WithTx(t.Context(), tx), other, pilotSettings().Principal())
-			return err
-		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			f := pilotFixtureWith(t, func(*oauth.Config) {}, []kubernetes.AccountEntry{{Account: account, Project: project, Person: person}})
+			f := newSignInFixtureWith(t, func(*oauth.Config) {}, listing([]kubernetes.AccountEntry{{Account: account, Project: project, Person: person}}, nil))
 			machines := map[string]string{signInMachine: signInFleet}
 			activate := machineSwitch(t, f, machines, machines)
 			register := row.registers(t, f)
@@ -488,50 +476,4 @@ func TestAPaneTradesWhileThePolicyListsItsMachine(t *testing.T) {
 			})
 		}
 	}
-}
-
-// TestAPilotRenewsWhileThePolicyListsItsAccount: a renewal presents the binding's key and no machine
-// token, so it is held to the policy by a check of its own. Once the next policy drops the pilot's
-// account, its binding renews nothing.
-//
-// Control: testdata/mutants/oauth-renewal-outlives-its-account.patch takes the check out, and the
-// binding renews on.
-func TestAPilotRenewsWhileThePolicyListsItsAccount(t *testing.T) {
-	t.Parallel()
-	f := pilotFixture(t)
-	activate := machineSwitch(t, f, map[string]string{signInMachine: signInFleet}, map[string]string{secondMachine: secondFleet})
-	key := newKey(t)
-	b := registerPilot(t, f, key, 1)
-	f.exchanged(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-	renew := func() (int, map[string]any) {
-		status, _, body := f.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
-		return status, body
-	}
-	status, body := renew()
-	expectTrade(t, "the renewal while the policy lists the pilot's account", status, body, http.StatusOK, "", "")
-	activate()
-	status, body = renew()
-	expectTrade(t, "the renewal once the policy drops the pilot's account", status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
-}
-
-// TestAPilotNoEntryListsRenewsNothing: a broker that started on the policy without the pilot's account
-// has no exchange entry of it, where one that switched to that policy still holds the old entry. The
-// binding the account began before renews nothing at either, so a restart gives it nothing back.
-//
-// Control: testdata/mutants/oauth-renewal-needs-no-entry.patch reads a missing entry as one that names
-// no service, as a pod's does, and the binding renews.
-func TestAPilotNoEntryListsRenewsNothing(t *testing.T) {
-	t.Parallel()
-	f := pilotFixture(t)
-	key := newKey(t)
-	b := registerPilot(t, f, key, 1)
-	f.exchanged(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
-
-	pilot, config, id := pilotSettings(), f.config, f.identities
-	id.machines = []google.GoogleEntry{{Account: secondMachine, Service: secondFleet}}
-	config.Registry, config.ActorPilot = id.registry(t), &pilot
-	config.MachineCredentials, config.PersonSignIns = recordCredential, f.record
-	started := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
-	status, _, body := started.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
-	expectTrade(t, "the renewal at a broker with no entry of the pilot's account", status, body, http.StatusBadRequest, "invalid_grant", "No live actor binding")
 }

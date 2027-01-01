@@ -148,9 +148,6 @@ func ownEntries(own, other func(string) string) (getenv func(string) string, set
 }
 
 func listsMachine(getenv func(string) string, setting string, account identity.Account) bool {
-	if account.Kind == google.Kind && firstPart(strings.TrimSpace(getenv("BROKER_ACTOR_PILOT"))) == account.Address {
-		return true
-	}
 	return slices.ContainsFunc(strings.Fields(getenv(setting)), func(entry string) bool {
 		_, address, _ := strings.Cut(entry, "=")
 		return address == account.Address

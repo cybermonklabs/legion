@@ -129,7 +129,7 @@ interface PaneRequest {
 
 export interface DaemonPane {
   readonly env: Record<string, string>;
-  readonly systemPromptArgument?: string;
+  readonly systemPromptPath?: string;
 }
 
 export const RIG_GH_TOKEN = fixtureSecret("gh");
