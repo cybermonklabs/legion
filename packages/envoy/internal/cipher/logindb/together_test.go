@@ -243,10 +243,42 @@ func TestAFailedReadGivesItsErrorToEachQuestionInIt(t *testing.T) {
 	})
 }
 
+func TestAConnectionThatHangsHoldsUpNobodyOnceAPlaceIsFree(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		goOn, tries := make(chan struct{}), 0
+		d := &fakeDatabase{Together: &Together[string, string]{atOnce: 2, send: func(ctx context.Context, take func() []string) ([]string, error) {
+			tries++
+			switch tries {
+			case 1:
+				questions := take()
+				<-goOn
+				return questions, nil
+			case 2:
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return take(), nil
+		}}}
+		first := d.ask(t.Context(), "a")
+		short, end := context.WithCancel(t.Context())
+		defer end()
+		waiting := d.ask(short, "b", "c")
+		close(goOn)
+		requireAnswer(t, "a", first[0])
+		for _, question := range []string{"d", "e"} {
+			requireAnswer(t, question, d.ask(t.Context(), question)[0])
+		}
+		end()
+		requireError(t, context.Canceled, waiting[0])
+		requireError(t, context.Canceled, waiting[1])
+	})
+}
+
 func TestQuestionsJoinAReadThatWaitsForItsConnection(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		d := newFakeDatabase(2)
+		d := newFakeDatabase(1)
 		d.connections = make(chan struct{}, 1)
 		short, end := context.WithCancel(t.Context())
 		gaveUp := d.ask(short, "a", "b")

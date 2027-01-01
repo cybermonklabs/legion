@@ -3,8 +3,8 @@
 # must fail: TestQuestionsThatWaitAtTheSameMomentShareOneRead
 --- a/packages/envoy/internal/cipher/logindb/together.go
 +++ b/packages/envoy/internal/cipher/logindb/together.go
-@@ -77,7 +77,7 @@
- 	if t.next == nil {
+@@ -78,7 +78,7 @@
+ 	if t.next == nil || t.next.claimed && t.running < t.atOnce {
  		t.next = &batch[Q, A]{}
  		t.next.ctx, t.next.end = context.WithCancel(context.Background())
 -		if t.running < t.atOnce {
