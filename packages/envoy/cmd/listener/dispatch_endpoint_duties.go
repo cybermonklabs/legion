@@ -192,7 +192,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case err != nil:
 		return "", nil, d.refusedSend(err)
 	}
-	if decision.wakeOwed && target.repeat == nil {
+	if decision.wakeOwed {
 		woken, agent := target.away.woken(request.SessionID, read)
 		reportAgentWake(d, logger, woken, bus.MsgIDKey(request.Envelope), agent)
 	}

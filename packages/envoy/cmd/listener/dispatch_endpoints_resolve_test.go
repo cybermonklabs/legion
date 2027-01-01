@@ -984,7 +984,7 @@ func TestTheResolveEndpointHandsOffOrWakesOnceUnderTheDedupeKey(t *testing.T) {
 	})
 }
 
-func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
+func TestTheResolveHandsOffNoMessageThatIsStoredAlready(t *testing.T) {
 	t.Parallel()
 	const (
 		words              = "the words of this message"
@@ -1044,10 +1044,10 @@ func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
 		answer := rig.sendAsDispatch(t, sent.sessionID, body)
 		return answer, strings.Contains(answer.raw, `"duplicate":true`)
 	}
-	requireUntouched := func(t *testing.T, sessionID string) {
+	requireWokenAlone := func(t *testing.T, sessionID string) {
 		t.Helper()
 		rig.requireHandoffs(t, sessionID, 0)
-		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sessionID)
+		rig.requireOneWake(t, sessionID, words)
 	}
 	rig.register(t, undeclared, nil)
 	rig.stop(t, undeclared)
@@ -1072,16 +1072,18 @@ func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
 		{"a copy for a session that no record names", "", agent, handedOff},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			sessionID := row.target(t)
-			t.Run("the stored message", func(t *testing.T) {
-				sent := send(t, sessionID, row.project)
-				store(t, sent, sent.item)
-				for _, connectedOnly := range []bool{false, true} {
-					rig.requireOutcome(t, fmt.Sprintf("its repeat, connected_only %t", connectedOnly), request(sent, connectedOnly), stopped)
-				}
-				requireUntouched(t, sessionID)
-			})
+			for _, connectedOnly := range []bool{false, true} {
+				t.Run(fmt.Sprintf("the stored message, connected_only %t", connectedOnly), func(t *testing.T) {
+					sent := send(t, row.target(t), row.project)
+					store(t, sent, sent.item)
+					for _, what := range []string{"its repeat", "its second repeat"} {
+						rig.requireOutcome(t, what, request(sent, connectedOnly), stopped)
+					}
+					requireWokenAlone(t, sent.sessionID)
+				})
+			}
 			t.Run("control: another message", func(t *testing.T) {
+				sessionID := row.target(t)
 				rig.requireOutcome(t, "it", request(send(t, sessionID, row.project), false), row.control)
 				if row.control == stopped {
 					rig.requireOneWake(t, sessionID, words)
@@ -1108,7 +1110,7 @@ func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
 		if betweenReads.Load() != nil {
 			t.Error("control: the resolve reached no hand-off, so no copy was stored between")
 		}
-		requireUntouched(t, sent.sessionID)
+		requireWokenAlone(t, sent.sessionID)
 	})
 
 	t.Run("another message under the send's key", func(t *testing.T) {
@@ -1117,7 +1119,8 @@ func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
 		other.DedupeKey = "another-" + uuid.NewString()
 		store(t, sent, other)
 		requireRefusal(t, "the send", rig.resolve(t, request(sent, false)), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableFailed)
-		requireUntouched(t, sent.sessionID)
+		rig.requireHandoffs(t, sent.sessionID, 0)
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sent.sessionID)
 	})
 
 	for _, first := range []string{"the resolve", "the route"} {
@@ -1142,6 +1145,57 @@ func TestTheResolveActsOnNoMessageThatIsStoredAlready(t *testing.T) {
 				t.Errorf("the stream holds %d copies on the subject of %s beside the hand-off, want none", copies, sent.sessionID)
 			}
 			rig.requireHandoffs(t, sent.sessionID, 1)
+			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, sent.sessionID)
+		})
+	}
+}
+
+func TestTheResolveWakesAtTheRepeatOfAMessageHandledWhileTheSessionRan(t *testing.T) {
+	t.Parallel()
+	const process, words = "process-1", "the words of this message"
+	rig := newEndpointsRig(t)
+	rig.readsListEntries(t)
+	followMoves(t, rig.sessionConsumerRig).look(t)
+	rig.serve(t)
+	handle := durableTestHandler(t, *rig.deps.delivery)
+	acks, err := rig.harness.client.Conn.SubscribeSync(nats.NewInbox())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, connectedOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("connected_only %t", connectedOnly), func(t *testing.T) {
+			sessionID := fmt.Sprintf("ses_ran_then_stopped_%t", connectedOnly)
+			rig.putListEntry(t, sessionID, "INFRA", nil)
+			at := native.Presence{SessionID: sessionID, ClientInstanceID: process, Title: "an agent at work", Capabilities: []string{"steer"}}
+			if _, err := presence.Write(testwait.Context(t), rig.harness.client.Conn, sessionID, at); err != nil {
+				t.Fatalf("write the presence of %s: %v", sessionID, err)
+			}
+			item := contracts.AgentSendEnvelope(sessionID, uuid.NewString(), contracts.Message{Source: "dispatch", Text: words})
+			send := resolveRequest(item, sessionID, map[string]any{"connected_only": connectedOnly})
+			rig.requireOutcome(t, "the send while the session runs", send, listenerwire.DispatchOutcomeConnected)
+
+			ack, err := rig.harness.client.PublishAckAsKeptFor(testwait.Context(t), item.Topic, item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(sessionID)), bus.Keep{})
+			if err != nil || ack.Duplicate {
+				t.Fatalf("store the message to %s: %+v (%v)", sessionID, ack, err)
+			}
+			message, err := rig.harness.client.JS().GetMsg(bus.Stream, ack.Sequence)
+			if err != nil {
+				t.Fatalf("read the message to %s: %v", sessionID, err)
+			}
+			copied := ackedDelivery(acks, "listener-box", message.Sequence, 1)
+			copied.Subject, copied.Header, copied.Data = message.Subject, message.Header, message.Data
+			handle(copied)
+			awaitNoWakeInFlight(t, rig.deps.wakes)
+			if woken := storedWakeCopies(t, rig.harness.client, wakeKindAgent, sessionID); len(woken) != 0 {
+				t.Fatalf("control: the copy handled while %s ran raised the wakes %v, want none", sessionID, woken)
+			}
+
+			if err := presence.End(testwait.Context(t), rig.harness.client.Conn, sessionID, process); err != nil {
+				t.Fatalf("end the presence of %s: %v", sessionID, err)
+			}
+			rig.requireOutcome(t, "its repeat once the session stopped", send, listenerwire.DispatchOutcomeStopped)
+			rig.requireOneWake(t, sessionID, words)
+			rig.requireHandoffs(t, sessionID, 0)
 		})
 	}
 }
