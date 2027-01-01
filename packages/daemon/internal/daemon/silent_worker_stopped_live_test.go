@@ -27,6 +27,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/sandbox"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
@@ -164,7 +165,7 @@ func (p *silentProof) podReady(pod, uid string, roles map[string]string) {
 		return
 	}
 	issue := r.issues[at]
-	workspace, err := sandbox.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
+	workspace, err := rolestart.WorkspaceDir(ghrepo.MustParse(liveRepo), issue.key)
 	if err != nil {
 		p.t.Errorf("the workspace of %s: %v", issue.key, err)
 		return

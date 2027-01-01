@@ -30,6 +30,9 @@ func StringCheckRows(column string, accepts func(string) bool, values ...string)
 
 func HoldCheckRows(t testing.TB, db *store.Store, constraint string, rows []CheckRow) {
 	t.Helper()
+	if len(rows) == 0 {
+		t.Fatalf("check %s: no rows, so nothing holds it to its Go code", constraint)
+	}
 	ctx := t.Context()
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {

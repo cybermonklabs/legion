@@ -16,8 +16,10 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/notify"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/notify/rolestandin"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/redact"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
 
 var probeNow = time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
@@ -236,6 +238,30 @@ func TestProbeReadsTheHolderOfAStackWithoutListenerRoles(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARoleServiceThatDecidesNothingNeverSaysThatTheControllerIsGone(t *testing.T) {
+	service := rolestandin.New(t, "demo", rolestandin.Delivers("ses_ctl", 7))
+	prober := NewProber(ProberOptions{Project: "demo", Log: slog.New(slog.DiscardHandler), RoleHolder: service.Client().RoleHolder})
+	want := func(when string, state Liveness) {
+		t.Helper()
+		if got := prober.Probe(t.Context(), "ses_ctl"); got != state {
+			t.Errorf("Probe = %s %s, want %s", got, when, state)
+		}
+	}
+	want("while nobody holds the role", Gone)
+	service.Holds("legion-demo-controller", "ses_ctl", notify.StateLive, 7)
+	want("while it holds the role", Live)
+	for _, lease := range []native.RoleLeaseRead{{Result: native.LeaseResultUnavailable, RetryAfterMs: 1000}, {Result: native.LeaseResultNotAllowed}} {
+		service.AnswersEachQuestion(&lease)
+		want("after the answer "+string(lease.Result), Unknown)
+	}
+	for _, broken := range []rolestandin.Reply{{Unheard: true}, {Code: http.StatusInternalServerError}, {Code: http.StatusBadRequest}} {
+		service.BreaksEachQuestion(broken)
+		want(fmt.Sprintf("after the broken answer %+v", broken), Unknown)
+	}
+	service.Mute(true)
+	want("without an answer", Unknown)
 }
 
 func TestProbeIsUnknown(t *testing.T) {

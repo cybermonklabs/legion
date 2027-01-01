@@ -9,6 +9,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/githubtest"
 )
@@ -23,7 +24,7 @@ func newHarnessWithoutRateStore(t *testing.T) *harness {
 	t.Helper()
 	h := newHarnessState(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: clientID, PEM: h.pemText}, h.webhook.URL(),
-		githubapp.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
+		githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
 		t.Fatalf("App client: %v", err)
 	}

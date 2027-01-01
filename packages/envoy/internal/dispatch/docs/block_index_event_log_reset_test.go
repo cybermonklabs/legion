@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/poolguard"
 )
@@ -158,6 +159,7 @@ func TestBlockIndexRecoveryKeepsARepairedCursorAtTheSameID(t *testing.T) {
 func TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor(t *testing.T) {
 	t.Parallel()
 	database, _ := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	between := storetest.NewCommitBetweenReads("begin")
 	service := blockIndexProcess(t, storetest.TracedStore(t, database, between), "")
 	appendIssueEvent(t, database)
@@ -240,6 +242,7 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := testwait.Context(t)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
@@ -273,7 +276,7 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'events'::regclass and l.mode = 'AccessShareLock' and l.granted)
-	`, holder.Conn().PgConn().PID()).Scan(&holdsLog); err != nil {
+	`, store.BackendPID(holder)).Scan(&holdsLog); err != nil {
 		t.Fatalf("read the waiting tick's event log lock: %v", err)
 	}
 	if !holdsLog {
@@ -329,7 +332,7 @@ func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	if _, err := resetter.Exec(ctx, `set local lock_timeout = 0`); err != nil {
 		t.Fatalf("let the reset's exclusive lock wait for the tick: %v", err)
 	}
-	resetPID := resetter.Conn().PgConn().PID()
+	resetPID := store.BackendPID(resetter)
 	lockCtx, cancelLock := context.WithCancel(ctx)
 	locked, lockDone := make(chan error, 1), make(chan struct{})
 	go func() {
@@ -414,6 +417,7 @@ func (g *blockIndexEventReadGate) TraceQueryEnd(ctx context.Context, conn *pgx.C
 func resetUnderTheCursor(t *testing.T, database *store.Store, service *Service) (int64, time.Time) {
 	t.Helper()
 	ctx := context.Background()
+	facts.LetRowsDiffer(t, database.Pool)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
 	started := blockIndexEventCursor(t, database, "")

@@ -2,6 +2,7 @@ package duty_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -153,34 +154,42 @@ func TestAnEndAHoldGaveUpLeavesItsHoldersLaterTakeAlone(t *testing.T) {
 	}
 }
 
-func TestAnEndFreesARowThatALateTakeOfItsHolderWroteOver(t *testing.T) {
+func TestALateTakeAndItsLapseLeaveItsHoldersLaterHoldAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range holdEnds {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			db := newLateStatement(t, database.Pool, duty.TakeHold)
+			take := newLateStatement(t, database.Pool, duty.TakeHold)
+			lapse := newLateStatement(t, take, duty.LapseTake)
 			holder := uuid.New()
 
 			abandoned, giveUp := context.WithCancel(context.Background())
 			gaveUp := make(chan error, 1)
 			go func() {
-				_, err := duty.TryHold(abandoned, db, holdName, holder, tokenHoldOptions("late"))
+				_, err := duty.TryHold(abandoned, lapse, holdName, holder, tokenHoldOptions("late"))
 				gaveUp <- err
 			}()
-			testwait.Receive(t, "the first take to reach the wrapper", db.reached)
+			testwait.Receive(t, "the first take to reach the wrapper", take.reached)
 			giveUp()
+			testwait.Receive(t, "the first take's lapse to reach the wrapper", lapse.reached)
 			if err := testwait.Receive(t, "the given-up take to answer", gaveUp); err == nil {
 				t.Fatal("control: the given-up take answered no error, so it was not given up")
 			}
-			hold := mustTakeHold(t, db, holder, tokenHoldOptions("live"))
+			hold := mustTakeHold(t, database.Pool, holder, tokenHoldOptions("live"))
 
-			db.letGo()
-			if err := testwait.Receive(t, "the given-up take to reach the database", db.landed); err != nil {
-				t.Fatalf("the late take: %v", err)
+			for _, late := range []struct {
+				what      string
+				statement *lateStatement
+			}{{"take", take}, {"lapse", lapse}} {
+				late.statement.letGo()
+				if err := testwait.Receive(t, "the given-up "+late.what+" to reach the database", late.statement.landed); err != nil {
+					t.Fatalf("the late %s: %v", late.what, err)
+				}
+				requireLiveHold(t, database.Pool, holder, "live")
 			}
-			if _, token, _ := holdRow(t, database.Pool); token != "late" {
-				t.Fatalf("control: the row holds %q after the late take, want %q written over the live hold's", token, "late")
+			if err := hold.SetToken(context.Background(), "written"); err != nil {
+				t.Fatalf("the live hold's token write after the late statements: %v; want it to land", err)
 			}
 			if err := row.end(hold, context.Background()); err != nil {
 				t.Fatalf("%s: %v", row.name, err)
@@ -221,6 +230,33 @@ func TestAnEndFreesTheRowATokenWriteWithNoAnswerYetHasWritten(t *testing.T) {
 			giveUp()
 			if err := testwait.Receive(t, "the given-up token write to answer", written); err == nil {
 				t.Fatal("control: the token write got an answer, so it was not waiting for one")
+			}
+		})
+	}
+}
+
+func TestAnEndAfterARefusedTokenWriteLeavesItsHoldersLaterTakeAlone(t *testing.T) {
+	t.Parallel()
+	for _, row := range holdEnds {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := context.Background()
+			holder := uuid.New()
+			first := mustTakeHold(t, database.Pool, holder, tokenHoldOptions("first"))
+			second := mustTakeHold(t, database.Pool, holder, tokenHoldOptions("second"))
+
+			if err := first.SetToken(ctx, "refused"); !errors.Is(err, duty.ErrHoldLost) {
+				t.Fatalf("control: the first hold's token write after the second take answered %v, want %v", err, duty.ErrHoldLost)
+			}
+			if err := row.end(first, ctx); err != nil {
+				t.Fatalf("the first hold's %s: %v", row.name, err)
+			}
+			if token, left, err := duty.HoldToken(ctx, database.Pool, holdName); err != nil || token != "second" || left <= 0 {
+				t.Fatalf("after the first hold's %s the row holds %q with %s left, error %v; want the second hold's, still live", row.name, token, left, err)
+			}
+			if err := second.SetToken(ctx, "written"); err != nil {
+				t.Fatalf("the second hold's token write after the first hold's %s: %v; want it to land", row.name, err)
 			}
 		})
 	}

@@ -10,6 +10,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -42,7 +43,7 @@ func TestAReadWhoseNewestRecordReadLostItsConnectionIsReadAgainByItsWatcher(t *t
 			into.hold("a.gone")
 			timers := &pending{}
 			logger, records := jsonLogger(t)
-			w := kvwatch.New("test cache", kv, into, append([]kvwatch.Option{kvwatch.WithKeys("a.*"), kvwatch.WithStreamProbeInterval(0), kvwatch.WithLogger(logger),
+			w := kvwatch.New("test cache", kv, into, append([]kvwatch.Option{kvwatch.WithKeys("a.*"), kvwatchtest.WithoutStreamProbe(), kvwatch.WithLogger(logger),
 				kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc())}, row.options...)...)
 			t.Cleanup(w.Stop)
 

@@ -1,0 +1,1375 @@
+{
+  "description": "The bodies of the endpoints that the Envoy listener serves for Dispatch (src/envoy-dispatch-endpoints.ts and packages/envoy/listenerwire/dispatch_endpoints.go). Both languages read each body of requests and answers and write it back equal, refuse each body of refused_requests and refused_answers, and read each body of widened_answers as its read, without the fields that they do not know.",
+  "requests": [
+    {
+      "endpoint": "interests_list",
+      "name": "a subject",
+      "body": {
+        "request_id": "req-1",
+        "subject": "notifications.dispatch.issue.T-1.marker"
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "a person",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": ["notifications.dispatch.issue.T-1.>"],
+        "asker": {
+          "kind": "person"
+        }
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "a session, sixteen topics",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": [
+          "notifications.dispatch.issue.T-1.>",
+          "notifications.dispatch.issue.T-2.>",
+          "notifications.dispatch.issue.T-3.>",
+          "notifications.dispatch.issue.T-4.>",
+          "notifications.dispatch.issue.T-5.>",
+          "notifications.dispatch.issue.T-6.>",
+          "notifications.dispatch.issue.T-7.>",
+          "notifications.dispatch.issue.T-8.>",
+          "notifications.dispatch.issue.T-9.>",
+          "notifications.dispatch.issue.T-10.>",
+          "notifications.dispatch.issue.T-11.>",
+          "notifications.dispatch.issue.T-12.>",
+          "notifications.dispatch.issue.T-13.>",
+          "notifications.dispatch.issue.T-14.>",
+          "notifications.dispatch.issue.T-15.>",
+          "notifications.dispatch.issue.T-16.>"
+        ],
+        "asker": {
+          "kind": "session",
+          "session_id": "ses_a"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, a private item of a direct Send",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, a public item",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": null,
+        "handoff": false,
+        "connected_only": true,
+        "direct_send": null
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a send of a private item",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "send",
+        "session_id": "ses_a",
+        "project": "PRIV"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a send of a public item",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "send",
+        "session_id": "ses_a",
+        "project": null
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a live move",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "live_move",
+        "session_id": "ses_a"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a stopped move",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "stopped_move",
+        "session_id": "ses_a"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a stopped move's registration",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "stopped_move_registration",
+        "session_id": "ses_a"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "an id that fits no key",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "live_move",
+        "session_id": "ses a.*"
+      }
+    },
+    {
+      "endpoint": "sessions_successors",
+      "name": "a session",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a"
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "nothing but its id",
+      "body": {
+        "request_id": "req-1"
+      }
+    }
+  ],
+  "refused_requests": [
+    {
+      "endpoint": "interests_list",
+      "name": "no request id",
+      "body": {
+        "subject": "notifications.x"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "a request id of two words",
+      "body": {
+        "request_id": "req 1",
+        "subject": "notifications.x"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "a request id longer than 128 characters",
+      "body": {
+        "request_id": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+        "subject": "notifications.x"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "no subject",
+      "body": {
+        "request_id": "req-1"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "an empty subject",
+      "body": {
+        "request_id": "req-1",
+        "subject": ""
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "an unknown field",
+      "body": {
+        "request_id": "req-1",
+        "subject": "notifications.x",
+        "limit": 10
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "no object",
+      "body": ["req-1"]
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "no topic",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": [],
+        "asker": {
+          "kind": "person"
+        }
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "seventeen topics",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": [
+          "t.0",
+          "t.1",
+          "t.2",
+          "t.3",
+          "t.4",
+          "t.5",
+          "t.6",
+          "t.7",
+          "t.8",
+          "t.9",
+          "t.10",
+          "t.11",
+          "t.12",
+          "t.13",
+          "t.14",
+          "t.15",
+          "t.16"
+        ],
+        "asker": {
+          "kind": "person"
+        }
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "an empty topic",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": [""],
+        "asker": {
+          "kind": "person"
+        }
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "no asker",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": ["notifications.dispatch.issue.T-1.>"]
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "an unknown asker",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": ["notifications.dispatch.issue.T-1.>"],
+        "asker": {
+          "kind": "service"
+        }
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "a session asker with no id",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": ["notifications.dispatch.issue.T-1.>"],
+        "asker": {
+          "kind": "session"
+        }
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "a person asker with an id",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "topics": ["notifications.dispatch.issue.T-1.>"],
+        "asker": {
+          "kind": "person",
+          "session_id": "ses_a"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with no word on the project",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with an empty project",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with no read_only",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with no word on the hand-off",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with no word on connected_only",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with no word on the direct Send",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with a direct Send of attempt 0",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 0
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with no envelope",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with an envelope of no source",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with an envelope of a later format",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1",
+          "format": 2
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "to act, with no subject",
+      "body": {
+        "request_id": "req-1",
+        "read_only": false,
+        "session_id": "ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read_only is true",
+      "body": {
+        "request_id": "req-1",
+        "read_only": true,
+        "session_id": "ses_a",
+        "subject": "notifications.dispatch.agent.PRIV.ses_a",
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        },
+        "project": "PRIV",
+        "handoff": true,
+        "connected_only": false,
+        "direct_send": {
+          "message_id": "m-1",
+          "attempt": 2
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for an unknown word",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "move",
+        "session_id": "ses_a"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a send with no word on the project",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "send",
+        "session_id": "ses_a"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a send with an envelope",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "send",
+        "session_id": "ses_a",
+        "project": null,
+        "envelope": {
+          "event_id": "e-1",
+          "source": "dispatch",
+          "source_event_id": "e-1",
+          "topic": "notifications.agent.ses_a",
+          "dedupe_key": "agent.ses_a.message:1",
+          "issued_at": 1766000000000,
+          "payload_summary": "hello",
+          "payload": "{\"delivery\":{\"mode\":\"steer\"}}",
+          "trace_id": "t-1"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "read for a live move with a project",
+      "body": {
+        "request_id": "req-1",
+        "read_only": "live_move",
+        "session_id": "ses_a",
+        "project": null
+      }
+    },
+    {
+      "endpoint": "sessions_successors",
+      "name": "no session",
+      "body": {
+        "request_id": "req-1"
+      }
+    },
+    {
+      "endpoint": "sessions_successors",
+      "name": "an empty session",
+      "body": {
+        "request_id": "req-1",
+        "session_id": ""
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "a session",
+      "body": {
+        "request_id": "req-1",
+        "session_id": "ses_a"
+      }
+    }
+  ],
+  "answers": [
+    {
+      "endpoint": "interests_list",
+      "name": "no follow",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "interests",
+        "interests": []
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "two follows",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "interests",
+        "interests": [
+          {
+            "session_id": "ses_a",
+            "machine_id": "example-host",
+            "dir": "/work",
+            "topics": ["notifications.dispatch.issue.T-1.>"],
+            "updated_at": 1766000000000,
+            "last_seen": 1766000000001
+          },
+          {
+            "session_id": "ses_b",
+            "machine_id": "example-host",
+            "dir": "/work",
+            "topics": ["notifications.dispatch.issue.T-1.>"],
+            "updated_at": 1766000000000,
+            "stopped": true
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "refused",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "bad_request",
+        "error": "the body has no subject"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "refused, with no id that reads",
+      "body": {
+        "request_id": "",
+        "outcome": "bad_request",
+        "error": "the body has no subject"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "unavailable",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "reason": "refilling",
+        "error": "the copy is refilling",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "removed",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "removed",
+        "removed": ["notifications.dispatch.issue.T-1.>"]
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "removed nothing",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "removed",
+        "removed": []
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "unavailable",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "reason": "failed",
+        "error": "the copy is refilling",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "connected",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "connected"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "connected, a direct Send",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "connected",
+        "direct_send": {
+          "epoch": "epoch-1",
+          "stream_id": "stream-1"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "no receiver",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "no_receiver"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "stopped",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "stopped, a direct Send to a session whose program is away",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped",
+        "direct_send": {
+          "epoch": "epoch-1",
+          "stream_id": "stream-1"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "handed off",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "handed_off"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "unavailable, with a hand-off that the stream may hold",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "reason": "maybe_stored",
+        "error": "the stream did not acknowledge the publish, so it may hold the message",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "unknown",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unknown",
+        "error": "no live session ses_a"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "refused",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "refused",
+        "error": "session ses_a does not advertise btw"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "outside the projects",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "outside_projects"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a session's state",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "session",
+        "session": {
+          "session_id": "ses_a",
+          "state": "live",
+          "title": "work",
+          "capabilities": ["steer"],
+          "last_seen": 1766000000000,
+          "handoff": false,
+          "from_record": false
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "the state of a session no store knows",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "session",
+        "session": {
+          "session_id": "ses_a",
+          "state": "unknown",
+          "title": "",
+          "capabilities": [],
+          "last_seen": 0,
+          "handoff": true,
+          "from_record": false
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a live move's registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "registration",
+        "registration": {
+          "session_id": "ses_a",
+          "key_thumbprint": "key",
+          "proof_hash": "hash",
+          "registration_principal": "person:a"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move's person",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "owner",
+        "owner": {
+          "session_id": "ses_a",
+          "person": "a"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move's service",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "owner",
+        "owner": {
+          "session_id": "ses_a",
+          "non_person": true
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move's other principal",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "owner",
+        "owner": {
+          "session_id": "ses_a",
+          "unsupported": true
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move's registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped_registration",
+        "stopped_registration": {
+          "session_id": "ses_a",
+          "principal": "service:a",
+          "key_thumbprint": "key"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move's registration with no principal and no key",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped_registration",
+        "stopped_registration": {
+          "session_id": "ses_a",
+          "principal": "",
+          "key_thumbprint": ""
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "no move record",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "not_found",
+        "error": "no stopped move registration is recorded"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a stopped move of a session that still has a registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "still_registered",
+        "error": "the session still has a registration"
+      }
+    },
+    {
+      "endpoint": "sessions_successors",
+      "name": "none",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "successors",
+        "successors": {
+          "session_id": "ses_a",
+          "principal": "",
+          "successors": []
+        }
+      }
+    },
+    {
+      "endpoint": "sessions_successors",
+      "name": "two, with their principal",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "successors",
+        "successors": {
+          "session_id": "ses_a",
+          "principal": "service:x",
+          "successors": ["ses_b", "ses_c"]
+        }
+      }
+    },
+    {
+      "endpoint": "sessions_successors",
+      "name": "none that can be read yet",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "successors",
+        "successors": {
+          "session_id": "ses_a",
+          "principal": "",
+          "successors": [],
+          "read_pending": true
+        }
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "none",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "roles",
+        "sessions": [],
+        "unregistered": []
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "two sessions with roles and two that run with no registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "roles",
+        "sessions": [
+          {
+            "session_id": "ses_a",
+            "roles": ["reviewer", "tester"]
+          },
+          {
+            "session_id": "ses_b",
+            "roles": ["planner"]
+          }
+        ],
+        "unregistered": [
+          {
+            "session_id": "ses_b",
+            "title": "a planner",
+            "capabilities": ["btw"],
+            "last_seen": 1766000000000
+          },
+          {
+            "session_id": "ses_c",
+            "title": "",
+            "capabilities": [],
+            "last_seen": 0
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "too large",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "reason": "too_large",
+        "error": "the copy is refilling",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "unavailable for a reason of a later listener",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "reason": "draining",
+        "error": "the copy is refilling",
+        "retry_after_ms": 1000
+      }
+    }
+  ],
+  "refused_answers": [
+    {
+      "endpoint": "interests_list",
+      "name": "no outcome",
+      "body": {
+        "request_id": "req-1",
+        "interests": []
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "an outcome of another endpoint",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "removed",
+        "removed": []
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "interests without the list",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "interests"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "a list that is null",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "interests",
+        "interests": null
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "a row with no session",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "interests",
+        "interests": [
+          {
+            "machine_id": "example-host",
+            "dir": "/work",
+            "topics": ["notifications.dispatch.issue.T-1.>"],
+            "updated_at": 1766000000000
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "unavailable with no reason",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "error": "the copy is refilling",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "unavailable with no wait",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "unavailable",
+        "reason": "refilling",
+        "error": "the copy is refilling"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "refused with no error",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "bad_request"
+      }
+    },
+    {
+      "endpoint": "interests_list",
+      "name": "unavailable with no id",
+      "body": {
+        "request_id": "",
+        "outcome": "unavailable",
+        "reason": "refilling",
+        "error": "the copy is refilling",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "endpoint": "interests_unfollow",
+      "name": "no list",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "removed"
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a direct Send with no stream",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "connected",
+        "direct_send": {
+          "epoch": "epoch-1"
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a session of an unknown state",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "session",
+        "session": {
+          "session_id": "ses_a",
+          "state": "idle",
+          "title": "work",
+          "capabilities": ["steer"],
+          "last_seen": 1766000000000,
+          "handoff": false,
+          "from_record": false
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "a session with no word on the hand-off",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "session",
+        "session": {
+          "session_id": "ses_a",
+          "state": "live",
+          "title": "work",
+          "capabilities": ["steer"],
+          "last_seen": 1766000000000,
+          "from_record": false
+        }
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "refused with no text",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "refused"
+      }
+    },
+    {
+      "endpoint": "sessions_successors",
+      "name": "no principal",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "successors",
+        "successors": {
+          "session_id": "ses_a",
+          "successors": []
+        }
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "a session with no role",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "roles",
+        "sessions": [
+          {
+            "session_id": "ses_a",
+            "roles": []
+          }
+        ],
+        "unregistered": []
+      }
+    },
+    {
+      "endpoint": "sessions_roles",
+      "name": "roles without the sessions that run with no registration",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "roles",
+        "sessions": []
+      }
+    }
+  ],
+  "widened_answers": [
+    {
+      "endpoint": "interests_list",
+      "name": "a row with another field",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "interests",
+        "interests": [
+          {
+            "session_id": "ses_a",
+            "machine_id": "example-host",
+            "dir": "/work",
+            "topics": ["notifications.dispatch.issue.T-1.>"],
+            "updated_at": 1766000000000,
+            "place": "x"
+          }
+        ],
+        "as_of": 1
+      },
+      "read": {
+        "request_id": "req-1",
+        "outcome": "interests",
+        "interests": [
+          {
+            "session_id": "ses_a",
+            "machine_id": "example-host",
+            "dir": "/work",
+            "topics": ["notifications.dispatch.issue.T-1.>"],
+            "updated_at": 1766000000000
+          }
+        ]
+      }
+    },
+    {
+      "endpoint": "sends_resolve",
+      "name": "stopped, with a count",
+      "body": {
+        "request_id": "req-1",
+        "outcome": "stopped",
+        "queued": 3
+      },
+      "read": {
+        "request_id": "req-1",
+        "outcome": "stopped"
+      }
+    }
+  ]
+}

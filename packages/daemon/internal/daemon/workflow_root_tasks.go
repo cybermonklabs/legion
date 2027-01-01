@@ -13,7 +13,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
-	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/workflow"
 )
 
@@ -42,7 +41,7 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	var root *record.Issue
 	var start workflow.ArchitectStart
 	var left []record.DecisionMark
-	if err := store.TransactScoped(ctx, w.pool, "narrow a root", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactKept(ctx, w.pool, "narrow a root", func(ctx context.Context, tx pgx.Tx) error {
 		holds, err := w.records.HeldKeptRefs(ctx, tx, c.Token, d.ID)
 		if err != nil {
 			return err

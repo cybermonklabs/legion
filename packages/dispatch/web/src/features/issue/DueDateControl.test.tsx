@@ -12,16 +12,22 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, NetworkError } from "../../api/client";
 import type { Issue, IssueDetails } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { DueDateControl, dueDateControlName, dueDateTextControlName } from "./DueDateControl";
 import { DUE_DATE_REFUSAL_WORDS } from "./due-date-words";
-import { HeaderDetails } from "./HeaderDetails";
+import {
+  HeaderDetails,
+  HeaderDetailsPanel,
+  HeaderDetailsRow,
+  HeaderDetailsRows,
+  HeaderDetailsToggle,
+} from "./HeaderDetails";
 
 const KEY = "CORE-1";
 const HELD = "2026-12-03";
@@ -82,10 +88,16 @@ function renderControl(
   const view = render(
     <QueryClientProvider client={client}>
       {inHeaderDetails ? (
-        <HeaderDetails
-          leading={<span>Labels</span>}
-          rows={[{ id: "due-date", label: "Due date", value: host }]}
-        />
+        <HeaderDetails>
+          <HeaderDetailsToggle />
+          <HeaderDetailsPanel>
+            <HeaderDetailsRows>
+              <HeaderDetailsRow id="due-date" label="Due date">
+                {host}
+              </HeaderDetailsRow>
+            </HeaderDetailsRows>
+          </HeaderDetailsPanel>
+        </HeaderDetails>
       ) : (
         host
       )}
@@ -495,7 +507,14 @@ test.each(BOTH)(
     try {
       if (layout === "today") {
         expect(box()).toBeDisabled();
-        expect(clearControl()).toBeDisabled();
+        expect(clearControl()).toHaveAttribute("aria-disabled", "true");
+        expect(clearControl()).toHaveAttribute("tabindex", "-1");
+        expect(clearControl()).toHaveAccessibleDescription(
+          "This issue is closed. Reopen it to change the due date."
+        );
+        await closed.user.click(clearControl());
+        expect(closed.patchIssue).not.toHaveBeenCalled();
+        expect(box().value).toBe(HELD);
       } else {
         expect(queryBox()).toBeNull();
         expect(screen.queryByRole("button", { name: /Due date of CORE-1$/ })).toBeNull();

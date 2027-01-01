@@ -48,7 +48,7 @@ function RunningAgainView({ asked }: { asked: () => void }): ReactNode {
   );
 }
 
-test("a failed read's Retry reads busy and stays enabled while its read runs again, and a press then asks nothing more", async () => {
+test("a failed read's Retry says it is unavailable and keeps its focus while its read runs again, and a press then asks nothing more", async () => {
   const user = userEvent.setup();
   const fixup = blurWhenDisabled();
   let asks = 0;
@@ -77,6 +77,10 @@ test("a failed read's Retry reads busy and stays enabled while its read runs aga
     expect(
       retry.getAttribute("aria-busy"),
       "the Retry does not read busy while its read runs again"
+    ).toBe("true");
+    expect(
+      retry.getAttribute("aria-disabled"),
+      "the Retry does not say that it takes no press while its read runs again"
     ).toBe("true");
     await user.keyboard("{Enter}");
     expect(asks, "a second press while the read runs asked it again").toBe(1);

@@ -2,9 +2,10 @@ package auth
 
 import (
 	"net/http"
-	"strings"
 	"sync"
 	"time"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/credentialform"
 )
 
 const (
@@ -48,18 +49,13 @@ func (l *CallerLog) Due(r *http.Request, now time.Time) (address, userAgent stri
 		if l.logged == nil {
 			l.logged = map[loggedCaller]time.Time{}
 		}
-		l.logged[loggedCaller{
-			address:   strings.Clone(caller.address),
-			userAgent: strings.Clone(caller.userAgent),
-		}] = now
+		l.logged[caller] = now
 		return caller.address, caller.userAgent, true, true
 	}
 	return caller.address, caller.userAgent, true, false
 }
 
 func clipCallerField(field string) string {
-	if len(field) <= callerFieldBytes {
-		return field
-	}
-	return strings.ToValidUTF8(field[:callerFieldBytes], "")
+	field, _ = credentialform.MaskCut(field, callerFieldBytes)
+	return field
 }

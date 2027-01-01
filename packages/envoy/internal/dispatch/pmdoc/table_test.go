@@ -18,6 +18,8 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 func TestFindTableRowsReadsWhatGoldmarkReads(t *testing.T) {
@@ -107,7 +109,7 @@ func assertTableModelMatchesGoldmark(t *testing.T, name string, lines *gmtext.Se
 			header = before.Lines().Len()
 		}
 		written := tabExpandedLine(lines.At(header), source)
-		if cells := headerCells(written, source); cells != len(table.Alignments) {
+		if cells := text.TableHeaderCells(written.Value(source)); cells != len(table.Alignments) {
 			if found {
 				t.Errorf("%q: findTableRows found a table under a header of %d cells, which the browser editor's parser reads as no table over %d columns", name, cells, len(table.Alignments))
 			}

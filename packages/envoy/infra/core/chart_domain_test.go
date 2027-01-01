@@ -107,3 +107,34 @@ func TestTheChartValuesRefuseAJetStreamDomain(t *testing.T) {
 		})
 	}
 }
+
+// The caller can name the text of a template that it vouches for. That text alone passes, and only as a
+// $tplYaml: another text in the same place, the same text spread onto its parent, and a second template
+// beside it are each refused.
+func TestTheChartValuesTakeOnlyTheTemplateThatIsTrusted(t *testing.T) {
+	t.Parallel()
+	const trusted = `{{ .Values.config | toJson }}`
+	values := func(annotation any) map[string]any {
+		values := ordinaryChartValues()
+		values["podTemplate"] = map[string]any{"merge": map[string]any{"metadata": map[string]any{"annotations": map[string]any{"example": annotation}}}}
+		return values
+	}
+	require.NoError(t, core.ChartJetStreamDomainRefusal(values(map[string]any{"$tplYaml": trusted}), trusted))
+	for _, row := range []struct {
+		name, path string
+		values     map[string]any
+		trusted    []string
+	}{
+		{"nothing is trusted", "podTemplate.merge.metadata.annotations.example.$tplYaml", values(map[string]any{"$tplYaml": trusted}), nil},
+		{"another text", "podTemplate.merge.metadata.annotations.example.$tplYaml", values(map[string]any{"$tplYaml": trusted + " "}), []string{trusted}},
+		{"spread", "podTemplate.merge.metadata.annotations.example.$tplYamlSpread", values(map[string]any{"$tplYamlSpread": trusted}), []string{trusted}},
+		{"another template beside it", "podTemplate.merge.metadata.annotations.example[1].$tplYaml", values([]any{map[string]any{"$tplYaml": trusted}, map[string]any{"$tplYaml": "{{ 1 }}"}}), []string{trusted}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var refusal *core.ChartDomainError
+			require.ErrorAs(t, core.ChartJetStreamDomainRefusal(row.values, row.trusted...), &refusal)
+			require.Equal(t, row.path, refusal.Path)
+		})
+	}
+}

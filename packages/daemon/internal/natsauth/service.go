@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/fault"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 )
 
@@ -132,7 +133,7 @@ func ConnectService(urls []string, tokenFile, setting, name string, options ...n
 		return nil, err
 	}
 	credential, keeper := natscred.Service(natscred.ServiceFile(tokenFile, setting))
-	conn, err := dial(urls, name, append(options, credential, reportRefusals(time.Now)))
+	conn, err := dial(urls, name, append(options, credential, natsconn.PromptReconnect(nil), reportRefusals(time.Now)))
 	if err != nil {
 		return nil, err
 	}

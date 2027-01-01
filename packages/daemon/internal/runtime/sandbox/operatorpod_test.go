@@ -179,7 +179,7 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 		{name: "an operator's claim naming testpg short of its end", pod: Pod{Volumes: []corev1.Volume{
 			{Name: "share", VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "legion-shared-testpg-data"}}},
 		}}},
-		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/launcher"), want: overlaps("/var/run/legion/launcher", "/var/run/legion/launcher", false)},
+		{name: "a mount at a path Legion mounts", pod: mountAt("/var/run/legion/state"), want: overlaps("/var/run/legion/state", "/var/run/legion/state", false)},
 		{name: "a mount at the test server log's path", pod: mountAt("/var/run/legion/testpg.log"),
 			want: overlaps("/var/run/legion/testpg.log", "/var/run/legion/testpg.log", false)},
 		{name: "a mount under a path Legion mounts", pod: mountAt("/legion/operator"), want: overlaps("/legion/operator", "/legion", false)},

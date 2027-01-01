@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/googleidentity"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
@@ -153,7 +154,7 @@ func postGoogle(ctx context.Context, client *http.Client, endpoint, bearer strin
 		return redact.Class(err)
 	}
 	if resp.StatusCode/100 != 2 {
-		return errors.New(redact.Answered(resp.StatusCode, answer))
+		return &googleidentity.StatusError{Status: resp.StatusCode, Text: redact.Answered(resp.StatusCode, answer)}
 	}
 	if json.Unmarshal(answer, out) != nil {
 		return errors.New("the answer is not the JSON this call reads")

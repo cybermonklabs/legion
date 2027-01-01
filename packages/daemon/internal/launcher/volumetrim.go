@@ -61,7 +61,7 @@ type trimmer struct {
 	trimming             func() bool
 	send                 func(shimwire.LauncherVolumeReport) error
 	now                  func() time.Time
-	ticks                func(time.Duration) (<-chan time.Time, func())
+	ticks, walkTicks     func(time.Duration) (<-chan time.Time, func())
 	logf                 func(format string, args ...any)
 	volumeRoot, procRoot string
 	cover                RoleCover
@@ -69,7 +69,7 @@ type trimmer struct {
 	roots                []ReclaimableRoot
 	readUsage            func(path string) (volumeUsage, error)
 	boundReport          func(report shimwire.LauncherVolumeReport) shimwire.LauncherVolumeReport
-	measure              func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured
+	measure              func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured
 	removals             func(cover RoleCover, dirs []*sweepDir) (entryRemover, error)
 
 	episode        int
@@ -107,6 +107,7 @@ func newTrimmer(
 		send:       send,
 		now:        time.Now,
 		ticks:      tickerChannel,
+		walkTicks:  tickerChannel,
 		logf:       logf,
 		volumeRoot: VolumeRoot,
 		procRoot:   "/proc",
@@ -486,11 +487,12 @@ func (t *trimmer) sizes(ctx context.Context) walkResult {
 		return t.walk
 	}
 	t.walk = sizeWalk{
-		root:    t.volumeRoot,
-		now:     t.now,
-		after:   t.ticks,
-		budget:  volumeWalkBudget,
-		measure: t.measure,
+		root:     t.volumeRoot,
+		freeable: freeableTargets(t.volumeRoot, t.roots),
+		now:      t.now,
+		after:    t.walkTicks,
+		budget:   volumeWalkBudget,
+		measure:  t.measure,
 	}.run(ctx)
 	if line := walkShortfall(t.walk); line != "" {
 		t.logf(volumeTrimLog+"%s", line)
@@ -517,7 +519,7 @@ func walkShortfall(walk walkResult) string {
 	}
 	fmt.Fprintf(&line, "measured %d sizes", len(walk.Sizes)+walk.SizesOmitted)
 	if partlyAll > 0 {
-		fmt.Fprintf(&line, ", %d of them only in part, a read under each refused by the kernel or deeper than the walk descends", partlyAll)
+		fmt.Fprintf(&line, ", %d of them only in part, a read under each refused by the kernel, deeper than the walk descends or not made in its time", partlyAll)
 		if len(partly) > 0 {
 			fmt.Fprintf(&line, " (%s", strings.Join(partly, ", "))
 			if walk.PartlyOmitted > 0 {

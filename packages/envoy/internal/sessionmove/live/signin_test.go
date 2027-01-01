@@ -1,0 +1,159 @@
+package live_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove/live"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+	"github.com/cybermonklabs/legion/packages/envoy/natscred"
+)
+
+var (
+	link     = strings.Repeat("c", 64)
+	newLink  = strings.Repeat("d", 64)
+	transfer = strings.Repeat("1", 32)
+	changed  = fmt.Sprintf(`"place": 1, "link": %q, "at": "2026-12-31T10:02:12.5Z", "transfer": %q, "from": "legacy", "to": "native"`, newLink, transfer)
+)
+
+type service struct {
+	status int
+	header map[string]string
+	answer string
+	asked  []*http.Request
+	bodies []string
+}
+
+func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var body json.RawMessage
+	if r.Method != http.MethodGet && json.NewDecoder(r.Body).Decode(&body) != nil {
+		http.Error(w, "no body", http.StatusBadRequest)
+		return
+	}
+	s.asked, s.bodies = append(s.asked, r), append(s.bodies, string(body))
+	for name, value := range s.header {
+		w.Header().Set(name, value)
+	}
+	w.WriteHeader(s.status)
+	_, _ = w.Write([]byte(s.answer))
+}
+
+func signInAt(t *testing.T, s *service) (sessionmove.SignIn, string) {
+	t.Helper()
+	server := httptest.NewServer(s)
+	t.Cleanup(server.Close)
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("token-one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signIn, err := live.NewSignIn(server.URL+"/", natscred.ServiceFile(file, "--token-file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signIn, file
+}
+
+func TestTheSignInOverHTTP(t *testing.T) {
+	t.Parallel()
+	s := &service{status: http.StatusOK, answer: fmt.Sprintf(`{"path": "native", "link": %q, "program_paths": ["legacy", "native"], "offered": true,
+		"changes": [{%s, "from_path_ends": "2026-12-31T10:14:12Z", "from_path_ended": true}]}`, newLink, changed)}
+	signIn, file := signInAt(t, s)
+	change := sessionmove.Change{TransferID: transfer, Place: 1, Link: newLink, At: time.Date(2026, 12, 31, 10, 2, 12, 5e8, time.UTC), Side: native.SideNative, Ended: true}
+	want := sessionmove.Path{Path: "native", Link: newLink, Programs: []native.Side{native.SideLegacy, native.SideNative}, Offered: true, Changes: []sessionmove.Change{change}}
+	if got, err := signIn.Read(testwait.Context(t), moved); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("the read gave %+v, %v", got, err)
+	}
+	s.answer = `{"path": "none", "program_paths": null, "offered": false, "changes": []}`
+	if got, err := signIn.Read(testwait.Context(t), moved); err != nil || !reflect.DeepEqual(got, sessionmove.Path{Path: "none"}) {
+		t.Errorf("the read of a session without a path gave %+v, %v", got, err)
+	}
+	if err := os.WriteFile(file, []byte("token-two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.answer = fmt.Sprintf(`{"path": "native", "change": {%s}, "from_path_ends": "2026-12-31T10:14:12Z", "from_path_ended": false}`, changed)
+	change.Ended = false
+	if got, err := signIn.Change(testwait.Context(t), moved, sessionmove.Request{TransferID: transfer, To: native.SideNative, After: link}); err != nil || got != (sessionmove.Answer{Path: "native", Change: change}) {
+		t.Errorf("the change gave %+v, %v", got, err)
+	}
+	for i, want := range []string{"GET Bearer token-one", "GET Bearer token-one", "PUT Bearer token-two"} {
+		if asked := s.asked[i]; asked.Method+" "+asked.Header.Get("Authorization") != want || asked.URL.Path != "/v1/nats/sessions/ses_moved/path" {
+			t.Errorf("request %d was %s %s with %s", i, asked.Method, asked.URL, asked.Header.Get("Authorization"))
+		}
+	}
+	var sent map[string]string
+	if err := json.Unmarshal([]byte(s.bodies[2]), &sent); err != nil || !reflect.DeepEqual(sent, map[string]string{"transfer": transfer, "from": "legacy", "to": "native", "after": link}) {
+		t.Errorf("the request held %s, %v", s.bodies[2], err)
+	}
+}
+
+func TestTheSignInRefusesOrDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	refused := func(code, path string) error { return &sessionmove.Refused{Code: code, Path: path} }
+	later := func(closed bool, again time.Duration) error {
+		return &sessionmove.Unanswered{Closed: closed, Again: again}
+	}
+	for _, tc := range []struct {
+		name    string
+		service service
+		want    error
+	}{
+		{"another path", service{status: 409, answer: `{"error": "other_path", "message": "secret words", "path": "legacy"}`}, refused("other_path", "legacy")},
+		{"no right", service{status: 403, answer: `{"error": "not_operator", "message": "secret words"}`}, refused("not_operator", "")},
+		{"a word of a later release", service{status: 409, answer: `{"error": "after_lunch", "path": "sideways"}`}, refused("after_lunch", "")},
+		{"the general form", service{status: 401, answer: `{"error": "secret words", "code": "UNAUTHENTICATED"}`}, refused("UNAUTHENTICATED", "")},
+		{"a refusal without a word", service{status: 404, answer: `secret words`}, refused("http_404", "")},
+		{"another address", service{status: 302, header: map[string]string{"Location": "/elsewhere"}}, refused("http_302", "")},
+		{"too many requests", service{status: 429, header: map[string]string{"Retry-After": "7"}, answer: `{"code": "RATE_LIMITED"}`}, later(false, 7*time.Second)},
+		{"closed", service{status: 503, header: map[string]string{"Retry-After": "5"}, answer: `{"error": "try_again"}`}, later(true, 5*time.Second)},
+		{"broken", service{status: 502, answer: "secret words"}, later(false, 0)},
+		{"no JSON", service{status: 200, answer: "secret words"}, later(false, 0)},
+		{"another answer", service{status: 200, answer: `{"path": "sideways"}`}, later(false, 0)},
+		{"a change without a link", service{status: 200, answer: strings.Replace(fmt.Sprintf(`{"path": "native", "offered": true, "changes": [{%s, "from_path_ended": true}], "change": {%s}, "from_path_ended": true}`, changed, changed), newLink, "", 2)}, later(false, 0)},
+		{"a change without its end", service{status: 200, answer: fmt.Sprintf(`{"path": "native", "offered": true, "changes": [{%s}], "change": {%s}}`, changed, changed)}, later(false, 0)},
+		{"too long", service{status: 200, answer: `{"path": "none", "offered": true, "changes": [], "more": "` + strings.Repeat("x", 1<<20) + `"}`}, later(false, 0)},
+	} {
+		signIn, _ := signInAt(t, &tc.service)
+		_, read := signIn.Read(testwait.Context(t), moved)
+		_, changes := signIn.Change(testwait.Context(t), moved, sessionmove.Request{TransferID: transfer, To: native.SideNative, After: link})
+		for _, got := range []error{read, changes} {
+			var unanswered *sessionmove.Unanswered
+			if errors.As(got, &unanswered) && strings.Contains(got.Error(), "secret words") {
+				t.Errorf("%s: the error holds the answer's text: %v", tc.name, got)
+			}
+			if unanswered != nil {
+				got = later(unanswered.Closed, unanswered.Again)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: got %#v, want %#v", tc.name, got, tc.want)
+			}
+		}
+	}
+	signIn, file := signInAt(t, &service{})
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	var unanswered *sessionmove.Unanswered
+	if _, err := signIn.Read(testwait.Context(t), moved); !errors.As(err, &unanswered) {
+		t.Errorf("without a token the read gave %v", err)
+	}
+}
+
+func TestTheTokenGoesToNoOtherAddress(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"", "http://sign-in.example.test", "sign-in.example.test", "https://name:word@sign-in.example.test", "https://sign-in.example.test?a=b"} {
+		if _, err := live.NewSignIn(base, nil); err == nil {
+			t.Errorf("%q was taken", base)
+		}
+	}
+}

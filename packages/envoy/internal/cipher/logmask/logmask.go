@@ -17,6 +17,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/answer"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/placeholder"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/credentialform"
 )
 
 const Mark = "[placeholder]"
@@ -339,7 +340,13 @@ func SetDefault(handler slog.Handler) {
 
 const PeerBytesShown = `"[service bytes not shown]"`
 
+// HidePeerBytes is text with each of its lines cut at the first quotation mark, where the bytes that
+// a library quotes from a peer start. A PEM private key is masked before the lines are parted, here
+// or by a caller, since only the key's BEGIN line shows what the lines after it are. No other
+// credential is masked here: a token would take in the first letters of a placeholder directly
+// behind it, which Writer has not masked yet.
 func HidePeerBytes(text string) string {
+	text = credentialform.MaskPrivateKeys(text)
 	if !strings.Contains(text, `"`) {
 		return text
 	}
@@ -352,6 +359,8 @@ func HidePeerBytes(text string) string {
 	return strings.Join(lines, "\n")
 }
 
+// LibraryLines is the first line of what a library wrote and every line after it, as HidePeerBytes
+// writes them.
 func LibraryLines(p []byte) (first, stack string) {
 	first, stack, _ = strings.Cut(HidePeerBytes(strings.TrimSuffix(string(p), "\n")), "\n")
 	return first, stack

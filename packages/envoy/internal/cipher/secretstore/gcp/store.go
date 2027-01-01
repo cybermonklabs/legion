@@ -252,6 +252,21 @@ func (g Store) onKey(keyVersion string) bool {
 }
 
 func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, error) {
+	value, _, err := g.read(ctx, source, opts)
+	return value, err
+}
+
+// ReadVersion checks the version returned with the value against the listed version.
+func (g Store) ReadVersion(ctx context.Context, source, listedVersion string, opts secretstore.ReadOptions) (string, string, error) {
+	value, version, err := g.read(ctx, source, opts)
+	if (err == nil || errors.Is(err, secretstore.ErrValueNotText)) &&
+		(listedVersion == "" || version != source+"/versions/"+listedVersion) {
+		return "", "", errors.New("the payload version differs from the listed version")
+	}
+	return value, version, err
+}
+
+func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOptions) (string, string, error) {
 	words := g.words()
 	if !opts.IncludeDeleted {
 		if err := g.held.verdict(source, func() error {
@@ -268,7 +283,7 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 				return words.Failed("secret manager "+source, err)
 			}
 		}); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	latest := source + "/versions/" + gcpLatest
@@ -276,7 +291,7 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 	switch status.Code(err) {
 	case codes.OK:
 	case codes.NotFound:
-		return "", words.Missing(err)
+		return "", "", words.Missing(err)
 	case codes.FailedPrecondition:
 		accessErr := err
 		if err := g.held.verdict(latest, func() error {
@@ -286,19 +301,29 @@ func (g Store) Read(ctx context.Context, source string, opts secretstore.ReadOpt
 			}
 			return words.Failed("secret manager "+latest, accessErr)
 		}); err != nil {
-			return "", err
+			return "", "", err
 		}
-		return "", words.Failed("secret manager "+latest, accessErr)
+		return "", "", words.Failed("secret manager "+latest, accessErr)
 	default:
-		return "", words.Failed("secret manager "+latest, err)
+		return "", "", words.Failed("secret manager "+latest, err)
 	}
 	data := out.GetPayload().GetData()
 	if len(data) == 0 || !utf8.Valid(data) {
-		return "", words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
+		return "", out.GetName(), words.NotText("secret manager "+latest, "a non-empty UTF-8 string")
 	}
-	return string(data), nil
+	return string(data), out.GetName(), nil
 }
 
+// gcpErr is the store's gRPC code alone, never the status message, which can quote a request.
 func gcpErr(err error) error {
-	return fmt.Errorf("%s", status.Code(err))
+	return storeCode(status.Code(err))
 }
+
+// storeCode is the gRPC code the store answered. Its text is the code's name alone.
+type storeCode codes.Code
+
+func (c storeCode) Error() string { return codes.Code(c).String() }
+
+// StoreCode names the store's answer by its gRPC code, so that a caller can log the class of a
+// failure without its message: a missing grant (PermissionDenied) apart from an outage (Unavailable).
+func (c storeCode) StoreCode() string { return "gRPC code " + codes.Code(c).String() }

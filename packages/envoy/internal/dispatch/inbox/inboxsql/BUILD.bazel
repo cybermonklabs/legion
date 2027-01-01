@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "agents.go",
         "ask_details.go",
-        "asks.go",
         "gates.go",
         "threads.go",
         "threads_of_asks.go",
@@ -14,7 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/access",
-        "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/model",

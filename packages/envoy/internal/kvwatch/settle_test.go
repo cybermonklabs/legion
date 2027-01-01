@@ -7,6 +7,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	natsgo "github.com/nats-io/nats.go"
 )
@@ -24,7 +25,7 @@ func TestARecreatedReadKeepsAnOldHandlesResultTakenAfterTheEpochMoved(t *testing
 	conn, kv := bucket(t, uri)
 	cache := newWindowCache(2)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -79,7 +80,7 @@ func TestAReadRemovesAScannedKeyTheBucketDeletedInItsWindow(t *testing.T) {
 	putKeys(t, kv, scannedThenDeleted)
 	cache := newWindowCache(2)
 	timers := &pending{}
-	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", kv, cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()
@@ -124,7 +125,7 @@ func TestAReadKeepsWritesAnotherWriterMadeInItsWindow(t *testing.T) {
 	held := newHeldCreate(t)
 	cache := newWindowCache(1)
 	timers := &pending{}
-	w := kvwatch.New("test cache", scripted(kv, held.step()).handle(), cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0))
+	w := kvwatch.New("test cache", scripted(kv, held.step()).handle(), cache, kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	t.Cleanup(cache.letGo)
 	w.Start()

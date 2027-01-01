@@ -237,6 +237,10 @@ func TestFirstLaunchInsertKeepsItsProfile(t *testing.T) {
 			rows: []string{"(3,legacy,f)", "(4,-,f)"}, reads: ""},
 		{name: "a read of a launch the release before recorded", releaseBefore: true, first: keepRead, recorded: true,
 			rows: []string{"(4,-,f)"}, reads: ""},
+		{name: "the sampled launch profile is kept when its read inserts first", earlier: "legacy", recorded: true,
+			first: func(ctx context.Context, tx pgx.Tx, key record.LaunchKey) error {
+				return record.KeepLaunchRead(ctx, tx, key, read, "legacy")
+			}, rows: []string{"(3,legacy,f)", "(4,legacy,f)"}, reads: "legacy"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

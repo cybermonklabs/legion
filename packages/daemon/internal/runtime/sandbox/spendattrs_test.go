@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"net/url"
 	"os/exec"
 	"strings"
 	"testing"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
+
+const smokeRepositoryPair = ",legion.repository=sjawhar%2Flegion-smoke"
 
 const operatorSpendAttributes = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"
 
@@ -24,8 +27,8 @@ func TestEveryLaunchCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *
 		spec runtime.SpawnSpec
 		want string
 	}{
-		"a worker":             {workerSpec(t), operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester"},
-		"a Claude Code worker": {claudeWorkerSpec(t), operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester"},
+		"a worker":             {workerSpec(t), operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester" + smokeRepositoryPair},
+		"a Claude Code worker": {claudeWorkerSpec(t), operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester" + smokeRepositoryPair},
 		"the controller":       {controllerSpec(t), operatorSpendAttributes + ",legion.role=controller"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -75,11 +78,12 @@ func TestAGenerationsChildProcessReadsTheComposedSpendAttributes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
-		spec runtime.SpawnSpec
-		want string
+		spec       runtime.SpawnSpec
+		want       string
+		repository string
 	}{
-		"a worker":       {workerSpec(t), operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester"},
-		"the controller": {controllerSpec(t), operatorSpendAttributes + ",legion.role=controller"},
+		"a worker":       {workerSpec(t), operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester" + smokeRepositoryPair, "sjawhar/legion-smoke"},
+		"the controller": {controllerSpec(t), operatorSpendAttributes + ",legion.role=controller", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, plain := r.launchEnvironment(launchOf(t, r, tc.spec))
@@ -93,8 +97,31 @@ func TestAGenerationsChildProcessReadsTheComposedSpendAttributes(t *testing.T) {
 			if string(read) != tc.want {
 				t.Errorf("the child of %s read %s=%q, want %q", name, runtime.SpendAttributesVariable, read, tc.want)
 			}
+			if got, named := detectedAttributes(t, string(read))["legion.repository"]; got != tc.repository || named != (tc.repository != "") {
+				t.Errorf("the detector reads legion.repository=%q (named: %t) out of %q, want %q", got, named, read, tc.repository)
+			}
 		})
 	}
+}
+
+func detectedAttributes(t *testing.T, value string) map[string]string {
+	t.Helper()
+	attrs := map[string]string{}
+	for _, member := range strings.Split(value, ",") {
+		if strings.TrimSpace(member) == "" {
+			continue
+		}
+		key, encoded, found := strings.Cut(member, "=")
+		if !found || strings.Contains(encoded, "=") {
+			t.Fatalf("the detector throws on member %q of %q: it does not split on = into exactly two parts", member, value)
+		}
+		decoded, err := url.PathUnescape(strings.TrimSpace(encoded))
+		if err != nil {
+			t.Fatalf("the detector throws on the value of member %q of %q: %v", member, value, err)
+		}
+		attrs[strings.TrimSpace(key)] = decoded
+	}
+	return attrs
 }
 
 func TestTheComposedSpendAttributesTravelInTheStartCommandAndNoPodSpecification(t *testing.T) {
@@ -114,7 +141,7 @@ func TestTheComposedSpendAttributesTravelInTheStartCommandAndNoPodSpecification(
 		}
 	}
 	t.Logf("the generation's start command carries: %s", strings.Join(carried, " "))
-	want := runtime.SpendAttributesVariable + "=" + operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester"
+	want := runtime.SpendAttributesVariable + "=" + operatorSpendAttributes + ",legion.issue=" + testTree + ",legion.role=tester" + smokeRepositoryPair
 	if len(carried) != 1 || carried[0] != want {
 		t.Errorf("the start command carries %q, want exactly one pair, %q", carried, want)
 	}

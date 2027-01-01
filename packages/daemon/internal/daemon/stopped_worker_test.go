@@ -208,8 +208,42 @@ func TestAnOperatorsStopOfASlottedWorkerKeepsItsSlotForItsNextStart(t *testing.T
 	d.stop()
 	rebindHeldPorts(t, &cfg)
 	d = startDaemon(t, cfg, o)
-	launchedAgainOnItsSession(t, rt, implementer, sessionFile, launches, "the restart's boot")
+	passed(t, pool, "after the restart")
+	notStartedWhileStopped(t, rt, implementer, launches, "three passes after the restart's boot")
 	standsSlotted(t, d, root, phase.Implementing, "after the restart")
+
+	theOperatorRetries(t, d, implementer)
+	launchedAgainOnItsSession(t, rt, implementer, sessionFile, launches, "the operator's retry")
+	standsSlotted(t, d, root, phase.Implementing, "after the operator's retry")
+}
+
+// notStartedWhileStopped wants no launch of the worker an operator stopped: no boot, pass or start written before
+// the stop starts it while its stop mark holds (spec R36, "No older queued start, wait or retry starts stopped
+// work").
+func notStartedWhileStopped(t *testing.T, rt *fake.Runtime, token claim.Token, before int, when string) {
+	t.Helper()
+	if launches := len(launchesOf(rt, token)); launches != before {
+		t.Fatalf("%s the runtime was asked for %d launches of %s, want the %d it had been asked for before the stop: "+
+			"a stopped worker starts again only after an asked retry, a reopen or a new task (R36)", when, launches, token, before)
+	}
+}
+
+// theStopHeldTheOwedStart waits until the start rows issue owed its stopped worker have run, then wants no launch
+// of the worker: the rows were queued before the stop (R36).
+func theStopHeldTheOwedStart(t *testing.T, pool *store.Pool, rt *fake.Runtime, issue string, token claim.Token, before int, when string) {
+	t.Helper()
+	testwait.Eventually(t, "the start rows "+issue+" owed its stopped worker to run "+when, func() bool {
+		return len(startRowsOf(t, pool, issue)) == 0
+	})
+	passed(t, pool, "after the owed start ran "+when)
+	notStartedWhileStopped(t, rt, token, before, "three passes after the owed start ran "+when)
+}
+
+func theOperatorRetries(t *testing.T, d *daemon, token claim.Token) {
+	t.Helper()
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil, true); status/100 != 2 {
+		t.Fatalf("the operator's retry of %s = %d; body %s; want it started", token, status, body)
+	}
 }
 
 func workingPane(token claim.Token) *runtime.Locator {
@@ -304,11 +338,14 @@ func TestAStopKeepsTheOwedStartOfAWaitingIssue(t *testing.T) {
 	}
 
 	finish(t, pool, record.NewStore(), other)
-	launchedAgainOnItsSession(t, rt, tester, sessionFile, launches, "the slot that came free")
+	theStopHeldTheOwedStart(t, pool, rt, member, tester, launches, "on the slot that came free")
 	if held := slotHolders(t, pool); !slices.Contains(held, member) {
-		t.Fatalf("the admission slots are held by %v once %s launched again, want %s among them: the row that started it waits for its issue's slot",
+		t.Fatalf("the admission slots are held by %v once the owed start of %s ran, want %s among them: the row waited for its issue's slot",
 			held, tester, member)
 	}
+
+	theOperatorRetries(t, d, tester)
+	launchedAgainOnItsSession(t, rt, tester, sessionFile, launches, "the operator's retry")
 }
 
 func TestAFreedSlotGoesToTheStoppedIssueInItsTurn(t *testing.T) {
@@ -355,7 +392,7 @@ func TestAFreedSlotGoesToTheStoppedIssueInItsTurn(t *testing.T) {
 		t.Fatalf("let the daemon's passes have the fact lock back: %v", err)
 	}
 
-	launchedAgainOnItsSession(t, rt, stoppedTester, sessionFile, launches, "the pass that met the stop with a slot free")
+	theStopHeldTheOwedStart(t, pool, rt, stopped, stoppedTester, launches, "on the slot that met the stop")
 	if held := slotHolders(t, pool); !slices.Contains(held, stopped) || slices.Contains(held, next) {
 		t.Fatalf("the admission slots are held by %v, want %s among them and %s not: the freed slot goes to the first issue in the line, and the stopped worker's issue stands first, its owed row the oldest",
 			held, stopped, next)
@@ -366,6 +403,9 @@ func TestAFreedSlotGoesToTheStoppedIssueInItsTurn(t *testing.T) {
 		t.Fatalf("the runtime was asked for %d launches of %s, want the %d it had been asked for before the slot came free: its issue still waits for a slot",
 			got, nextTester, nextLaunches)
 	}
+
+	theOperatorRetries(t, d, stoppedTester)
+	launchedAgainOnItsSession(t, rt, stoppedTester, sessionFile, launches, "the operator's retry")
 }
 
 func applyFact(t *testing.T, pool store.TxPool, source, eventID string, fact intake.Fact, handlers ...intake.Handler) {

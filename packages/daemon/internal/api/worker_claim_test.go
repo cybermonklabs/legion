@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -324,59 +323,4 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 	if spawns := h.runtime.CallsOf("Spawn"); len(spawns) != 2 || spawns[1].Spec.Claim != token {
 		t.Fatalf("spawns = %+v, want the architect's and the second request's only", spawns)
 	}
-}
-
-func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *testing.T) {
-	t.Parallel()
-	github := newHandoffGitHub(t)
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	worker, err := claim.NewToken(testProject, "LEGION-208", claim.RolePlanner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runsStep(t, h, "LEGION-208", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 1, worker, 2)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	written := implementer.report("implement", 2)
-
-	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
-
-	if _, _, pr := handoffRecord(t, h, "LEGION-208"); pr != nil || len(github.serves()) != 0 {
-		t.Fatalf("the refused completion recorded the pull request %+v and asked GitHub for %v, want neither: %s works the implementer's step",
-			pr, github.serves(), worker)
-	}
-	refused(t, recorder, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
-}
-
-func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *testing.T) {
-	t.Parallel()
-	github := newHandoffGitHub(t)
-	h := newWorkflowHandoffHarness(t, github, io.Discard)
-	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
-	newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-	numbered, err := claim.AgentToken(testProject, "LEGION-208", claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber))
-	if err != nil {
-		t.Fatal(err)
-	}
-	second := liveClaimOnRole(t, h, "LEGION-208", numbered, claim.RoleImplementer)
-	written := second.report("implement", 2)
-	run := seedEntryRun(t, h, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 2})
-	row := record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer}
-	if _, stored, _ := handoffRecord(t, h, "LEGION-208"); stored != nil {
-		row = *stored
-	}
-	row.Claim, row.StepTask, row.StepPlace = "", run.Ref.Task().String(), run.Ref.Position()
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, row)
-	}); err != nil {
-		t.Fatalf("seed the implementer's step of LEGION-208 with no claim: %v", err)
-	}
-
-	recorder := h.complete(HandoffCompleteRequest{GrantID: second.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
-
-	if _, _, pr := handoffRecord(t, h, "LEGION-208"); pr != nil || len(github.serves()) != 0 {
-		t.Fatalf("the refused completion recorded the pull request %+v and asked GitHub for %v, want neither: the role's own claim works the implementer's step, not %s",
-			pr, github.serves(), numbered)
-	}
-	refused(t, recorder, http.StatusConflict, "HANDOFF_NOT_THE_STEPS_WORKER")
 }

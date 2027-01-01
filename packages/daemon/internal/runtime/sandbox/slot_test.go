@@ -17,6 +17,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/launcher"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ompsessions"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
@@ -186,9 +187,7 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if handler, _, reason := g.r.LauncherResolver()(hello); handler == nil {
 		t.Errorf("the launcher of the slot implementer-2 was refused: %s", reason)
 	}
-	g.r.launchers.mu.Lock()
-	_, accepted := g.r.launchers.sessions[secondImplementer]
-	g.r.launchers.mu.Unlock()
+	accepted := launcherSessionOf(g, secondImplementer) != nil
 	if !accepted {
 		t.Errorf("the launcher of the slot implementer-2 is not held as %s", secondImplementer)
 	}
@@ -389,7 +388,7 @@ func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 		t.Fatalf("the Sandbox %s is gone", name)
 	}
 	for token, slot := range map[claim.Token]claim.Role{secondImplementer: "implementer-2", deploymentImplementer: claim.RoleImplementer} {
-		if got, want := startEnv(lastStart(t, g, token))["XDG_STATE_HOME"], roleStateHome(claim.Agent(slot)); got != want {
+		if got, want := startEnv(lastStart(t, g, token))["XDG_STATE_HOME"], launcher.RoleStateHome(string(slot)); got != want {
 			t.Errorf("the start of %s names the state home %q, want the slot %s's %q", token, got, slot, want)
 		}
 		if _, recorded := s.Annotations[addressesAnnotation(slot)]; !recorded {

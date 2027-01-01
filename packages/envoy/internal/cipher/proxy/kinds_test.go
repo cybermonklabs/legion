@@ -190,8 +190,8 @@ func TestAnExchangeLogsTheSHA256OfItsTokenAndNeverTheToken(t *testing.T) {
 // it and the service still takes the call. The control: a header of the command's own that no
 // rule touches reaches the stand-in, so the stand-in records what it is sent.
 //
-// The named reverts: keep the header in Rewrite (proxyrules' go-cipher-repository-forwarded
-// mutant), or drop the removal before signAWS, and the header reaches the service.
+// The named reverts: keep the header in Rewrite, or drop the removal before signAWS, and the
+// header reaches the service.
 func TestCipherRepositoryNeverReachesTheService(t *testing.T) {
 	const repository, note = "ada/proofs", "the command's own header"
 	for _, row := range []struct {

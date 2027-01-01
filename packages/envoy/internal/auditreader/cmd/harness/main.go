@@ -1,6 +1,7 @@
 // Command harness runs two audit readers on a hub of three in-process servers, does writes of a
-// stream as each identity that a deployment's hub knows, stops and starts servers, and keeps each
-// reader's lines beside its own steps. The README.md beside it says how to use it.
+// stream as each identity that a deployment's hub knows, asks for streams that the hub lacks, stops and
+// starts servers, and keeps each reader's lines beside its own steps. The README.md beside it says how
+// to use it.
 package main
 
 import (
@@ -102,6 +103,7 @@ type step struct {
 	Identity     string   `json:"identity,omitempty"`
 	ClientName   string   `json:"client_name,omitempty"`
 	Verb         string   `json:"verb,omitempty"`
+	Request      string   `json:"request,omitempty"`
 	Stream       string   `json:"stream,omitempty"`
 	ClientServer string   `json:"client_server,omitempty"`
 	Answer       string   `json:"answer,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 type WindowTail struct {
@@ -16,8 +17,8 @@ type WindowTail struct {
 	QueueEntries int         `json:"queue_entries"`
 	QueueCap     int         `json:"queue_cap"`
 	Refused      string      `json:"refused"`
-	Building     []TailEntry `json:"building"`
-	Remove       []TailEntry `json:"remove"`
+	Building     []TailEntry `json:"building" nullable:"false"`
+	Remove       []TailEntry `json:"remove" nullable:"false"`
 }
 
 type TailEntry struct {
@@ -29,8 +30,8 @@ type TailEntry struct {
 	AgainstHeld bool   `json:"against_held"`
 }
 
-func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
-	tx, err := db.BeginTx(ctx, windowSnapshotTx)
+func ReadWindowTail(ctx context.Context, db store.Snapshots, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
+	tx, err := db.Snapshot(ctx)
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("open the read-only transaction: %w", err)
 	}

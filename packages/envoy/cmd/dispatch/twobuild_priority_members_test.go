@@ -207,10 +207,10 @@ type censusReport interface {
 	Write(io.Writer)
 }
 
-func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, *store.Store) (P, error)) func(*testing.T, *twoBuilds, string) {
+func requireCensusEqualTheWalk[P censusReport](table string, census func(context.Context, store.Snapshots) (P, error)) func(*testing.T, *twoBuilds, string) {
 	return func(t *testing.T, builds *twoBuilds, after string) {
 		t.Helper()
-		report, err := census(context.Background(), builds.database)
+		report, err := census(context.Background(), builds.database.Pool)
 		if err != nil {
 			t.Fatalf("take the census of %s after %s: %v", table, after, err)
 		}

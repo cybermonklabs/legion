@@ -54,7 +54,7 @@ func runFrontDoorScript(t *testing.T, script string, env ...string) (stdout, std
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err = cmd.Run()
-	t.Logf("the script ended with error %v and printed:\n%s%s", err, out.String(), errOut.String())
+	t.Logf("the script ended with error %v\nstderr:\n%s\nstdout:\n%s", err, errOut.String(), out.String())
 	if killedBySignal(cmd) {
 		t.Fatal("the script did not finish")
 	}
@@ -888,7 +888,7 @@ func TestDispatchCertificateBudgetCachedCertificateSpendsNothing(t *testing.T) {
 	t.Parallel()
 	l := newFrontDoorLedger(t, gateClaimsAt(time.Hour, 2*time.Hour, 3*time.Hour))
 	p := newGatePod(t, frontDoorTestPod+"a")
-	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, frontDoorTestFQDN, time.Now().Add(60*24*time.Hour))
+	writeFrontDoorCert(t, p.paths.cache(), frontDoorTestFQDN, frontDoorTestFQDN, time.Now().Add(30*24*time.Hour))
 	ok, out := p.gate(t, l)
 	require.True(t, ok, out)
 	s := l.state()
@@ -927,7 +927,7 @@ func TestDispatchCertificateBudgetCopiesThePublishedCertificate(t *testing.T) {
 	}{
 		"another name":       {"old-name.example-tailnet.ts.net", 60 * 24 * time.Hour},
 		"this name, 20 days": {frontDoorTestFQDN, 20 * 24 * time.Hour},
-		"this name, 31 days": {frontDoorTestFQDN, 31*24*time.Hour - time.Minute},
+		"this name, 21 days": {frontDoorTestFQDN, dispatchCertNotDueSeconds*time.Second - time.Minute},
 	} {
 		t.Run(name, func(t *testing.T) {
 			q := newGatePod(t, frontDoorTestPod+"b")

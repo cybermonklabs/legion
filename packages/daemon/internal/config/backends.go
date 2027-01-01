@@ -72,6 +72,9 @@ func (c Config) CheckCodex() error {
 		if !scoped && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
 			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", field)
 		}
+		if !scoped && sandbox.MicroVM.KeepVolumeLimit != nil {
+			return fmt.Errorf("%s: Kubernetes Codex needs a kept volume for every issue, and runtime.kubernetes.sandbox.microvm.keep_volume_limit would make some issue Sandboxes without one", field)
+		}
 		if err := c.CheckKubernetesCodexIdentity(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
 		}

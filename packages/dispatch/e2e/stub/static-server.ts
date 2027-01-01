@@ -54,12 +54,11 @@ const server = Bun.serve({
     if (recordedRoutes.test(path)) {
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
-          "recording answers `/api/v1/**`, the reads of `/api/v2/projects/{key}/issues` and " +
-          "`/api/v2/projects/{key}/artifacts`, `/api/github/**` and `/auth/whoami` through " +
-          "`routeFromHAR`, so a request for one of " +
-          "those that reaches here is one no fixture caught: the row's fixture was not " +
+          "recording answers `/api/v1/**`, `/api/v2/**`, `/api/github/**` and " +
+          "`/auth/whoami` through the row's replay (e2e/stub/replay.ts), so a request for one " +
+          "of those that reaches here is one no fixture caught: the row's fixture was not " +
           "installed, or it was installed after the request was made. Every other path under " +
-          "`/api` or `/auth`, a write to `/api/v2` among them, no recording answers at all, and " +
+          "`/api` or `/auth` no recording answers at all, and " +
           "a document in its place would be parsed as JSON somewhere far from this cause.\n",
         { headers: { "content-type": "text/plain; charset=utf-8" }, status: 404 }
       );

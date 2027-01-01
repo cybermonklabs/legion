@@ -41,7 +41,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := envoybustest.Connect([]string{url})
+	direct, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}
@@ -59,7 +59,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 			claimed <- rig.claimUnder(keepHandoverRole, keepHandoverHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 		})
 		deps.Publisher = row.keeps
-	}, row.probes.setOutboxWithHoldClock, envoybustest.WithWindowClock(row.probes))
+	}, row.probes.setOutboxWithHoldClock(t), envoybustest.WithWindowClock(row.probes))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, rig.database), url, counter)
 

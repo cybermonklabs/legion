@@ -211,6 +211,40 @@ func TestTypedInputsKeepBashParity(t *testing.T) {
 	}
 }
 
+func TestAQueueBranchAndAReplacementOfA64DigitIDAreRead(t *testing.T) {
+	const branch = "gh-readonly-queue/main/pr-42-abcdef0"
+	created := time.Unix(1800000000, 0)
+	for _, row := range []struct {
+		name, head        string
+		cancelReplacement bool
+	}{
+		{"a 40-digit id", strings.Repeat("a", 40), true},
+		{"a 64-digit id", strings.Repeat("a", 64), true},
+		{"a 63-digit id", strings.Repeat("a", 63), false},
+		{"a 65-digit id", strings.Repeat("a", 65), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			parent := mergegroupcancel.Run{ID: 1, HeadBranch: branch, HeadSha: row.head, Status: "in_progress", CreatedAt: created}
+			replacement := mergegroupcancel.Run{
+				ID: 2, HeadBranch: branch, HeadSha: row.head, Status: "queued", CreatedAt: created.Add(time.Second),
+				Event: "workflow_dispatch", Actor: "github-actions[bot]",
+				DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + row.head,
+			}
+			asking := mergegroupcancel.Run{ID: 3, HeadBranch: branch, HeadSha: strings.Repeat("b", 40), Status: "in_progress", CreatedAt: created.Add(time.Minute)}
+			runs := []mergegroupcancel.Run{replacement, parent, asking}
+			want := []int64{1}
+			if row.cancelReplacement {
+				want = append(want, 2)
+			}
+			started := mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, runs)
+			checkDecision(t, runs, started, want, false)
+			reads := [2]mergegroupcancel.Read{{BaseTip: "base"}, {BaseTip: "base"}}
+			removed := mergegroupcancel.DecideRemoval(mergegroupcancel.Removed{Ref: branch}, runs, reads, nil)
+			checkDecision(t, runs, removed, append(want, asking.ID), false)
+		})
+	}
+}
+
 func TestDecideStartedKeepsRunsCreatedInTheSameSecond(t *testing.T) {
 	branch := "gh-readonly-queue/main/pr-42-abcdef0"
 	created := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)

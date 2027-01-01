@@ -16,13 +16,9 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
 	d := delivery("guid-1")
-	marker := func(guid string) {
+	marker := func(name string) {
 		t.Helper()
-		m := delivery(guid)
-		m.Repo = "acme/gadgets"
-		if got := record(t, pool, m, at(1_000_000)); got != cancel.EventInserted {
-			t.Fatalf("record the marker %s = %s, want inserted", guid, got)
-		}
+		mark(t, pool, name)
 	}
 	var notices []string
 
@@ -110,7 +106,7 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	marker("guid-marker-2")
 	notices = append(notices, notified())
 
-	wantNotices := []string{testRepo, "acme/gadgets", testRepo, testRepo, testRepo, testRepo, "acme/gadgets"}
+	wantNotices := []string{"", "guid-marker-1", "", "", "", "", "guid-marker-2"}
 	if !slices.Equal(notices, wantNotices) {
 		t.Fatalf("the notifications = %q, want %q: one for each insert and reopen, none for a delivery left as it stands", notices, wantNotices)
 	}

@@ -10,13 +10,16 @@ fail() {
 source_arg=$1
 out=$2
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=../lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 mkdir -p -- "$out"
 out=$(cd -- "$out" && pwd -P)
 
 build() {
   local envoy=$1
-  (cd -- "$envoy" && GOTOOLCHAIN=auto go build -o "$out/" ./cmd/listener ./internal/testnats/cmd/fixturebuckets) ||
+  (cd -- "$envoy" && GOTOOLCHAIN=auto go build -o "$out/" ./cmd/listener &&
+    GOTOOLCHAIN=auto go build $(nats_server_stamp .) -o "$out/" ./internal/testnats/cmd/fixturebuckets) ||
     fail "go build of the listener and fixturebuckets in $envoy failed"
 }
 
@@ -46,7 +49,7 @@ else
   tree=$(cd -- "$source_arg" && pwd -P)
   head=$(git -C "$tree" rev-parse HEAD 2>/dev/null || printf 'unknown')
   dirty=
-  [ -z "$(git -C "$tree" status --porcelain --untracked-files=no -- packages/envoy 2>/dev/null)" ] || dirty=' dirty'
+  [ -z "$(git -C "$tree" status --porcelain --untracked-files=no -- packages/envoy go.mod go.sum 2>/dev/null)" ] || dirty=' dirty'
   build "$tree/packages/envoy"
   printf 'tree %s %s%s\n' "$tree" "$head" "$dirty" >"$out/listener.source"
 fi

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,9 +12,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 )
 
 func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
@@ -30,7 +35,7 @@ func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
 func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
-	grant := mintedGrant("test-scope", time.Now().Add(15*time.Minute))
+	grant := storetest.Grant(t, f.store, mintedGrant("test-scope", time.Now().Add(15*time.Minute)))
 	pod := newKey(t)
 	minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, pod))
 	if err != nil {
@@ -59,13 +64,56 @@ func TestAMintedGrantsTokenIsBoundToThePodAndEndsWithItsGrant(t *testing.T) {
 	}
 }
 
+func TestAMintHoldsTheGrantItReads(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	f := newExchangeFixture(t, func(*oauth.Config) {})
+	stored := storetest.Grant(t, f.store, mintedGrant("test-scope", time.Now().Add(15*time.Minute)))
+	grant, err := f.store.ResultGrants().MintedByID(ctx, stored.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = loss.Rollback(context.WithoutCancel(ctx)) }()
+	if err := accesscount.Raise(ctx, loss, []accesscount.Name{accesscount.Person(person)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loss.Exec(ctx, `delete from result_grants where id = $1`, grant.ID); err != nil {
+		t.Fatal(err)
+	}
+	minted := make(chan error, 1)
+	go func() {
+		_, err := f.provider.MintGrantToken(ctx, grant, "example-key")
+		minted <- err
+	}()
+	testwait.UntilBeforeAnswer(t, "the mint to wait for the loss", "the mint", minted, func() (int, bool) {
+		var waiting int
+		if err := f.pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting > 0
+	})
+	if err := loss.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the mint's answer", minted); !errors.Is(err, oauthstore.ErrMintedGrantNotLive) {
+		t.Errorf("the mint of a grant that a loss deleted after the mint had read it = %v, want ErrMintedGrantNotLive", err)
+	}
+	if tokens := f.count(t, "oauth_access_tokens"); tokens != 0 {
+		t.Errorf("%d tokens are stored, want none", tokens)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // logtest.SetDefault
 func TestEachMintedTokensHashAndBindingAreLoggedAndNeverTheToken(t *testing.T) {
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.AccessLifetime = time.Hour })
 	logged := capturedLog(t)
-	grant := mintedGrant(oauthwire.ScopeApprove, time.Now().Add(15*time.Minute))
+	grant := storetest.Grant(t, f.store, mintedGrant(oauthwire.ScopeApprove, time.Now().Add(15*time.Minute)))
 	pod := newKey(t)
 	for i := range 2 {
 		minted, err := f.provider.MintGrantToken(context.Background(), grant, thumbprint(t, pod))

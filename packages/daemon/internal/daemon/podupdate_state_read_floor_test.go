@@ -51,30 +51,24 @@ func TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound(t
 		t.Fatalf("a pod this daemon makes, recorded at %d, reads below this release's floor %d", api.DaemonAPIVersion(), shipped.Floor)
 	}
 
-	t.Run("a role that never answers is replaced at the round's bound", func(t *testing.T) {
+	t.Run("a turn holds the pod with no time limit, and its end lets the pod go", func(t *testing.T) {
 		t.Parallel()
 		rig := olderPodRig(t, supervise.StateWorking, made, shipped)
-		clocks := rig.replacementClocks()
 		rig.tick()
 		c := rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 		if !strings.Contains(c.UpdateReasons, runtime.BreakingDrift+"contract "+strconv.Itoa(made)+", below the floor "+strconv.Itoa(shipped.Floor)) {
 			t.Errorf("the round records reasons %q, want the floor's reason, marked as a drift that breaks", c.UpdateReasons)
 		}
-		for _, at := range []time.Duration{0, 10 * time.Minute, podUpdateGrace - time.Minute} {
+		for _, at := range []time.Duration{0, 10 * time.Minute, podUpdateGrace + time.Minute, 24 * time.Hour} {
 			rig.clockAt(podUpdateStart.Add(at))
 			rig.tick()
 			rig.tick()
 			if calls := rig.replacements(); len(calls) != 0 {
-				t.Fatalf("at %s, before the bound %s, the pod was replaced %d times", rig.clock.Now(), podUpdateBound, len(calls))
+				t.Fatalf("at %s the pod was replaced %d times while the implementer's turn ran", rig.clock.Now(), len(calls))
 			}
 		}
-		rig.clockAt(podUpdateBound)
-		rig.awaitReplacement(1, "at the bound")
-		for _, at := range clocks() {
-			if at.Before(podUpdateBound) {
-				t.Fatalf("a replacement was made at %s, before the bound %s", at, podUpdateBound)
-			}
-		}
+		rig.handle(claim.RoleImplementer, supervise.StreamTurnEnd{Claim: rig.tokens[claim.RoleImplementer]})
+		rig.awaitReplacement(1, "once the implementer's turn ended")
 		rig.awaitClaim(claim.RoleImplementer, "its round to end with the replacement", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	})
 

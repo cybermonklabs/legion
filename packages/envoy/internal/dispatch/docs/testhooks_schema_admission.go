@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/processes"

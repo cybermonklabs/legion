@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -63,7 +64,7 @@ func TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete(t *testing.T) {
 			var releasing sync.Once
 			release := func() { releasing.Do(func() { close(held.release) }) }
 			into := newSeen()
-			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), into, answeredRewatch(t), kvwatch.WithStreamProbeInterval(0))
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), held, kv.Streams()), into, answeredRewatch(t), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			t.Cleanup(release)
 			w.Start()

@@ -105,7 +105,7 @@ func (c *lockClone) sweep(log *lockedBuffer, proc string) *gitLockSweep {
 		proc: proc, guard: gitLockGuard, interval: gitLockInterval, recheck: time.Millisecond,
 		remove: os.Remove, now: time.Now,
 		git: "git", start: procgroup.NoReaper, launch: packHelperLaunch(c.t), firstBound: gitLockFirstPassBound,
-		log: (&roleLog{stdout: log, stderr: log}).linef, ws: ws,
+		log: (&roleLog{stdout: log, stderr: log}).linef, ws: ws, sweepNamespace: new(pidGuard).endNamespace,
 	}
 }
 

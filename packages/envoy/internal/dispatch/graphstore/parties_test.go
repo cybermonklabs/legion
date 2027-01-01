@@ -27,7 +27,7 @@ func TestPartiesValueRefusesAPartyThatHoldsWhiteSpace(t *testing.T) {
 			t.Errorf("WriteArms of a node between %q answered %v, want ErrBadParty", party, err)
 		}
 	}
-	if value, err := PartiesValue([]string{PartySession("s-2"), PartyPerson("Bob"), PartySession("s-2")}); err != nil || value != "person:bob session:s-2" {
+	if value, err := PartiesValue([]string{PartySession("s-2"), party(KindPerson, "bob"), PartySession("s-2")}); err != nil || value != "person:bob session:s-2" {
 		t.Errorf("PartiesValue of good parties answered %q, %v, want %q", value, err, "person:bob session:s-2")
 	}
 }

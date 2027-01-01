@@ -45,10 +45,9 @@ func TestAGhReadsOutputTakesTheRESTReadsStandardErrorAndEndsOnceWithItsStatus(t 
 			var ends []int
 			read := func(answer GhReadChild) (Visibility, error) {
 				return New(Options{
-					RoleState: t.TempDir(),
-					Env:       append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir()),
-					GhRead:    func(string, []string) (GhReadChild, error) { return answer, nil },
-				}).Visibility(bound(t), theRepo)
+					Env:    append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir()),
+					GhRead: func(string, []string) (GhReadChild, error) { return answer, nil },
+				}).FreshVisibility(bound(t), theRepo)
 			}
 			path := "PATH=" + os.Getenv("PATH")
 			plain, plainErr := read(GhReadChild{Program: real, Env: []string{path}})

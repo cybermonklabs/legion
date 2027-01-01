@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus
 
 import (
@@ -28,7 +30,7 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 		default:
 		}
 	})
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(4))
 	stored := make([]uint64, 0, 4)
 	for i := range 2 {
 		stored = append(stored, publishStored(t, owner, agent, fmt.Sprint(i)))
@@ -61,7 +63,7 @@ func TestAReleaseWhoseConnectionReconnectsDuringDrainReportsTheReconnectAndRetur
 	})
 	go func() {
 		defer close(done)
-		returned, err := pull.Release(live)
+		returned, err := pull.Release(live, nil)
 		released <- answer{returned, err}
 	}()
 	if end := testwait.Receive(t, "Release's flush to answer while receive is held", flushed); end != SessionPullFlushAnswered {

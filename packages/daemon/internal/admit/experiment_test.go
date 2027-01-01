@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/experiment"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
@@ -106,9 +107,9 @@ func TestHashCohortTransitionPreservesRecordedLaunchPrompts(t *testing.T) {
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v1/issues":
-			fmt.Fprint(w, `[{"key":"LEGION-2","title":"boundary root","status":"todo","labels":["legion"],
-				"rank":"A","resolved_repo":"acme/widgets","last_seq":1,"created_at":"`+cutoff+`"}]`)
+		case "/api/v2/issues":
+			_, _ = w.Write(dispatchtest.RawPage([]byte(`[{"key":"LEGION-2","title":"boundary root","status":"todo","labels":["legion"],
+				"rank":"A","resolved_repo":"acme/widgets","last_seq":1,"created_at":"` + cutoff + `"}]`)))
 		case "/api/v2/issues/" + before:
 			fmt.Fprint(w, `{"key":"LEGION-3","title":"old root","status":"todo","labels":["legion"],
 				"rank":"B","resolved_repo":"acme/widgets","last_seq":1,"created_at":"2026-09-22T11:59:59.999Z",

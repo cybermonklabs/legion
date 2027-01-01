@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
@@ -24,7 +25,8 @@ bun_script_test(
         "repo-paths.ts",
         "tsconfig.tools.json",
         "//packages/contracts:srcs",
-        "//packages/dispatch:e2e_files",
+        "//packages/dispatch:docs_screenshot_inputs",
+        "//packages/dispatch:docs_screenshot_types",
         "//packages/envoy-client:srcs",
         "//packages/test-fixtures:srcs",
     ],
@@ -79,6 +81,8 @@ bun_script_test(
         "//packages/envoy-client:docs_reference_inputs",
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/internal/dispatch/api:go_files",
+        "//packages/envoy/internal/dispatch/api/apicode:go_files",
+        "//packages/envoy/internal/dispatch/api/platform:go_files",
         "//packages/envoy/internal/dispatch/delivery:go_files",
         "//packages/envoy/internal/dispatch/processes:go_files",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -147,6 +151,12 @@ cipher_reference(
     deps = _BROKER_COMMANDS,
 )
 
+build_test(
+    name = "broker_reference_test",
+    size = "small",
+    targets = [":broker_reference"],
+)
+
 cipher_refusals_test(
     name = "broker_refusals_test",
     size = "small",
@@ -175,6 +185,15 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/accesslog:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "src/content/docs/dispatch/server/ci-repair.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/duty:__pkg__",
     ],
 )
 

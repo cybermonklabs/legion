@@ -68,6 +68,7 @@ go_test(
         "dpop_test.go",
         "drain_bound_test.go",
         "enrolauthority_test.go",
+        "enroll_rename_test.go",
         "enroll_restricted_member_test.go",
         "enroll_session_held_test.go",
         "enroll_session_held_wait_test.go",

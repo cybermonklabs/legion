@@ -38,6 +38,13 @@ type OwnCIReader func(ctx context.Context, repo string, number int, head, baseRe
 // read, or a timeout of it could not be tied to the pull request.
 const LeftOutFactOwnCI = "own_ci"
 
+// OwnCIUnfinished is the reason for an own CI run at the head that has not completed.
+const OwnCIUnfinished = "unfinished"
+
+func ownCIWaiting(ci *OwnCI) bool {
+	return ci != nil && ci.State == OwnCINotPassed && (ci.Why == OwnCIUnfinished || ci.Run == 0 && ci.Why == "no_run")
+}
+
 func ownCIReadiness(ci *OwnCI, ciRequired bool) (Readiness, bool) {
 	switch {
 	case ci == nil, ci.State == OwnCIPassed, ci.State == OwnCIStoppedAtLimit && !ciRequired:
@@ -45,5 +52,5 @@ func ownCIReadiness(ci *OwnCI, ciRequired bool) (Readiness, bool) {
 	case ci.State == OwnCIUnread:
 		return notRead(LeftOutFactOwnCI), true
 	}
-	return Readiness{Reason: LeftOutCheckNotPassed, Check: CICheck}, true
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: CICheck, Copied: false}, true
 }

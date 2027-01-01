@@ -89,6 +89,51 @@ func TestTaskPreparationMigrationKeepsAncestryReadsAndRecoverableWaits(t *testin
 	assertRows(wait, beforeWait...)
 }
 
+func TestTaskCutoverUpgradesAnUnstartedCheckOnlyPlan(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := emptyStore(t)
+	migrateThrough(t, st, taskPreparationRemovedVersion-2)
+	if _, err := st.Pool().Exec(ctx, `
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'Check published work', 'testing', 1, 'in_progress', 'A', 1);
+		insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-208', 1, 1, 'owner', 'artifact', 'legion-legion-legion-208-architect', now());
+		insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, state, running_kind, position)
+		values ('LEGION-208', 1, 'check', 1, 'Read the published results.', '{}', 'waiting', '', 0);
+		insert into plan_steps (issue, generation, task, position, role, type)
+		values ('LEGION-208', 1, 'check', 1, 'tester', 'testing');
+	`); err != nil {
+		t.Fatalf("seed the standing check-only plan: %v", err)
+	}
+	if applied, err := st.Migrate(ctx); err != nil || applied == 0 {
+		t.Fatalf("upgrade the check-only plan with no implementer: applied %d migrations, error %v", applied, err)
+	}
+	read := func() string {
+		t.Helper()
+		var id string
+		var count int
+		var role, task string
+		if err := st.Pool().QueryRow(ctx, `
+			select import_id::text, jsonb_array_length(tasks), tasks->0->>'role', tasks->0->>'id'
+			from task_workflow_imports where issue = 'LEGION-208'
+		`).Scan(&id, &count, &role, &task); err != nil {
+			t.Fatalf("read the converted check-only plan: %v", err)
+		}
+		if id == "" || count != 1 || role != "tester" || task != "check" {
+			t.Fatalf("conversion produced %d tasks, first %s (%s), import %s; want precisely the original tester", count, task, role, id)
+		}
+		return id
+	}
+	initial := read()
+	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
+		t.Fatalf("repeat the check-only plan upgrade: applied %d migrations, error %v", applied, err)
+	}
+	if again := read(); again != initial {
+		t.Fatalf("the next boot changed the import identifier from %s to %s", initial, again)
+	}
+}
+
 func TestTheTaskPreparationWayBackRunsOnAStoreThatKeptNoBranchRows(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -105,6 +150,38 @@ func TestTheTaskPreparationWayBackRunsOnAStoreThatKeptNoBranchRows(t *testing.T)
 	}
 	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261224031758`); !slices.Equal(got, []string{"0"}) {
 		t.Fatalf("the migration's version rows after the way back = %q, want none", got)
+	}
+}
+
+func TestEachNewOutboxColumnIsInTheKeptRowsToo(t *testing.T) {
+	t.Parallel()
+	const before = 20270101030455
+	st := emptyStore(t)
+	columns := func(table string) []string {
+		t.Helper()
+		return rowsAsText(t, st, `select column_name from information_schema.columns
+			where table_schema = current_schema() and table_name = '`+table+`' and is_generated = 'NEVER'
+				and not (is_identity = 'YES' and identity_generation = 'ALWAYS') order by column_name`)
+	}
+	migrateThrough(t, st, before)
+	known := columns("outbox")
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now := columns("outbox")
+	if len(known) == 0 || !slices.Contains(now, "first_reading") {
+		t.Fatalf("read the columns %q before and %q now; want both and first_reading now", known, now)
+	}
+	for _, table := range []string{"daemon_task_writes_removed", "task_branch_rows_removed"} {
+		kept := columns(table)
+		if len(kept) == 0 {
+			t.Fatalf("read no column of %s", table)
+		}
+		for _, column := range now {
+			if !slices.Contains(known, column) && !slices.Contains(kept, column) {
+				t.Errorf("outbox has the new column %s and %s has not: an earlier release's way back copies every column of outbox from it and fails", column, table)
+			}
+		}
 	}
 }
 
@@ -142,10 +219,11 @@ func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T
 		values ($1, 1, 'cutover', 1, 'tester', 'testing', '', 'tester'), ($1, 1, 'cutover', 2, 'reviewer', 'review', '', 'reviewer-6'),
 			($1, 1, 'cutover', 3, 'acceptance', 'review', 'owner', '')`, key)
 
+	roles, tasks := "plan_steps", "plan_tasks"
 	snapshot := func() []string {
 		return slices.Concat(
-			rowsAsText(t, st, `select row(task, position, role, type, agent_key, agent, together)::text from plan_steps where issue = $1 order by task, position`, key),
-			rowsAsText(t, st, `select row(task, plan_version, needs, state, running_kind, position)::text from plan_tasks where issue = $1 order by task`, key),
+			rowsAsText(t, st, `select row(task, position, role, type, agent_key, agent, together)::text from `+roles+` where issue = $1 order by task, position`, key),
+			rowsAsText(t, st, `select row(task, plan_version, needs, state, running_kind, position)::text from `+tasks+` where issue = $1 order by task`, key),
 			rowsAsText(t, st, `select row(generation, version, source, artifact_id)::text from issue_plans where issue = $1`, key),
 			rowsAsText(t, st, `select payload::text from outbox where issue = $1 order by id`, key))
 	}
@@ -158,6 +236,7 @@ func TestALegionV34StoreWithAnUnpreparedTaskMigratesAndKeepsItsPlan(t *testing.T
 	if applied, err := st.Migrate(ctx); err != nil || applied != newer {
 		t.Fatalf("the first boot on legion-v34.1.0's store applied %d migrations, error %v; want all %d newer ones", applied, err, newer)
 	}
+	roles, tasks = "retained_roles", "retained_tasks"
 	if after := snapshot(); !slices.Equal(after, before) {
 		t.Fatalf("the rows of OSSV-1424 after the first boot = %q, want them as legion-v34.1.0 left them, %q", after, before)
 	}

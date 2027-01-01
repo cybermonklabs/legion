@@ -1,18 +1,35 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
+import { Icon } from "./Icon";
+import { usePaletteMark } from "./PaletteScope";
+
+const TOUCH_ROOM =
+  "any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2";
 
 export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-multiselectable"> & {
+  readonly grouped?: boolean;
   readonly multiple?: boolean;
 };
 
-export function Listbox({ multiple = false, className = "", ...props }: ListboxProps) {
+export function Listbox({
+  className = "",
+  grouped = false,
+  multiple = false,
+  ...props
+}: ListboxProps) {
   return (
     <div
       {...props}
       aria-multiselectable={multiple ? "true" : undefined}
-      className={`any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2 ${className}`}
+      className={grouped ? className : `${TOUCH_ROOM} ${className}`}
       role="listbox"
     />
   );
+}
+
+export type ListboxGroupProps = Omit<ComponentPropsWithRef<"fieldset">, "className">;
+
+export function ListboxGroup(props: ListboxGroupProps) {
+  return <fieldset {...props} className={`min-w-0 p-1 ${TOUCH_ROOM}`} />;
 }
 
 export type ListboxSearchProps = Omit<
@@ -30,6 +47,7 @@ export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
   return (
     <input
       {...props}
+      {...usePaletteMark()}
       aria-autocomplete="list"
       aria-expanded="true"
       className={className ?? SEARCH}
@@ -51,13 +69,35 @@ export type ListboxOptionProps = Omit<
   readonly detail?: string;
   readonly mark: ListboxMark;
   readonly selected: boolean;
+  readonly shortcut?: string;
 };
 
 const OPTION =
-  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
+  "group/option flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-focus data-[active]:ring-inset forced-colors:data-[active]:outline forced-colors:data-[active]:-outline-offset-1 aria-disabled:cursor-default aria-disabled:text-text-disabled";
 
 const ROW =
   "relative isolate min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
+
+export type ListboxRowProps = Omit<
+  ComponentPropsWithRef<"div">,
+  "aria-selected" | "role" | "tabIndex"
+> & {
+  readonly active: boolean;
+};
+
+export function ListboxRow({ active, className, ...props }: ListboxRowProps) {
+  return (
+    <div
+      {...props}
+      aria-selected={active}
+      className={`${ROW} ${className ?? `${OPTION} cursor-pointer`}`}
+      data-active={active ? "" : undefined}
+      data-design-focus=""
+      role="option"
+      tabIndex={-1}
+    />
+  );
+}
 
 export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
   readonly children: ReactNode;
@@ -67,6 +107,7 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
   return (
     <button
       {...props}
+      {...usePaletteMark()}
       className={`${ROW} ${className ?? OPTION}`}
       data-design-focus=""
       type="button"
@@ -76,7 +117,7 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
 
 function markClass(mark: ListboxMark, selected: boolean): string {
   if (mark !== "box") return "w-4 shrink-0 text-center text-accent";
-  return `grid size-4 shrink-0 place-items-center rounded-xs border text-xs ${
+  return `grid size-4 shrink-0 place-items-center rounded-xs border [&>svg]:-m-px ${
     selected ? "border-primary bg-primary text-on-primary" : "border-border-choice"
   }`;
 }
@@ -88,11 +129,15 @@ export function ListboxOption({
   detail,
   mark,
   selected,
+  shortcut,
   ...props
 }: ListboxOptionProps) {
+  const palette = usePaletteMark();
   return (
     <button
       {...props}
+      {...palette}
+      aria-keyshortcuts={shortcut ?? props["aria-keyshortcuts"]}
       aria-selected={selected}
       className={`${ROW} ${className ?? OPTION}`}
       data-active={active ? "" : undefined}
@@ -100,12 +145,19 @@ export function ListboxOption({
       role="option"
       type="button"
     >
-      <span aria-hidden="true" className={markClass(mark, selected)}>
-        {mark === "plus" ? "+" : selected ? "✓" : ""}
+      <span {...palette} aria-hidden="true" className={markClass(mark, selected)}>
+        {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
       </span>
       {children}
-      {detail === undefined ? null : (
-        <span className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">{detail}</span>
+      {detail === undefined && shortcut === undefined ? null : (
+        <span {...palette} className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">
+          {detail}
+          {shortcut === undefined ? null : (
+            <span aria-hidden="true" className={detail === undefined ? undefined : "ml-2"}>
+              {shortcut}
+            </span>
+          )}
+        </span>
       )}
     </button>
   );

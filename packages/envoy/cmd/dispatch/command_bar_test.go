@@ -25,13 +25,13 @@ func TestTheCommandBarGroupSelectsTheProviderModel(t *testing.T) {
 		t.Errorf("provider request model = %v, want %q", got, deployment)
 	}
 	empty := resolveWith(t, nil).Writing.CommandBarModel
-	answerer, err := newAnswerer(empty, modelpace.New(modelpace.Config{}))
+	answerer, _, err := newAnswerer(empty, modelpace.New(modelpace.Config{}))
 	if err != nil || answerer != nil {
 		t.Fatalf("unconfigured command bar created an answerer: %v, %v", answerer, err)
 	}
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "KEY_FILE", "TOKENS_PER_MINUTE"} {
 		t.Run(field, func(t *testing.T) {
-			refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + field: ""}), commandBarModel+field+" missing")
+			refusedWith(t, mapWithout(anthropicGroup(commandBarModel, nil), commandBarModel+field), commandBarModel+field+" missing")
 		})
 	}
 }
@@ -127,14 +127,14 @@ func firstCardRequest(t *testing.T, deployment string) map[string]any {
 		commandBarModel + "KEY_FILE":          key,
 		commandBarModel + "TOKENS_PER_MINUTE": "300000",
 	}).Writing.CommandBarModel
-	answerer, err := newAnswerer(group, modelpace.New(modelpace.Config{}))
+	answerer, _, err := newAnswerer(group, modelpace.New(modelpace.Config{}))
 	if err != nil || answerer == nil {
 		t.Fatalf("newAnswerer: %v, %v", answerer, err)
 	}
 	hit := going.Hit{Kind: "issue", ID: "DEMO-1", Title: "The pager handover", Href: "/issues/DEMO-1"}
 	request := going.Request{
 		Words:  "Who has the pager?",
-		Search: func(context.Context, string) ([]going.Hit, error) { return []going.Hit{hit}, nil },
+		Search: func(context.Context, string) (going.Found, error) { return going.Found{Hits: []going.Hit{hit}}, nil },
 		Bodies: func(context.Context, []going.Hit) (map[string]going.Body, error) {
 			return map[string]going.Body{hit.Key(): {Passage: "Ada has the pager this week."}}, nil
 		},

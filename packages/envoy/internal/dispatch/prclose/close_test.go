@@ -1015,10 +1015,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	}{
 		{
 			"done form", "done",
-			"Dispatch closed this pull request: its issue dispatch://ACME-1 has been done since 2026-01-02T03:04:05Z, and nobody works a done issue. " +
-				"To keep it: move ACME-1 out of done, or link this pull request to the issue that carries its work " +
-				"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
-				"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->",
+			doneComment,
 		},
 		{
 			"backlog form", "backlog",
@@ -1039,26 +1036,10 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRulesRig(t)
-			since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
-			r.now = since.Add(8 * 24 * time.Hour)
-			key := r.seedClose(1, tc.status, since)
-			if tc.status == "in_progress" {
-				r.priority(key, false)
-			}
+			key := r.seedReason(tc.status, testRepo)
 			r.pass()
 			r.assertPull(1, key, true)
-			var id int64
-			must(t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = 1`, testRepo).Scan(&id))
-			for _, req := range r.github.pullRequests(1) {
-				if req.method != http.MethodPost {
-					continue
-				}
-				var comment struct{ Body string }
-				must(t, json.Unmarshal([]byte(req.body), &comment))
-				if want := fmt.Sprintf(tc.body, id); comment.Body != want {
-					t.Errorf("comment body = %q\nwant         = %q", comment.Body, want)
-				}
-			}
+			r.assertCloseComment(1, tc.body)
 		})
 	}
 
@@ -1104,6 +1085,97 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			t.Errorf("requests = %+v, want %+v", got, want)
 		}
 	})
+}
+
+const doneComment = "Dispatch closed this pull request: its issue dispatch://ACME-1 has been done since 2026-01-02T03:04:05Z, and nobody works a done issue. " +
+	"To keep it: move ACME-1 out of done, or link this pull request to the issue that carries its work " +
+	"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
+	"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->"
+
+const (
+	unnamedKeep = " To keep it: reopen it, or link this pull request to the issue that carries its work " +
+		"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it.\n\n<!-- dispatch-close: %d -->"
+	unnamedInPrivateRepository = "Dispatch closed this pull request because nobody works on its issue, an issue of a private project." + unnamedKeep
+	unnamedComment             = "Dispatch closed this pull request because nobody works on its Dispatch issue, which is not public." + unnamedKeep
+)
+
+func TestTheCloseCommentTellsNothingOfAPrivateProjectsIssue(t *testing.T) {
+	t.Parallel()
+	recorded := func(private *bool) func(*rulesRig) {
+		return func(r *rulesRig) {
+			r.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, private)
+				values ($1, 'main', 'base', '{}', $2, $3)`, testRepo, r.now, private)
+		}
+	}
+	for _, tc := range []struct {
+		name, repo, status string
+		seed               func(*rulesRig)
+		body               string
+	}{
+		{"a private repository", testRepo, "done", recorded(new(true)), unnamedInPrivateRepository},
+		{"a private repository that GitHub spells with capitals", "Acme/Widgets", "done", recorded(new(true)), unnamedInPrivateRepository},
+		{"a public repository", testRepo, "done", recorded(new(false)), unnamedComment},
+		{"a repository whose read recorded no visibility", testRepo, "done", recorded(nil), unnamedComment},
+		{"a repository that no read recorded", testRepo, "done", func(*rulesRig) {}, unnamedComment},
+		{"an issue in the backlog", testRepo, "backlog", recorded(new(true)), unnamedInPrivateRepository},
+		{"an idle issue", testRepo, "in_progress", recorded(new(true)), unnamedInPrivateRepository},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRulesRig(t)
+			r.github.repos[tc.repo] = r.github.repos[testRepo]
+			r.seedReason(tc.status, tc.repo)
+			tc.seed(r)
+			r.exec(`update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
+			r.pass()
+			r.assertGitHubState(1, "closed")
+			r.assertCloseComment(1, strings.ReplaceAll(tc.body, testRepo, tc.repo))
+		})
+	}
+
+	t.Run("an issue of a public project in a private repository", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		key := r.seedReason("done", testRepo)
+		recorded(new(true))(r)
+		r.pass()
+		r.assertPull(1, key, true)
+		r.assertCloseComment(1, doneComment)
+	})
+}
+
+func (r *rulesRig) seedReason(status, repo string) string {
+	r.t.Helper()
+	since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
+	r.now = since.Add(8 * 24 * time.Hour)
+	key := r.issue("ACME", 1, nil, nil)
+	r.move(key, status, since, true)
+	r.pullInRepo(1, key, since, since, repo, repo)
+	if status == "in_progress" {
+		r.priority(key, false)
+	}
+	return key
+}
+
+func (r *rulesRig) assertCloseComment(number int, format string) {
+	r.t.Helper()
+	r.github.mu.Lock()
+	pull := r.github.pulls[number]
+	r.github.mu.Unlock()
+	var id int64
+	must(r.t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = $2`, pull.repo, number).Scan(&id))
+	var bodies []string
+	for _, req := range r.github.requests() {
+		if req.method != http.MethodPost || req.path != pull.commentsPath() {
+			continue
+		}
+		var comment struct{ Body string }
+		must(r.t, json.Unmarshal([]byte(req.body), &comment))
+		bodies = append(bodies, comment.Body)
+	}
+	if want := []string{fmt.Sprintf(format, id)}; !slices.Equal(bodies, want) {
+		r.t.Errorf("comments = %q\nwant     = %q", bodies, want)
+	}
 }
 
 func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testing.T) {

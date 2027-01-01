@@ -37,12 +37,6 @@ type Project struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-// WithRankRevision records the project's delivery-rank revision at event insertion.
-func (p Project) WithRankRevision(revision *int64) any {
-	p.RankRevision = revision
-	return p
-}
-
 // ProjectCreatedPayload is `project.created`'s row: the project as the create wrote it, and its
 // visibility after the write, which Legion's event store reads to keep a private project's rows
 // out of what every tailnet member reads (internal/dispatch/telemetry). The project reads answer
@@ -54,6 +48,29 @@ type ProjectCreatedPayload struct {
 
 // WithRankRevision records the project's delivery-rank revision at event insertion.
 func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
+const ProjectRankOrderField = "rank_order"
+
+// ProjectRankOrder is the committed order of issues that wait for a slot.
+type ProjectRankOrder struct {
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys" nullable:"false"`
+}
+
+// ProjectUpdatedEventPayload is `project.updated`: the project as the write left it. The write of a
+// project's rank order alone names that field in Changed and carries the order; every other write
+// leaves both out.
+type ProjectUpdatedEventPayload struct {
+	Project
+	Changed   []string          `json:"changed,omitempty"`
+	RankOrder *ProjectRankOrder `json:"rank_order,omitempty"`
+}
+
+// WithRankRevision records the project's delivery-rank revision at event insertion.
+func (p ProjectUpdatedEventPayload) WithRankRevision(revision *int64) any {
 	p.RankRevision = revision
 	return p
 }
@@ -84,29 +101,8 @@ type ProjectAccess struct {
 	NotSignedIn            []string   `json:"not_signed_in"`
 }
 
-// AccessGroup is a named list of people, full or restricted members, that an access list can name:
-// its one owner, the full member who made it or was given it, and its members, sorted and never null.
-type AccessGroup struct {
-	Name        string   `json:"name"`
-	Owner       string   `json:"owner"`
-	Members     []string `json:"members"`
-	NotSignedIn []string `json:"not_signed_in"`
-}
-
-// MaxGroupsPerOwner is how many groups one owner holds at most: a write that would make, or give
-// them, one more is refused (access.PutGroup).
-const MaxGroupsPerOwner = 100
-
-// AccessGroupPage is one page of the groups (access.ListGroups), which a later slice serves: the
-// groups after the page before it, in name order, and Next, the name the next page starts after,
-// absent on the last page.
-type AccessGroupPage struct {
-	Groups []AccessGroup `json:"groups"`
-	Next   string        `json:"next,omitempty"`
-}
-
 // AccessAnswer is the membership answer the secrets broker reads (access.Answer, served by GET
-// /api/v1/projects/{key}/membership): one project's owner and visibility, the person's member kind
+// /api/v2/projects/{key}/membership): one project's owner and visibility, the person's member kind
 // (MemberAnswerFull, MemberAnswerRestricted or MemberAnswerNone), whether the read rule lets that
 // person see the project at a browser, and the project's Slack channels. It names no
 // repositories: GitHub events carry no project, so no reader needs a project's repositories.
@@ -122,17 +118,8 @@ type AccessAnswer struct {
 	Holder                 *bool      `json:"holder,omitempty"`
 }
 
-// PrivateProjectChannels is one private project's Slack channels as the secrets broker is to read
-// them, which a later slice serves (access.PrivateProjects): the project's key, its channels,
-// sorted and [] for none, and when that list last changed, null until a write changes the list.
-type PrivateProjectChannels struct {
-	Project                string     `json:"project"`
-	SlackChannels          []string   `json:"slack_channels" nullable:"false"`
-	SlackChannelsChangedAt *time.Time `json:"slack_channels_changed_at"`
-}
-
 // PersonAnswer is one person's member kind as the membership answer spells it (access.PersonAnswer,
-// served by GET /api/v1/access/person), with Holder as AccessAnswer carries it. AsOf is the
+// served by GET /api/v2/access/person), with Holder as AccessAnswer carries it. AsOf is the
 // database time of the read the answer rests on. Held is whether Dispatch holds the person's
 // personal tokens and broker credentials until they sign in again: the route answers false, since
 // this Dispatch holds no person's. NotHeldUntil, when an answer that is not held stops being
@@ -162,8 +149,8 @@ const (
 // channel id. The visibility is what Legion's event store reads to keep a private project's rows
 // out of what every tailnet member reads (internal/dispatch/telemetry). Who the change named, and
 // the project's owner as it left it, are the server's own record of the event
-// (project_access_changes), which a later slice's live resume is to read to tell whether the
-// change moved what its caller sees. A reader that needs the list reads it under the read rule of
+// (project_access_changes), which access.LossesSince reads to tell whether the change took the
+// project from a viewer. A reader that needs the list reads it under the read rule of
 // the route a later slice adds, and every reader that resolved a viewer resolves again. It is
 // owned by the project and never notifies.
 type ProjectAccessEventPayload struct {

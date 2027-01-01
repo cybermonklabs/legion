@@ -36,7 +36,7 @@ type AnswerSpan struct {
 //
 // It reads the document's blocks with the block scan QuestionBlocks reads them with, so it finds
 // exactly the ask openers that scan opens, and reads each opener's attributes with the one reader
-// of that grammar (parseTypedDirectiveOpenAt, which records each value's range). A range is of the
+// of that grammar (text.ParseDirectiveOpen, which records each value's range). A range is of the
 // raw text between the value's quotes, so a caller compares it with the offset of a mention into
 // the same markdown. An attribute holding the empty string writes no range, since no mention falls
 // in one. An id the document declares twice writes a range for each of its openers, where
@@ -71,6 +71,7 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 		unclosedFrontMatter: unclosed,
 		blocks:              []QuestionBlock{},
 		seen:                map[string]struct{}{},
+		waitingTypes:        active.Load().waitingTypes,
 		readAnswers:         answers,
 	}
 	if answers {
@@ -114,6 +115,7 @@ type blockScan struct {
 	unclosedFrontMatter               bool
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
+	waitingTypes                      map[string]bool
 	// readAnswers is that this scan records the byte range of each answer attribute of an ask
 	// opener (AnswerAttributeSpans), and answers those ranges, in line order.
 	readAnswers bool
@@ -133,6 +135,7 @@ const (
 	scanItem
 	scanTyped
 	scanFence
+	scanHTML
 )
 
 type scanBlock struct {
@@ -141,7 +144,8 @@ type scanBlock struct {
 	previous, last *scanBlock
 	children       int
 	lastLine       int
-	table          bool
+	table          text.ParagraphTable
+	html           text.HTMLBlockKind
 	blankBefore    bool
 	char           byte
 	run            int
@@ -292,9 +296,7 @@ func (scan *blockScan) openBlocks(parent *scanBlock, line *scanLine) scanOpened 
 		into = block
 	}
 	if result == openedNone && continuable && !line.blank() {
-		if isTableDelimiterRow(line.text[line.pos:]) {
-			last.table = true
-		}
+		last.table.Read(tableRow(line), false, last.parent == parent)
 		last.lastLine = scan.index
 		return continuedParagraph
 	}
@@ -325,14 +327,21 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 		code.blankBefore = scan.index == 0 || blankText(scan.lines[scan.index-1])
 		return code, false
 	}
-	text := line.text[at:]
+	written := line.text[at:]
 	last := scan.lastOpened()
-	switch char := text[0]; char {
+	switch char := written[0]; char {
 	case '-', '=', '*', '_', '+', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-		if (char == '-' || char == '=') && last != nil && last.kind == scanParagraph && last.parent == parent && isSetextUnderline(text) {
-			return scan.leaf(parent, line), false
+		if (char == '-' || char == '=') && last != nil && last.kind == scanParagraph && last.parent == parent &&
+			isSetextUnderline(written) {
+			heading, ends := last.table.Underlined(written)
+			if heading {
+				return scan.leaf(parent, line), false
+			}
+			if ends {
+				last, interrupting = nil, false
+			}
 		}
-		if (char == '-' || char == '*' || char == '_') && thematicBreak(text) {
+		if (char == '-' || char == '*' || char == '_') && thematicBreak(written) {
 			return scan.leaf(parent, line), false
 		}
 		if char == '=' || char == '_' {
@@ -345,24 +354,28 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 			return item, children
 		}
 	case '#':
-		if run := runOf(text, '#'); run <= 6 && (run == len(text) || text[run] == ' ' || text[run] == '\t') {
+		if run := runOf(written, '#'); run <= 6 && (run == len(written) || written[run] == ' ' || written[run] == '\t') {
 			return scan.leaf(parent, line), false
 		}
 	case '`', '~':
-		run := runOf(text, char)
-		if run < 3 || char == '`' && strings.IndexByte(text[run:], '`') >= 0 {
+		_, run, ok := text.OpensFence(written)
+		if !ok {
 			break
 		}
 		line.takeAll()
 		fence := scan.block(scanFence, parent)
 		fence.char, fence.run = char, run
 		return fence, false
+	case '<':
+		if block := scan.openHTML(parent, line, at, interrupting); block != nil {
+			return block, false
+		}
 	case '>':
 		if !scan.frontMatterHolds(parent) && quoteMarker(line) {
 			return scan.block(scanQuote, parent), true
 		}
 	case ':':
-		if block, ok := scan.openDirective(parent, line, width, text); ok {
+		if block, ok := scan.openDirective(parent, line, width, written); ok {
 			return block, block.kind == scanTyped
 		}
 	case '[':
@@ -379,10 +392,40 @@ func (scan *blockScan) openBlock(parent *scanBlock, line *scanLine, width, at in
 	if interrupting {
 		return nil, false
 	}
-	line.takeAll()
 	paragraph := scan.block(scanParagraph, parent)
+	paragraph.table.Read(tableRow(line), true, true)
+	line.takeAll()
 	paragraph.lastLine = scan.index
 	return paragraph, false
+}
+
+func tableRow(line *scanLine) string {
+	width, at := line.indent()
+	if width > 3 {
+		return ""
+	}
+	return line.text[at:]
+}
+
+func (scan *blockScan) openHTML(parent *scanBlock, line *scanLine, at int, inParagraph bool) *scanBlock {
+	from := line.pos
+	if line.column > line.start {
+		from++
+	}
+	if strings.Contains(line.text[from:max(from, at)], "\t") {
+		return nil
+	}
+	kind := text.OpensHTMLBlock(line.text[at:], inParagraph)
+	if kind == text.NoHTMLBlock {
+		return nil
+	}
+	if text.ClosesHTMLBlock(kind, line.text[at:]) {
+		return scan.leaf(parent, line)
+	}
+	line.takeAll()
+	block := scan.block(scanHTML, parent)
+	block.html = kind
+	return block
 }
 
 func (scan *blockScan) openList(parent *scanBlock, line *scanLine, last *scanBlock) *scanBlock {
@@ -432,35 +475,35 @@ func (scan *blockScan) openItem(parent *scanBlock, line *scanLine) (*scanBlock, 
 	return item, true
 }
 
-func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width int, text string) (*scanBlock, bool) {
-	if !strings.HasPrefix(text, ":::") {
-		if strings.HasPrefix(text, "::") && len(text) > 2 && directiveNameByte(text[2]) ||
-			len(text) > 1 && directiveNameByte(text[1]) && strings.Contains(text, "{") {
+func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width int, written string) (*scanBlock, bool) {
+	if !strings.HasPrefix(written, ":::") {
+		if strings.HasPrefix(written, "::") && len(written) > 2 && text.DirectiveNameByte(written[2]) ||
+			len(written) > 1 && text.DirectiveNameByte(written[1]) && strings.Contains(written, "{") {
 			return scan.leaf(parent, line), true
 		}
 		return nil, false
 	}
-	if text == ":::" {
+	if written == ":::" {
 		return nil, false
 	}
 	var spans map[string][2]int
 	if scan.readAnswers {
 		spans = map[string][2]int{}
 	}
-	name, attrs, ok := parseTypedDirectiveOpenAt(text, spans)
+	name, attrs, ok := text.ParseDirectiveOpen(written, spans)
 	if !ok {
 		return scan.leaf(parent, line), true
 	}
 	if scan.frontMatterHolds(parent) {
 		return nil, false
 	}
-	if TypeWaitsOnPerson(name) {
+	if scan.waitingTypes[name] {
 		scan.record(attrs)
-		scan.recordAnswerSpans(line, len(line.text)-len(text), spans)
+		scan.recordAnswerSpans(line, len(line.text)-len(written), spans)
 	}
 	line.takeAll()
 	typed := scan.block(scanTyped, parent)
-	typed.run, typed.offset = runOf(text, ':'), width
+	typed.run, typed.offset = runOf(written, ':'), width
 	return typed, true
 }
 
@@ -525,7 +568,7 @@ func (scan *blockScan) interruptsOpenBlock(parent *scanBlock) bool {
 	}
 	switch previous.kind {
 	case scanParagraph:
-		return opensContainers && !previous.table && scan.index-previous.lastLine <= 1
+		return opensContainers && !previous.table.Found && scan.index-previous.lastLine <= 1
 	case scanCode:
 		if before := previous.previous; before != nil && (before.kind == scanList || before.kind == scanQuote && !previous.blankBefore) {
 			return false
@@ -562,7 +605,7 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
 		return scanChildren
 	case scanTyped:
 		width, at := line.indent()
-		if width < 4 && at < len(line.text) && fenceColons(line.text[at:]) >= block.run {
+		if width < 4 && at < len(line.text) && text.ClosingColons(line.text[at:]) >= block.run {
 			line.takeAll()
 			return scanClose
 		}
@@ -572,11 +615,18 @@ func (scan *blockScan) continueBlock(block *scanBlock, line *scanLine) scanConti
 		return scanChildren
 	case scanFence:
 		width, at := line.indent()
-		if run := runOf(line.text[at:], block.char); width < 4 && run >= block.run && blankText(line.text[at+run:]) {
+		if width < 4 && text.ClosesFence(line.text[at:], block.char, block.run) {
 			line.takeAll()
 			return scanClose
 		}
 		line.takeAll()
+		return scanContinue
+	case scanHTML:
+		closes := text.ClosesHTMLBlock(block.html, line.text[line.pos:])
+		line.takeAll()
+		if closes {
+			return scanClose
+		}
 		return scanContinue
 	case scanCode:
 		if line.blank() {
@@ -745,22 +795,6 @@ func thematicBreak(text string) bool {
 func isSetextUnderline(text string) bool {
 	run := runOf(text, text[0])
 	return (text[0] == '=' || text[0] == '-') && blankText(text[run:])
-}
-
-func isTableDelimiterRow(text string) bool {
-	text = strings.Trim(text, " \t")
-	if !strings.Contains(text, "|") {
-		return false
-	}
-	text = strings.TrimPrefix(text, "|")
-	text = strings.TrimSuffix(text, "|")
-	for cell := range strings.SplitSeq(text, "|") {
-		cell = strings.TrimPrefix(strings.TrimSuffix(strings.Trim(cell, " \t"), ":"), ":")
-		if cell == "" || strings.Trim(cell, "-") != "" {
-			return false
-		}
-	}
-	return true
 }
 
 func runOf(text string, char byte) int {

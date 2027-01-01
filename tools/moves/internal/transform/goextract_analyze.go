@@ -65,9 +65,21 @@ func (e *extraction) analyze(ctx context.Context) error {
 		e.pkg, _ = conf.Check(e.x.SourcePackage, e.fset, syntax, e.info)
 		unbound = e.recoverUses()
 		external, externalUses = e.externalTypeUses(conf)
+		e.fwd, e.fwdIDs = map[types.Object]bool{}, map[string]bool{}
+		for _, md := range e.moving {
+			for _, id := range declared(md.decl) {
+				if obj := e.info.Defs[id]; obj != nil && obj.Exported() {
+					e.fwd[obj] = true
+					e.fwdIDs[obj.Name()] = true
+				}
+			}
+		}
 	}
 	pass(nil)
-	if len(e.unresolvedMovedMembers(externalUses)) != 0 {
+	leftBehind := func(u unboundName) bool {
+		return e.moved(u.obj.Pos()) && !e.moved(u.id.Pos()) && !(e.x.Aliases && e.fwd[u.obj])
+	}
+	if len(e.unresolvedMovedMembers(externalUses)) != 0 || slices.ContainsFunc(unbound, func(u unboundName) bool { return u.key && leftBehind(u) }) {
 		pass(e.standardTypes(ctx))
 		for _, sel := range e.unresolvedMovedMembers(externalUses) {
 			g := e.files[e.fset.File(sel.Pos())]
@@ -79,17 +91,8 @@ func (e *extraction) analyze(ctx context.Context) error {
 		}
 	}
 
-	e.fwd, e.fwdIDs = map[types.Object]bool{}, map[string]bool{}
-	for _, md := range e.moving {
-		for _, id := range declared(md.decl) {
-			if obj := e.info.Defs[id]; obj != nil && obj.Exported() {
-				e.fwd[obj] = true
-				e.fwdIDs[obj.Name()] = true
-			}
-		}
-	}
 	for _, u := range unbound {
-		if !e.moved(u.obj.Pos()) || e.moved(u.id.Pos()) || e.x.Aliases && e.fwd[u.obj] {
+		if !leftBehind(u) {
 			continue
 		}
 		g := e.files[e.fset.File(u.id.Pos())]
@@ -146,11 +149,11 @@ func (e *extraction) recoverUses() []unboundName {
 			switch {
 			case !reached:
 				if obj := top.Lookup(id.Name); obj != nil {
-					unbound = append(unbound, unboundName{id, obj, "inside a function literal the type check did not reach, so it may name a local declaration"})
+					unbound = append(unbound, unboundName{id: id, obj: obj, why: "inside a function literal the type check did not reach, so it may name a local declaration"})
 				}
 			case key:
 				if obj != nil && obj.Parent() == top {
-					unbound = append(unbound, unboundName{id, obj, "as the key of a literal whose type the type check could not read, so it may name a field"})
+					unbound = append(unbound, unboundName{id: id, obj: obj, key: true, why: "as the key of a literal whose type the type check could not read, so it may name a field"})
 				}
 			case obj != nil:
 				e.info.Uses[id] = obj
@@ -164,6 +167,7 @@ func (e *extraction) recoverUses() []unboundName {
 type unboundName struct {
 	id  *ast.Ident
 	obj types.Object
+	key bool
 	why string
 }
 
@@ -864,30 +868,39 @@ func (e *extraction) readPackageNames(ctx context.Context) error {
 		switch {
 		case path.Base(en.Path) == "go.mod":
 			if mod := modfile.ModulePath(blobs[en.OID]); mod != "" {
-				modules[mod] = path.Dir(en.Path)
+				modules[path.Dir(en.Path)] = mod
 			}
 		case en.Type == "blob" && en.Mode != "120000" && strings.HasSuffix(en.Path, ".go") && !strings.HasSuffix(en.Path, "_test.go"):
 			goFiles[path.Dir(en.Path)] = append(goFiles[path.Dir(en.Path)], en)
 		}
 	}
-	e.localImports = map[string][]*gitx.Entry{}
-	for dir, files := range goFiles {
-		best, root := "", ""
-		for mod, candidate := range modules {
-			within := candidate == "." || dir == candidate || strings.HasPrefix(dir, candidate+"/")
-			if within && len(candidate) > len(root) {
-				best, root = mod, candidate
-			}
+	sourceRoot, _ := moduleRoot(e.byPath, e.x.srcDir)
+	// Two modules can hold a package of one path. The move's own module comes first, and a test's data last.
+	precedence := func(root string) int {
+		switch {
+		case root == sourceRoot:
+			return 2
+		case slices.Contains(strings.Split(root, "/"), "testdata"):
+			return 0
 		}
-		if best == "" {
+		return 1
+	}
+	e.localImports = map[string][]*gitx.Entry{}
+	taken := map[string]string{}
+	for _, dir := range slices.Sorted(maps.Keys(goFiles)) {
+		root, ok := moduleRoot(e.byPath, dir)
+		if !ok || modules[root] == "" {
 			continue
 		}
 		rel := dir
 		if root != "." {
 			rel = strings.TrimPrefix(strings.TrimPrefix(dir, root), "/")
 		}
-		p := path.Join(best, rel)
-		e.localImports[p] = files
+		p := path.Join(modules[root], rel)
+		if other, held := taken[p]; held && precedence(root) <= precedence(other) {
+			continue
+		}
+		taken[p], e.localImports[p] = root, goFiles[dir]
 		addName(p)
 	}
 	var oids []string

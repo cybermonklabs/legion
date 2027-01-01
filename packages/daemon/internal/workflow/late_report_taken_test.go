@@ -177,3 +177,25 @@ func TestAFirstReportAfterItsRunsEventIsTakenOnTheEndedStep(t *testing.T) {
 		}
 	})
 }
+
+func TestARetainedReviewHandoffWaitsForTheApprovalThatMovesIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root, reviewer := ownerAtReviewing(t, pool, engine)
+	before := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+	report := reportOf(claim.RoleReviewer, reviewer, "review-first")
+	mustTake(t, "the reviewer's handoff", complete(t, pool, engine, "review-first", report))
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+	row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+	if row.HandoffRecord != report.HandoffRecord || row.HandoffVersion != report.HandoffVersion ||
+		row.HandoffCommit != report.Commit || !reflect.DeepEqual(row.Decision, before.Decision) {
+		t.Fatalf("the retained handoff changed the review verdict or lost the report: before %+v, after %+v, report %+v", before, row, report)
+	}
+	reviewApprovedNow(t, pool, engine, root.Key)
+	assertWalksAt(t, pool, engine, root.Key, phase.Accepting, stepPlace(3))
+	row = roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
+	if row.HandoffRecord != report.HandoffRecord || row.HandoffCommit != report.Commit {
+		t.Fatalf("approval lost the retained handoff: %+v, want report %q at %q", row, report.HandoffRecord, report.Commit)
+	}
+}

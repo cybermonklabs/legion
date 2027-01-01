@@ -22,6 +22,11 @@ func (e *Engine) olderPluginTask(ctx context.Context, tx pgx.Tx, fact intake.Old
 	if err != nil || read == nil {
 		return intake.Result{}, err
 	}
+	// A worker that finished its entry owes no work: an older plugin alone moves no process.
+	if held := read.run.Claim; held.CompletedPhase.Matches(held.Session, read.scope.issue.GenerationOf("start", fact.Role),
+		read.scope.workPhase(), read.scope.pullRequestTask(), read.entry.Entry.Entry, held.WorkRevision) {
+		return intake.Result{}, nil
+	}
 	resume, err := e.ResumeTask(ctx, tx, read.scope.of(fact.Role))
 	if err != nil {
 		return intake.Result{}, err

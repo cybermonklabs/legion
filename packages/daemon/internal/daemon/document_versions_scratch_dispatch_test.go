@@ -106,9 +106,9 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 	}
 
 	_, err = client.DocumentVersion(ctx, lostPlan, 1)
-	requireDispatchRefusal(t, "DocumentVersion of the version that stores nothing", err, http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
+	requireDispatchRefusal(t, "DocumentVersion of the version that stores nothing", err, http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED", 0)
 	_, err = client.PlanDocument(ctx, lostPlan, 1)
-	requireDispatchRefusal(t, "PlanDocument of the version that stores nothing", err, http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
+	requireDispatchRefusal(t, "PlanDocument of the version that stores nothing", err, http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED", 0)
 	if got, err := client.DocumentVersion(ctx, jsonPlan, 9); !dispatch.Missing(err) {
 		t.Errorf("DocumentVersion of a version the plan lacks = %q, %v; want Dispatch's 404", got, err)
 	}
@@ -124,7 +124,7 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 		http.StatusNotFound, "NOT_FOUND", 9)
 	changes, err = client.ArtifactChanges(ctx, lostPlan, 1, 2)
 	requireDispatchRefusal(t, fmt.Sprintf("the change set from the version that stores nothing to \"\" (%+v)", changes), err,
-		http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
+		http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED", 0)
 }
 
 func requireDispatchRefusal(t *testing.T, what string, err error, status int, code string, version int) {

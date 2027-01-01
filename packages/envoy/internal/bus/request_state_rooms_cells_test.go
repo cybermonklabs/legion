@@ -100,6 +100,21 @@ func (c *stateCell) roomsFlushFailedByADrop(t *testing.T) {
 	c.roomsTakeTheReplyAfterTheReconnect(t, answers, reports, "the drop that failed the flush", c.rig.hold.Restore)
 }
 
+func (c *stateCell) roomsForceReconnectUnderTheFlush(t *testing.T) {
+	conn := c.rig.at.conn
+	reports := watchStatus(t, conn)
+	answers := c.waitingForItsFlush(t, c.own)
+	c.heldAttempts(t)
+	defer c.rig.proxy.Restore()
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("force the connection to reconnect: %v", err)
+	}
+	c.roomsTakeTheReplyAfterTheReconnect(t, answers, reports, "the ForceReconnect under its flush", func() {
+		c.rig.hold.Release()
+		c.rig.proxy.Restore()
+	})
+}
+
 func (c *stateCell) roomsOwnStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(c.own)
 	defer cancel()

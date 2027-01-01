@@ -2,6 +2,8 @@ package mergewindow_test
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,14 +30,20 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 			RequiredChecks: []string{"ci-ok", checknames.MergeWindowCheck}, PullRequests: g.prs}, now), nil
 	}
 	h.Pass()
-	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" failure")
-	bound := g.start.Add(mergewindow.GitHubReadBound + time.Nanosecond)
+	requireHeads(t, "the first pass of a repository never read", g.w, g.held+" action_required")
+	g.recordEarlierSuccess(t)
+	bound := g.start.Add(15*time.Minute + time.Nanosecond)
 	h.Clock.Set(bound.Add(-2 * time.Second))
 	g.prs[0].Unread = []string{mergewindow.UnreadQueue}
 	release := refuseVerdictReads(t, h, mergewindowtest.Repo)
+	logged := logJSON(h.Evaluator)
 	now := h.Clock.Now()
 	next := h.Pass()
 	release()
+	if !strings.Contains(logged.String(), "read the runs published at heads whose queue move waits") {
+		t.Fatalf("the pass did not reach the injected published-run read failure:\n%s", logged.String())
+	}
+	requireHeads(t, "the pass whose published-run read failed", g.w)
 	if !next.After(now) {
 		t.Fatalf("the pass at %s whose posted-verdict read failed answers its next pass at %s, not after now: a moment from a zero time", now.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano))
 	}
@@ -44,5 +52,5 @@ func TestEvaluatorGivesWayAtTheBoundAfterAPublishedReadFailsBeforeAnyCompleteRea
 	}
 	h.Clock.Set(bound)
 	h.Pass()
-	g.w.require(t, "the recovered pass at the bound", create(g.held, "success", gaveWayPrefix+"GitHub not read since "+g.start.Format(time.RFC3339)))
+	requireReadGapWrites(t, g.w, "the recovered pass at the bound", http.MethodPost, g.start, g.held)
 }

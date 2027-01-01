@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A first connection to several NATS servers is dialled again where any of them failed for a reason
+  that can pass, such as a server that is down for a moment or a name that cannot be looked up now.
+  Before, only the last server's failure decided, so the session could stay without its connection.
+time: 2026-12-29T06:01:00Z
+custom:
+  Issue: INFRA-9351

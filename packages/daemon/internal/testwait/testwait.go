@@ -16,14 +16,20 @@ const Poll = pace
 
 const marginCeiling = 30 * time.Second
 
+var marginFlag = flag.Duration("testwait.margin", 0, "how long before the test binary's deadline a wait gives up, at most a quarter of -test.timeout, in place of testwait.Margin's 30 s")
+
 // Margin is what a wait leaves its test before the test binary's deadline to fail in and run its
-// cleanups: 30 s, or a quarter of the binary's -test.timeout where that is under 2 minutes, so a
-// short binary keeps most of its time for its waits.
+// cleanups: 30 s (or -testwait.margin, where above 0), or a quarter of the binary's -test.timeout
+// where that is less, so a short binary keeps most of its time for its waits.
 func Margin() time.Duration {
-	if span, bounded := timeoutFlag(); bounded && span/4 < marginCeiling {
+	ceiling := marginCeiling
+	if *marginFlag > 0 {
+		ceiling = *marginFlag
+	}
+	if span, bounded := timeoutFlag(); bounded && span/4 < ceiling {
 		return span / 4
 	}
-	return marginCeiling
+	return ceiling
 }
 
 const DefaultSpan = 5 * time.Minute

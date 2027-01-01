@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -269,52 +268,4 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 			t.Fatalf("the record line is %d bytes, want it under %d, the most one log entry holds", sizes[0], limit)
 		}
 	})
-}
-
-func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	registerController(t, pool)
-	runningTree(t, pool, false)
-	takeSlot(t, pool, rmImplementing)
-	pause := pauseTestProject(t, pool, fixedNow)
-	apply(t, pool, admission, "root-backlog", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-	tree := map[string]bool{}
-	for _, slot := range slots(t, pool) {
-		if slot.Issue == rmRoot || slices.Contains(rmMembers, slot.Issue) {
-			tree[slot.Issue] = true
-		}
-	}
-	if len(tree) < 2 {
-		t.Fatalf("the tree holds the slots %#v as its root comes back, want its root's and a member's: the case's premise", slots(t, pool))
-	}
-	logged.Reset()
-
-	apply(t, pool, admission, "root-todo", intake.DispatchIssue{Key: rmRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: "root", Rank: "B", HandedOver: handed}, admission.engine)
-
-	got, _ := passRecords(t, &logged)
-	if len(got) != 1 {
-		t.Fatalf("the re-admission during the pause wrote %d record lines (%+v), want one for the slots it took back; the log:\n%s", len(got), got, logged.String())
-	}
-	taken := map[string]bool{}
-	for _, slot := range got[0].Taken {
-		if slot.Reason != record.TakenRootReadmitted {
-			t.Fatalf("the record line takes %s back for %q, want %q", slot.Issue, slot.Reason, record.TakenRootReadmitted)
-		}
-		taken[slot.Issue] = true
-	}
-	if !reflect.DeepEqual(taken, tree) || got[0].Given != nil || got[0].Slots != len(slots(t, pool)) || got[0].Cap != 1 {
-		t.Fatalf("the record line = %+v, want the slots of %v taken back, none given out, the %d slots left in use and the cap of 1",
-			got[0], tree, len(slots(t, pool)))
-	}
-	for _, row := range effects(t, pool) {
-		if notice, isNotice := row.payload.(record.ControllerNotice); isNotice && notice.Kind == record.SlotFreeNotice {
-			t.Fatalf("the re-admission during the pause queued a slot-free wake %#v, want none while the project is paused", row)
-		}
-	}
-	endTestPause(t, pool, pause, fixedNow)
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/fixtureenv"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testport"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
@@ -166,7 +167,11 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 		b.line()
 		b.legionSetting(b.stateProxy(&atomic.Bool{}, &atomic.Int64{}))
 		b.stored("current reader block", func(block rankStoredBlock) bool {
-			return block.ObservedAt != nil && block.Admission != nil && rankDecode(p, block.Admission.Rank).ReadAt != nil
+			if block.ObservedAt == nil || block.Admission == nil {
+				return false
+			}
+			rank := rankDecode(p, block.Admission.Rank)
+			return rank.Setting == record.BoardRankAlone && rank.Unread == nil
 		})
 		return b
 	}

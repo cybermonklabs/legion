@@ -73,6 +73,7 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	if err != nil || !record.Known {
 		return err
 	}
+	ctx = withWindowReadAt(ctx, windowObservedAt(ctx))
 	var errs []error
 	for _, number := range numbers {
 		if err := w.recordPull(ctx, pool, repo, number, sha, view); err != nil {

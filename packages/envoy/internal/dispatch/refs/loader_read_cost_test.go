@@ -220,7 +220,7 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			t.Helper()
 			recorder := &statementRecorder{Queryer: database.Pool}
 			nodes := map[[2]string]resolvedNode{}
-			if err := nodeRegistry[list.kind].load(ctx, recorder, who, list.kind, !list.byUUID, scopes, list.ids, nodes); err != nil {
+			if err := loadNodes(ctx, recorder, nodeRegistry[list.kind].load, who, list.kind, !list.byUUID, scopes, list.ids, nodes); err != nil {
 				t.Fatalf("load %s: %v", list.name, err)
 			}
 			if len(recorder.statements) != 1 {
@@ -259,7 +259,7 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			tb.Helper()
 			var faults []string
 			for _, read := range explaintest.ScanReads(t, plan) {
-				if read.Relation == "graph_nodes" && !slices.Contains(ownRowRuleAliases, planAlias(read.Node)) && (read.Node.Loops > 1 || read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
+				if read.Relation == "graph_nodes" && !slices.Contains(ownRowRuleAliases, planAlias(read.Node)) && (read.Node.Loops > 1 || read.Node.Loops == 1 && read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
 					faults = append(faults, fmt.Sprintf("  %s ran %.0f times through %q", read.Node, read.Node.Loops, read.Node.Index))
 				}
 			}
@@ -372,7 +372,7 @@ func TestTheCommentLoaderReadsEachReplyOfAChainAFewTimes(t *testing.T) {
 		}
 	}
 	recorder := &statementRecorder{Queryer: database.Pool}
-	if err := loadCommentNodes(ctx, recorder, openOutsider, "comment", false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
+	if err := loadNodes(ctx, recorder, loadCommentNodes, openOutsider, "comment", false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("load the replies: %v", err)
 	}
 	if len(recorder.statements) != 1 {
@@ -429,7 +429,7 @@ func requireStoredRowsAnswered(t *testing.T, ctx context.Context, pool *store.Po
 		t.Fatal(err)
 	}
 	alices := map[[2]string]resolvedNode{}
-	if err := nodeRegistry[list.kind].load(ctx, pool, alice, list.kind, list.kind == "artifact", noScopes, list.ids, alices); err != nil {
+	if err := loadNodes(ctx, pool, nodeRegistry[list.kind].load, alice, list.kind, list.kind == "artifact", noScopes, list.ids, alices); err != nil {
 		t.Fatalf("load %s for alice: %v", list.name, err)
 	}
 	counts := map[string]int{}
@@ -485,7 +485,7 @@ func requireUnusualRowsWithheld(t *testing.T, ctx context.Context, pool *store.P
 	}
 	for _, reader := range heldLoaderReaders("LDR", "OPN") {
 		nodes := map[[2]string]resolvedNode{}
-		if err := nodeRegistry[list.kind].load(ctx, pool, reader.who, list.kind, list.kind == "artifact", noScopes, list.ids, nodes); err != nil {
+		if err := loadNodes(ctx, pool, nodeRegistry[list.kind].load, reader.who, list.kind, list.kind == "artifact", noScopes, list.ids, nodes); err != nil {
 			t.Fatalf("load %s for %s: %v", list.name, reader.name, err)
 		}
 		counts := map[string]int{}

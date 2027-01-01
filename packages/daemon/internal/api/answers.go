@@ -172,7 +172,7 @@ var stateEnumeratedFields = []EnumeratedField{
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.part", Values: lineParts},
 	{Answer: AnswerState, KeyPath: "issues.*.waitingLine.kind", Values: lineKinds},
 	{Answer: AnswerState, KeyPath: "issues.*.why.state", Values: whyStates},
-	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(ServingFloor, record.ArchitectTookNothing, record.ArchitectClaimUnreachable, record.ArchitectSlowBeforeGate)},
+	{Answer: AnswerState, KeyPath: "issues.*.architectStalls.*", Values: valuesFrom(ServingFloor, "took-nothing", "claim-unreachable", "slow-before-gate")},
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	{Answer: AnswerState, KeyPath: "issues.*.holdReason", Values: holdReasons},
 	{Answer: AnswerState, KeyPath: "intakeGiveUps.newest.*.reason", Values: intakeGiveUpReasons},

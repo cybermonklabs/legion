@@ -58,7 +58,7 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 }
 
 func (c *Client) fromStorage(ctx context.Context, what, location string, limit int64) ([]byte, int, http.Header, error) {
-	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), githubrate.WithoutCounting(ctx), c.callTimeout())
+	bounded, cancel := c.RequestDeadline.WithTimeout(clock.Real(), githubrate.WithoutCounting(ctx), c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, http.MethodGet, location, nil)
 	if err != nil {

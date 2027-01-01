@@ -41,7 +41,6 @@ type proxyRead struct {
 	keptAge      time.Duration
 	failedStatus int
 	failedErr    error
-	limited      *githubapp.RateLimitError
 }
 
 type cachedResponse struct {
@@ -169,17 +168,16 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 		}
 	} else if element != nil {
 		upstreamFailure := answer.status/100 == 5
-		limited, rateLimited := githubapp.AsRateLimit(err)
 		var failedErr error
-		if githubapp.NoAnswer(err) {
+		if _, rateLimited := githubapp.AsRateLimit(err); rateLimited || githubapp.NoAnswer(err) {
 			failedErr = err
 		}
-		if !upstreamFailure && !rateLimited && failedErr == nil {
+		if !upstreamFailure && failedErr == nil {
 			c.remove(element)
 		} else {
 			entry := element.Value.(*cachedResponse)
 			if age := now.Sub(entry.validated); !entry.stale && age <= proxyStaleIfError {
-				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedErr: failedErr, limited: limited}
+				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedErr: failedErr}
 				err = nil
 			}
 		}

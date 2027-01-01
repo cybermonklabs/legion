@@ -69,3 +69,16 @@ func TestAClickHouseUserTakesNoRulesOfItsOwn(t *testing.T) {
 		})
 	}
 }
+
+func TestClickHouseReaderRefusalNamesTheAnonymousFallback(t *testing.T) {
+	t.Parallel()
+	fixture := withClickHouseUser(t, func(u *core.User) { u.HasSeed = false })
+	reader := fixture.Users[len(fixture.Users)-1]
+	a, err := (core.HubAuthorization{Users: []core.HubUser{{User: reader}}, NoAuthUser: reader.Name}).Build()
+	require.NoError(t, err)
+	_, err = a.Render(header)
+	require.ErrorContains(t, err, `"example-event-store" is a ClickHouse reader`)
+	a.NoAuthUser = ""
+	_, err = a.Render(header)
+	require.NoError(t, err, "omitting noAuthUser keeps the ClickHouse reader authenticated")
+}

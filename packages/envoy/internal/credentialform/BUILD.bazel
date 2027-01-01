@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "credentialform",
+    srcs = ["credentialform.go"],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/credentialform",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "credentialform_test",
+    size = "small",  # keep
+    srcs = ["credentialform_test.go"],
+    deps = [
+        ":credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
+    ],
+)

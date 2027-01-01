@@ -212,10 +212,18 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	apply("backward", intake.BackwardMove{Issue: backward, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "rework"})
 	assertOpen("ordinary forward and backward transitions")
 
-	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", Title: "running", Parent: root, Rank: "D"})
-	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", Title: "checking", Parent: root, Rank: "E"})
-	if got := readProductionCheck(t, pool, records, checking); got.Open() || got.Outcome != record.CheckNotRun {
-		t.Fatalf("production check after the merged child's request = %+v, want closed not_run", got)
+	apply("running-reentry", intake.DispatchIssue{Key: running, ResolvedRepo: "acme/widgets", Seq: 20, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "running", Parent: root, Rank: "D"})
+	if got := readIssue(t, pool, running); got == nil || got.Generation != runningIssue.Generation+1 {
+		t.Fatalf("%s after its move to todo = %+v, want it re-entered at generation %d", running, got, runningIssue.Generation+1)
+	}
+	apply("check-reentry", intake.DispatchIssue{Key: checking, ResolvedRepo: "acme/widgets", Seq: 21, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "checking", Parent: root, Rank: "E"})
+	if got := readIssue(t, pool, checking); got == nil || got.Generation != issues[4].Generation+1 {
+		t.Fatalf("%s after its move to todo = %+v, want it re-entered at generation %d", checking, got, issues[4].Generation+1)
+	}
+	if got := readProductionCheck(t, pool, records, checking); !got.Open() || !got.OpenedAt.Equal(check.OpenedAt) || got.Looks != check.Looks ||
+		!got.LookOpen || got.CurrentLookID() != check.LookID {
+		t.Fatalf("production check after the merged child's re-entry = %+v, want the check opened at %s open at look %d with look id %s: a check outlives a re-entry",
+			got, check.OpenedAt, check.Looks, check.LookID)
 	}
 	assertOpen("child re-entry")
 

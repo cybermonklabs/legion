@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/accesslog"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 )

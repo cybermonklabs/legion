@@ -45,7 +45,7 @@ func TestThePhasesOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 		legacyEntry := func(row PhaseRow) {
 			awaiting, err := json.Marshal(row.EntryAwaiting)
 			must(t, err)
-			_, err = tx.Exec(ctx, `update phases set entry = $5, entry_task = $6, entry_raised_at = $7, entry_awaiting = $8,
+			_, err = tx.Exec(ctx, `update retained_phases set entry = $5, entry_task = $6, entry_raised_at = $7, entry_awaiting = $8,
 				entry_moved_back = true, entry_from = 'testing' where issue = $1 and role = $2 and step_task = $3 and step_place = $4`,
 				row.Issue, string(row.Role), row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.EntryRaisedAt, awaiting)
 			must(t, err)

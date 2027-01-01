@@ -2,7 +2,7 @@
 # capture.sh makes the fixtures of the answers the Envoy listener's publish route gives a role
 # publish request, one <id>.json per answer (README.md beside it lists the answers and the fixture
 # layout, and says how to run this script). It builds packages/envoy/cmd/listener at the commit it
-# is given, with the nats-server that commit's packages/envoy/go.mod requires, runs them on this
+# is given, with the nats-server that commit's Envoy module requires, runs them on this
 # machine's loopback, puts the role, the registry, the stream and NATS in each state through the
 # listener's own routes, the nats CLI and the NATS servers' processes, and makes each request
 # through the capture program (packages/daemon/internal/notify/publishcapture), built at the
@@ -26,8 +26,8 @@
 # natscli row of .github/ci-tools.yaml, with scripts/fetch-ci-tool.sh). Every listener and NATS
 # server it starts listens on loopback alone.
 #
-# A listener of a commit whose tree holds packages/envoy/internal/testnats/cmd/fixturebuckets
-# creates none of the buckets it copies, and keeps its /v1 shut until its NATS server holds them.
+# A listener of a commit with packages/envoy/internal/testnats/cmd/fixturebuckets keeps
+# /v1 shut until its NATS server holds the required operator-managed buckets.
 # For such a commit the script builds that command too, in the listener's worktree, from the same
 # commit, and runs it on each NATS server before the first listener there (provision_buckets); it
 # needs nothing but go to build. A listener of an older commit, such as either above, creates its
@@ -42,11 +42,12 @@
 #                 set beneath the Job's collected output, separately for each command
 #
 # Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
-# and the program and the notify test binary are built from the checkout's packages/daemon, whose
-# go.mod replaces github.com/sjawhar/envoy with ../envoy, and the listener test binary from its
-# packages/envoy. So the script refuses to start when git status shows a change under
-# packages/daemon or packages/envoy, before it builds anything, but to a fixture of this directory
-# (<id>.json, <id>.request.json.gz), which a run writes and no binary is built from.
+# and the program and the notify test binary are built from the checkout's packages/daemon, and the
+# listener test binary from its packages/envoy, each with the module versions that go.mod and go.sum
+# at the checkout's root choose. So the script refuses to start when git status shows a change to one
+# of those two files or under packages/daemon or packages/envoy, before it builds anything, but to a
+# fixture of this directory (<id>.json, <id>.request.json.gz), which a run writes and no binary is
+# built from.
 #
 # Each capture writes its fixture into this directory, where the tests read it, and first removes
 # the fixture of its id there, the committed one included, so a capture that writes no fixture
@@ -60,10 +61,10 @@
 # passes only where each binary exits 0 and prints the PASS line of each test and of each subtest
 # of its id. The run exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or
 # the relay-room search met an answer it cannot use (relay_band_answer), after it has written every
-# fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change
-# under packages/daemon or packages/envoy); and, when a step of the run fails, such as a server
-# that does not start within its bound, 1 where the script stops the run itself (die), else the
-# status of the command that failed (set -e).
+# fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change to
+# go.mod or go.sum or under packages/daemon or packages/envoy); and, when a step of the run fails,
+# such as a server that does not start within its bound, 1 where the script stops the run itself
+# (die), else the status of the command that failed (set -e).
 set -euo pipefail
 
 usage() {
@@ -89,10 +90,10 @@ die() {
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 fixtures=$(git -C "$here" rev-parse --show-prefix)
-changed=$(git -C "$repo" status --porcelain -- packages/daemon packages/envoy \
+changed=$(git -C "$repo" status --porcelain -- packages/daemon packages/envoy go.mod go.sum \
 	":(exclude)${fixtures}*.json" ":(exclude)${fixtures}*.request.json.gz")
 [ -z "$changed" ] || {
-	echo "capture.sh: the checkout's packages/daemon and packages/envoy must be as HEAD holds them, but for the fixtures of $fixtures, since each fixture names HEAD as the commit its capture program was built at; commit or remove these changes first:" >&2
+	echo "capture.sh: the checkout's go.mod, go.sum, packages/daemon and packages/envoy must be as HEAD holds them, but for the fixtures of $fixtures, since each fixture names HEAD as the commit its capture program was built at; commit or remove these changes first:" >&2
 	printf '%s\n' "$changed" >&2
 	exit 2
 }
@@ -219,23 +220,23 @@ until_true() {
 echo "capture.sh: listener $listener_commit, capture program at $base_commit, answers: ${wanted[*]}"
 git -C "$repo" worktree add --quiet --detach --force "$work/listener" "$listener_commit"
 (cd "$work/listener/packages/envoy" && go build -o "$bin/listener" ./cmd/listener)
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$repo/scripts/e2e/lib/nats-server.sh"
 # The listener commit's own fixturebuckets, where its tree holds one (provision_buckets); empty
 # for an older commit, whose listener creates its buckets itself.
 fixturebuckets=
 if [ -d "$work/listener/packages/envoy/internal/testnats/cmd/fixturebuckets" ]; then
-	(cd "$work/listener/packages/envoy" && go build -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+	(cd "$work/listener/packages/envoy" && go build $(nats_server_stamp .) -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
 	fixturebuckets=$bin/fixturebuckets
 fi
 nats_server_version=$(cd "$work/listener/packages/envoy" && GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
-# shellcheck source=scripts/e2e/lib/nats-server.sh
-source "$repo/scripts/e2e/lib/nats-server.sh"
 build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/nats-server"
 "$repo/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
 listener_test=
 if wants 403-reserved-key; then
-	(cd "$repo/packages/envoy" && go test -c -o "$bin/listener.test" ./cmd/listener)
+	(cd "$repo/packages/envoy" && go test -tags testhooks -c $(scripts/nats-server-stamp.sh) -o "$bin/listener.test" ./cmd/listener)
 	listener_test=", the listener test binary"
 fi
 echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program, the notify test binary$listener_test, and fetched natscli v0.5.2"
@@ -263,7 +264,7 @@ nats_login_url() {
 }
 
 # provision_buckets <server> <NATS URL> creates on that server, before the first listener starts
-# on it, the buckets a listener copies, in one copy each, the copies of every listener this script
+# on it, the operator-managed buckets, in one copy each, the copies of every listener this script
 # starts (none sets ENVOY_NATS_REPLICAS), and the marker of a fixture's server, with the
 # fixturebuckets built at the listener's commit. A listener of that commit creates none of them and
 # opens no /v1 without them; where the commit's tree holds no fixturebuckets, its listener creates
@@ -289,7 +290,7 @@ provision_buckets() {
 		if grep -qF 'usage: fixturebuckets -url' "$log" && ! grep -qF FIXTUREBUCKETS_URL "$log"; then
 			die "fixturebuckets did not provision $name: the fixturebuckets of listener commit $listener_commit cannot read FIXTUREBUCKETS_URL, and this script gives no fixturebuckets a server's URL in its arguments, where a URL's login is open to every user of the machine; capture a listener commit whose fixturebuckets reads FIXTUREBUCKETS_URL (its output, kept in $log: $(cat "$log"))"
 		fi
-		die "fixturebuckets did not provision $name with the buckets a listener copies: $(cat "$log")"
+		die "fixturebuckets did not provision $name with the operator-managed buckets: $(cat "$log")"
 	fi
 }
 

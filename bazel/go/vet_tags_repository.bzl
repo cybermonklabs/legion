@@ -15,8 +15,8 @@ edit reanalyses those packages alone.
 
 load(":vet_roots.bzl", "VET_ROOTS")
 
-# The platforms a derived vet checks: the host, where a Linux runner builds the code rules
-# (`derived_host`), on either architecture CI runs, and the one the darwin_arm64 variants take.
+# The platforms a derived vet checks: the Linux host (`derived_host`), on either architecture CI
+# runs, and the one the darwin_arm64 variants take.
 # A set must build each file the platform builds, so the matrix covers all three.
 _PLATFORMS = [["linux", "amd64"], ["linux", "arm64"], ["darwin", "arm64"]]
 
@@ -65,6 +65,16 @@ def _directive_tags(ctx, build_file, not_vet_tags):
                 out.append(tag)
     return out
 
+def _prefetch_go_files(ctx, path, names):
+    """Prime Bazel's per-file watches in parallel on large, fixed CI checkouts."""
+    if len([name for name in names if name.endswith(".go")]) < 32:
+        return
+    special = ["!", "-type", "f", "!", "-type", "d"]
+    ignored = ["-name", "node_modules", "-o", "-name", ".git"]
+    unsafe = ctx.execute(["find", str(path), "("] + special + ["-o"] + ignored + [")", "-print", "-quit"], quiet = True)
+    if unsafe.return_code == 0 and not unsafe.stdout:
+        ctx.watch_tree(path)
+
 def _walk(ctx, not_vet_tags):
     """(tags, files) of each tree of VET_ROOTS, keyed by its directory.
 
@@ -74,6 +84,11 @@ def _walk(ctx, not_vet_tags):
     """
     tags = {root: [] for root in VET_ROOTS}
     files = {root: [] for root in VET_ROOTS}
+    workflow = (ctx.getenv("GITHUB_WORKFLOW_REF") or "").partition("@")[0]
+    prefetch = ctx.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and workflow in [
+        "cybermonklabs/legion/.github/workflows/ci.yaml",
+        "cybermonklabs/legion/.github/workflows/main-cache.yaml",
+    ]
     level = [(ctx.workspace_root.realpath, "", "")]
     level_breaks = ctx.path(Label("@bazel_tools//tools:BUILD")).dirname
     for depth in range(128):
@@ -93,6 +108,8 @@ def _walk(ctx, not_vet_tags):
                 build_file = "BUILD.bazel" if "BUILD.bazel" in names else ("BUILD" if "BUILD" in names else None)
                 if build_file:
                     tags[root] = tags[root] + _directive_tags(ctx, path.get_child(build_file), not_vet_tags)
+                if prefetch:
+                    _prefetch_go_files(ctx, path, names)
             for entry in entries:
                 name = entry.basename
                 if entry.is_dir:

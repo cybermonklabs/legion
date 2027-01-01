@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/paneuser"
@@ -57,8 +58,38 @@ func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 				return helper.Switch.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
 			})
 			paneusertest.NamesTheBound(t, err, paneuser.OpSelfTest)
+			saysItCouldNotBeEnded(t, err)
 			helper.Reaped(t)
 			paneusertest.ReapedAt(t, "the end's helper", ends)
 		})
+	}
+}
+
+//nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
+func TestHostReapsItsOwnSudoWhereTheEndOfAHelperFails(t *testing.T) {
+	paneusertest.Bound(t, paneuser.OpSelfTest, paneusertest.RowBound)
+	paneusertest.Bound(t, paneuser.OpEnd, paneusertest.RowBound)
+	for _, row := range []struct{ name, end string }{
+		{"an end that stops itself", paneusertest.StopsForGood},
+		{"an end that fails before it answers", "exit 3\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			helper := paneusertest.StandInWithEndUnderSudo(t, standInAccount(t), row.end, paneusertest.Stops())
+			err := paneusertest.Ended(t, paneuser.OpSelfTest, func() error {
+				return helper.Switch.Host(context.Background(), paneuser.OpSelfTest, nil, func([]byte) error { return nil })
+			})
+			paneusertest.NamesTheBound(t, err, paneuser.OpSelfTest)
+			saysItCouldNotBeEnded(t, err)
+			paneusertest.ReapedAt(t, "the sudo the run started", helper.SudoPIDs(paneuser.OpSelfTest))
+			paneusertest.ReapedAt(t, "the sudo the end started", helper.SudoPIDs(paneuser.OpEnd))
+		})
+	}
+}
+
+func saysItCouldNotBeEnded(t *testing.T, err error) {
+	t.Helper()
+	if !strings.Contains(err.Error(), "could not be ended") {
+		t.Errorf("the %s act answered %q, want it to say the helper could not be ended: its end failed", paneuser.OpSelfTest, err)
 	}
 }

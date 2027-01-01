@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -142,7 +143,7 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		putKeys(t, kv, "one")
 		arm := &armed{}
 		w := kvwatch.New("test cache", kv, newSeen(), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-			kvwatch.WithStreamProbeInterval(0))
+			kvwatchtest.WithoutStreamProbe())
 		t.Cleanup(w.Stop)
 		w.Start()
 		eventually(t, "the first read's completion", w.Following)
@@ -160,7 +161,7 @@ func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
 		timers := &pending{}
 		first := newHeldEnd(t)
 		w := kvwatch.New("test cache", scripted(kv, first.step()).handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(timers.afterFunc()),
-			kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+			kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 		t.Cleanup(w.Stop)
 		w.Start()
 
@@ -222,7 +223,7 @@ func TestARescanRepairsBothDirectionsOfTheCopy(t *testing.T) {
 	into := newSeen()
 	timers := &pending{}
 	w := kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -259,7 +260,7 @@ func TestARescanWhoseSetupFailsIsTriedAgainWhileTheOldWatcherFollows(t *testing.
 	logger, records := jsonLogger(t)
 	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
 	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -327,7 +328,7 @@ func TestARepairMidScanKeepsAKeyWrittenAfterTheScanPassedIt(t *testing.T) {
 	timers := &pending{}
 	held := newHeldEnd(t)
 	w := kvwatch.New("test cache", scripted(kv, nil, held.step()).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -363,7 +364,7 @@ func TestARepairOneReaderLeavesEveryKeyWhenARewatchRacesTheScheduledRead(t *test
 		into := newSeen()
 		timers := &pending{}
 		w := kvwatch.New("test cache", scripted(kv, append([]watchStep{nil}, steps...)...).handle(), into,
-			kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+			kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 		t.Cleanup(w.Stop)
 		w.Start()
 		eventually(t, "the first read's completion", w.Following)

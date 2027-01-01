@@ -217,7 +217,12 @@ func setupMoveTools(t *testing.T, modules string) {
 		t.Fatal(err)
 	}
 	bun := runfile(t, "LEGION_REGISTRY_BUN")
-	t.Setenv("PATH", strings.Join([]string{filepath.Dir(bun), filepath.Dir(goBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
+	biome := runfile(t, "LEGION_REGISTRY_BIOME")
+	biomeDir := t.TempDir()
+	if err := os.Symlink(biome, filepath.Join(biomeDir, "biome")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", strings.Join([]string{biomeDir, filepath.Dir(bun), filepath.Dir(goBin), os.Getenv("PATH")}, string(os.PathListSeparator)))
 	t.Setenv("GOROOT", filepath.Dir(filepath.Dir(goBin)))
 	declaredGo(t, modules)
 }

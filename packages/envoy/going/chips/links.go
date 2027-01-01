@@ -1,7 +1,6 @@
 package chips
 
 import (
-	"iter"
 	"regexp"
 	"strings"
 
@@ -51,73 +50,6 @@ func readCode(markdown string) ([]dispatchtext.CodeRange, map[int]inlineLink) {
 
 func writeText(out *strings.Builder, markdown string, start, end int) {
 	out.WriteString(markdown[start:end])
-}
-
-var fenceLine = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
-
-func codeFence(line string) (string, string) {
-	match := fenceLine.FindStringSubmatch(line)
-	if match == nil || (match[1][0] == '`' && strings.Contains(line[len(match[0]):], "`")) {
-		return "", ""
-	}
-	return match[1], strings.TrimSpace(line[len(match[0]):])
-}
-
-func closesFence(line, fence string) bool {
-	match := fenceLine.FindStringSubmatch(line)
-	return match != nil && match[1][0] == fence[0] && len(match[1]) >= len(fence) && strings.TrimSpace(line[len(match[0]):]) == ""
-}
-
-type fencedBlock struct {
-	start, body, bodyEnd, end int
-	info                      string
-}
-
-func fencedBlocks(markdown string) iter.Seq[fencedBlock] {
-	return func(yield func(fencedBlock) bool) {
-		var block fencedBlock
-		fence := ""
-		for at := 0; at < len(markdown); {
-			end := strings.IndexByte(markdown[at:], '\n') + 1
-			if end == 0 {
-				end = len(markdown) - at
-			}
-			line := markdown[at : at+end]
-			switch {
-			case fence == "":
-				if fence, block.info = codeFence(line); fence != "" {
-					block.start, block.body = at, at+end
-				}
-			case closesFence(line, fence):
-				block.bodyEnd, block.end = at, at+end
-				if !yield(block) {
-					return
-				}
-				fence = ""
-			}
-			at += end
-		}
-		if fence != "" {
-			block.bodyEnd, block.end = len(markdown), len(markdown)
-			yield(block)
-		}
-	}
-}
-
-func DropCodeBlocks(markdown string, drop func(info, body string) bool) string {
-	var out strings.Builder
-	written := 0
-	for block := range fencedBlocks(markdown) {
-		if drop(block.info, markdown[block.body:block.bodyEnd]) {
-			out.WriteString(markdown[written:block.start])
-			written = block.end
-		}
-	}
-	if written == 0 {
-		return markdown
-	}
-	out.WriteString(markdown[written:])
-	return out.String()
 }
 
 func rewriteInline(out *strings.Builder, markdown string, from int, spans []dispatchtext.CodeRange, links map[int]inlineLink, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) {

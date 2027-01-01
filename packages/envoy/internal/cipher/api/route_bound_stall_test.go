@@ -51,6 +51,7 @@ func TestARouteStalledPastItsBoundFailsBeforeItsCallerGivesUp(t *testing.T) {
 		{"a device authorization and a token request whose store does not answer", func(t *testing.T) []stalledCall {
 			return []stalledCall{stalledDeviceAuthorization(t), stalledTokenRequest(t)}
 		}},
+		{"a note of lost access whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledLossNote(t)} }},
 		{"a token revocation whose store does not answer", func(t *testing.T) []stalledCall { return []stalledCall{stalledOAuthRevocation(t)} }},
 	} {
 		rows.Go(func() {
@@ -438,6 +439,29 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 		line: "broker: revoke grant failed", status: http.StatusInternalServerError,
 		send: func(ctx context.Context) (int, error) {
 			return sendOn(ctx, client, http.MethodPost, target, ts.dispatchHeader(true), string(body))
+		},
+		reached: probe.reached,
+		stalled: probe.stalled,
+		reset:   probe.reset,
+	}
+}
+
+func stalledLossNote(t *testing.T) stalledCall {
+	const callerTimeout = wire.LossesDeadline + wire.CallerMargin
+	clk := newArmedClock(time.Now())
+	ts := newTestServerOf(t, "", clk, nil, func(*api.Deps) {})
+	probe := newLockProbe(t, ts, "access_losses")
+	body, err := json.Marshal(wire.AccessLosses{Losses: []wire.AccessLoss{newLoss(testApprover, "ACME")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := newStartedTransport(nil)
+	client := &http.Client{Timeout: callerTimeout, Transport: tr}
+	return stalledCall{
+		what: "POST /v1/access-losses", ts: ts, clk: clk, bound: wire.LossesDeadline, callerTimeout: callerTimeout, transport: tr,
+		line: "broker: end what a loss of access names failed", status: http.StatusServiceUnavailable,
+		send: func(ctx context.Context) (int, error) {
+			return sendOn(ctx, client, http.MethodPost, ts.URL+"/v1/access-losses", ts.dispatchHeader(true), string(body))
 		},
 		reached: probe.reached,
 		stalled: probe.stalled,

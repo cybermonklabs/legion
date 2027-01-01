@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "visible",
+    srcs = [
+        "direct.go",
+        "private.go",
+        "projects.go",
+        "visible.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/visible",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "visible_test",
+    size = "small",
+    srcs = [
+        "event_test.go",
+        "private_test.go",
+        "visible_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":visible"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

@@ -29,8 +29,7 @@ func TestAControllersParkOfAVerifyingIssueCutsTheTurnOfEachOfItsWorkers(t *testi
 					t.Fatalf("seed the %s claim of %s: %v", role, waitChild, err)
 				}
 			}
-			rig.mergeChild()
-			rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+			takeMergeAndOpenCheck(t, rig, waitChild, waitChildNumber, waitChildMerge, headTwo)
 			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated", Status: status, Title: waitChild,
 				Parent: waitRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2})
 			rig.stands(waitChild, phase.Verifying, status)

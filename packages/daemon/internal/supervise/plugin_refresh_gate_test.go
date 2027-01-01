@@ -307,6 +307,7 @@ func TestTheRelaunchHeldForATurnAsksTheGateAtThatTurnsEnd(t *testing.T) {
 	}
 	gate.wantAsks(t, "the relaunch held for the turn", refreshAsks{asked: 1, granted: 1, released: 1})
 
+	h.oweNextTask()
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	waiting := h.wantWaitingWake(WakePluginRefresh)
@@ -325,24 +326,27 @@ func TestAHeldRelaunchTheGateRefusesAtTheTurnsEndWaitsForTheNextSweep(t *testing
 	t.Parallel()
 	h, gate := gatedHarness(t, wakeRate)
 	h.reach(StateWorking)
-	h.m.deps.PluginContract = refreshContract
+	h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = refreshContract, true
 
 	h.mustRefreshPass(gate, "sweep")
 	if h.m.staleRelaunch == nil {
 		t.Fatal("no relaunch waits for the turn: the claim in a turn was decided where it stood")
 	}
 
+	h.oweNextTask()
+	sent := len(h.prompts())
 	gate.refusing(true)
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	h.wantStarts(h.token, 1)
 	h.wantCalls("Resume", 0)
+	h.wantPrompts(sent)
 	if held := h.m.View().WakeWaiting; held != nil {
 		t.Fatalf("the claim whose relaunch the gate refused names wake %+v, want none", held)
 	}
 	if h.m.staleRelaunch != nil {
-		t.Fatalf("the refused relaunch waits for a turn again (%q), want it left to the next sweep: this turn has ended", *h.m.staleRelaunch)
+		t.Fatalf("the refused relaunch waits for a turn again (%q), want it left to the next sweep: this turn has ended", h.m.staleRelaunch.trigger)
 	}
 	gate.wantAsks(t, "the turn's end the gate refused", refreshAsks{asked: 2, granted: 1, released: 1})
 	if lines := h.logs.lines("supervise: this claim's stale-plugin relaunch reached the refresh gate with no credit of its own and the gate is full"); len(lines) != 1 {

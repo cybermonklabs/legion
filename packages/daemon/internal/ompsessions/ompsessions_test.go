@@ -1,6 +1,7 @@
 package ompsessions
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -623,6 +624,27 @@ func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
 	}
 	if err := Append(ctx, conn, claudeTranscript+".absent", Absent, []byte(second), time.Now()); err == nil {
 		t.Error("an append to a session the table holds no row for was taken")
+	}
+}
+
+func TestAWholeWriteOfBytesThatAreNoUTF8IsRefused(t *testing.T) {
+	t.Parallel()
+	conn, _ := connectWithTables(t)
+	ctx := context.Background()
+	saved := "{\"n\":1}\n"
+	if err := Replace(ctx, conn, claudeTranscript, Absent, []byte(saved), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{
+		"continuation bytes alone":           bytes.Repeat([]byte{0x80}, partBytes+1),
+		"continuation bytes behind one part": append(bytes.Repeat([]byte{'a'}, partBytes), bytes.Repeat([]byte{0x80}, partBytes+1)...),
+	} {
+		if err := Replace(ctx, conn, claudeTranscript, int64(len(saved)), content, time.Now()); err == nil {
+			t.Errorf("a whole write of %s was taken, want the database's refusal", name)
+		}
+		if read, _, err := Read(ctx, conn, claudeTranscript); err != nil || string(read) != saved {
+			t.Errorf("after the refused write of %s the session reads %d bytes, %v; want %q as it was", name, len(read), err, saved)
+		}
 	}
 }
 

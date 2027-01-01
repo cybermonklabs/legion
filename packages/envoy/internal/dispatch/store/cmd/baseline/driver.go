@@ -205,7 +205,7 @@ func writeEntry(target string, r io.Reader) error {
 func resolveCommit(ctx context.Context, repo, flag, commit string) (string, error) {
 	out, err := exec.CommandContext(ctx, "git", "-C", repo, "rev-parse", "--verify", "--quiet", commit+"^{commit}").Output()
 	if err != nil {
-		return "", fmt.Errorf("%s %s is no commit of the checkout %s; fetch main (git fetch origin main) and run again", flag, commit, repo)
+		return "", fmt.Errorf("%s %s is no commit of the checkout %s; fetch main (%s) and run again", flag, commit, repo, fetchOfMain)
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -213,10 +213,10 @@ func resolveCommit(ctx context.Context, repo, flag, commit string) (string, erro
 func onMain(ctx context.Context, repo, commit string) error {
 	ancestor, err := isAncestor(ctx, repo, commit, mainRef)
 	if err != nil {
-		return fmt.Errorf("read whether main holds %s: %w; fetch main (git fetch origin main) and run again", commit, err)
+		return fmt.Errorf("read whether main holds %s: %w; fetch main (%s) and run again", commit, err, fetchOfMain)
 	}
 	if !ancestor {
-		return fmt.Errorf("%s is not a commit of main: %s does not hold it; fetch main (git fetch origin main) and run again, or name a commit of main", commit, mainRef)
+		return fmt.Errorf("%s is not a commit of main: %s does not hold it; fetch main (%s) and run again, or name a commit of main", commit, mainRef, fetchOfMain)
 	}
 	return nil
 }

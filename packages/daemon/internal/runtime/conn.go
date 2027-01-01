@@ -12,8 +12,9 @@ import (
 )
 
 type Send struct {
-	Delivery string
-	ID       string
+	Delivery   string
+	ID         string
+	TaskLaunch *claim.TaskLaunch
 }
 
 const SendSeparator = "."
@@ -48,6 +49,19 @@ func RefusalReason(err error) string {
 	return ""
 }
 
+// ResultRefusal is the reason of a refusal that the named result frame carried. A refusal that
+// another frame carried, or that names no frame, gives "".
+func ResultRefusal(err error, frame string) string {
+	var refusal interface {
+		RefusalReason() string
+		RefusalFrame() string
+	}
+	if errors.As(err, &refusal) && refusal.RefusalFrame() == frame {
+		return refusal.RefusalReason()
+	}
+	return ""
+}
+
 var ErrTokenRefused = errors.New("runtime: the shim did not read its projected token")
 
 const UnpushedReadTimeout = 5 * time.Minute
@@ -65,6 +79,11 @@ type Conn interface {
 	AgentSecretsToken(ctx context.Context) (string, error)
 	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	Sequence() uint64
+}
+
+type TaskScopeConn interface {
+	TaskScopePeer() (pid int, generation uint64, err error)
+	TaskScopeEnded(context.Context) bool
 }
 
 type Conns interface {
@@ -88,6 +107,13 @@ type UnpushedWork struct {
 }
 
 type LaunchTotals struct {
-	Generation uint64
-	Totals     shimwire.Totals
+	Generation  uint64
+	Totals      shimwire.Totals
+	StableSince time.Time
+	ObservedAt  time.Time
+}
+
+// Covers reports whether the stream proved the totals unchanged from at to the reply.
+func (t LaunchTotals) Covers(at time.Time) bool {
+	return !t.StableSince.IsZero() && !at.Before(t.StableSince) && !at.After(t.ObservedAt)
 }

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The merge bot ends the squash message of a pull request with the label `urgent-release`
+  (any capitals) with the line `Release-Lane: urgent`, after its `Train-Run` and `Train-Member`
+  trailers. Release Packages runs a push whose message ends with that line in a second group,
+  beside the release build under way. A squash whose staging has no run now sends the
+  `Train-Member` line as its message, so the repository's squash setting never writes it.
+time: 2026-12-30T05:44:10Z
+custom:
+  Issue: INFRA-6469

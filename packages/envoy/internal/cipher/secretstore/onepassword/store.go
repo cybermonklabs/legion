@@ -196,8 +196,11 @@ func (s *Store) listings(match func(title string) bool, opts secretstore.ReadOpt
 		}
 		ls := s.listing(title, item, opts)
 		if len(active) > 1 {
+			ls.DuplicateTags = make(map[string]map[string]string, len(active))
 			for _, o := range active {
-				ls.Duplicates = append(ls.Duplicates, Source(s.vault, o.ID))
+				source := Source(s.vault, o.ID)
+				ls.Duplicates = append(ls.Duplicates, source)
+				ls.DuplicateTags[source] = tagsOf(s.kept[o.ID])
 			}
 		}
 		listings = append(listings, ls)

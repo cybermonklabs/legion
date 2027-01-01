@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -85,9 +86,6 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, nil); err != nil {
-		return intake.Result{}, err
-	}
 	if fact.Role != claim.RoleArchitect {
 		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
 			"The %s reported defect %d of %s at head %s. The next change of %s carries it after the merge; withdraw it with withdraw_defect where it is no defect.",
@@ -105,7 +103,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	owns, err := e.ownsBySignOff(ctx, tx, fact.By, issue)
+	owns, err := record.OwnsBySignOff(ctx, e.store, tx, fact.By, issue)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -118,7 +116,15 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 		return intake.Result{}, err
 	}
 	if defect == nil {
-		return intake.Result{Refusal: intake.DefectNotFound(issue.Key, fmt.Sprint(fact.Defect))}, nil
+		open, err := e.store.LiveDefects(ctx, tx, issue.Key)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		named := strings.TrimSpace(fact.Named)
+		if named == "" {
+			named = fmt.Sprint(fact.Defect)
+		}
+		return intake.Result{Refusal: intake.DefectNotFound(issue.Key, named, open)}, nil
 	}
 	switch {
 	case defect.Kind == record.DefectKindCheck || defect.Kind == record.DefectKindProduction:
@@ -126,9 +132,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 			"defect %d of %s is a %s check's fail, which only a new approved version of the Verification document changes. This withdrawal changed nothing.",
 			defect.ID, issue.Key, defect.Kind)), nil
 	case defect.Kind == record.DefectKindUnmergedHead:
-		return refused("DEFECT_HEAD_NOT_MERGED", fmt.Sprintf(
-			"Reason %d of %s records a task commit that no merge contains. Merge the commit to answer it. This withdrawal changed nothing.",
-			defect.ID, issue.Key)), nil
+		return e.unmergedHeadWithdrawal(ctx, tx, issue, *defect, fact)
 	case defect.MergedAt != nil:
 		return refused("DEFECT_IN_MERGED_CHANGE", fmt.Sprintf(
 			"defect %d of %s was carried by change %d, which merged: it is done. This withdrawal changed nothing.", defect.ID, issue.Key, defect.CarriedBy)), nil
@@ -139,27 +143,197 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 			"Request %d of %s is a person's request for new work. Only that person ends it with no pull request, so ask them to set %s to done. This withdrawal changed nothing.",
 			defect.ID, issue.Key, issue.Key)), nil
 	}
-	now := e.now()
-	reason := strings.TrimSpace(fact.Reason)
-	ended, err := e.store.WithdrawDefect(ctx, tx, issue.Key, defect.ID, reason, now)
+	return e.withdrawDefect(ctx, tx, issue, *defect, fact.Reason)
+}
+
+func (e *Engine) withdrawDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, defect record.Defect, why string) (intake.Result, error) {
+	ended, err := e.store.WithdrawDefect(ctx, tx, issue.Key, defect.ID, strings.TrimSpace(why), e.now())
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !ended {
 		return intake.Result{}, fmt.Errorf("withdraw defect %d of %s: the record read it open and ended none", defect.ID, issue.Key)
 	}
-	if err := e.waitNamesDefects(ctx, tx, issue, []record.WaitWithdrawal{{ID: defect.ID, Kind: defect.Kind, Text: defect.Text, Reason: reason, At: now}}); err != nil {
-		return intake.Result{}, err
+	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "kind", defect.Kind, "phase", issue.Phase)
+	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+}
+
+func (e *Engine) unmergedHeadWithdrawal(ctx context.Context, tx pgx.Tx, issue record.Issue, reason record.Defect, fact intake.DefectWithdrawal) (intake.Result, error) {
+	switch {
+	case reason.WithdrawnAt != nil:
+		return intake.Result{Defect: &intake.DefectAnswer{Defect: reason.ID, State: intake.DefectWithdrawn}}, nil
+	case reason.HeadProvedAt != nil:
+		return refused("DEFECT_IN_MERGED_CHANGE", fmt.Sprintf(
+			"Reason %d of %s records task commit %s, which a merge was proved to hold: it is done. This withdrawal changed nothing.",
+			reason.ID, issue.Key, reason.Head)), nil
 	}
-	if after, err := e.store.Issue(ctx, tx, issue.Key); err != nil {
-		return intake.Result{}, err
-	} else if after != nil && checksJudged(*after) {
-		if err := e.askCloseRead(ctx, tx, *after); err != nil {
+	var recorded []record.CommitPullRequest
+	if reason.Head != "" {
+		var err error
+		if recorded, err = e.store.PullRequestsOfCommit(ctx, tx, issue.Key, reason.UnmergedTask, reason.Generation, reason.Head); err != nil {
 			return intake.Result{}, err
 		}
 	}
-	e.logOnCommit(ctx, "workflow: a reported defect was withdrawn", "issue", issue.Key, "defect", defect.ID, "phase", issue.Phase)
-	return intake.Result{Defect: &intake.DefectAnswer{Defect: defect.ID, State: intake.DefectWithdrawn}}, nil
+	pulls, unshown := commitPulls(reason, fact, recorded)
+	if refusal := unmergedHeadKept(issue, reason, pulls, unshown); refusal != nil {
+		return intake.Result{Refusal: refusal}, nil
+	}
+	return e.withdrawDefect(ctx, tx, issue, reason, fact.Reason)
+}
+
+type pullSight struct {
+	repo   string
+	number int
+	ids    [2]int64
+	head   string
+	state  record.PullRequestState
+	listed bool
+}
+
+func (p pullSight) name() string { return fmt.Sprintf("%s#%d", p.repo, p.number) }
+
+func (p pullSight) samePull(other pullSight) bool {
+	return p.number == other.number && strings.EqualFold(p.repo, other.repo) ||
+		p.ids[0] > 0 && p.ids[1] > 0 && p.ids == other.ids
+}
+
+type commitPull struct {
+	name  string
+	state record.PullRequestState
+}
+
+func dispatchSights(fact intake.DefectWithdrawal) []pullSight {
+	var sights []pullSight
+	if fact.Work != nil {
+		for _, pull := range fact.Work.PullRequests {
+			sights = append(sights, pullSight{repo: pull.Repository, number: pull.Number, ids: [2]int64{pull.RepositoryID, pull.PullID},
+				head: pull.Head, state: pullStateOf(record.PullRequestState(pull.State), pull.Merge != "")})
+		}
+	}
+	for _, pull := range fact.Credited {
+		sights = append(sights, pullSight{repo: pull.Repo, number: pull.Number, state: pullStateOf(record.PullRequestState(pull.State), false), listed: true})
+	}
+	return sights
+}
+
+func sightsOfPull(seed pullSight, sights []pullSight) []pullSight {
+	var group []pullSight
+	for grown := true; grown; {
+		grown = false
+		for _, sight := range sights {
+			if !slices.Contains(group, sight) && (seed.samePull(sight) || slices.ContainsFunc(group, sight.samePull)) {
+				group, grown = append(group, sight), true
+			}
+		}
+	}
+	return group
+}
+
+func commitPulls(reason record.Defect, fact intake.DefectWithdrawal, recorded []record.CommitPullRequest) (pulls, unshown []commitPull) {
+	if reason.Head == "" {
+		return nil, nil
+	}
+	sights := dispatchSights(fact)
+	var seeds []pullSight
+	if fact.Work != nil {
+		for _, attempt := range fact.Work.Attempts {
+			if attempt.Task == reason.UnmergedTask && attempt.Report != nil && attempt.Report.PullRequest != nil &&
+				strings.EqualFold(attempt.Report.Commit, reason.Head) {
+				pull := attempt.Report.PullRequest
+				seeds = append(seeds, pullSight{repo: pull.Repository, number: pull.Number, ids: [2]int64{pull.RepositoryID, pull.PullID}})
+			}
+		}
+	}
+	for _, sight := range sights {
+		if !sight.listed && strings.EqualFold(sight.head, reason.Head) {
+			seeds = append(seeds, sight)
+		}
+	}
+	for _, pull := range recorded {
+		seeds = append(seeds, pullSight{repo: pull.Repo, number: pull.Number})
+	}
+	var held []pullSight
+	for _, seed := range seeds {
+		if seed.number <= 0 {
+			continue
+		}
+		group := sightsOfPull(seed, sights)
+		held = append(held, group...)
+		pulls = append(pulls, pullOfSights(seed, group))
+	}
+	for _, sight := range sights {
+		if (sight.state == record.PullRequestOpen || sight.state == record.PullRequestMerged) && !slices.Contains(held, sight) && !headShown(sight, sights) &&
+			!slices.ContainsFunc(unshown, func(pull commitPull) bool { return pull.name == sight.name() }) {
+			unshown = append(unshown, commitPull{name: sight.name(), state: sight.state})
+		}
+	}
+	return pulls, unshown
+}
+
+func pullOfSights(seed pullSight, group []pullSight) commitPull {
+	if len(group) == 0 {
+		return commitPull{name: seed.name()}
+	}
+	for _, state := range []record.PullRequestState{record.PullRequestOpen, record.PullRequestMerged, ""} {
+		if at := slices.IndexFunc(group, func(sight pullSight) bool { return sight.state == state }); at >= 0 {
+			return commitPull{name: group[at].name(), state: state}
+		}
+	}
+	return commitPull{name: seed.name(), state: record.PullRequestClosed}
+}
+
+func headShown(sight pullSight, sights []pullSight) bool {
+	if !sight.listed {
+		return sight.head != ""
+	}
+	return slices.ContainsFunc(sights, func(shown pullSight) bool {
+		return !shown.listed && shown.number == sight.number && strings.EqualFold(shown.repo, sight.repo) && shown.head != ""
+	})
+}
+
+func pullStateOf(state record.PullRequestState, merged bool) record.PullRequestState {
+	switch {
+	case merged || state == record.PullRequestMerged:
+		return record.PullRequestMerged
+	case state == record.PullRequestOpen || state == record.PullRequestClosed:
+		return state
+	}
+	return ""
+}
+
+func unmergedHeadKept(issue record.Issue, reason record.Defect, pulls, unshown []commitPull) *intake.Refusal {
+	kept := func(found string) *intake.Refusal {
+		return refused("DEFECT_HEAD_NOT_MERGED", fmt.Sprintf("Reason %d of %s records task commit %s, which no merge contains. %s This withdrawal changed nothing.",
+			reason.ID, issue.Key, reason.Head, found)).Refusal
+	}
+	if len(pulls) == 0 {
+		return kept("Neither Dispatch nor Legion records a pull request that holds the commit, so nothing shows that it will not merge. Merge the commit to answer the reason.")
+	}
+	stands := func(state record.PullRequestState) int {
+		return slices.IndexFunc(pulls, func(pull commitPull) bool { return pull.state == state })
+	}
+	if at := stands(record.PullRequestOpen); at >= 0 {
+		return kept(fmt.Sprintf("Pull request %s holds it and is open. Merge the pull request, or close it without a merge and withdraw the reason again.",
+			pulls[at].name))
+	}
+	if at := stands(record.PullRequestMerged); at >= 0 {
+		return kept(fmt.Sprintf("Pull request %s merged other commits in its place. Merge the commit itself to answer the reason.", pulls[at].name))
+	}
+	if at := stands(""); at >= 0 {
+		return kept(fmt.Sprintf("Pull request %s holds it, and Dispatch records no state for it, so nothing shows that it will not merge. Merge the commit to answer the reason.",
+			pulls[at].name))
+	}
+	for _, pull := range unshown {
+		if pull.state == record.PullRequestOpen {
+			return kept(fmt.Sprintf("Pull request %s of %s is open, and Dispatch shows no commit for it, so it may hold the commit. Merge it, or close it without a merge, and withdraw the reason again.",
+				pull.name, issue.Key))
+		}
+	}
+	if len(unshown) > 0 {
+		return kept(fmt.Sprintf("Pull request %s of %s merged, and Dispatch shows no commit for it, so it may have merged other commits in the commit's place. Merge the commit itself to answer the reason.",
+			unshown[0].name, issue.Key))
+	}
+	return nil
 }
 
 func (e *Engine) defectIssue(ctx context.Context, tx pgx.Tx, key, did string) (record.Issue, *intake.Refusal, error) {
@@ -182,63 +356,23 @@ func (e *Engine) mayReportDefect(ctx context.Context, tx pgx.Tx, issue record.Is
 	case claim.RoleMerger:
 		return issue.Phase == phase.Merging || issue.Phase == phase.Verifying && issue.MergerCompletionOwed, nil
 	case claim.RoleArchitect:
-		return e.ownsBySignOff(ctx, tx, fact.By, issue)
+		return record.OwnsBySignOff(ctx, e.store, tx, fact.By, issue)
 	}
 	if fact.By == "" {
 		return false, nil
 	}
-	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
-	if err != nil || open == nil {
+	open, err := e.store.RetroOfAgent(ctx, tx, issue.Key, issue.Generation, fact.By)
+	if err != nil || open == nil || !open.Open() {
 		return false, err
 	}
-	return open.Agent == fact.By && open.Generation == issue.Generation && record.RetroTaskHolds(issue, open.Generation), nil
-}
-
-func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.Token, issue record.Issue) (bool, error) {
-	if architect == "" {
-		return false, nil
-	}
-	ofTree, err := record.ArchitectOfTree(ctx, e.store, tx, architect, issue)
-	if err != nil || !ofTree {
-		return false, err
-	}
-	return record.ArchitectAbove(ctx, e.store, tx, architect, issue)
-}
-
-func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
-	if issue.Phase == phase.Verifying {
-		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
-	}
-	if worksOpenChange(issue) {
-		return e.judgeOpenChange(ctx, tx, issue, withdrawn, false)
-	}
-	if !record.StandsIn(issue, phase.Retro, phase.Merging) && len(issue.CloseWait) == 0 {
-		return nil
-	}
-	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
-	if err != nil {
-		return err
-	}
-	stored, err := storedWaitOf(issue)
-	if err != nil {
-		return err
-	}
-	stored.Defects = nil
-	for _, defect := range open {
-		if defect.Kind != record.DefectKindCheck && defect.Kind != record.DefectKindProduction {
-			stored.Defects = append(stored.Defects, waitReason(defect))
-		}
-	}
-	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
-	if err := putStoredWait(&issue, stored); err != nil {
-		return err
-	}
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
-		return err
-	}
-	return e.publishWait(ctx, tx, issue)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	return err == nil && record.TaskRetroHolds(issue, stored, *open), err
 }
 
 func foldedDefectText(text string) string {
 	return strings.Join(strings.Fields(text), " ")
+}
+
+func checkReasonStands(defect record.Defect, issue record.Issue) bool {
+	return !record.CarriedNow(defect, issue) || record.OnNextChange(issue) && defect.CarriedBy == issue.NextChange
 }

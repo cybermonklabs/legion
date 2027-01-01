@@ -39,11 +39,15 @@ const dispatchTreesHeader = "Dispatch-Trees"
 
 const issueListUserAgent = "loadgen-issue-list/"
 
+const wholeWord = "whole"
+
 type routeForm struct {
 	gzip      bool
 	trees     bool
+	whole     bool
 	userAgent string
 	keep      bool
+	perSecond int64
 	pager     *formPager
 	cycle     string
 }
@@ -74,9 +78,14 @@ func parseRouteForm(caller string, words []string) (*routeForm, error) {
 				return nil, errors.New("a form names one value cycle")
 			}
 			f.cycle = word
+		case wholeWord:
+			f.whole = true
 		default:
-			return nil, fmt.Errorf("%q after the encoding is not %s or a value cycle", word, treesWord)
+			return nil, fmt.Errorf("%q after the encoding is not %s, %s or a value cycle", word, treesWord, wholeWord)
 		}
+	}
+	if f.whole && f.cycle != "" {
+		return nil, fmt.Errorf("a form that names %s names no value cycle", wholeWord)
 	}
 	return f, nil
 }
@@ -112,16 +121,19 @@ func (f *routeForm) read(resp *http.Response) ([]byte, int64, error) {
 		_, err := io.Copy(io.Discard, wire)
 		return nil, wire.n, err
 	}
-	var body io.Reader = wire
-	if resp.Header.Get("Content-Encoding") == encodingGzip {
-		gz, err := gzip.NewReader(wire)
-		if err != nil {
-			return nil, wire.n, err
-		}
-		body = gz
+	body, err := decodedBody(resp, wire)
+	if err != nil {
+		return nil, wire.n, err
 	}
 	b, err := io.ReadAll(body)
 	return b, wire.n, err
+}
+
+func decodedBody(resp *http.Response, wire io.Reader) (io.Reader, error) {
+	if resp.Header.Get("Content-Encoding") != encodingGzip {
+		return wire, nil
+	}
+	return gzip.NewReader(wire)
 }
 
 type countedReader struct {
@@ -244,6 +256,10 @@ const (
 	pageCursorHole = "il_page_cursor"
 )
 
+const issueListPriorities = 12
+
+func priorityHole(place int) string { return "il_priority_" + strconv.Itoa(place) }
+
 type v2Reader struct {
 	mark     string
 	identity requestReader
@@ -268,12 +284,21 @@ func restrictedReaderProject(c issuelistseed.Corpus) issuelistseed.ProjectSize {
 	return issuelistseed.ProjectSize{}
 }
 
-var issueListPlaceholders = []string{
+func laterPriorityHoles() []string {
+	var holes []string
+	for place := 2; place <= issueListPriorities; place++ {
+		holes = append(holes, priorityHole(place))
+	}
+	return holes
+}
+
+var issueListPlaceholders = append([]string{
 	"il_big_project", "il_project_2243", "il_project_108", "il_project_12_to_49", "il_one_issue_project", "il_restricted_project",
 	"il_subtree_869", "il_subtree_869_project", "il_largest_subtree", "il_largest_subtree_project", "il_parent_20", "il_leaf",
 	largestPriorityHole, "il_open_priority", "il_keys_100", changedAfterHole, "il_after_every_update",
 	"il_updated_from", "il_updated_to", "il_closed_from", "il_closed_to", pageOffsetHole, pageCursorHole,
-}
+	"il_big_last_offset_50", "il_big_last_offset_250",
+}, laterPriorityHoles()...)
 
 func issueListValues(c issuelistseed.Corpus) map[string]string {
 	largest := ""
@@ -300,6 +325,13 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		}
 		return ""
 	}
+	lastOffset := func(limit int) string {
+		i := slices.IndexFunc(c.Projects, func(p issuelistseed.ProjectSize) bool { return p.Key == c.LargestProject })
+		if i < 0 || c.Projects[i].Issues == 0 {
+			return ""
+		}
+		return strconv.Itoa((c.Projects[i].Issues - 1) / limit * limit)
+	}
 	values := map[string]string{
 		"il_big_project":             c.LargestProject,
 		"il_project_2243":            c.ProjectOf2243,
@@ -320,6 +352,13 @@ func issueListValues(c issuelistseed.Corpus) map[string]string {
 		"il_updated_to":              moment(c.UpdatedWindow.To),
 		"il_closed_from":             moment(c.ClosedWindow.From),
 		"il_closed_to":               moment(c.ClosedWindow.To),
+		"il_big_last_offset_50":      lastOffset(50),
+		"il_big_last_offset_250":     lastOffset(250),
+	}
+	for at, hole := range laterPriorityHoles() {
+		if at+1 < len(c.Priorities) {
+			values[hole] = c.Priorities[at+1].ID
+		}
 	}
 	for hole, value := range values {
 		values[hole] = url.QueryEscape(value)
@@ -506,7 +545,7 @@ func issueListFormLines(mixPath, corpusPath string) ([]issueListFormLine, error)
 }
 
 func runIssueListForms(args []string) error {
-	fs := flag.NewFlagSet("issue-list-forms", flag.ExitOnError)
+	fs := newCommandFlagSet("issue-list-forms", flag.ExitOnError)
 	mixPath := fs.String("mix", "", "the route mix whose forms are printed, each line that names an encoding (routes-INFRA-7548.txt) (required)")
 	corpusPath := fs.String("issue-list-corpus", "", "the issue list's corpus, whose values the {il_...} placeholders take (default $LOADTEST_ROOT/"+issueListCorpusFileName+", which loadgen seed-issue-lists writes)")
 	concrete := fs.Bool("concrete-values", false, "enumerate every value path instead of aggregate scheduled forms; cycling values have no scheduled rate")
@@ -667,7 +706,7 @@ func writeIssueListTotals(md *markdown, totals []formTotals) {
 }
 
 func runIssueListTotals(args []string) error {
-	fs := flag.NewFlagSet("issue-list-totals", flag.ExitOnError)
+	fs := newCommandFlagSet("issue-list-totals", flag.ExitOnError)
 	formsPath := fs.String("forms", "", "the forms, as loadgen issue-list-forms prints them, whose totals are given in their order (required)")
 	pagesPath := fs.String("pages", "", "the pages the totals read, one JSON line a page, as v2_total_page writes them (required)")
 	jsonPath := fs.String("json", "", "the file each form's totals are written to, with its pages and each page's verdict (required)")

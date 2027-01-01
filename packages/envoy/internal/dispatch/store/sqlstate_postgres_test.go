@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
@@ -84,8 +85,8 @@ func TestReadSQLStateReadsWhatPostgresAnswers(t *testing.T) {
 				t.Errorf("ReadSQLState(%v) did not read %s", err, wantCode)
 			}
 			for _, row := range rows {
-				if got, want := TextNamesSQLState(text, row.code), row.code == wantCode; got != want {
-					t.Errorf("TextNamesSQLState(%q, %s) = %v, want %v", text, row.code, got, want)
+				if got, want := sqlstatetest.InText(text, row.code), row.code == wantCode; got != want {
+					t.Errorf("sqlstatetest.InText(%q, %s) = %v, want %v", text, row.code, got, want)
 				}
 			}
 			if got := ReadCancellation(statementCtx, err); got != wantCancellation {

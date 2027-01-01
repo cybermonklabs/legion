@@ -13,10 +13,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/envoy/eventline"
+	"github.com/cybermonklabs/legion/packages/envoy/eventline/eventlinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
@@ -96,7 +99,7 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 			now := newClock()
 			logger, logged := jsonLogger(t)
 			w := kvwatch.New("test cache", scripted(kv, subscribing(ids)).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
-				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+				kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 				kvwatch.WithLogger(logger))
 			t.Cleanup(w.Stop)
 			t.Cleanup(release)
@@ -143,6 +146,31 @@ func TestASubscriptionEndingMidScanDisarmsTheIdleWaitAndReleasesItsContext(t *te
 				t.Fatalf("Err after the end = %q, want %q", recorded, test.stopped)
 			}
 		})
+	}
+}
+
+// A scan's stop of its watcher deletes the watcher's consumer with a CONSUMER.DELETE (nats.go's
+// Stop), so an answer of that delete that carries a server's error code writes that answer's line
+// where the stop returns it (scanFirstDelivery). A ScanStops owner waits for the stop, so the line
+// is written once Wait returns.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAScanStopsDeleteAnsweredWithACodeWritesItsLine(t *testing.T) {
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	held := failingStopKV{heldWatchKV: holdWatch(kv), stopErr: natsgo.ErrConsumerNotFound}
+	close(held.release)
+	logger, _ := jsonLogger(t)
+	lines := eventlinetest.Install(t, eventline.Listener, "replica-a", time.Hour)
+	var stops kvwatch.ScanStops
+	_, err := kvwatch.ScanExistingKeys(stops.Context(testwait.Context(t)), held.handle(), ">", "test scan", time.Minute, logger,
+		func(kvwatch.Entry) error { return nil })
+	stops.Wait()
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if got, want := deleteLines(t, lines, "scanFirstDelivery"), []float64{10014}; !slices.Equal(got, want) {
+		t.Fatalf("the scan's stop of its watcher wrote CONSUMER.DELETE lines with the codes %v, want %v", got, want)
 	}
 }
 

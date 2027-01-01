@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -24,22 +23,9 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/legion/v1/state", nil)
-	if err != nil {
-		t.Fatalf("build the state request: %v", err)
-	}
-	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	response, err := d.client.Do(request)
-	if err != nil {
-		t.Fatalf("GET the state on a pool of one connection: %v", err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read the state's body: %v", err)
-	}
-	if response.StatusCode != http.StatusOK || len(body) == 0 {
-		t.Fatalf("GET the state = %d with %d bytes, want 200 with a body", response.StatusCode, len(body))
+	status, body := untilStateAnswers(t, func() (int, []byte) { return d.requestUnder(ctx, http.MethodGet, "/legion/v1/state", nil, true) })
+	if status != http.StatusOK || len(body) == 0 {
+		t.Fatalf("GET the state on a pool of one connection = %d with %d bytes, want 200 with a body", status, len(body))
 	}
 }
 

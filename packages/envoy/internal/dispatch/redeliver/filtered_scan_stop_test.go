@@ -8,7 +8,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/redeliver"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
@@ -21,17 +21,9 @@ import (
 func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		server, err := natsserver.NewServer(&natsserver.Options{
+		server, _ := testnats.StartOptions(t, &natsserver.Options{
 			DontListen: true, NoSigs: true, NoLog: true,
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		server.Start()
-		defer func() {
-			server.Shutdown()
-			server.WaitForShutdown()
-		}()
 		conn, err := natsgo.Connect(natsgo.DefaultURL,
 			natsgo.InProcessServer(server), natsgo.NoReconnect(), natsgo.Name(t.Name()))
 		if err != nil {
@@ -40,7 +32,7 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		defer conn.Close()
 		const bucket = "filtered_stop"
 		_, err = conn.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(m *natsgo.Msg) {
-			if err := m.Respond([]byte(`{"config":{"name":"KV_filtered_stop"},"created":"2026-01-01T00:00:00Z","total":0,"state":{"messages":0,"first_seq":0,"last_seq":0,"subjects":{}},"cluster":{"leader":"empty-stream"}}`)); err != nil {
+			if err := m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_filtered_stop"},"created":"2026-01-01T00:00:00Z","total":0,"state":{"messages":0,"first_seq":0,"last_seq":0,"subjects":{}},"cluster":{"leader":"empty-stream"}}`)); err != nil {
 				t.Errorf("answer the empty stream read: %v", err)
 			}
 		})
@@ -63,10 +55,10 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		var releasing sync.Once
 		release := func() { releasing.Do(func() { close(watch.release) }) }
 		defer release()
-		state := bus.NewKeyValue(noSweepCursor{bucket: bucket}, watch, streams)
+		state := envoybustest.NewKeyValue(noSweepCursor{bucket: bucket}, watch, streams)
 		sweeper := &redeliver.Sweeper{
 			GitHub: noSweepDeliveries{}, Logger: slog.Default(),
-			Open: func(context.Context) (bus.KeyValue, error) { return state, nil },
+			Open: func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		}
 		done := make(chan error, 1)
 		go func() {

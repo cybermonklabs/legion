@@ -2,9 +2,11 @@
 
 The Pulumi components that deploy Envoy, and the `envoy-infra` command.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for their boundaries, dependency rules and component contracts.
-Operators read [README.md](README.md), which links the development commands and tests, and [docs/nats-hub.md](docs/nats-hub.md) for how the NATS hubs run.
+Operators read [README.md](README.md), and [docs/nats-hub.md](docs/nats-hub.md) for how the NATS hubs run.
 
 ## Rules
+
+- Always plan a change for both clouds, Google and Amazon.
 
 - Change dependencies in the root `go.mod`, then run `go mod tidy` at the repository root and commit what it writes.
   The daemon, the Envoy servers and `tools` build with the same versions, so check them too.
@@ -23,5 +25,3 @@ Operators read [README.md](README.md), which links the development commands and 
 - An object input type needs an `Annotate` that sets its token, or consumers see `WatchdogArgsArgs`.
 
 - Set a component's output fields after `RegisterComponentResource`, which replaces them.
-
-- When changing the calls a `seed` store mode makes, update [The calls each mode makes](docs/nats-seeds.md#the-calls-each-mode-makes) in the same commit.

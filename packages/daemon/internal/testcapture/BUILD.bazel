@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testcapture",
+    srcs = ["testcapture.go"],
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/testcapture",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "testcapture_test",
+    size = "small",
+    srcs = ["testcapture_test.go"],
+    embed = [":testcapture"],
+    deps = ["//packages/daemon/internal/testwait"],
+)

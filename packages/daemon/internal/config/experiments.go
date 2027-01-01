@@ -392,11 +392,9 @@ func readVariants(value *yaml.Node, key string) ([]Variant, error) {
 		switch variant.Plan = PlanGroup(plan); {
 		case plan == "":
 		case !slices.Contains(planGroups, variant.Plan) && !keyShape(plan):
-			return nil, shapelessWord(lineOf(field+".plan", fields["plan"]), "owner or default")
+			return nil, shapelessWord(lineOf(field+".plan", fields["plan"]), "owner, default or owner-alone")
 		case !slices.Contains(planGroups, variant.Plan):
-			return nil, fmt.Errorf("%s.plan must be owner or default (got %q)", field, plan)
-		case variant.Plan == PlanGroupOwnerAlone:
-			return nil, fmt.Errorf("%s.plan is owner-alone: the owner doing the whole issue itself in one step. This release of Legion does not carry it out yet.", field)
+			return nil, fmt.Errorf("%s.plan must be owner, default or owner-alone (got %q)", field, plan)
 		}
 		variants = append(variants, variant)
 	}

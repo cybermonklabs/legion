@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock"
+	"github.com/cybermonklabs/legion/packages/envoy/natsconn"
 )
 
 func sentAgainWhileNoStream[T any](ctx context.Context, send func() (T, error), willNotTake func(context.Context) bool) (T, error) {
@@ -51,7 +52,7 @@ func nearEnd(ctx context.Context) bool {
 }
 
 func noStreamPause(sent int, draw func(n int64) int64) time.Duration {
-	return promptRedialWait(sent, draw)
+	return natsconn.PromptRedialWait(sent, draw)
 }
 
 func streamGone(ctx context.Context, owner *Client, read func() error, listed func(context.Context) (bool, error)) bool {

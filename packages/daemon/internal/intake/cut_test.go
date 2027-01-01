@@ -26,7 +26,7 @@ func TestABootWaitsOutACutWhileItOpensTheConsumers(t *testing.T) {
 		t.Fatalf("OpenConsumers while cut = %v, which natsauth.Unreachable does not call transient: the boot would exit rather than wait", err)
 	}
 	if !cutting.done {
-		t.Fatal("OpenConsumers never asked for the stream, so the row cut nothing")
+		t.Fatal("OpenConsumers never asked for a consumer, so the row cut nothing")
 	}
 	r.restoreAndOpen(t)
 }
@@ -96,10 +96,10 @@ type cutOnStream struct {
 	done bool
 }
 
-func (c *cutOnStream) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+func (c *cutOnStream) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
 	if !c.done {
 		c.done = true
 		c.cut()
 	}
-	return c.JetStream.Stream(ctx, name)
+	return c.JetStream.Consumer(ctx, stream, name)
 }

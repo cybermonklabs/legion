@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   DELIVERY_DUPLICATE_WINDOW_MS,
+  HIDDEN_DELIVERY_CAUSE,
   KEPT_FORWARD_UNCONFIRMED_CAUSE,
   RECEIPT_TIMEOUT_CAUSE,
   STORE_UNCONFIRMED_CAUSE,
@@ -8,12 +9,17 @@ import {
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
+  acceptedAttemptFailure,
   broadcastDelivery,
+  capabilitiesForTarget,
   type DeliveryOutcome,
+  deliveryCapabilities,
   deliveryModesOf,
   deliveryOutcomeState,
+  failedMentions,
   failureGuidance,
   isSafeRetry,
+  type JudgedRow,
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
@@ -23,6 +29,7 @@ import {
   rowAnsweredWithError,
   safeRetryGuidance,
   takenLater,
+  withAnswer,
   withGuidance,
 } from "./delivery";
 
@@ -133,6 +140,25 @@ test("a row reads as answered with an error only when a send that reached the li
   expect(rowAnsweredWithError({ state: "sent", envelope_id: "envelope-1" })).toBe(false);
 });
 
+test("an accepted attempt that failed reads out its stored error, whoever stored it", () => {
+  const accepted = { accepted_as: "user_turn" } as const;
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: "e1", error: "it refused", state: "failed" })
+  ).toBe("The session answered: it refused");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "failed" })
+  ).toBe("Accepted as a turn of the live conversation. The attempt failed: it refused");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: null, state: "failed" })
+  ).toBe("Accepted as a turn of the live conversation. The attempt failed.");
+  expect(
+    acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "sent" })
+  ).toBe(undefined);
+  expect(
+    acceptedAttemptFailure({ envelope_id: null, error: "no live session", state: "failed" })
+  ).toBe(undefined);
+});
+
 test("a client whose clock trails the server still gets the safe retry", () => {
   const stamped = new Date(now).toISOString();
   for (const skew of [2_000, 30_000, 300_000]) {
@@ -153,16 +179,30 @@ test("the guidance is separated from a cause that has no trailing punctuation", 
   );
 });
 
-test("the mode-change clause is offered only for a send that may have landed, and never on a mention", () => {
+test("the mode-change clause is offered only for a send that may have landed", () => {
   const modeChange = "sending in a different mode delivers it again";
   expect(safeRetryGuidance("card", RECEIPT_TIMEOUT_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", STORE_UNCONFIRMED_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", KEPT_FORWARD_UNCONFIRMED_CAUSE)).toContain(modeChange);
+  expect(safeRetryGuidance("card", HIDDEN_DELIVERY_CAUSE)).toContain(modeChange);
   expect(safeRetryGuidance("card", `${NO_LIVE_SESSION} s1`)).not.toContain(modeChange);
   expect(safeRetryGuidance("card", null)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", RECEIPT_TIMEOUT_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", STORE_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
-  expect(safeRetryGuidance("mention", KEPT_FORWARD_UNCONFIRMED_CAUSE)).not.toContain(modeChange);
+});
+
+test("a mention's Retry promises no single delivery, and warns of a second where one may have landed", () => {
+  const second = "the session can get it twice";
+  for (const cause of [
+    RECEIPT_TIMEOUT_CAUSE,
+    STORE_UNCONFIRMED_CAUSE,
+    KEPT_FORWARD_UNCONFIRMED_CAUSE,
+    HIDDEN_DELIVERY_CAUSE,
+  ]) {
+    expect(safeRetryGuidance("mention", cause)).toContain(second);
+  }
+  for (const cause of [`${NO_LIVE_SESSION} s1`, null, RECEIPT_TIMEOUT_CAUSE]) {
+    expect(safeRetryGuidance("mention", cause)).not.toContain("won't deliver it twice");
+  }
+  expect(safeRetryGuidance("mention", null)).not.toContain(second);
 });
 
 test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {
@@ -187,6 +227,36 @@ test("a broadcast is a BTW unless every selected session takes Aside and one ref
   expect(broadcastDelivery([claude, []])).toBe("aside");
   expect(broadcastDelivery([[]])).toBe("btw");
   expect(broadcastDelivery([claude, ["steer"]])).toBe("btw");
+});
+
+const EVERY_MODE = ["aside", "btw", "steer"];
+
+const JUDGED_ROWS: readonly (readonly [JudgedRow, readonly string[]])[] = [
+  [{ capabilities: [], from_record: true, state: "unresponsive" }, EVERY_MODE],
+  [{ capabilities: null, from_record: true, state: "unresponsive" }, EVERY_MODE],
+  [{ capabilities: [], state: "stopped" }, EVERY_MODE],
+  [{ capabilities: ["aside"], from_record: true, state: "unresponsive" }, ["aside"]],
+  [{ capabilities: ["future-capability"], from_record: true }, ["future-capability"]],
+  [{ capabilities: [], from_record: false, state: "unresponsive" }, []],
+  [{ capabilities: [], state: "unresponsive" }, []],
+  [{ capabilities: null, state: "live" }, []],
+];
+
+for (const [row, judged] of JUDGED_ROWS) {
+  test(`a session row ${JSON.stringify(row)} is judged to take ${JSON.stringify(judged)}`, () => {
+    expect([...deliveryCapabilities(row)].sort()).toEqual([...judged]);
+  });
+}
+
+test("a target names the modes of its session or its role's holder, each mode for one known by its record alone", () => {
+  const recorded = { capabilities: [], from_record: true, roles: ["reviewer"], session_id: "s1" };
+  const listed = { capabilities: [], roles: ["planner"], session_id: "s2" };
+  const judged = (target: string) => capabilitiesForTarget(target, [recorded, listed]);
+  expect([...(judged("session:s1") ?? [])].sort()).toEqual(EVERY_MODE);
+  expect([...(judged("role:reviewer") ?? [])].sort()).toEqual(EVERY_MODE);
+  expect(judged("session:s2")).toEqual([]);
+  expect(judged("role:planner")).toEqual([]);
+  expect(judged("session:s3")).toBeUndefined();
 });
 
 test("a session's delivery modes are the listed capabilities that are modes, in list order, once", () => {
@@ -222,3 +292,87 @@ test("a list with no delivery mode does not decide a plain message's or a broadc
   expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
   expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
 });
+
+test("a withdrawn attempt reads out no accepted failure, whatever its stored state", () => {
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: null,
+      error: "listener closed",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
+  expect(
+    acceptedAttemptFailure({
+      accepted_as: "user_turn",
+      envelope_id: "envelope-1",
+      error: "the session refused the turn",
+      state: "failed",
+      withdrawn_at: "2026-12-29T10:00:00Z",
+    })
+  ).toBeUndefined();
+});
+
+const MARLIN = "session:marlin";
+const HERON = "session:heron";
+
+function sent(attempt: number, state: string, target = MARLIN) {
+  return { attempt, state, target };
+}
+
+for (const [name, rows, failed] of [
+  ["nothing was sent", [], []],
+  ["the one attempt failed", [sent(1, "failed")], [sent(1, "failed")]],
+  ["the one attempt is under way", [sent(1, "pending")], []],
+  ["a later attempt was taken", [sent(1, "failed"), sent(2, "sent")], []],
+  ["a later attempt is under way", [sent(1, "failed"), sent(2, "pending")], []],
+  ["the later attempt is listed first", [sent(2, "queued"), sent(1, "failed")], []],
+  ["a later attempt failed too", [sent(1, "failed"), sent(2, "failed")], [sent(2, "failed")]],
+  [
+    "one of two agents was reached",
+    [sent(1, "failed"), sent(1, "sent", HERON)],
+    [sent(1, "failed")],
+  ],
+] as const) {
+  test(`the failed mentions of a post where ${name}`, () => {
+    expect(failedMentions<ReturnType<typeof sent>>(rows)).toEqual([...failed]);
+  });
+}
+
+for (const [name, rows, answer, after] of [
+  [
+    "a new attempt is added",
+    [sent(1, "failed")],
+    sent(2, "sent"),
+    [sent(1, "failed"), sent(2, "sent")],
+  ],
+  [
+    "the attempt under way takes its answer",
+    [sent(1, "failed"), sent(2, "pending")],
+    sent(2, "failed"),
+    [sent(1, "failed"), sent(2, "failed")],
+  ],
+  [
+    "an answer older than what is held changes nothing",
+    [sent(1, "failed"), sent(3, "sent")],
+    sent(2, "failed"),
+    [sent(1, "failed"), sent(3, "sent")],
+  ],
+  [
+    "an answer to an attempt that is settled changes nothing",
+    [sent(2, "sent")],
+    sent(2, "failed"),
+    [sent(2, "sent")],
+  ],
+  [
+    "a newer attempt to another agent does not hold it back",
+    [sent(1, "failed"), sent(3, "sent", HERON)],
+    sent(2, "sent"),
+    [sent(1, "failed"), sent(3, "sent", HERON), sent(2, "sent")],
+  ],
+] as const) {
+  test(`a Retry's answer beside the attempts held: ${name}`, () => {
+    expect(withAnswer<ReturnType<typeof sent>>(rows, answer)).toEqual([...after]);
+  });
+}

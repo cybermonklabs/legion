@@ -19,7 +19,7 @@ Adds one kind to the lens catalogue, in the database DATABASE_URL names: the len
 dispatch://lens_kind/<slug> holding the words a person reads for the kind, the constraint node
 holding the kind's primary source and that source's reference, and the one constrained_by tuple
 from the kind to its source, all in one transaction. Every running server answers the new kind on
-its next read of the catalogue (GET /api/v1/schema/blocks) and takes it on a lens's has_kind, with
+its next read of the catalogue (GET /api/v2/lens-kinds) and takes it on a lens's has_kind, with
 no restart and no schema version moved.
 
   --id         the kind's id, a lowercase slug of letters and digits in words joined by single

@@ -269,10 +269,12 @@ type RoleClaimSweep struct {
 //
 // Every bucket call the pass makes after its scan - each release, and the delete of a key this
 // build cannot read - waits no longer than ctx (bus.BoundedOn), which is the reaper loop's own
-// context (StartRoleClaimReaper): the listener's shutdown ends that context and then waits for
-// this loop to return, up to its shared 10 s shutdown bound, before it drains the bus, so a pass
-// that returns inside that bound fails each call it has left on the ended context alone, against
-// a bus that is still answering. The scan itself (roleClaimsUntil) is not under bus.BoundedOn: it
+// context (StartRoleClaimReaper): the end of the listener's receive term, which its shutdown
+// makes, ends that context and then waits for this loop to return up to five seconds from that
+// end (cmd/listener's holderLoopsStopWait), inside the shared 10 s shutdown bound. A pass that
+// returns inside those five seconds fails each call it has left on the ended context alone,
+// against a bus that is still answering; past them the shutdown goes on to drain the bus with the
+// pass still running. The scan itself (roleClaimsUntil) is not under bus.BoundedOn: it
 // reads ctx at each record delivered to it and ends at the first one after ctx has ended, so a
 // scan the bucket delivers nothing to ends at its own idle bound (kvwatch.ScanIdleTimeout) instead.
 // The pass owns that scan's Stop, the delete of the consumer nats.go made for the scan's watch,
@@ -311,7 +313,7 @@ type RoleClaimSweep struct {
 // had reached and ctx's error, and StartRoleClaimReaper writes that in one line, where a pass
 // that went on would write a WARN for each of the thousands of roles behind this one - what a
 // shutdown, or a bus outage under a deadline, would otherwise cost.
-// releaseAllRoleClaimsByScan ends its scan on an ended context for this reason too.
+// scanClaimsToRelease ends its scan on an ended context for this reason too.
 //
 // The release and the delete of a key this build cannot read are the arms that read ctx, because
 // they are the only calls an ended context can fail, and each ends the pass where it failed on an
@@ -346,6 +348,9 @@ func (r *Registry) ReapRoleClaims(ctx context.Context, isAlive func(string) bool
 	var sweep RoleClaimSweep
 	for _, scanned := range claims {
 		role := scanned.Role
+		if !r.Serves(role) {
+			continue
+		}
 		if roles := r.roles(); roles.RefusesRead(role) != nil {
 			_, _, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
 				return struct{}{}, roles.DeleteWithin(ctx, role, jetstream.LastRevision(scanned.Claim.Revision))

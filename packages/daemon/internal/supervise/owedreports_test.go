@@ -39,6 +39,63 @@ func states(reports []reported) []ClaimState {
 	return seen
 }
 
+func TestAnAskedStopOfAChildsOwnArchitectIsReportedOnceItsRowHoldsIt(t *testing.T) {
+	t.Parallel()
+	architect := subArchitectClaim()
+	stopOf := func(c Claim, by Asker) Event { return RequestStop{Claim: c.Token, By: by} }
+	for _, tc := range []struct {
+		name  string
+		claim Claim
+		end   Event
+		want  []ClaimState
+	}{
+		{name: "an operator's stop", claim: architect, end: stopOf(architect, AskedByOperator), want: []ClaimState{StateQueued}},
+		{name: "the controller's stop", claim: architect, end: stopOf(architect, AskedByController), want: []ClaimState{StateQueued}},
+		{name: "the daemon's own stop", claim: architect, end: stopOf(architect, AskedByDaemon)},
+		{name: "the daemon's end of its session", claim: architect, end: RequestEnd{Claim: architect.Token, Reason: "the test ends its session"}},
+		{name: "an operator's stop of a worker", claim: queuedClaim(), end: stopOf(queuedClaim(), AskedByOperator)},
+		{name: "an operator's stop of the root's architect", claim: rootClaim(), end: stopOf(rootClaim(), AskedByOperator)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, tc.claim)
+			h.reach(StateIdle)
+			reports := watchReports(h)
+
+			h.must(tc.end)
+
+			h.wantState(StateQueued)
+			seen := reports()
+			if !slices.Equal(states(seen), tc.want) {
+				t.Fatalf("the daemon was told %v, want %v", states(seen), tc.want)
+			}
+			for _, r := range seen {
+				if stored := h.store.load(tc.claim.Token); !r.claim.StopHolds() || !stored.StopHolds() {
+					t.Fatalf("the reported claim holds its stop = %t and its row %t, want both", r.claim.StopHolds(), stored.StopHolds())
+				}
+			}
+		})
+	}
+	t.Run("a stop whose write failed is reported when the write lands", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, architect)
+		h.reach(StateIdle)
+		reports := watchReports(h)
+		h.store.fail("PutClaim", brokenConnection())
+		if err := h.handle(stopOf(architect, AskedByOperator)); err == nil {
+			t.Fatal("the stop whose write failed returned no error")
+		}
+		if seen := reports(); len(seen) != 0 {
+			t.Fatalf("the daemon was told %v while the write was still owed", states(seen))
+		}
+		h.store.fail("PutClaim", nil)
+		h.must(stopOf(architect, AskedByOperator))
+		if seen := states(reports()); len(seen) == 0 || seen[0] != StateQueued {
+			t.Fatalf("the daemon was told %v once the write landed, want the stop", seen)
+		}
+	})
+}
+
 func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 	t.Parallel()
 	t.Run("two decisions' reports are made in the order they were owed", func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 )
@@ -43,7 +44,7 @@ func TestAWindowQueryCountsItsPriceItsTimeAndItsSlotWaitApart(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"data":{"rateLimit":{"cost":%d}}}`, price)
 			})
 			limits := windowTestSlot{Limits: ratelimit.New(pool), clock: clock}
-			client := fake.newHoldingClient(githubapp.WithRateCounter(counter), githubapp.WithLimits(limits), githubapp.WithRateLimitClock(clock))
+			client := fake.newHoldingClient(githubapp.WithRateCounter(counter), githubapp.WithLimits(limits), githubapptest.WithRateLimitClock(clock))
 			r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"acme/widgets"}, nil)
 			r.clock = clock
 			ctx, cancel := clock.WithTimeout(githubrate.WithCaller(ctx, "merge_window"), windowPassTimeout)
@@ -94,7 +95,7 @@ func TestWindowGraphQLRetryCountsEachRequestAndStopsAtAnUnsentSlotError(t *testi
 				_, _ = fmt.Fprint(w, `{"data":{"rateLimit":{"cost":7}}}`)
 			})
 			limits := windowTestSlot{Limits: ratelimit.New(pool), clock: pace.Fake, err: row.slotErr}
-			client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
+			client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapptest.WithRateLimitClock(pace))
 			r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"acme/widgets"}, nil)
 			r.clock = pace
 			ctx, cancel := pace.WithTimeout(ctx, windowPassTimeout)

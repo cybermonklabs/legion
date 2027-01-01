@@ -16,6 +16,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -310,8 +311,8 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 	const wide = "select repeat('x', $1::int)"
 	const functionOID = "select 'int4pl(int4,int4)'::regprocedure::oid"
 	batch := execute(batchSQL...)
-	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: "22012"}}}
-	parseFailure := []RefusedStatement{{SQL: parseRefused, Phase: RefusalParse, Code: "42P01"}}
+	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: pgerrcode.DivisionByZero}}}
+	parseFailure := []RefusedStatement{{SQL: parseRefused, Phase: RefusalParse, Code: pgerrcode.UndefinedTable}}
 	for _, tc := range []struct {
 		name   string
 		trips  []wantTrip
@@ -327,7 +328,7 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		}},
 		{name: "batch-execute-fails", trips: []wantTrip{
 			prepare(batchFirst, executeFails, batchSkipped),
-			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", "22012"}},
+			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", pgerrcode.DivisionByZero}},
 		}},
 		{name: "ping", trips: []wantTrip{simple(PoolPing)}},
 		{name: "one-trip-unnamed", trips: []wantTrip{{kind: RoundTripSync, prepared: batchSQL, executed: batchSQL}}},
@@ -341,7 +342,7 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 		{name: "batch-parse-refused", trips: []wantTrip{{kind: RoundTripSync, prepared: []string{batchFirst}, refused: parseFailure}}},
 		{name: "one-trip-parse-refused", trips: []wantTrip{{kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}, refused: parseFailure}}},
 		{name: "function-call", trips: []wantTrip{prepare(functionOID), execute(functionOID), {kind: RoundTripFunction, executed: []string{"a call of the function with object id 177"}}}},
-		{name: "describe-refused", trips: []wantTrip{{kind: RoundTripSync, refused: []RefusedStatement{{Phase: RefusalDescribe, Code: "26000"}}}}},
+		{name: "describe-refused", trips: []wantTrip{{kind: RoundTripSync, refused: []RefusedStatement{{Phase: RefusalDescribe, Code: pgerrcode.InvalidSQLStatementName}}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -370,7 +371,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 							t.Fatalf("split at %d: Statements() is missing exchange %d's statement %+v", split, i, want)
 						}
 						got := flat[recorded]
-						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed {
+						if got.SQL != want.SQL || got.Code != want.Code || got.Failed != want.Failed ||
+							got.Rows != want.Rows || got.MaxColumnBytes != want.MaxColumnBytes || got.ResultBytes != want.ResultBytes ||
+							got.ConnectionFirst != want.ConnectionFirst {
 							t.Fatalf("split at %d: Statements()[%d] = %+v, want %+v", split, recorded, got, want)
 						}
 						recorded++
@@ -392,8 +395,9 @@ func TestSentStatementsReadsTheCapturedWire(t *testing.T) {
 					if tc.name == "batch-execute-fails" {
 						wantBytes = 4
 					}
-					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes {
-						t.Fatalf("split at %d: got %d rows, longest column %d bytes; want 1 row and %d bytes", split, statement.Rows, statement.MaxColumnBytes, wantBytes)
+					if statement.Rows != 1 || statement.MaxColumnBytes != wantBytes || statement.ResultBytes != wantBytes+11 {
+						t.Fatalf("split at %d: got %d rows, longest column %d bytes and %d wire bytes; want 1 row, %d bytes and %d wire bytes",
+							split, statement.Rows, statement.MaxColumnBytes, statement.ResultBytes, wantBytes, wantBytes+11)
 					}
 				}
 			}
@@ -461,7 +465,7 @@ func TestSentStatementsWireFixtures(t *testing.T) {
 	if got := sent.RoundTripsSince(count); len(got) != 0 {
 		t.Fatalf("recorded unexpected exchanges after the end: %+v", got)
 	}
-	want := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: "22012"}}}
+	want := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: pgerrcode.DivisionByZero}}}
 	suffix := sent.RoundTripsSince(count - 1)
 	if len(suffix) != 1 {
 		t.Fatalf("recorded %d exchanges after the penultimate exchange, want 1", len(suffix))

@@ -117,7 +117,7 @@ func SameTermDefinitions(first, second *pmdoc.Node) bool {
 }
 
 func ExtractStoredDocument(document string, version int, markdown string, declared int) (Extracted, error) {
-	if err := pmdoc.AdmitDeclared(declared); err != nil {
+	if err := pmdoc.AdmitDeclared(declared, markdown); err != nil {
 		return Extracted{}, &UnreadableError{document, version, err}
 	}
 	return ExtractDocument(document, version, markdown)
@@ -451,7 +451,8 @@ func (e *extraction) inline(nodes []*pmdoc.Node) reading {
 		switch node.Type {
 		case "image":
 			attrs, _ := node.Attrs.Core.(pmdoc.ImageAttrs)
-			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value())
+			out.held = out.held.withAddress(attrs.Src.Value()).withTitle(attrs.Title.Value()).
+				withAddress(attrs.Link.Value()).withTitle(attrs.LinkTitle.Value())
 		case "footnote_reference":
 			attrs, _ := node.Attrs.Core.(pmdoc.FootnoteAttrs)
 			label := attrs.Label.Value()

@@ -65,6 +65,7 @@ func (s *Store) GatewayClass(ctx context.Context, project, issue string) (runtim
 	})
 }
 
+// GatewayClasses reads the gateway class of every issue of the project.
 func (s *Store) GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error) {
 	what := fmt.Sprintf("read the gateway classes of project %s", project)
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[string]runtime.GatewayClass, error) {
@@ -74,24 +75,46 @@ func (s *Store) GatewayClasses(ctx context.Context, project string) (map[string]
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
-		defer rows.Close()
-		classes := map[string]runtime.GatewayClass{}
-		for rows.Next() {
-			var key string
-			var priority, resolvedPriority *int
-			var resolvedKnown bool
-			var priorityFrom string
-			var seq int64
-			if err := rows.Scan(&key, &priority, &resolvedKnown, &resolvedPriority, &priorityFrom, &seq); err != nil {
-				return nil, fmt.Errorf("%s: %w", what, err)
-			}
-			classes[key] = gatewayClassOf(priority, resolvedKnown, resolvedPriority, priorityFrom, seq)
-		}
-		if err := rows.Err(); err != nil {
+		return gatewayClassRows(rows, what)
+	})
+}
+
+// GatewayClassesOf reads the gateway classes of the named issues of the project, by the primary
+// key, and of no other issue. An issue with no row of the project is absent from the result.
+func (s *Store) GatewayClassesOf(ctx context.Context, project string, issues []string) (map[string]runtime.GatewayClass, error) {
+	if len(issues) == 0 {
+		return map[string]runtime.GatewayClass{}, nil
+	}
+	what := fmt.Sprintf("read the gateway classes of %d issues of project %s", len(issues), project)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[string]runtime.GatewayClass, error) {
+		rows, err := tx.Query(ctx, `select key, priority, resolved_known, resolved_priority, priority_from, gateway_class_seq
+			from issues
+			where key = any($2) and lower(project) = lower($1)`, project, issues)
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
-		return classes, nil
+		return gatewayClassRows(rows, what)
 	})
+}
+
+func gatewayClassRows(rows pgx.Rows, what string) (map[string]runtime.GatewayClass, error) {
+	defer rows.Close()
+	classes := map[string]runtime.GatewayClass{}
+	for rows.Next() {
+		var key string
+		var priority, resolvedPriority *int
+		var resolvedKnown bool
+		var priorityFrom string
+		var seq int64
+		if err := rows.Scan(&key, &priority, &resolvedKnown, &resolvedPriority, &priorityFrom, &seq); err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		classes[key] = gatewayClassOf(priority, resolvedKnown, resolvedPriority, priorityFrom, seq)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", what, err)
+	}
+	return classes, nil
 }
 
 func (s *Store) RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error) {

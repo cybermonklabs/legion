@@ -167,7 +167,7 @@ func requireParsedFieldsHiddenFromTheReader(t *testing.T, store *telemetrytest.S
 func TestTheParsedDeliveryFieldsEqualTheLiveParse(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	ctx := t.Context()
-	applied, err := telemetry.MigrateBefore(ctx, store.Client(telemetrytest.Schema), parsedFieldsVersion)
+	applied, err := telemetrytest.MigrateBefore(ctx, store.Client(telemetrytest.Schema), parsedFieldsVersion)
 	if err != nil {
 		t.Fatalf("apply the migrations before %d: %v", parsedFieldsVersion, err)
 	}

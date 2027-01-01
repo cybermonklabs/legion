@@ -2,7 +2,6 @@ package textversions
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -14,8 +13,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/versions"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testpg/testdb"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func serverLexemes(t *testing.T, database *store.Store, text string) int64 {
@@ -204,8 +203,7 @@ func TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
-		var pgError *pgconn.PgError
-		if errors.As(err, &pgError) && pgError.Code == "42501" {
+		if store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
 		}
 		t.Fatalf("count the calls of plpgsql functions: %v", err)

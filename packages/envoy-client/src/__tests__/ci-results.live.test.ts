@@ -196,7 +196,8 @@ async function observeQuietWindow<T>(
 function callLines(lines: LogLines, checkRunId: number): Record<string, unknown>[][] {
   return lines.brokers.map((records) =>
     records.filter(
-      (record) => record.message === CALL_LINE && record.ci_check_run_id === String(checkRunId)
+      (record) =>
+        record["message"] === CALL_LINE && record["ci_check_run_id"] === String(checkRunId)
     )
   );
 }
@@ -262,7 +263,7 @@ describe.skipIf(!dispatchStackEnabled)(
       return exec([process.execPath, ENTRY, ...args], env);
     }
 
-    function writeResult(
+    async function writeResult(
       run: JobRun,
       at: string,
       check: string = PROBE_CHECK,
@@ -270,7 +271,7 @@ describe.skipIf(!dispatchStackEnabled)(
     ): Promise<Ran> {
       return exec(
         running().jobCommand(resultArgv(running().project, at, check, observed)),
-        running().jobEnv(run)
+        await running().jobEnv(run)
       );
     }
 
@@ -321,6 +322,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 60_000);
 
     test("a CI job's pass is stored at the commit it tested, under the job its check run names", async () => {
+      useRowGuard(120_000);
       const at = commit("1");
       const ran = await writeResult(runAt(at, 101), at);
 
@@ -394,6 +396,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a run token signed by a key the issuer does not publish gets no token at the broker, and nothing is stored", async () => {
+      useRowGuard(120_000);
       const at = commit("5");
 
       refused(await writeResult(runAt(at, 104, { forged: true }), at), "invalid_request");
@@ -401,6 +404,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("a run on a ref that no result entry lists gets no token, and nothing is stored", async () => {
+      useRowGuard(120_000);
       const at = commit("6");
       const ref = "refs/heads/a/b/c";
 
@@ -488,13 +492,14 @@ describe.skipIf(!dispatchStackEnabled)(
     }, 120_000);
 
     test("the results token reaches no other route: the airlock refuses what its rule does not allow, and Dispatch the rest", async () => {
+      useRowGuard(120_000);
       const at = commit("9");
       const project = running().project;
 
-      const env = running().jobEnv(runAt(at, 106));
+      const env = await running().jobEnv(runAt(at, 106));
       const routes = [
         ["GET", `/api/v1/issues?project=${project}`, null],
-        ["POST", "/api/v1/issues", { project, title: "An issue a CI job writes" }],
+        ["POST", "/api/v2/issues", { project, title: "An issue a CI job writes" }],
         ["GET", `/api/v1/projects/${project}/results?commit=${at}`, null],
         ["POST", `/api/v1/projects/${project}/artifacts`, { name: "an artifact a CI job writes" }],
       ];
@@ -523,13 +528,14 @@ console.log(JSON.stringify(answers));
 
       expect(answers).toEqual([
         `GET /api/v1/issues?project=${project}: 403 airlock REQUEST_NOT_ALLOWED`,
-        "POST /api/v1/issues: 403 airlock REQUEST_NOT_ALLOWED",
+        "POST /api/v2/issues: 403 airlock REQUEST_NOT_ALLOWED",
         `GET /api/v1/projects/${project}/results?commit=${at}: 403 airlock REQUEST_NOT_ALLOWED`,
         `POST /api/v1/projects/${project}/artifacts: 403 dispatch RESULTS_ONLY_TOKEN`,
       ]);
     }, 120_000);
 
     test("the stored result and the command's output name no person", async () => {
+      useRowGuard(120_000);
       const at = commit("a");
       const ran = await writeResult(runAt(at, 107), at);
 
@@ -539,6 +545,7 @@ console.log(JSON.stringify(answers));
     }, 120_000);
 
     test("a result for a check of files the graph logic refuses is refused, and nothing is stored", async () => {
+      useRowGuard(120_000);
       for (const [at, files, checkRunId, problem] of [
         [commit("b"), unservedFiles, 108, "broken.yaml:1: broken: leaf-without-check"],
         [
@@ -561,6 +568,7 @@ console.log(JSON.stringify(answers));
 
     // If this test fails because it is brittle, delete it.
     test("an observed text of 1 MiB is stored as its start and its end, cut to 2000 runes", async () => {
+      useRowGuard(120_000);
       const at = commit("d");
       const big = join(observedFiles, "observed-1mib.txt");
       const first = "=== RUN   TestProbe\n";
@@ -588,7 +596,7 @@ console.log(JSON.stringify(answers));
       useRowGuard(180_000);
       const at = "a1".repeat(20);
       const checkRunId = 201;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
       const printed = await withStep(running().jobCommand(["env"]), env, (step) =>
         step.end("the job's env step to end")
@@ -610,7 +618,7 @@ console.log(JSON.stringify(answers));
         live,
       }).toEqual({ placeholder: true, values: true, live: [] });
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const { ran, calls } = await withStep(
         running().jobCommand(resultArgv(running().project, at)),
         env,
@@ -635,11 +643,11 @@ console.log(JSON.stringify(answers));
         },
         brokersThatLogged: calls.filter((lines) => lines.length > 0).length,
         calls: calls.flat().map((line) => ({
-          method: line.method,
-          path: line.path,
-          status: line.status,
-          grant: /^result:[0-9a-f-]{36}$/.test(String(line.grant)),
-          run: line.ci_check_run_id,
+          method: line["method"],
+          path: line["path"],
+          status: line["status"],
+          grant: /^result:[0-9a-f-]{36}$/.test(String(line["grant"])),
+          run: line["ci_check_run_id"],
         })),
       }).toEqual({
         code: 0,
@@ -660,11 +668,12 @@ console.log(JSON.stringify(answers));
     }, 180_000);
 
     test("A2: a write around the proxy cannot authenticate", async () => {
+      useRowGuard(120_000);
       const at = "a2".repeat(20);
       const checkRunId = 202;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const around = await exec(
         running().jobCommand([
           "env",
@@ -714,10 +723,11 @@ console.log(JSON.stringify(answers));
     }, 120_000);
 
     test("A3: two runs cannot use each other's capability", async () => {
+      useRowGuard(180_000);
       const x = "a3".repeat(20);
       const y = "b3".repeat(20);
-      const first = running().jobEnv(runAt(x, 11));
-      const second = running().jobEnv(runAt(y, 12));
+      const first = await running().jobEnv(runAt(x, 11));
+      const second = await running().jobEnv(runAt(y, 12));
 
       refused(
         await exec(running().jobCommand(resultArgv(running().project, y)), first),
@@ -748,7 +758,8 @@ console.log(JSON.stringify(answers));
     }, 180_000);
 
     test("A5: another private address stays refused", async () => {
-      const env = running().jobEnv(runAt("a5".repeat(20), 205));
+      useRowGuard(180_000);
+      const env = await running().jobEnv(runAt("a5".repeat(20), 205));
       const password = await placeholderOf(env);
       const answers: Record<string, string | boolean>[] = [];
       for (const target of ["10.11.12.13:443", "198.18.0.10:443"]) {
@@ -777,9 +788,9 @@ console.log(JSON.stringify(answers));
       useRowGuard(180_000);
       const at = "a6".repeat(20);
       const checkRunId = 206;
-      const env = running().jobEnv(runAt(at, checkRunId));
+      const env = await running().jobEnv(runAt(at, checkRunId));
 
-      const mark = running().logMark();
+      const mark = await running().logMark();
       const { ran, calls } = await withStep(
         running().jobCommand([
           "sh",
@@ -806,7 +817,7 @@ console.log(JSON.stringify(answers));
       expect({
         said: ran.code === 0 ? "" : `${ran.stdout}${ran.stderr}`,
         brokersThatLogged: calls.map((lines) => lines.length > 0),
-        grants: new Set(calls.flat().map((line) => String(line.grant))).size,
+        grants: new Set(calls.flat().map((line) => String(line["grant"]))).size,
         observed: rows.map((row) => row.attestation.predicate.observed).sort(),
       }).toEqual({
         said: "",
@@ -820,7 +831,7 @@ console.log(JSON.stringify(answers));
       useRowGuard(120_000);
       const at = "a7".repeat(20);
       const project = running().project;
-      const env = running().jobEnv(runAt(at, 207));
+      const env = await running().jobEnv(runAt(at, 207));
       const resultsPath = `/api/v1/projects/${project}/results`;
       const probe = (
         withPlaceholder: boolean
@@ -848,7 +859,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       const send = async (
         withPlaceholder: boolean
       ): Promise<{ answer: unknown; access: Record<string, unknown>[] }> => {
-        const mark = running().logMark();
+        const mark = await running().logMark();
         return withStep(
           running().jobCommand([process.execPath, "-e", probe(withPlaceholder)]),
           env,
@@ -860,17 +871,21 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
             const resultPosts = (): Record<string, unknown>[] =>
               running()
                 .linesSince(mark)
-                .access.filter((record) => record.method === "POST" && record.path === resultsPath);
-            const access = withPlaceholder
-              ? await step.until(
-                  "Dispatch's access log to show the job's write",
-                  unforwarded,
-                  () => {
-                    const lines = resultPosts();
-                    return lines.length > 0 && lines;
-                  }
-                )
-              : await observeQuietWindow(resultPosts, (lines) => lines.length > 0, 2_000);
+                .access.filter(
+                  (record) => record["method"] === "POST" && record["path"] === resultsPath
+                );
+            if (!withPlaceholder) {
+              await running().accessWritten();
+              return { answer, access: resultPosts() };
+            }
+            const access = await step.until(
+              "Dispatch's access log to show the job's write",
+              unforwarded,
+              () => {
+                const lines = resultPosts();
+                return lines.length > 0 && lines;
+              }
+            );
             return { answer, access };
           }
         );
@@ -880,7 +895,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       expect({
         answer: stored.answer,
         stored: (await running().results(at)).length,
-        addresses: stored.access.map((record) => record.address),
+        addresses: stored.access.map((record) => record["address"]),
       }).toEqual({
         answer: { status: 201, forwarded: "true", code: null },
         stored: 1,
@@ -900,7 +915,13 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
       const live = running();
       const at = "a4".repeat(20);
       live.setFiles(at, specFiles);
-      const env = live.jobEnv({ sha: at, ref: REF, job: JOB, runAttempt: 1, checkRunId: 204 });
+      const env = await live.jobEnv({
+        sha: at,
+        ref: REF,
+        job: JOB,
+        runAttempt: 1,
+        checkRunId: 204,
+      });
       const gate = join(gates, "a4");
       mkdirSync(gate);
       const firstExit = join(gate, "first.exit");
@@ -934,7 +955,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
               `the brokers ended ${endedGrants} grant rows of check run 204, not one`
             );
           }
-          const mark = live.logMark();
+          const mark = await live.logMark();
           writeFileSync(go, "");
           const ran = await step.end("the gated step to end after its gate's release");
           const unrefused = ({ code, stdout, stderr }: Ran): string | false => {
@@ -951,7 +972,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
               const lines = live
                 .linesSince(mark)
                 .brokers.flat()
-                .filter((record) => record.message === REFUSAL_LINE);
+                .filter((record) => record["message"] === REFUSAL_LINE);
               return lines.length > 0 && lines;
             }
           );
@@ -959,6 +980,7 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
         }
       );
       const said = `${ran.stdout}${ran.stderr}`;
+      await live.accessWritten();
       const access = live.linesSince(mark).access;
       expect({
         first,
@@ -971,12 +993,12 @@ console.log(JSON.stringify({ status: response.status, forwarded: response.header
         printedCode: said.includes('{"airlock_refused":{"status":407,"code":"GRANT_NOT_LIVE",'),
         stored: (await live.results(at)).length,
         refusals: refusals.map((record) => ({
-          status: record.status,
-          code: record.code,
-          method: record.method,
-          caller_class: record.caller_class,
-          host: record.host,
-          caller: record.caller,
+          status: record["status"],
+          code: record["code"],
+          method: record["method"],
+          caller_class: record["caller_class"],
+          host: record["host"],
+          caller: record["caller"],
         })),
         access,
       }).toEqual({

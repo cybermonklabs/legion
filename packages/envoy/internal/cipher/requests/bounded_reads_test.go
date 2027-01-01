@@ -43,7 +43,7 @@ func silentKeptProcess(t *testing.T, st *store.Store) keptProcess {
 func keepProject(t *testing.T, st *store.Store, person, project, visibility string) {
 	t.Helper()
 	standing := store.ProjectStanding{Visibility: visibility, Visible: true, AskedAt: time.Now().Add(-time.Minute)}
-	if err := st.KeepProjectStanding(t.Context(), person, project, standing); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), person, project, standing, nil); err != nil {
 		t.Fatalf("keep %q's answer for %s: %v", person, project, err)
 	}
 }
@@ -65,7 +65,7 @@ func TestARevokeByALoginTheGrantDoesNotNameEndsItWhileDispatchHangs(t *testing.T
 	m, _, _ := newJudgeFixture(t)
 	pod, podKey := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-"+t.Name())
 	grantID := judgedGrant(t, m, pod, podKey, 600, "SHARED_KEY")
-	if err := m.Store.KeepPersonAnswer(t.Context(), insider, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil); err != nil {
+	if err := m.Store.KeepPersonAnswer(t.Context(), insider, projectaccess.MemberFull, new(false), time.Now().Add(-time.Minute), nil, 0); err != nil {
 		t.Fatalf("keep %s as a full member who is not held: %v", insider, err)
 	}
 	keepProject(t, m.Store, insider, "INFRA", projectaccess.VisibilityPrivate)

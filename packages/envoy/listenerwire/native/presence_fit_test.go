@@ -1,6 +1,7 @@
 package native_test
 
 import (
+	"bytes"
 	"reflect"
 	"strings"
 	"testing"
@@ -32,6 +33,7 @@ func soundPresence() native.Presence {
 			Layout:      "b25d,80x24,0,0,7",
 			Zoomed:      true,
 		},
+		Mail: &native.PresenceMail{MailboxID: "m.1_A-z", AtHost: map[string]uint64{"ses_a": 1, "ses_b": native.JSONSequenceMax}},
 	}
 }
 
@@ -106,6 +108,8 @@ func TestFitPresenceDropsWhatNoCutMakesEncodable(t *testing.T) {
 	noPlace := func(p *native.Presence) { p.TmuxPlace = nil }
 	noLayout := func(p *native.Presence) { p.TmuxPlace.Layout = "" }
 	same := func(*native.Presence) {}
+	noMail := func(p *native.Presence) { p.Mail = nil }
+	emptyMail := func(p *native.Presence) { p.Mail = &native.PresenceMail{} }
 	for name, row := range map[string]struct{ given, want func(*native.Presence) }{
 		"every value within its bounds": {same, same},
 		"a place with no window name":   {func(p *native.Presence) { p.TmuxPlace.WindowName = "" }, func(p *native.Presence) { p.TmuxPlace.WindowName = "" }},
@@ -120,6 +124,8 @@ func TestFitPresenceDropsWhatNoCutMakesEncodable(t *testing.T) {
 		"a layout holding a newline":    {func(p *native.Presence) { p.TmuxPlace.Layout = "b25d,80x24\n" }, noLayout},
 		"no capabilities":               {func(p *native.Presence) { p.Capabilities = nil }, func(p *native.Presence) { p.Capabilities = nil }},
 		"no capability word":            {func(p *native.Presence) { p.Capabilities = []string{"Aside", ""} }, func(p *native.Presence) { p.Capabilities = []string{} }},
+		"no mail":                       {noMail, noMail},
+		"mail before the first mailbox": {emptyMail, emptyMail},
 		"bad capabilities between words": {func(p *native.Presence) {
 			p.Capabilities = []string{"-x", "aside", "btw\n", "é", capabilityWord(0) + "z", "steer"}
 		}, func(p *native.Presence) { p.Capabilities = []string{"aside", "steer"} }},
@@ -145,6 +151,39 @@ func TestFitPresenceDropsWhatNoCutMakesEncodable(t *testing.T) {
 	checkFit(t, "every value at its bound", maximalPresence, maximalPresence())
 	bare := native.Presence{SessionID: "ses_a"}
 	checkFit(t, "a session id alone", func() native.Presence { return bare }, bare)
+}
+
+func TestFitPresenceDropsTheMailThatEncodePresenceRefuses(t *testing.T) {
+	t.Parallel()
+	bare := soundPresence()
+	bare.Mail = nil
+	want, err := native.EncodePresence(bare)
+	if err != nil {
+		t.Fatalf("EncodePresence of a presence with no mail = %v", err)
+	}
+	tooMany := maximalPresence().Mail.AtHost
+	tooMany["ses_a"] = 1
+	for name, mail := range map[string]*native.PresenceMail{
+		"copies under no identity":      {AtHost: map[string]uint64{"ses_a": 1}},
+		"an identity past its bound":    {MailboxID: strings.Repeat("m", native.PresenceMailIdentityMaxBytes+1)},
+		"an identity holding a slash":   {MailboxID: "m/1"},
+		"an identity that is not UTF-8": {MailboxID: "m\xff"},
+		"one mailbox past the most":     {MailboxID: "m1", AtHost: tooMany},
+		"a session past its bound":      {MailboxID: "m1", AtHost: map[string]uint64{strings.Repeat("s", native.PresenceMailSessionMaxBytes+1): 1}},
+		"a session holding a dot":       {MailboxID: "m1", AtHost: map[string]uint64{"ses.a": 1}},
+		"a session with no name":        {MailboxID: "m1", AtHost: map[string]uint64{"": 1}},
+		"copy 0 beside a sound one":     {MailboxID: "m1", AtHost: map[string]uint64{"ses_a": 3, "ses_b": 0}},
+		"a copy past its bound":         {MailboxID: "m1", AtHost: map[string]uint64{"ses_a": native.JSONSequenceMax + 1}},
+	} {
+		given := soundPresence()
+		given.Mail = mail
+		if raw, err := native.EncodePresence(given); err == nil {
+			t.Errorf("%s: EncodePresence = %s, want a refusal", name, raw)
+		}
+		if raw, err := native.EncodePresence(native.FitPresence(given)); err != nil || !bytes.Equal(raw, want) {
+			t.Errorf("%s: EncodePresence of the fitted presence = %s, %v; want the presence with no mail, %s", name, raw, err, want)
+		}
+	}
 }
 
 func FuzzFitPresence(f *testing.F) {
@@ -176,6 +215,7 @@ func FuzzFitPresence(f *testing.F) {
 					PaneIndex:   index,
 					Layout:      layout,
 				},
+				Mail: &native.PresenceMail{MailboxID: instance, AtHost: map[string]uint64{sid: index}},
 			}
 		}
 		p := given()

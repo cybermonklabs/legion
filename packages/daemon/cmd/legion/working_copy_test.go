@@ -234,7 +234,7 @@ func TestWorkingCopyInAPodStartsTheTaskCopysCodegraphBuild(t *testing.T) {
 
 	cmd := exec.CommandContext(testwait.Context(t), legion, "working-copy", "--branch", branch)
 	cmd.Dir = ws
-	cmd.Env = append(v.process().environ, "LEGION_WARM_CODEGRAPH=1")
+	cmd.Env = append(v.process().environ, "LEGION_WARM_CODEGRAPH=1", "LEGION_AGENT_RUN=a-launcher/tester/3")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil || stdout.String() != task+"\n" {
@@ -243,6 +243,10 @@ func TestWorkingCopyInAPodStartsTheTaskCopysCodegraphBuild(t *testing.T) {
 	v.awaitCodegraphBuild(t, task, 1)
 	if calls := v.codegraphCalls(t); !slices.Contains(calls, "init") {
 		t.Fatalf("the CodeGraph build ran codegraph %q, want its init of the new working copy", calls)
+	}
+	record, err := os.ReadFile(filepath.Join(filepath.Dir(v.bin), "codegraph.record"))
+	if err != nil || !strings.Contains(string(record), `"run":"a-launcher/tester/3"`) {
+		t.Errorf("the record of the build was %q (%v), want it to name the run of the agent whose end ends the build", record, err)
 	}
 }
 

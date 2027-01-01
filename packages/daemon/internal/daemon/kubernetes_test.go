@@ -32,6 +32,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/bootprobe"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/promptrefs"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
@@ -448,8 +449,8 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 			switch {
 			case servedBootCall(t, w, r, project):
 				return
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-				body = []any{}
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+				body = dispatchtest.Page(r.URL.Query(), []any{})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/LEGSMOKE-9" && r.URL.RawQuery == "exclude=artifacts":
 				body = map[string]any{"key": "LEGSMOKE-9", "title": "an operator's claim", "status": "in_progress", "labels": []string{},
 					"last_seq": 1, "project": project, "resolved_repo": "acme/widgets"}
@@ -991,10 +992,10 @@ func TestAKubernetesDaemonRefusesAnOperatorPodCollidingWithLegionsBeforeItsBoot(
 			change: func(cfg *config.Config) {
 				cfg.Runtime.Kubernetes.Pod = config.PodConfig{
 					Volumes:      []corev1.Volume{{Name: "creds", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-creds"}}}},
-					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/launcher", ReadOnly: true}},
+					VolumeMounts: []corev1.VolumeMount{{Name: "creds", MountPath: "/var/run/legion/state", ReadOnly: true}},
 				}
 			},
-			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/launcher overlaps /var/run/legion/launcher, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
+			want: "runtime.kubernetes.pod.volume_mounts[0].mount_path /var/run/legion/state overlaps /var/run/legion/state, which Legion mounts in every pod: a mount may be neither at, under, nor above one of Legion's",
 		},
 		{
 			name: "a volume of the slot of a role",

@@ -158,7 +158,7 @@ type claimsCall struct {
 
 func newClaimsCall(cmd *cobra.Command, stdout, stderr io.Writer) *claimsCall {
 	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names (required)", stdout, stderr)
-	c.withWait("how long the whole command may take before it refuses with what it was waiting for")
+	c.withWait(&defaultWait, "how long the whole command may take before it refuses with what it was waiting for")
 	return &claimsCall{operatorCall: c, asJSON: c.flags.Bool("json", false, "print the daemon's answer as it served it")}
 }
 
@@ -376,10 +376,10 @@ func printCompaction(w io.Writer, answer []byte) error {
 		return err
 	}
 	if compaction.Compacted {
-		_, err := fmt.Fprintln(w, "compacted; whatever task the claim owed has gone again")
+		_, err := fmt.Fprintln(w, "compacted; whatever task the claim owes goes again")
 		return err
 	}
-	_, err := fmt.Fprintf(w, "not compacted: %s; whatever task the claim owed has gone again\n", orNone(compaction.Reason))
+	_, err := fmt.Fprintf(w, "not compacted: %s; whatever task the claim owes goes again\n", orNone(compaction.Reason))
 	return err
 }
 
@@ -442,7 +442,7 @@ func (c *claimsCall) failedClaimTokens(ctx context.Context, op clicmd.Operator) 
 			return "", err
 		}
 		for _, held := range list.Claims {
-			if held.State == string(api.ClaimFailedToStart) || held.State == "failed" {
+			if held.State == string(api.ClaimFailedToStart) || held.State == string(api.ClaimExhausted) || held.State == "failed" || held.State == "exhausted" {
 				tokens = append(tokens, held.Token)
 			}
 		}

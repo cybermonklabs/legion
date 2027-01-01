@@ -141,7 +141,7 @@ func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
-	if _, err := telemetry.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), schema, startingStateVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", startingStateVersion, err)
 	}
 	exec := func(statement string) {

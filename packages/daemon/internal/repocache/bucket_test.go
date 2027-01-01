@@ -11,7 +11,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -341,16 +344,17 @@ func testRequestsNameThePrefix(t *testing.T, mode bucketMode) {
 	if _, ok := listed[name]; len(listed) != 1 || !ok {
 		t.Fatalf("list answered %v, not %s alone", listed, name)
 	}
-	if err := rig.bucket.delete(ctx, name, listed[name].Generation); err != nil {
-		t.Fatalf("delete of %s failed: %v", name, err)
+	if deleted, err := rig.bucket.deleteObject(ctx, listed[name]); err != nil || !deleted {
+		t.Fatalf("delete of %s returned deleted=%t, err=%v", name, deleted, err)
 	}
 	before := len(rig.double.Requests())
 	for other, generation := range others {
 		if _, err := rig.bucket.put(ctx, other, local); err == nil {
 			t.Errorf("put of %s, outside the cache's objects, succeeded", other)
 		}
-		if err := rig.bucket.delete(ctx, other, generation); err == nil {
-			t.Errorf("delete of %s, outside the cache's objects, succeeded", other)
+		object := storedObject{Name: other, objectVersion: objectVersion{Generation: generation}}
+		if deleted, err := rig.bucket.deleteObject(ctx, object); err == nil || deleted {
+			t.Errorf("delete of %s, outside the cache's objects, returned deleted=%t, err=%v", other, deleted, err)
 		}
 		if address, err := rig.bucket.sign(ctx, other); err == nil || address != "" {
 			t.Errorf("sign of %s, outside the cache's objects, answered %q, %v", other, address, err)
@@ -392,25 +396,28 @@ func testDeleteMatchesGeneration(t *testing.T, mode bucketMode) {
 	if _, err := rig.bucket.put(ctx, name, writeLocal(t, content)); err != nil {
 		t.Fatalf("put of %s failed: %v", name, err)
 	}
-	generation := rig.list(t)[name].Generation
-	if err := rig.bucket.delete(ctx, name, generation+1); statusOf(err) != http.StatusPreconditionFailed {
-		t.Fatalf("a delete of another generation answered %v, not a 412 refusal", err)
+	object := rig.list(t)[name]
+	other := object
+	other.Generation++
+	if deleted, err := rig.bucket.deleteObject(ctx, other); statusOf(err) != http.StatusPreconditionFailed || deleted {
+		t.Fatalf("a delete of another generation returned deleted=%t, err=%v, want a 412 refusal", deleted, err)
 	}
-	if status, res := rig.resource(t, name); status != http.StatusOK || res.Generation != strconv.FormatInt(generation, 10) {
-		t.Fatalf("a refused delete left %s reading %d at generation %s", name, status, res.Generation)
+	if status, res := rig.resource(t, name); status != http.StatusOK || res.Generation != strconv.FormatInt(object.Generation, 10) {
+		t.Fatalf("a refused delete left %s reading %d at generation %s, want 200 at %d", name, status, res.Generation, object.Generation)
 	}
-	if err := rig.bucket.delete(ctx, name, generation); err != nil {
-		t.Fatalf("a delete of the object's generation failed: %v", err)
+	if deleted, err := rig.bucket.deleteObject(ctx, object); err != nil || !deleted {
+		t.Fatalf("a delete of the object's generation returned deleted=%t, err=%v", deleted, err)
 	}
 	if status, _ := rig.resource(t, name); status != http.StatusNotFound {
 		t.Fatalf("a deleted object reads %d, not 404", status)
 	}
-	if err := rig.bucket.delete(ctx, name, generation); err != nil {
-		t.Fatalf("a delete of an object already gone answered %v, not done", err)
+	if deleted, err := rig.bucket.deleteObject(ctx, object); err != nil || deleted {
+		t.Fatalf("a delete of an object already gone returned deleted=%t, err=%v", deleted, err)
 	}
 	deletes := rig.double.Count(fakegcs.RouteDelete).Requests
-	if err := rig.bucket.delete(ctx, name, 0); err == nil || rig.double.Count(fakegcs.RouteDelete).Requests != deletes {
-		t.Fatalf("a delete with no generation answered %v and sent %d requests, not a refusal with none", err, rig.double.Count(fakegcs.RouteDelete).Requests-deletes)
+	object.Generation = 0
+	if deleted, err := rig.bucket.deleteObject(ctx, object); err == nil || deleted || rig.double.Count(fakegcs.RouteDelete).Requests != deletes {
+		t.Fatalf("a delete with no generation returned deleted=%t, err=%v, and sent %d requests, want a refusal with none", deleted, err, rig.double.Count(fakegcs.RouteDelete).Requests-deletes)
 	}
 }
 
@@ -555,8 +562,8 @@ func testEmulatorSendsNoCredential(t *testing.T, mode bucketMode) {
 	if status, _ := rig.download(t, address); status != http.StatusOK {
 		t.Fatalf("the signed download answered %d", status)
 	}
-	if err := rig.bucket.delete(ctx, name, rig.list(t)[name].Generation); err != nil {
-		t.Fatalf("delete in emulator mode failed: %v", err)
+	if deleted, err := rig.bucket.deleteObject(ctx, rig.list(t)[name]); err != nil || !deleted {
+		t.Fatalf("delete in emulator mode returned deleted=%t, err=%v", deleted, err)
 	}
 	for _, request := range rig.double.Requests() {
 		if request.Route == fakegcs.RouteMetadataEmail || request.Route == fakegcs.RouteMetadataToken {
@@ -819,4 +826,171 @@ func randomContent(t *testing.T, n int) []byte {
 		t.Fatal(err)
 	}
 	return content
+}
+
+func TestS3CompletesLargePacksWithTheFullChecksumAndCreateCondition(t *testing.T) {
+	const size = 129 << 20
+	file := filepath.Join(t.TempDir(), "large-pack")
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, firstWrite := f.WriteAt([]byte{2}, 0)
+	_, lastWrite := f.WriteAt([]byte{1}, size-1)
+	if err := errors.Join(firstWrite, lastWrite, f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	local, err := localObjectOf(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "acme/widgets/objects/pack/pack-1234567890123456789012345678901234567890.pack"
+	type partTag struct {
+		Number int    `xml:"PartNumber"`
+		ETag   string `xml:"ETag"`
+	}
+	type committedPack struct {
+		size   int64
+		crc32c [4]byte
+		sha256 string
+	}
+	var committed atomic.Pointer[committedPack]
+	var confirmed, wrongChecksum atomic.Bool
+	var sent atomic.Int64
+	var failPart, aborted atomic.Bool
+	var receivedMu sync.Mutex
+	table := crc32.MakeTable(crc32.Castagnoli)
+	receivedCRC, receivedSHA := crc32.New(table), sha256.New()
+	var receivedParts []partTag
+	var uploadSHA string
+	endpoint := serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/example-legion-packs/"+key {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		query := r.URL.Query()
+		receivedMu.Lock()
+		defer receivedMu.Unlock()
+		switch {
+		case r.Method == http.MethodHead:
+			pack := committed.Load()
+			if pack == nil {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Length", strconv.FormatInt(pack.size, 10))
+			if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
+				checksum := pack.crc32c
+				if wrongChecksum.Swap(false) {
+					checksum[0] ^= 1
+				}
+				w.Header().Set("X-Amz-Checksum-Crc32c", base64.StdEncoding.EncodeToString(checksum[:]))
+				confirmed.Store(true)
+			}
+			w.Header().Set("X-Amz-Meta-Sha256", pack.sha256)
+		case r.Method == http.MethodPost && query.Has("uploads"):
+			if r.Header.Get("X-Amz-Checksum-Algorithm") != "CRC32C" || r.Header.Get("X-Amz-Checksum-Type") != "FULL_OBJECT" ||
+				r.Header.Get("X-Amz-Meta-Sha256") == "" {
+				http.Error(w, "missing the full-object checksum configuration", http.StatusBadRequest)
+				return
+			}
+			sent.Store(0)
+			receivedParts = nil
+			receivedCRC.Reset()
+			receivedSHA.Reset()
+			uploadSHA = r.Header.Get("X-Amz-Meta-Sha256")
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><UploadId>upload</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && query.Get("uploadId") == "upload":
+			n, err := strconv.Atoi(query.Get("partNumber"))
+			if err != nil || n != len(receivedParts)+1 {
+				http.Error(w, "invalid part number", http.StatusBadRequest)
+				return
+			}
+			if failPart.Load() && n == 2 {
+				http.Error(w, "second part refused", http.StatusBadRequest)
+				return
+			}
+			digest := crc32.New(table)
+			bytes, copied := io.Copy(io.MultiWriter(digest, receivedCRC, receivedSHA), r.Body)
+			if copied != nil || bytes < 1 {
+				http.Error(w, "invalid part", http.StatusBadRequest)
+				return
+			}
+			part := partTag{Number: n, ETag: fmt.Sprintf(`"%032d"`, n)}
+			receivedParts = append(receivedParts, part)
+			sent.Add(bytes)
+			w.Header().Set("ETag", part.ETag)
+			w.Header().Set("X-Amz-Checksum-Crc32c", base64.StdEncoding.EncodeToString(digest.Sum(nil)))
+		case r.Method == http.MethodPost && query.Get("uploadId") == "upload":
+			var body struct {
+				Parts []partTag `xml:"Part"`
+			}
+			if err := xml.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Parts) < 2 || !slices.Equal(body.Parts, receivedParts) {
+				http.Error(w, "completion must name every uploaded part in order", http.StatusBadRequest)
+				return
+			}
+			pack := &committedPack{
+				size:   sent.Load(),
+				crc32c: [4]byte(receivedCRC.Sum(nil)),
+				sha256: hex.EncodeToString(receivedSHA.Sum(nil)),
+			}
+			if pack.size != size || r.Header.Get("If-None-Match") != "*" ||
+				r.Header.Get("X-Amz-Mp-Object-Size") != strconv.FormatInt(pack.size, 10) || r.Header.Get("X-Amz-Checksum-Type") != "FULL_OBJECT" ||
+				r.Header.Get("X-Amz-Checksum-Crc32c") != base64.StdEncoding.EncodeToString(pack.crc32c[:]) || uploadSHA != pack.sha256 {
+				http.Error(w, "completion must assemble the whole pack and create its key conditionally", http.StatusBadRequest)
+				return
+			}
+			committed.Store(pack)
+			_, _ = fmt.Fprintf(w, `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"00000000000000000000000000000000-%d"</ETag></CompleteMultipartUploadResult>`, len(body.Parts))
+		case r.Method == http.MethodDelete && query.Get("uploadId") == "upload":
+			aborted.Store(true)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Setenv("AWS_ENDPOINT_URL_S3", endpoint)
+	t.Setenv("AWS_REGION", "us-west-2")
+	t.Setenv("AWS_ACCESS_KEY_ID", "cache-writer")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "stand-in-key")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+	opts := Options{Bucket: "s3://example-legion-packs", Repo: testRepo, Log: func(line string) { t.Log(line) }}
+	c := newCache(opts, filepath.Join(t.TempDir(), "absent.git"))
+	t.Cleanup(c.closeStore)
+	ctx := testwait.Context(t)
+	if err := c.publishPacks(ctx); c.store == nil {
+		t.Fatalf("open the cache store: %v", err)
+	}
+	if uploaded, err := c.store.put(ctx, key, local); err != nil || !uploaded || committed.Load() == nil || !confirmed.Load() {
+		t.Fatalf("large S3 pack was not committed and confirmed: uploaded=%t, completed=%t, confirmed=%t, error=%v",
+			uploaded, committed.Load() != nil, confirmed.Load(), err)
+	}
+	t.Run("refuses an existing pack with a different CRC32C", func(t *testing.T) {
+		wrongChecksum.Store(true)
+		defer wrongChecksum.Store(false)
+		if uploaded, err := c.store.put(ctx, key, local); uploaded || err == nil || !strings.Contains(err.Error(), "CRC32C") {
+			t.Fatalf("an existing pack with a different CRC32C was not refused: uploaded=%t, error=%v", uploaded, err)
+		}
+	})
+	if uploaded, err := c.store.put(ctx, key, local); uploaded || err != nil || sent.Load() != size {
+		t.Fatalf("the matching pack was not reused: uploaded=%t, error=%v, uploaded bytes=%d", uploaded, err, sent.Load())
+	}
+	t.Run("refuses a newly uploaded pack with a different CRC32C", func(t *testing.T) {
+		committed.Store(nil)
+		confirmed.Store(false)
+		wrongChecksum.Store(true)
+		defer wrongChecksum.Store(false)
+		uploaded, err := c.store.put(ctx, key, local)
+		if uploaded || err == nil || !strings.Contains(err.Error(), "CRC32C") || committed.Load() == nil || !confirmed.Load() {
+			t.Fatalf("a newly uploaded pack with a different CRC32C was not refused at confirmation: uploaded=%t, completed=%t, confirmed=%t, error=%v",
+				uploaded, committed.Load() != nil, confirmed.Load(), err)
+		}
+	})
+	committed.Store(nil)
+	sent.Store(0)
+	failPart.Store(true)
+	if uploaded, err := c.store.put(ctx, key, local); err == nil || uploaded || !aborted.Load() || committed.Load() != nil || sent.Load() == 0 {
+		t.Fatalf("a refused later part must abort without committing: uploaded=%t, error=%v, aborted=%t, completed=%t, uploaded bytes=%d",
+			uploaded, err, aborted.Load(), committed.Load() != nil, sent.Load())
+	}
 }

@@ -1,0 +1,16 @@
+# nats-loss-held-for-left: a machine's token that is held for a person stays when the person is limited.
+# package: ./internal/cipher/api/
+# must fail: TestANoteEndsWhatItNamesOnce
+--- a/packages/envoy/internal/cipher/oauthstore/losses.go
++++ b/packages/envoy/internal/cipher/oauthstore/losses.go
+@@ -217,9 +217,7 @@
+ 			select signature, request_id, lower((request #>> '{session,extra,person}') collate "C") as person, request #>> '{session,extra,projects}' as projects,
+ 				lower((request #>> '{session,extra,held_for}') collate "C") as holder
+ 			from ` + table + ` where expires_at > now() - interval '1 minute'),
+-		fits as (select live.signature, live.request_id, loss.id from ` + lossOfEach + `
+-			union all select live.signature, live.request_id, loss.id from live
+-				join unnest($1::uuid[], $2::text[], $3::text[]) as loss (id, person, project) on loss.person = live.holder collate "C" and loss.project = ''),
++		fits as (select live.signature, live.request_id, loss.id from ` + lossOfEach + `),
+ 		named as materialized (select distinct on (signature) signature, request_id, id from fits order by signature),
+ 		held as materialized (select t.signature from ` + table + ` t join named using (signature) order by t.signature for no key update of t),
+ 		ended as (update ` + table + ` t set active = false from held where t.signature = held.signature and t.active)

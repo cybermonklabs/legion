@@ -21,11 +21,13 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bodybudget"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/contracts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logging"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/logtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/webhook"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerconn"
 )
 
 type slowBodyPublisher struct {
@@ -47,20 +49,28 @@ func (p *slowBodyPublisher) MaxPayload(context.Context) (int64, bool) { return 0
 
 type noCI struct{}
 
-func (noCI) Record(context.Context, contracts.CIObservation) error                   { return nil }
-func (noCI) RecordSuite(context.Context, contracts.CIObservation) error              { return nil }
-func (noCI) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error { return nil }
+func (noCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
 
-func (noCI) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+func (noCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, nil
+}
+
+func (noCI) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cistore.Decision, error) {
+	return "", nil
+}
+
+func (noCI) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
+func (noCI) RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error) {
 	return nil, nil
 }
 
-func (noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
-	return 0, nil
+func (noCI) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error) {
+	return nil, nil
 }
 
 const slowBodyReadTimeout = 150 * time.Millisecond
@@ -249,3 +259,10 @@ func TestTheServerKeepsAnIdleConnectionPastTheLoadBalancersKeepalive(t *testing.
 }
 
 type lockedBuffer = logtest.Buffer
+
+func TestTheServerOutlastsItsClientsUnusedConnections(t *testing.T) {
+	t.Parallel()
+	if limit := newHTTPServer(http.NotFoundHandler(), time.Minute).ReadHeaderTimeout; limit <= listenerconn.ClientIdleLimit {
+		t.Errorf("the listener closes an unused connection after %s, want later than its clients' %s", limit, listenerconn.ClientIdleLimit)
+	}
+}

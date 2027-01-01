@@ -1,6 +1,7 @@
 package githubrate
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -32,6 +33,67 @@ func (c *Counter) SetUntaggedLog(log *slog.Logger) {
 	c.untagged.mu.Lock()
 	defer c.untagged.mu.Unlock()
 	c.untagged.log = log
+}
+
+const sourceCallerPrefix = "source:"
+
+type callerSourceKey struct{}
+
+// WithCallerSource preserves the initiating code location for a request sent by another goroutine.
+func WithCallerSource(ctx context.Context) context.Context {
+	if CallerOf(ctx) != Other || ctx.Value(callerSourceKey{}) != nil {
+		return ctx
+	}
+	if source := callerSource(); source != "" {
+		return context.WithValue(ctx, callerSourceKey{}, source)
+	}
+	return ctx
+}
+
+func requestCaller(ctx context.Context) string {
+	if caller := CallerOf(ctx); caller != Other {
+		return caller
+	}
+	if caller, _ := ctx.Value(callerSourceKey{}).(string); caller != "" {
+		return caller
+	}
+	if caller := callerSource(); caller != "" {
+		return caller
+	}
+	return "UNKNOWN"
+}
+
+func callerSource() string {
+	var pcs [untaggedDepth]uintptr
+	n := runtime.Callers(2, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for more := n != 0; more; {
+		var frame runtime.Frame
+		frame, more = frames.Next()
+		name := frame.Function
+		if strings.HasSuffix(frame.File, "_test.go") ||
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/githubrate.") ||
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/roundtrip.") ||
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp.") ||
+			strings.HasPrefix(name, "github.com/cybermonklabs/legion/packages/daemon/internal/githubrest.") {
+			continue
+		}
+		// A caller is a metric's label, so each program's functions keep the prefix that its series carry.
+		if function, found := strings.CutPrefix(name, "github.com/cybermonklabs/legion/packages/daemon/"); found {
+			return sourceCallerPrefix + "legion/daemon/" + function
+		}
+		if function, found := strings.CutPrefix(name, "github.com/cybermonklabs/legion/packages/envoy/"); found {
+			return sourceCallerPrefix + "envoy/" + function
+		}
+	}
+	return ""
+}
+
+func requestMethod(request *http.Request) string {
+	if request.Method == "" {
+		return http.MethodGet
+	}
+	return request.Method
 }
 
 func (c *Counter) reportUntagged(request *http.Request, installation string) {

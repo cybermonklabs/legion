@@ -11,6 +11,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
@@ -154,9 +155,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	if reserved != 0 {
 		t.Fatalf("a request never sent consumed %d attempts", reserved)
 	}
-	if _, err := h.Store.Pool.Exec(t.Context(), `delete from github_rate_limits`); err != nil {
-		t.Fatal(err)
-	}
+	ratelimittest.ClearLimits(t, h.Store)
 	h.Clock.Advance(time.Hour)
 	h.Pass()
 	other.Pass(t.Context())

@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -330,7 +329,9 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 		case ok:
 			later = true
 			wake := func() { r.wakeLaneTimer(lane) }
-			if held, test := r.coreClock.(supervise.KindClock); test && lane.key.Lane == record.LaneCorePoint {
+			if lane.key.Lane != record.LaneCorePoint {
+				*next = clock.At(at, wake)
+			} else if held, test := r.coreClock.(supervise.KindClock); test {
 				*next = held.AtKind(corePointLaneTimer, at, wake)
 			} else {
 				*next = clock.AfterFunc(at.Sub(now), wake)
@@ -392,12 +393,7 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
 		now := r.nowFor(listed.Kind)
-		nextAt, cause := now.Add(outboxHoldRecheck), errOutboxRowHeld
-		if limit, ok := r.deferral(listed.Kind, now); ok {
-			nextAt = limit.until
-			cause = fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
-		}
-		if err := r.retryAt(ctx, listed, nextAt, cause); err != nil {
+		if err := r.retryAt(ctx, listed, now.Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
 			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
 			return err
 		}
@@ -419,18 +415,12 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if !claimed {
 		return nil
 	}
-	if limit, ok := r.deferral(row.Kind, r.now().UTC()); ok {
-		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
-		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
-			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-		}
-		return nil
-	}
 	if r.releaseHolds(row) {
 		r.holdForRelease(ctx, row)
 		return nil
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
+	r.beginNoticeAttempt(row)
 	err := r.execute(ctx, row)
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
@@ -440,6 +430,11 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	settleCtx, cancel := settleContext(ctx)
 	defer cancel()
 	r.settle(settleCtx, row, err)
+	if architects := r.endNoticeAttempt(row.ID); err != nil && len(architects) > 0 {
+		if err := r.releaseNotices(settleCtx, row.ID, architects); err != nil {
+			r.log.Error("release the notice whose architect became ready during its attempt", "row", row.ID, "architects", architects, "error", err)
+		}
+	}
 	return nil
 }
 
@@ -451,7 +446,7 @@ func (r *outbox) releaseHolds(row record.OutboxRow) bool {
 	if err != nil {
 		return false
 	}
-	return record.HeldByProjectRelease(payload, r.release.ownRound())
+	return record.HeldByProjectRelease(payload)
 }
 
 func (r *outbox) holdForRelease(ctx context.Context, row record.OutboxRow) {
@@ -485,12 +480,12 @@ func (r *outbox) expediteReleaseHeldStarts(ctx context.Context) {
 		return err
 	}); err != nil {
 		if ctx.Err() == nil {
-			r.log.Error("outbox: the boot could not confirm that it made due the starts a project release held", "error", err)
+			r.log.Error("outbox: could not confirm that it made due the starts a project release held", "error", err)
 		}
 		return
 	}
 	if due > 0 {
-		r.log.Info("outbox: the boot made due the starts a project release held", "rows", due)
+		r.log.Info("outbox: made due the starts a project release held", "rows", due)
 	}
 }
 
@@ -607,17 +602,11 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 	switch {
 	case !gone:
 		r.log.Warn("outbox row lease lost; the row runs on to its end and its finish or retry fences on the token", attrs...)
-	case finishesItsOwnRow(row):
-		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
-		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
+		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	default:
 		r.log.Warn("outbox row gone while its run goes on: another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	}
-}
-
-func finishesItsOwnRow(row record.OutboxRow) bool {
-	return row.Kind == record.OutboxKindIssueBundle
 }
 
 func (r *outbox) warnHeld(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {

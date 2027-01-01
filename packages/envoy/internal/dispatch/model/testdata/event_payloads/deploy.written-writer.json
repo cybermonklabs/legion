@@ -1,0 +1,25 @@
+{
+  "type": "deploy.written",
+  "payload": {
+    "id": 101,
+    "repo": "acme/widgets",
+    "program": "renderer",
+    "commit": "1111111111111111111111111111111111111111",
+    "deployed_at": "2026-12-20T10:00:00Z",
+    "source": "route",
+    "run_attempt": null,
+    "url": "https://example.com/deploys/renderer/7",
+    "recorded_at": "2026-12-20T10:00:05Z",
+    "recorded_by": {
+      "kind": "session",
+      "id": "deploy-recorder",
+      "service": "system:serviceaccount:example:deploy-recorder",
+      "project": "ACME",
+      "proven": true
+    },
+    "generation": 7,
+    "image_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "config_fingerprint": "renderer-config-7",
+    "current": true
+  }
+}

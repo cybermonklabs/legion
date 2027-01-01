@@ -542,6 +542,20 @@ func TestDaemonDelegationSubjectSessionMismatch(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // logtest.SetDefault captures the fixed-session refusal code and identities.
+func TestDaemonDelegationHoldsAJobAccountToTheSessionsItsEntryLists(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	f := ciphertest.NewDelegationRig(t)
+	listed := f.RegisterSubject(t, "acme-listed-job", ciphertest.DelegationServiceAccount)
+	unlisted := f.RegisterSubject(t, "acme-unlisted-job", ciphertest.DelegationServiceAccount)
+	baseURL := f.Broker.DelegationReplicaWithJobs(t, ciphertest.DelegationAccounts,
+		ciphertest.DelegationServiceAccount+"=ACME=acme-first-job>"+listed.Session)
+	requireDaemonDelegationToken(t, ciphertest.TokenForm(t, baseURL, f.Daemon.Key, ciphertest.DelegationForm(listed.Session, f.Daemon.AccessToken)))
+	requireDelegationRefusal(t, f.Broker, capture, baseURL, f.Daemon.Key, ciphertest.DelegationForm(unlisted.Session, f.Daemon.AccessToken),
+		"invalid_grant", "DELEGATION_SUBJECT_SESSION_MISMATCH", ciphertest.DelegationDaemonSession, "acme-first-job", listed.Session)
+}
+
 func TestDaemonDelegationRefreshFieldsUseRefreshGrant(t *testing.T) {
 	t.Parallel()
 	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts())

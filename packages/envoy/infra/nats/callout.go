@@ -7,9 +7,9 @@ import (
 )
 
 type AuthCalloutArgs struct {
-	Issuer      string `pulumi:"issuer"`
-	XKey        string `pulumi:"xkey"`
-	ServiceUser string `pulumi:"serviceUser"`
+	Issuer      string `pulumi:"issuer" json:"issuer"`
+	XKey        string `pulumi:"xkey" json:"xkey"`
+	ServiceUser string `pulumi:"serviceUser" json:"serviceUser"`
 }
 
 func (c *AuthCalloutArgs) Annotate(an infer.Annotator) { an.SetToken("nats", "AuthCallout") }

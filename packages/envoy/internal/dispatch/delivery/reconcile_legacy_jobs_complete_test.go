@@ -25,10 +25,7 @@ func TestALegacyJobsCompleteMarkerDoesNotHideJobsCreatedAfterItsListing(t *testi
 			if err := UpsertRun(ctx, pool, runningCheckRun(995, 1, "2024-01-01T02:00:00Z")); err != nil {
 				t.Fatalf("store the running run: %v", err)
 			}
-			build := listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success")
-			github.answerJobs(995, build)
-			intake := newJobIntake(tuningFor(t), nil, pool, nil, github.fake.newTestClient(), fakeIntakeClock(), nil)
-			intake.read(ctx, runKey{repo: "acme/widgets", runID: 995}, Production{})
+			storeBuildListedWhileRunning(t, ctx, pool, 995)
 			requireStoredJob(t, ctx, pool, 995, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 
 			if _, err := pool.Exec(ctx, `update delivery_runs set jobs_complete = true where repo = 'acme/widgets' and run_id = 995`); err != nil {
@@ -44,7 +41,7 @@ func TestALegacyJobsCompleteMarkerDoesNotHideJobsCreatedAfterItsListing(t *testi
 				}
 			}
 
-			github.answerJobs(995, build, listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))
+			github.answerJobs(995, listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success"), listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))
 			github.list(listedRun(995, 1, "2024-01-01T02:00:00Z", "2024-01-01T02:10:00Z"))
 			reconcile.runOnce(ctx)
 			requireStoredJob(t, ctx, pool, 995, "release", DeliveryJobConclusionSuccess, "2024-01-01T02:09:00Z")

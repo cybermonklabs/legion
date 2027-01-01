@@ -62,6 +62,16 @@ func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	}
 }
 
+func addWindowPackageJobs(run *windowRun) {
+	run.Jobs = stagingPackageJobs(run.Jobs[0], run.Run.HeadSHA)
+	run.JobsTotal = new(len(run.Jobs))
+	if run.BazelBEP != nil {
+		for index := range run.BazelBEP.Invocations {
+			run.BazelBEP.Invocations[index].BEPComplete = true
+		}
+	}
+}
+
 func runStagingWindow(t *testing.T, w stagingWindowRecord) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(w)
@@ -88,6 +98,58 @@ func TestStagingWindowFromFile(t *testing.T) {
 		fault string
 	}{
 		{"window-pass", nil, 0, "3 pushes under automation/merge-bot/ in 2 stagings, 3 runs of .github/workflows/ci.yaml; verdicts: passed 1, splits 1"},
+		{"package-jobs-pass-retry-and-split", func(t *testing.T, window *stagingWindowRecord) {
+			for _, id := range []int64{9001, 9002, 9003} {
+				addWindowPackageJobs(windowRunOf(t, window, id))
+			}
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"package-jobs-partial", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.JobsTotal = new(4)
+		}, 3, "attempt-1 jobs list 3 of their total_count 4"},
+		{"package-jobs-missing-artifact", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP = nil
+		}, 1, "no bazel-bep artifact of that run and commit"},
+		{"package-jobs-missing-test", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.Jobs[1].Steps = nil
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[:1]
+		}, 3, "bazel-bep artifact holds no test invocation"},
+		{"package-jobs-missing-build", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[1:]
+		}, 3, "bazel-bep artifact holds no build invocation"},
+		{"package-jobs-incomplete-build", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9001)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations[0].BEPComplete = false
+		}, 3, "incomplete Bazel invocation evidence"},
+		{"package-jobs-success-before-retry-without-artifact", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			addWindowPackageJobs(entry)
+			entry.Run.Conclusion, entry.Jobs[1].Conclusion = "success", "success"
+			entry.Jobs[1].Steps = nil
+		}, 1, "ci job succeeded, but the run has no bazel-bep artifact"},
+		{"package-jobs-failed-build-only", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9003)
+			addWindowPackageJobs(entry)
+			entry.BazelBEP.Invocations = entry.BazelBEP.Invocations[:1]
+		}, 0, "PASS: staging"},
+		{"package-jobs-missing-ci-steps", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			addWindowPackageJobs(entry)
+			entry.Jobs[1].Steps = nil
+		}, 3, "attempt-1 job record holds no steps"},
+		{"package-jobs-do-not-prove-loss", func(t *testing.T, window *stagingWindowRecord) {
+			entry := windowRunOf(t, window, 9002)
+			setSteps(entry, "failure", map[string]string{"Run actions/checkout": "success", "Run actions/upload-artifact": "failure"})
+			addWindowPackageJobs(entry)
+		}, 1, "shows no failed step before"},
 		{"red-group-lands", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "lands" }, 0, "lands 1"},
 		{"red-group-leaves", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "leaves" }, 0, "leaves 1"},
 		{"red-group-unknown", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "unknown" }, 0, "unknown 1"},
@@ -303,17 +365,21 @@ func TestStagingWindowArguments(t *testing.T) {
 	}
 }
 
-func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache, buildOff bool) {
+func windowBEPArchive(t *testing.T, w http.ResponseWriter, evidence stagingCache, buildOff, uncached bool) {
 	t.Helper()
 	z := zip.NewWriter(w)
-	invocations := evidence.Invocations
-	if len(invocations) > 1 {
-		build := invocations[0]
-		if buildOff {
-			build.Options = maps.Clone(build.Options)
-			delete(build.Options, "remote_cache")
+	invocations := slices.Clone(evidence.Invocations)
+	for i := range invocations {
+		if uncached || (buildOff && i == 0 && len(invocations) > 1) {
+			invocations[i].Options = maps.Clone(invocations[i].Options)
+			delete(invocations[i].Options, "remote_cache")
 		}
-		writeWindowStream(t, z, "build.json", []cacheInvocation{build})
+		if uncached {
+			delete(invocations[i].Options, "remote_upload_local_results")
+		}
+	}
+	if len(invocations) > 1 {
+		writeWindowStream(t, z, "build.json", invocations[:1])
 		invocations = invocations[1:]
 	}
 	writeWindowStream(t, z, "bep.json", invocations)
@@ -340,6 +406,11 @@ func writeWindowStream(t *testing.T, z *zip.Writer, name string, invocations []c
 		if err := bep.Encode(map[string]any{"structuredCommandLine": map[string]any{"commandLineLabel": "canonical", "sections": []any{map[string]any{"sectionLabel": "command options", "optionList": map[string]any{"option": list}}}}}); err != nil {
 			t.Fatal(err)
 		}
+		if invocation.BEPComplete {
+			if err := bep.Encode(map[string]any{"finished": map[string]any{"exitCode": map[string]any{"name": "SUCCESS", "code": 0}}, "lastMessage": true}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
 
@@ -349,6 +420,7 @@ type windowStandIn struct {
 	runsReads  []string
 	fail       string
 	buildOff   bool
+	uncached   bool
 	hiddenRuns int
 }
 
@@ -427,7 +499,7 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list), "artifacts": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/artifacts/%d/zip", &id) && id > 100000 && id < 200000:
-			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff)
+			windowBEPArchive(t, w, *runs[id-100000].BazelBEP, s.buildOff, s.uncached)
 		case r.URL.Path == "/api/v2/merge-bot/staging":
 			if query.Get("repo") != "acme/widgets" {
 				t.Errorf("journal read for another repository: %s", r.URL)
@@ -456,18 +528,21 @@ func sscan(path, format string, id *int64) bool {
 
 func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	addWindowPackageJobs(windowRunOf(t, &fixture, 9001))
 	for _, tc := range []struct {
 		name, fail, fault string
 		code              int
 		buildOff          bool
 		hiddenRuns        int
+		sharedCache       string
 	}{
-		{"pass", "", "PASS: staging", 0, false, 0},
-		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1},
-		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0},
-		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0},
-		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0},
-		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0},
+		{"pass", "", "PASS: staging", 0, false, 0, ""},
+		{"run-list-reports-a-run-it-does-not-return", "", "list 1 of their total_count 2", 3, false, 1, ""},
+		{"build-json-without-shared-cache", "", "artifact bazel-bep of run 9003 invocation invocation-9003-build has no remote cache", 1, true, 0, ""},
+		{"shared-cache-under-none", "", "artifact bazel-bep of run 9003 invocation invocation-9003 names the remote cache grpc://cache.example.internal:9092, and no shared cache is configured", 1, false, 0, "none"},
+		{"journal-unreadable", "/api/v2/merge-bot/staging", "Dispatch merge-bot/staging: HTTP 503", 3, false, 0, ""},
+		{"activity-unreadable", "/repos/acme/widgets/activity", "GitHub GET /repos/acme/widgets/activity", 3, false, 0, ""},
+		{"runs-unreadable", "/repos/acme/widgets/actions/runs", "HTTP 403", 3, false, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			standIn := &windowStandIn{fail: tc.fail, buildOff: tc.buildOff, hiddenRuns: tc.hiddenRuns}
@@ -476,7 +551,11 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "window.json")
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+			setting := "required"
+			if tc.sharedCache != "" {
+				setting = tc.sharedCache
+			}
+			code := run(t.Context(), []string{"staging", "--shared-cache", setting, "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
 				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 			stdout.Reset()
@@ -526,6 +605,44 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 				if !bytes.Equal(got, want) {
 					t.Errorf("recorded %s\n%s\nwant\n%s", part.name, got, want)
 				}
+			}
+		})
+	}
+}
+
+// TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone: the window line with no --shared-cache
+// reads CI that runs Bazel with no shared remote cache, passes, and records none. The same
+// evidence under required still fails for the missing cache.
+func TestStagingWindowWithoutSharedCacheFlagJudgesUnderNone(t *testing.T) {
+	fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+	for _, tc := range []struct {
+		name, fault, recorded string
+		flags                 []string
+		code                  int
+	}{
+		{"no-flag", "PASS: staging", "none", nil, 0},
+		{"required", "has no remote cache", "required", []string{"--shared-cache", "required"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer((&windowStandIn{uncached: true}).handler(t, fixture))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "window.json")
+			args := append([]string{"staging", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z"}, tc.flags...)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, "--github-api", server.URL, "--record", record), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded stagingWindowRecord
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			if recorded.SharedCache != tc.recorded {
+				t.Errorf("record names shared cache %q, want %q", recorded.SharedCache, tc.recorded)
 			}
 		})
 	}

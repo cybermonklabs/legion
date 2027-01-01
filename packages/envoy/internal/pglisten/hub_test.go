@@ -2,7 +2,6 @@ package pglisten
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -208,37 +207,47 @@ func TestAWakeNobodyReadsFoldsItsSignalsAndBlocksNothing(t *testing.T) {
 	wantNoSignal(t, wake, "the wake once read")
 }
 
-func TestARegistrationAfterRunStartsPanics(t *testing.T) {
+func TestSignalReachesEveryRegistrationOfItsChannelWithNoConnection(t *testing.T) {
 	t.Parallel()
-	dialed := make(chan struct{}, 1)
-	hub := &Hub{Dial: func(ctx context.Context) (*pgx.Conn, error) {
-		select {
-		case dialed <- struct{}{}:
-		default:
-		}
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}}
-	hub.Handle("hub_test_a", func(string) {})
-	runHub(t, hub)
-	testwait.Receive(t, "the hub's first dial", dialed)
+	hub := &Hub{}
+	first, second, other := hub.Wake("hub_test_a"), hub.Wake("hub_test_a"), hub.Wake("hub_test_b")
+	heard := make(chan string, 4)
+	hub.Handle("hub_test_a", func(payload string) { heard <- payload })
 
-	for name, register := range map[string]func(){
-		"Handle":         func() { hub.Handle("hub_test_b", func(string) {}) },
-		"Wake":           func() { hub.Wake("hub_test_b") },
-		"OnConnected":    func() { hub.OnConnected(func() {}) },
-		"OnDisconnected": func() { hub.OnDisconnected(func() {}) },
-		"Run":            func() { hub.Run(context.Background()) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			defer func() {
-				recovered := recover()
-				message, _ := recovered.(string)
-				if !strings.Contains(message, "Hub."+name) {
-					t.Fatalf("%s after Run started recovered %v, want a panic naming Hub.%s", name, recovered, name)
-				}
-			}()
-			register()
-		})
+	hub.Signal("hub_test_a")
+	testwait.Receive(t, "the first wake of hub_test_a", first)
+	testwait.Receive(t, "the second wake of hub_test_a", second)
+	if got := testwait.Receive(t, "the handler of hub_test_a", heard); got != "" {
+		t.Fatalf("the handler heard %q, want the empty payload", got)
 	}
+	wantNoSignal(t, other, "the wake of hub_test_b")
+}
+
+func TestANotificationOnASignalOnlyChannelReachesNobody(t *testing.T) {
+	t.Parallel()
+	database := emptyDatabase(t)
+	probe := newHubProbe()
+	hub := probe.hub(database.Listener)
+	before := hub.Wake("hub_test_a")
+	hub.SignalOnly("hub_test_a")
+	after := hub.Wake("hub_test_a")
+	heard, marker := make(chan string, 4), make(chan string, 1)
+	hub.Handle("hub_test_a", func(payload string) { heard <- payload })
+	hub.Handle("hub_test_marker", func(payload string) { marker <- payload })
+	runHub(t, hub)
+	testwait.Receive(t, "the first LISTEN", probe.connected)
+	testwait.Receive(t, "the wake registered before SignalOnly, after the first LISTEN", before)
+	testwait.Receive(t, "the wake registered after it, after the first LISTEN", after)
+
+	notifyChannel(t, database, "hub_test_a", "notified")
+	notifyChannel(t, database, "hub_test_marker", "after a")
+	testwait.Receive(t, "the marker after the notification on a", marker)
+	wantNoSignal(t, before, "the wake registered before SignalOnly, after a notification")
+	wantNoSignal(t, after, "the wake registered after SignalOnly, after a notification")
+	wantNoSignal(t, heard, "the handler after a notification")
+
+	hub.Signal("hub_test_a")
+	testwait.Receive(t, "the wake registered before SignalOnly, after a signal", before)
+	testwait.Receive(t, "the wake registered after it, after a signal", after)
+	testwait.Receive(t, "the handler after a signal", heard)
 }

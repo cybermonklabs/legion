@@ -206,7 +206,7 @@ func busRecords(output string, msgs ...string) []map[string]string {
 }
 
 func mainConnection(output, instance string) (lostAtDrain, remade bool) {
-	return clientConnection(output, "envoy-listener "+instance)
+	return clientConnection(output, listenerConnectionName(instance, noSettings))
 }
 
 func clientConnection(output, name string) (lost, remade bool) {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -62,7 +61,16 @@ func newObservedRig(t *testing.T) *observedRig {
 		deployment: func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} },
 		reports:    func() map[claim.Token]capabilities.Report { return nil }}
 	r.seedObserved(t)
+	r.showClaimsAsOf(t, observedAt)
 	return r
+}
+
+func (r *stateRig) showClaimsAsOf(t *testing.T, at time.Time) {
+	t.Helper()
+	if _, err := r.pool.Exec(context.Background(), `insert into state_publication (project, claims_visible_at) values ('LEGION', $1)
+		on conflict (project) do update set claims_visible_at = excluded.claims_visible_at`, at); err != nil {
+		t.Fatalf("store the instant that the state shows its claims at: %v", err)
+	}
 }
 
 func observedIssue(key, tree, parent, status string, stands phase.Phase) record.Issue {
@@ -185,10 +193,6 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		}
 		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
 			return err
-		}
-		if queued, err := records.QueueMergeRead(ctx, tx, record.MergeRead{Issue: readingRoot.Key, Generation: readingRoot.Generation,
-			Requester: record.RequesterPerson, Request: "more work"}, observedAt); err != nil || !queued {
-			return fmt.Errorf("queue the merge read of %s: queued %t, %w", readingRoot.Key, queued, err)
 		}
 		for _, slot := range []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: observedAt},

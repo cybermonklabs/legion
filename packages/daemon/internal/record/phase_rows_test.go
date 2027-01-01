@@ -441,7 +441,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				must(t, records.PutPhase(ctx, tx, own))
 				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
 					StepTask: tc.task, HandoffCommit: "wrong-role-head"}))
-				_, err = tx.Exec(ctx, `update phases set entry = 100 where issue = $1 and role = 'implementer' and step_place = 0`, issue.Key)
+				_, err = tx.Exec(ctx, `update retained_phases set entry = 100 where issue = $1 and role = 'implementer' and step_place = 0`, issue.Key)
 				must(t, err)
 				_, err = tx.Exec(ctx, `update issues set phase = 'held', held_from = 'admitted', hold_reason = 'escalated' where key = $1`, issue.Key)
 				must(t, err)

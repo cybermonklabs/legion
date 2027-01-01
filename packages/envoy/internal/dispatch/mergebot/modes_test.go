@@ -74,11 +74,12 @@ func TestMergeBotModesCheckWithoutRepos(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, raw, refusal string
+		want               mergebot.Modes
 	}{
 		{name: "blank", raw: " "},
-		{name: "normalized names", raw: " Acme/Widgets = print , acme/gadgets=off "},
-		{name: "no membership prerequisite", raw: "acme/other=print"},
-		{name: "managed user", raw: "Mona-cat_octo/Widgets=print"},
+		{name: "normalized names", raw: " Acme/Widgets = print , acme/gadgets=off ", want: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}},
+		{name: "no membership prerequisite", raw: "acme/other=print", want: mergebot.Modes{"acme/other": mergebot.ModePrint}},
+		{name: "managed user", raw: "Mona-cat_octo/Widgets=print", want: mergebot.Modes{"mona-cat_octo/widgets": mergebot.ModePrint}},
 		{name: "missing mode after a valid entry", raw: "acme/widgets=print,acme/gadgets",
 			refusal: `entry "acme/gadgets": want owner/name=<mode>`},
 		{name: "invalid mode after a valid entry", raw: "acme/widgets=print,acme/gadgets=act",
@@ -98,15 +99,15 @@ func TestMergeBotModesCheckWithoutRepos(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := mergebot.CheckModes(row.raw)
+			modes, err := mergebot.CheckModes(row.raw)
 			if row.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), row.refusal) {
-					t.Fatalf("CheckModes(%q) = %v; want the refusal %q", row.raw, err, row.refusal)
+				if err == nil || !strings.Contains(err.Error(), row.refusal) || modes != nil {
+					t.Fatalf("CheckModes(%q) = %v, %v; want nil and the refusal %q", row.raw, modes, err, row.refusal)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("CheckModes(%q) = %v; want no refusal", row.raw, err)
+			if err != nil || !maps.Equal(modes, row.want) {
+				t.Fatalf("CheckModes(%q) = %v, %v; want %v", row.raw, modes, err, row.want)
 			}
 		})
 	}

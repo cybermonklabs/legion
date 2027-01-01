@@ -1,15 +1,17 @@
-import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
+import { expect, spyOn, test } from "bun:test"
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
+  markCommandStarted,
   pruneStaleSessionTurns,
   readUserTurnState,
   userTurnState,
   userTurnStateFile,
 } from "../src/user-turn-state"
+import { blockedPaths } from "./blocked-paths"
 
 const commandState = temporaryDirectories("claude-envoy-command-state")
 
@@ -35,6 +37,55 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
     expect(reread.messageOf("row-7")).toBe("m1")
   } finally {
     await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("a command's start is saved over a damaged record, and is refused while the record cannot be read", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, '{"handled":')
+  expect(await readUserTurnState(file)).toEqual({ handled: [], commands: [], rows: [] })
+  await markCommandStarted(file, "m1#1")
+
+  const disk = blockedPaths()
+  disk.block(file)
+  await expect(markCommandStarted(file, "m2#1")).rejects.toThrow()
+  disk.release()
+  expect((await readUserTurnState(file)).commands).toEqual([["m1#1", "started"]])
+})
+
+test("a row that cannot be read hides no other row of the record, and the log names the file once", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  await mkdir(dirname(file), { recursive: true })
+  const post = { attempt: "m5#1", message_id: "m5", body: "ship it", mode: "steer" } as const
+  await writeFile(
+    file,
+    JSON.stringify({
+      handled: ["m1#1", "m2", 7],
+      commands: [
+        ["m3#1", "answered"],
+        ["m4", "queued"],
+        ["m4#1", "lost"],
+      ],
+      rows: [{ row: "row-1", message_id: "m1" }, { row: "row-2" }],
+      host_records: ["m3#1", "m6"],
+      waiting: [post, { ...post, attempt: "m5" }],
+    }),
+  )
+  const said = spyOn(process.stderr, "write").mockReturnValue(true)
+  try {
+    expect(await readUserTurnState(file)).toEqual({
+      handled: ["m1#1"],
+      commands: [["m3#1", "answered"]],
+      rows: [{ row: "row-1", message_id: "m1" }],
+      host_records: ["m3#1"],
+      waiting: [post],
+    })
+    await readUserTurnState(file)
+    const named = said.mock.calls.filter(([line]) => String(line).includes(file))
+    expect(named).toHaveLength(1)
+  } finally {
+    said.mockRestore()
   }
 })
 

@@ -17,6 +17,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/execfile"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testcapture"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testtmp"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testwait"
 )
@@ -69,7 +71,7 @@ func (r claudeArgvRecorder) run(t *testing.T, argv []string, credential *syscall
 	if credential != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
 	}
-	stdout, stderr, err := runCapturedStreams(t, cmd)
+	stdout, stderr, err := testcapture.Run(t, cmd)
 	run := claudeArgvRun{startRun: startRun{stdout: stdout, stderr: stderr}}
 	var exit *exec.ExitError
 	switch {
@@ -314,6 +316,7 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--replay-user-messages", "--thinking-display", "summarized",
 		"--permission-mode", "bypassPermissions",
+		"--system-prompt-snapshot", "off",
 		"--strict-mcp-config", "--mcp-config", generationDir(3) + "/claude-mcp.json",
 	}
 	for _, path := range wantDirs {
@@ -500,7 +503,7 @@ func TestClaudePluginSelectionRunsAfterSetup(t *testing.T) {
 	}
 	agent := l.claudeArgv()
 	setup := []string{"/bin/sh", "-c", `rm -rf -- "$1"`, "legion-test-setup", filepath.Join(root, "legion", "roles")}
-	argv := startArgv(filepath.Join(t.TempDir(), "state"), 3, nil, "", setup, agent, 0)
+	argv := rolestart.StartArgv(filepath.Join(t.TempDir(), "state"), 3, nil, "", setup, agent, 0)
 	run := recorder.run(t, argv, nil)
 	if run.startErr != nil || run.exit != 0 || !run.ran || run.stdout != "" || run.stderr != "" {
 		t.Fatalf("start after setup: exit %d, recorder ran %t, start error %v, stdout %q, stderr %q",

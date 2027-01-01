@@ -1,6 +1,7 @@
 package treelock_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -37,5 +38,15 @@ func TestTreeLockFallbacksKeepOrEscalateScope(t *testing.T) {
 	}
 	if _, _, ok := treelock.Next(treelock.Exclusive(), &pgconn.PgError{Code: "LGT01"}, 1); ok {
 		t.Error("an exclusive scope refused LGT01 was retried, want no retry")
+	}
+	changed := fmt.Errorf("write issue TEST-1: %w", &treelock.IssueChangedError{Issue: "TEST-1"})
+	for _, first := range []treelock.Scope{treelock.ForTrees("A"), treelock.Exclusive()} {
+		again, reason, ok := treelock.Next(first, changed, treelock.MaxAttempts)
+		if !ok || again.Kind != treelock.KindExclusive || !again.Admission || reason != "issue changed" {
+			t.Errorf("an old copy under %v: scope %+v, reason %q, retry %v; want both locks, \"issue changed\", true", first.Kind, again, reason, ok)
+		}
+		if _, _, ok := treelock.Next(again, changed, 1); ok {
+			t.Errorf("an old copy under both locks after %v was retried, want no retry", first.Kind)
+		}
 	}
 }

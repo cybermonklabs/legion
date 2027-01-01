@@ -6,11 +6,11 @@ import (
 	"unicode/utf8"
 )
 
-func TestTheStalledHooksAlarmDescriptionFitsCloudWatchForTheLongestLogGroup(t *testing.T) {
-	var stalled LogSignal
+func TestListenerAlarmDescriptionsFitCloudWatchForTheLongestLogGroup(t *testing.T) {
+	var limiting LogSignal
 	for _, s := range ListenerLogSignals {
-		if s.alarm == "reconnect-hooks-stalled" {
-			stalled = s
+		if utf8.RuneCountInString(s.Description("")) > utf8.RuneCountInString(limiting.Description("")) {
+			limiting = s
 		}
 	}
 	longest := 0
@@ -22,10 +22,10 @@ func TestTheStalledHooksAlarmDescriptionFitsCloudWatchForTheLongestLogGroup(t *t
 			longest, MaxListenerLogGroupName, MaxAlarmDescription)
 	}
 	padded := strings.Repeat("g", longest+1)
-	if n := utf8.RuneCountInString(stalled.Description(padded)); n <= MaxAlarmDescription {
-		t.Fatalf("control: the reconnect-hooks-stalled description for a %d-character name is %d characters, not past %d", len(padded), n, MaxAlarmDescription)
+	if n := utf8.RuneCountInString(limiting.Description(padded)); n <= MaxAlarmDescription {
+		t.Fatalf("control: the %s description for a %d-character name is %d characters, not past %d", limiting.alarm, len(padded), n, MaxAlarmDescription)
 	}
-	if err := CheckListenerLogGroup(padded); err == nil || !strings.Contains(err.Error(), "reconnect-hooks-stalled") {
-		t.Fatalf("control: CheckListenerLogGroup of a %d-character name = %v; want a refusal naming the reconnect-hooks-stalled alarm", len(padded), err)
+	if err := CheckListenerLogGroup(padded); err == nil || !strings.Contains(err.Error(), limiting.alarm) {
+		t.Fatalf("control: CheckListenerLogGroup of a %d-character name = %v; want a refusal naming the %s alarm", len(padded), err, limiting.alarm)
 	}
 }

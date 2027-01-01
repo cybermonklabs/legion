@@ -19,7 +19,8 @@ Under `runtime: kubernetes` every launch's start frame carries the bundle beside
 Neither key moves GitHub's REST or GraphQL APIs, which the daemon, `gh` and the leak guard's visibility read still call.
 
 **Where the origin reaches.**
-The daemon's own clones and fetches use it under `runtime: tmux`: the shared clone and its fetch (`workspace.Request.Origin` in `packages/daemon/internal/workspace/config.go`, a `workspace.GitOrigin` of `origin.go`), and the fetch of a reviewer's recorded commits into the issue's object store (`ensureReviewObjects`, `packages/daemon/internal/daemon/outbox.go`).
+The daemon's own clones and fetches use it under `runtime: tmux`:
+the shared clone and its fetch (`workspace.Request.Origin` in `packages/daemon/internal/workspace/config.go`, a `workspace.GitOrigin` of `origin.go`), and the fetch of a reviewer's recorded commits into the issue's object store (`ensureReviewObjects`, `packages/daemon/internal/daemon/outbox.go`).
 So does an issue pod's `workspace-init` and each repository cache's pod.
 The daemon tells both `LEGION_GIT_BASE_URL`.
 Where a bundle is configured, it adds the bundle to their provisioning Secret and tells them its path in `LEGION_GIT_ORIGIN_CA_FILE` (`gitOriginEnvironment`, `packages/daemon/internal/runtime/sandbox/gitorigin.go`).
@@ -32,15 +33,15 @@ It also keeps a copy of the bundle in the clone's git directory, and names that 
 So each later fetch and push of the clone, a role's included, trusts the bundle for that base.
 `gh` reads only remotes on GitHub to find which repository a command is about, so the clone also keeps a `github` remote at `https://github.com/<owner>/<name>`, marked as `gh`'s default, with no fetch refspec and left out of `git fetch --all` (`keepGitHubRemote`).
 A `github` remote the clone already held stays as it was set.
-A reviewer's role-init fetches the recorded review commits from the same origin and trusts the copy of the bundle the shared clone keeps; it reads no configuration of the workspace (`workspace.PreparePodReviewObjects`, `packages/daemon/internal/workspace/review_prepare.go`).
+A reviewer's role-init fetches the recorded review commits from the same origin and trusts the copy of the bundle the shared clone keeps;
+it reads no configuration of the workspace (`workspace.PreparePodReviewObjects`, `packages/daemon/internal/workspace/review_prepare.go`).
+When `legion review-read diff` needs missing history, it uses the same origin and the current launch's certificate file.
+If the launch has no file, the reader uses the copy in the shared clone.
 
 **The bundle trusts one URL.**
 git applies `http.<base>/.sslCAInfo` only to URLs under that scheme, host, port and path prefix, so a fetch or push to any other host keeps the system's trust.
 That holds even for a host whose certificate the bundle's own authority signed.
 No `GIT_SSL_CAINFO` or global setting carries the bundle.
-The leak guard's read of a push's destination runs with no git configuration file and drops every inherited `GIT_CONFIG` entry, as before.
-Where its environment names the base and the bundle, it adds the one pair `-c http.<base>/.sslCAInfo=<bundle>` to that read's command line (`Guard.destinationTips`, `packages/daemon/internal/leakguard/held.go`).
-A malformed base, or a bundle with no base, refuses the push as a setup failure.
 This is the deployment's defence and not a boundary against a role.
 A role runs as the same user as its pod's other processes, sets the environment of every git it starts, and can rewrite its clone's configuration.
 The setting's narrower guarantee is that the bundle is named for the configured base alone, by the daemon's configuration, and never for GitHub or another host by it.

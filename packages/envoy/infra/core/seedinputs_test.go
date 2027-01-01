@@ -79,6 +79,11 @@ func TestASeedInAnInputIsRefusedUnechoed(t *testing.T) {
 				}
 			})
 		}, "noAuthUser holds an nkey seed (not echoed)", "", "example-fallback"},
+		{"privateProjectsDaemon", func(v string) (string, error) {
+			a := privateWithDaemon()
+			a.PrivateProjectsDaemon = v
+			return a.Render(header)
+		}, "privateProjectsDaemon holds an nkey seed (not echoed)", "", "example-daemon"},
 		{"Render's header line, lowercase", func(v string) (string, error) {
 			return placeholder().Render([]string{"fine", "a " + strings.ToLower(v)})
 		}, "header[1] holds an nkey seed (not echoed)", "", "clean"},

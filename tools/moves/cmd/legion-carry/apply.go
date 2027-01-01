@@ -49,7 +49,7 @@ func apply(ctx context.Context, dir, id, onto string, kindOnly bool, stdout io.W
 		return err
 	}
 	if kindOnly {
-		loaded.Patches, loaded.BazelFormat = nil, false
+		loaded.Patches, loaded.BazelFormat, loaded.BiomeFormat = nil, false, false
 	}
 	target := head
 	if onto != "" {

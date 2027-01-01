@@ -21,6 +21,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
@@ -238,7 +239,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 		repaired.Store(true)
 		return clock.Now()
 	}
-	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
 
 	var seen []testnats.ConsumerCreate
 	takeCreates := func() int {
@@ -350,7 +351,7 @@ func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testi
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
 	requests := newVerifyWatch(t)
-	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0))
+	requests.options = append(waits.options(), kvwatch.WithNow(clock.Now), kvwatchtest.WithoutStreamProbe())
 
 	timedOut := listWhileStalled(t, requests, dispatchWriter(t, relayed).store.kv(), waits)
 	clock.advance(timedOut.d)

@@ -41,7 +41,6 @@ func anthropicGroup(prefix string, overrides map[string]string) map[string]strin
 
 func standInGroup(prefix, kind string, overrides map[string]string) map[string]string {
 	return withOverrides(map[string]string{
-		"DISPATCH_TEST_HOOKS":        "1",
 		"DISPATCH_TEST_MODEL_URL":    "http://127.0.0.1:9040",
 		prefix + "KIND":              kind,
 		prefix + "DEPLOYMENT":        "stand-in-" + strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(prefix, "DISPATCH_"), "_MODEL_")),
@@ -71,33 +70,13 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 		refusedWith(t, azureGroup(prefix, map[string]string{prefix + field: ""}), prefix+field+" missing")
 		refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + field: " "}), prefix+field+" missing")
 	}
-	refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "KEY_FILE": ""}), prefix+"KEY_FILE missing")
+	refusedWith(t, mapWithout(anthropicGroup(prefix, nil), prefix+"KEY_FILE"), prefix+"KEY_FILE missing")
 	refusedWith(t, map[string]string{prefix + "DEPLOYMENT": "grok-4.7"},
 		prefix+"DEPLOYMENT set, but "+prefix+"KIND, "+prefix+"ENDPOINT, "+prefix+"TOKENS_PER_MINUTE missing")
 }
 
-func TestTheStandInModelURLNeedsTheTestHooks(t *testing.T) {
-	refusedWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
-	refusedWith(t, standInGroup(rewriteDefineModel, "anthropic", map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
-	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "anthropic", nil)).Writing.RewriteDefineModel,
-		(modelGroup{Kind: "anthropic", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", TokensPerMinute: 1000000, StandIn: true}); got != want {
-		t.Errorf("an anthropic group beside the stand-in = %+v, want %+v", got, want)
-	}
-	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "azure", map[string]string{rewriteDefineModel + "API_VERSION": "2024-05-01-preview"})).Writing.RewriteDefineModel,
-		(modelGroup{Kind: "azure", Endpoint: "http://127.0.0.1:9040", Deployment: "stand-in-rewrite_define", APIVersion: "2024-05-01-preview", TokensPerMinute: 1000000, StandIn: true}); got != want {
-		t.Errorf("an azure group beside the stand-in = %+v, want %+v", got, want)
-	}
-	if got := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}).Writing.RewriteDefineModel; got != (modelGroup{}) {
-		t.Errorf("Rewrite and Define's group = %+v, want unset: the stand-in sets no group", got)
-	}
-	for _, field := range []string{"ENDPOINT", "KEY_FILE", "SCOPE"} {
-		refusedWith(t, standInGroup(rewriteDefineModel, "azure", map[string]string{rewriteDefineModel + field: "x"}), rewriteDefineModel+field)
-	}
-}
-
 func testModelsEnv(overrides map[string]string) map[string]string {
 	return withOverrides(withOverrides(map[string]string{
-		"DISPATCH_TEST_HOOKS":                              "1",
 		"DISPATCH_TEST_MODELS":                             " grok-4.7=azure , claude-haiku-5-5 = anthropic,",
 		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT":              "https://models.example/models",
 		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     "60000",
@@ -107,7 +86,9 @@ func testModelsEnv(overrides map[string]string) map[string]string {
 	}, azureFederated), overrides)
 }
 
-var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
+func withoutAzureSignIn(env map[string]string) map[string]string {
+	return mapWithout(env, "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+}
 
 func leastCharged(t *testing.T) (least, bound int) {
 	t.Helper()
@@ -144,7 +125,6 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 		ceiling := prefix + "TOKENS_PER_MINUTE"
 		charged := at + ", the least Rewrite and Define's rewrites and definitions are charged (a reply bound of " + strconv.Itoa(bound) + " tokens and the shortest system prompt of those calls)"
 		refusedWith(t, anthropicGroup(prefix, map[string]string{ceiling: at}), ceiling+"="+at+" is not more than "+charged+why)
-		refusedWith(t, standInGroup(prefix, "azure", map[string]string{ceiling: at}), ceiling+"="+at+" is not more than "+charged+why)
 		if got := resolveWith(t, anthropicGroup(prefix, map[string]string{ceiling: over})).Writing.RewriteDefineModel.TokensPerMinute; got != least+1 {
 			t.Errorf("a ceiling one over the charge: TokensPerMinute = %d, want %d", got, least+1)
 		}
@@ -161,21 +141,6 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 		got := resolveWith(t, anthropicGroup(prefix, map[string]string{quotas: deployment + "=" + over + ",grok-4.7=1"})).Writing.DeploymentQuotas
 		if want := map[string]int{deployment: least + 1, "grok-4.7": 1}; !maps.Equal(got, want) {
 			t.Errorf("a quota one over the charge, and one for a deployment no group names: DeploymentQuotas = %v, want %v", got, want)
-		}
-	})
-	t.Run("the test models", func(t *testing.T) {
-		for kind, model := range map[string]string{"azure": "grok-4.7", "anthropic": "claude-haiku-5-5"} {
-			ceiling := "DISPATCH_TEST_MODELS_" + strings.ToUpper(kind) + "_TOKENS_PER_MINUTE"
-			charged := at + ", the least the " + kind + " test models' rewrites and definitions are charged (a reply bound of " + strconv.Itoa(bound) + " tokens and the shortest system prompt of those calls)"
-			refusedWith(t, testModelsEnv(map[string]string{ceiling: at}), ceiling+"="+at+" is not more than "+charged+why)
-			if got := resolveWith(t, testModelsEnv(map[string]string{ceiling: over})).Writing.TestModels[model].TokensPerMinute; got != least+1 {
-				t.Errorf("%s one over the charge: TokensPerMinute = %d, want %d", ceiling, got, least+1)
-			}
-			refusedWith(t, testModelsEnv(map[string]string{quotas: model + "=" + at}),
-				quotas+" names "+model+"="+at+", not more than "+charged+", which go to that deployment (DISPATCH_TEST_MODELS)"+why)
-			if got := resolveWith(t, testModelsEnv(map[string]string{quotas: model + "=" + over})).Writing.DeploymentQuotas[model]; got != least+1 {
-				t.Errorf("%s's quota one over the charge: %d, want %d", model, got, least+1)
-			}
 		}
 	})
 }
@@ -217,12 +182,9 @@ func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
 		"http://[::1]:4000", "https://model-gateway.example:4000",
 	} {
 		resolveWith(t, anthropicGroup(rewriteDefineModel, map[string]string{rewriteDefineModel + "ENDPOINT": endpoint}))
-		resolveWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": endpoint}))
 	}
 	for _, endpoint := range []string{"http://model-gateway.example:4000", "http://10.0.0.7:4000", "http://model-gateway:4000", "http://svc.example"} {
 		refusedWith(t, anthropicGroup(rewriteDefineModel, map[string]string{rewriteDefineModel + "ENDPOINT": endpoint}),
 			rewriteDefineModel+"ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster, which would carry Rewrite and Define's model group's key in clear text")
-		refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": endpoint}),
-			"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT="+strconv.Quote(endpoint)+" is http to a host outside the cluster")
 	}
 }

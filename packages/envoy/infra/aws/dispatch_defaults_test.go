@@ -357,6 +357,38 @@ func TestDispatchStartServiceFalseHoldsBackTheService(t *testing.T) {
 	require.Contains(t, held, "dispatch-internal-cloudmap")
 }
 
+func TestDispatchHoldsBackARefusedReleaseOnlyThroughTheTargetGroup(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		args   *envoyaws.DispatchArgs
+		behind bool
+	}{{"behind a load balancer", listenerDispatchArgs(), true}, {"on a tailnet", minimalDispatchArgs(), false}} {
+		t.Run(row.name, func(t *testing.T) {
+			children, err := runDefaultDispatch(t, row.args)
+			require.NoError(t, err)
+			service := children["dispatch-service"].Inputs
+			group, behind := children["dispatch-target-group"]
+			require.Equal(t, row.behind, behind, "a target group is rendered")
+			if behind {
+				require.Equal(t, "/healthz", group.Inputs["healthCheck"].ObjectValue()["path"].StringValue())
+				require.NotContains(t, service, resource.PropertyKey("deploymentMinimumHealthyPercent"), "ECS's default minimum of 100 % keeps the earlier task serving")
+			} else {
+				require.Equal(t, 0.0, service["deploymentMinimumHealthyPercent"].NumberValue())
+			}
+			var containers []struct {
+				HealthCheck struct {
+					Command []string `json:"command"`
+				} `json:"healthCheck"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(children["dispatch-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+			require.NotEmpty(t, containers)
+			command := strings.Join(containers[0].HealthCheck.Command, " ")
+			require.Contains(t, command, ":8766/livez", "the container's health check")
+			require.NotContains(t, command, "/healthz", "the container's health check")
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestDispatchWithoutDeletionProtectionProtectsNothing(t *testing.T) {
 	args := minimalDispatchArgs()
@@ -437,6 +469,10 @@ func TestDispatchRefusals(t *testing.T) {
 			a.PrivateDns = &envoyaws.DispatchPrivateDnsArgs{NamespaceId: pulumi.String("ns")}
 		}},
 		{"a login that is the made database's master", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_admin" }},
+		{"a login named as the request role", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_app" }},
+		{"a login named as the open role", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_open" }},
+		{"a login named as the row-limited role", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_row_limited" }},
+		{"a login named as the read role", "databaseUser", func(a *envoyaws.DispatchArgs) { a.DatabaseUser = "dispatch_reader" }},
 		{"a login that is the named server's master", "databaseUser", func(a *envoyaws.DispatchArgs) {
 			*a = *listenerDispatchArgs()
 			a.ExistingDatabaseServer, a.DatabaseUser = server, server.MasterUsername

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
 	"github.com/nats-io/nats.go"
 )
 
@@ -19,7 +20,9 @@ func OpenRoleClaims(ctx context.Context, conn *nats.Conn, options ...OpenOption)
 	if err != nil {
 		return nil, err
 	}
-	return &Registry{roleKV: roleKV, log: opts.log, now: opts.now, epochNow: opts.epochNow, timers: opts.timers, openedAt: opts.now(), requestWait: opts.requestWait}, nil
+	r := &Registry{roleKV: roleKV, log: opts.log, now: opts.now, epochNow: opts.epochNow, timers: opts.timers, started: opts.now(), requestWait: opts.requestWait}
+	r.subjectGuard = bus.JetStreamAPI{Requests: roleStreamRequests{registry: r}}
+	return r, nil
 }
 
 type HolderEpochRaise struct {
@@ -30,7 +33,9 @@ type HolderEpochRaise struct {
 }
 
 func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
-	claims, err := r.roleClaimsUntil(ctx)
+	var stops kvwatch.ScanStops
+	claims, err := r.roleClaimsUntil(stops.Context(ctx))
+	stops.Wait()
 	if err != nil {
 		return HolderEpochRaise{}, err
 	}

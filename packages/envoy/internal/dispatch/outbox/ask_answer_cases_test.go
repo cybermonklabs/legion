@@ -22,8 +22,8 @@ func TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: encode the payload: %v", c.Name, err)
 		}
-		var payload any
-		if err := json.Unmarshal(logged, &payload); err != nil {
+		payload, err := model.DecodeEventPayload("ask.answered", logged)
+		if err != nil {
 			t.Fatalf("%s: decode the payload %s: %v", c.Name, logged, err)
 		}
 		event := model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "bob"}, Payload: payload}

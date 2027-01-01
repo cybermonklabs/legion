@@ -9,7 +9,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/cybermonklabs/legion/packages/envoy/testwait"
 	"github.com/cybermonklabs/legion/tools/moves/internal/carry"
 	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
 	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
@@ -31,7 +30,7 @@ type sharedRepo struct {
 }
 
 func TestMain(m *testing.M) {
-	code := testwait.Run(m)
+	code := testrepo.Run(m)
 	if shared.dir != "" {
 		_ = os.RemoveAll(shared.dir)
 	}

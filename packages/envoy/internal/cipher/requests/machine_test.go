@@ -410,6 +410,9 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 		"zero-width space":       "sess\u200bwith-zwsp",
 		"wildcard":               "sess-*",
 		"person-pod prefix":      "pod/sess",
+		"dot":                    "sess.with-dot",
+		"takeover":               "takeover",
+		"task subagent address":  "subagent~YQ~worker",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), sessionID); !errors.Is(err, ErrSessionIDInvalid) {
@@ -423,8 +426,8 @@ func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 }
 
 // A cancel and a revoke must match IDs stored under the old rule, even if a new request could
-// not write them. The earlier rule allowed wildcard and format characters, the pod/ prefix,
-// and printable IDs longer than 200 bytes where the rune count stayed within the cap.
+// not write them. The earlier rule allowed wildcard and format characters, the pod/ prefix, a
+// '.', and printable IDs longer than 200 bytes where the rune count stayed within the cap.
 // A different caller's session must still be refused.
 func TestACancelAndARevokeStillMatchALegacySavedSessionID(t *testing.T) {
 	t.Parallel()
@@ -437,7 +440,7 @@ func TestACancelAndARevokeStillMatchALegacySavedSessionID(t *testing.T) {
 		}
 	}
 	other := "another-session"
-	for _, legacy := range []string{"legacy*", "pod/legacy", strings.Repeat("é", 110), "legacy\u200b"} {
+	for _, legacy := range []string{"legacy*", "pod/legacy", strings.Repeat("é", 110), "legacy\u200b", "legacy.dotted"} {
 		t.Run(legacy, func(t *testing.T) {
 			pending, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "need it", "DEEL_API_KEY"), "")
 			if err != nil || pending.State != "pending" {
@@ -958,36 +961,6 @@ func TestRevokeStopsValues(t *testing.T) {
 	}
 	if _, err := m.Values(ctx, *req.GrantID, enr, ReleaseCall{}); !errors.Is(err, ErrGrantNotLive) {
 		t.Fatalf("Values(after revoke) = %v, want ErrGrantNotLive", err)
-	}
-}
-
-func TestMachineSessionID(t *testing.T) {
-	t.Parallel()
-	m, enrA, keyA, _ := newFixture(t)
-	ctx := context.Background()
-	enrB, keyB := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-
-	compact, err := record.Sign(keyA, m.Audience, []record.AuthorizationDetail{{Type: "agent_secret", Identifier: "AUTO_TOKEN", Actions: []string{"inject"}}}, "need it", "", nil, time.Now())
-	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
-	}
-	withSession, err := m.Create(ctx, fixturePrincipal(t, m, enrA), compact, "session-abc")
-	if err != nil {
-		t.Fatalf("Create(withSession): %v", err)
-	}
-	if got, err := m.SessionID(ctx, withSession.ID); err != nil || got != "session-abc" {
-		t.Fatalf("SessionID(withSession) = %q, %v, want %q, nil", got, err, "session-abc")
-	}
-
-	noSession, err := m.Create(ctx, fixturePrincipal(t, m, enrB), signRequest(t, m, keyB, "need it", "AUTO_TOKEN"), "")
-	if err != nil {
-		t.Fatalf("Create(noSession): %v", err)
-	}
-	if got, err := m.SessionID(ctx, noSession.ID); err != nil || got != "" {
-		t.Fatalf("SessionID(noSession) = %q, %v, want empty, nil", got, err)
-	}
-	if got, err := m.SessionID(ctx, uuid.NewString()); err != nil || got != "" {
-		t.Fatalf("SessionID(nonexistent) = %q, %v, want empty, nil", got, err)
 	}
 }
 

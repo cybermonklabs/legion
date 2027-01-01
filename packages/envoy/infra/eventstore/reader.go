@@ -7,11 +7,11 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/reader"
 )
 
 func ReaderConfig() string {
-	return string(telemetry.ReaderNkeyConfig)
+	return string(reader.NkeyConfig)
 }
 
 func ReaderArgs() []string {

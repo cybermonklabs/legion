@@ -373,9 +373,15 @@ func TestOhMyPiReadsEveryRequestStringOfAnAnswersSettingsBackUnchanged(t *testin
 		FallbackChains struct {
 			Value map[string]any `json:"value"`
 		} `json:"retry.fallbackChains"`
+		CrossInstance struct {
+			Value *bool `json:"value"`
+		} `json:"task.crossInstance"`
 	}
 	if err := json.Unmarshal(out, &listed); err != nil {
 		t.Fatalf("omp config list --json printed no settings: %v", err)
+	}
+	if read := listed.CrossInstance.Value; read == nil || *read {
+		t.Errorf("Oh My Pi does not read task.crossInstance false, which the daemon sets for every agent, from the answer's settings")
 	}
 	var wantRoles, wantChains map[string]any
 	if err := json.Unmarshal([]byte(rawRoles), &wantRoles); err != nil {
@@ -609,7 +615,7 @@ func TestAnswerReadsAKeyFileThroughItsCommand(t *testing.T) {
 		t.Errorf("the stand-in got %d model requests; want one carrying the file's key", len(requests))
 	}
 	err := filepath.WalkDir(filepath.Join(r.dir, "engine"), func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil || !entry.Type().IsRegular() {
 			return err
 		}
 		raw, err := os.ReadFile(path)
@@ -830,11 +836,18 @@ func TestHostCheck(t *testing.T) {
 		})
 	}
 	t.Run("the agents' release", func(t *testing.T) {
-		host, err := CheckHost(ctx, "", env(omp), procgroup.NoReaper, "omp/18.18.6")
+		version := exec.CommandContext(testwait.Context(t), omp, "--version")
+		version.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + dir}
+		printed, err := version.Output()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if host.Release != "omp/18.18.6" || !strings.Contains(host.Invocation, "omp") {
+		agents := strings.TrimSpace(string(printed))
+		host, err := CheckHost(ctx, "", env(omp), procgroup.NoReaper, agents)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if host.Release != agents || !strings.Contains(host.Invocation, "omp") {
 			t.Errorf("host = %+v", host)
 		}
 	})

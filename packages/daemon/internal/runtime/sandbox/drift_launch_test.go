@@ -110,7 +110,7 @@ func TestALaunchReplacesAPodNoRoundCoversWhoseShapeHasDrifted(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) > 0 {
@@ -203,7 +203,7 @@ func TestALaunchKeepsAnIssuePodWhateverOfItsShapeMoved(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {
@@ -332,7 +332,7 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 			r2 := secondRuntime(t, g, tc.now)()
 			g.connectRunning(workerToken, loc.Sandbox.Generation)
 			g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-				state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 			if drifted := driftOf(t, g, r2, loc); len(drifted) == 0 {

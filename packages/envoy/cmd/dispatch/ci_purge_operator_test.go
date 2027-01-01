@@ -14,13 +14,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/natscred"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 	"github.com/cybermonklabs/legion/packages/envoy/testnatscallout"
+	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
 const (
@@ -76,7 +76,7 @@ func startPurgeHub(t *testing.T, options ...testnatscallout.Option) purgeHub {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.AddStream(&nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
+	if _, err := js.AddStream(&nats.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := js.Publish(purgeNotification, []byte("unrelated notification")); err != nil {
@@ -374,7 +374,7 @@ func (h purgeHub) requireWhole(t *testing.T) {
 
 func (h purgeHub) requireNotification(t *testing.T) {
 	t.Helper()
-	message, err := h.js.GetMsg(bus.Stream, 1)
+	message, err := h.js.GetMsg(testnatsstream.NotificationsStream, 1)
 	if err != nil || message.Subject != purgeNotification || string(message.Data) != "unrelated notification" {
 		t.Fatalf("notification sequence 1 must survive: %v, err=%v", message, err)
 	}

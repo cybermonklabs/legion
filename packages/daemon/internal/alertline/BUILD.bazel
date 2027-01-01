@@ -6,6 +6,11 @@ go_library(
     importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/alertline",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/envoy/awsbody",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_config//:config",
+        "@com_github_aws_aws_sdk_go_v2_credentials//processcreds",
+        "@com_github_aws_aws_sdk_go_v2_service_sns//:sns",
         "@org_golang_google_api//option",
         "@org_golang_google_api//pubsub/v1:pubsub",
     ],

@@ -30,18 +30,6 @@ func StateURL(raw string) (stateURL, refusal string) {
 	return trimmed, ""
 }
 
-type Binding struct {
-	Project, URL string
-}
-
-func Format(bindings []Binding) string {
-	entries := make([]string, len(bindings))
-	for i, binding := range bindings {
-		entries[i] = binding.Project + "=" + binding.URL
-	}
-	return strings.Join(entries, ",")
-}
-
 func Parse(value string) (map[string]string, error) {
 	if strings.TrimSpace(value) == "" {
 		return nil, nil

@@ -25,7 +25,7 @@ func (s *server) stopRefusal(request string) string {
 	return request + " refused: the daemon is stopping; ask again once it is back"
 }
 
-const ProjectReleaseHeldSentence = "the project release holds every start until the daemon's next boot"
+const ProjectReleaseHeldSentence = "the project release holds every start until it finishes"
 
 const projectReleased = "PROJECT_RELEASED"
 
@@ -70,4 +70,4 @@ func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request
 	return true
 }
 
-const pauseLifts = "The pause lifts only at the project's resume: the controller's resume operation of its legion tool, which names no issue, or the operator's legion project resume. Ask again once the project runs"
+const pauseLifts = "The pause lifts only at the project's resume: the controller's resume operation of its legion tool, which names no issue, its command legion controller resume, or the operator's legion project resume. Ask again once the project runs"

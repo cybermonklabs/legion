@@ -102,7 +102,7 @@ func TestControllerOwnerUpgradeReplacesOnlyAfterSuccessfulMint(t *testing.T) {
 			})()
 			g.connectRunning(controllerToken, loc.Sandbox.Generation)
 			g.eventually("the restarted daemon to hear the controller's running child", func() bool {
-				state, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				state, connected := r2.launchers.State(controllerToken, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
 

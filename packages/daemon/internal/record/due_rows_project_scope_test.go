@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/pgplan"
 	"github.com/jackc/pgx/v5"
 )
@@ -72,6 +73,20 @@ func TestTheDueReadsProbeOnlyTheirOwnProject(t *testing.T) {
 				}
 			}
 			t.Logf("%s form=%s rows_read=%d\n%s", c.name, measured.Form, measured.RowsRead, pgplan.Outline(t, measured.Plan))
+		}
+	}
+}
+
+type heldFixtureStatement struct {
+	sql  string
+	args []any
+}
+
+func seedHeldFixture(ctx context.Context, t *testing.T, st *store.Store, statements ...heldFixtureStatement) {
+	t.Helper()
+	for _, s := range statements {
+		if _, err := st.Pool().Exec(ctx, s.sql, s.args...); err != nil {
+			t.Fatalf("seed %q: %v", s.sql, err)
 		}
 	}
 }

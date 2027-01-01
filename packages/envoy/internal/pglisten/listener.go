@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +34,18 @@ type Listener struct {
 	OnNotify    func(channel, payload string)
 	Backoff     func(attempt int) time.Duration
 	Clock       clock.Clock
+}
+
+// Numbers splits the payloads that a channel brought into row numbers and the rest.
+func Numbers(payloads []string) (numbers []int64, rest []string) {
+	for _, payload := range payloads {
+		if number, err := strconv.ParseInt(payload, 10, 64); err == nil {
+			numbers = append(numbers, number)
+		} else {
+			rest = append(rest, payload)
+		}
+	}
+	return numbers, rest
 }
 
 func (l *Listener) Run(ctx context.Context) {

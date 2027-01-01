@@ -101,11 +101,12 @@ func TestADuePointIsDeliveredAndAPointNoRunnerTakesIsAFailure(t *testing.T) {
 	t.Parallel()
 	t.Run("a due point of an open obligation is delivered", func(t *testing.T) {
 		t.Parallel()
-		pool := isolatedOutboxPool(t)
+		st := storeBeforeTheLegacyWaitConversion(t)
+		pool := st.Pool()
 		const key = "LEGION-209"
 		records := record.NewStore()
-		seedWaitingPlan(t, pool, records, key)
-		if err := applyLegacyAgentWaits(t, pool); err != nil {
+		seedLegacyAgentWait(t, pool, key)
+		if err := applyLegacyAgentWaits(t, st); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 		dueUntilPoint(t, pool, records, key)

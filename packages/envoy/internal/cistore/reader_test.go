@@ -47,7 +47,7 @@ func newReaderRig(t *testing.T) *readerRig {
 
 func (r *readerRig) reader(opts ...cistore.ReaderOption) *cistore.Reader {
 	r.t.Helper()
-	reader, err := cistore.OpenReader(r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
+	reader, err := cistore.OpenReader(r.t.Context(), r.conn, writerJS(r.t, r.conn), append([]cistore.ReaderOption{cistore.WithReaderClock(clocktest.TimeoutsAtGiveUp(r.t, clock.Real()))}, opts...)...)
 	if err != nil {
 		r.t.Fatalf("open the reader: %v", err)
 	}
@@ -74,7 +74,7 @@ func (h readerHead) run(name string, id uint64, status, conclusion, observedAt s
 
 func (r *readerRig) webhook(run contracts.CIObservation) {
 	r.t.Helper()
-	if err := r.store.Record(testnats.Context(r.t), run); err != nil {
+	if _, err := r.store.Record(testnats.Context(r.t), run); err != nil {
 		r.t.Fatalf("record %s/%s#%s's run %s as a webhook: %v", run.Owner, run.Repo, run.Number, run.CheckName, err)
 	}
 }
@@ -88,8 +88,11 @@ func (r *readerRig) read(runs ...contracts.CIObservation) {
 
 func (r *readerRig) status(h readerHead) {
 	r.t.Helper()
-	if _, err := r.writer.RecordStatus(testnats.Context(r.t), contracts.StatusObservation{Owner: h.owner, Repo: h.repo, Number: h.number,
-		SHA: h.sha(), Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z"}); err != nil {
+	head := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha()}
+	if _, err := r.writer.RecordHeadEvidence(testnats.Context(r.t), head, nil, []contracts.StatusObservation{{
+		Owner: head.Owner, Repo: head.Repo, Number: head.Number, SHA: head.SHA,
+		Context: "ci/preview", State: "success", CreatedAt: "2026-12-01T09:00:00Z",
+	}}); err != nil {
 		r.t.Fatalf("record a commit status of %s/%s#%s: %v", h.owner, h.repo, h.number, err)
 	}
 }
@@ -97,7 +100,7 @@ func (r *readerRig) status(h readerHead) {
 func (r *readerRig) overflow(h readerHead) {
 	r.t.Helper()
 	for i := range 200 {
-		err := r.store.Record(testnats.Context(r.t), h.run(fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), uint64(1000+i), "completed", "success", "2026-12-01T09:00:00Z"))
+		_, err := r.store.Record(testnats.Context(r.t), h.run(fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), uint64(1000+i), "completed", "success", "2026-12-01T09:00:00Z"))
 		if errors.Is(err, bus.ErrTooLarge) {
 			return
 		}

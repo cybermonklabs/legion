@@ -17,12 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cybermonklabs/legion/packages/envoy/testwait"
 	"github.com/cybermonklabs/legion/tools/moves/internal/check"
 	"github.com/cybermonklabs/legion/tools/moves/internal/gitx"
 	"github.com/cybermonklabs/legion/tools/moves/internal/manifest"
 	"github.com/cybermonklabs/legion/tools/moves/internal/testrepo"
 	"github.com/cybermonklabs/legion/tools/moves/internal/vcs"
+
+	"github.com/cybermonklabs/legion/packages/envoy/testwait"
 )
 
 const (
@@ -56,7 +57,11 @@ var packageFixtures struct {
 }
 
 func TestMain(m *testing.M) {
-	code := testwait.Run(m)
+	if os.Getenv(nativeClockResultsOut) == "" {
+		testwait.SkipChildTests("TestNativeClockCarry")
+	}
+	setupBiomeTool()
+	code := testrepo.Run(m)
 	if packageFixtures.dir != "" {
 		_ = os.RemoveAll(packageFixtures.dir)
 	}

@@ -64,7 +64,7 @@ func syntheticParts(t *testing.T) map[string][]byte {
 func syntheticComposer(t *testing.T) (*Composer, map[string][]byte) {
 	t.Helper()
 	source := syntheticParts(t)
-	composer, err := newComposer(t.TempDir(), source, ReviewApprove)
+	composer, err := newComposer(t.TempDir(), source, Options{Review: ReviewApprove})
 	if err != nil {
 		t.Fatalf("snapshot and assemble the synthetic parts: %v", err)
 	}
@@ -100,7 +100,11 @@ func TestStepsWithoutTypedPartsKeepThePodRoleFileAndCommonParts(t *testing.T) {
 	want := []string{string(source["pod.md"]), string(ownPrompt), string(source["common.md"])}
 	for _, typ := range []plan.Type{plan.TypeDesign, "curation"} {
 		var got []string
-		for _, path := range composer.ComposeStep(typ, promptFile).RolePromptPaths {
+		parts, err := composer.ComposeStep(typ, promptFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range parts.RolePromptPaths {
 			body, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read the %q step prompt part: %v", typ, err)
@@ -146,8 +150,10 @@ func TestTheControllerJoinsItsRoleTheCommonAndItsLaunchParts(t *testing.T) {
 	}
 }
 
-func reviewMarker(review Review) string {
-	return string(reviewMarkerStart) + string(review) + string(reviewMarkerEnd)
+var reviews = []Review{ReviewApprove, ReviewComment}
+
+func markerOf(marker, word string) string {
+	return string(markerStart) + marker + ": " + word + string(markerEnd)
 }
 
 func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
@@ -157,7 +163,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 		text := string(source[part])
 		at := part + " in " + section + "\n"
 		for _, review := range reviews {
-			at += part + " " + string(review) + " line in " + section + reviewMarker(review) + "\n"
+			at += part + " " + string(review) + " line in " + section + markerOf(reviewMarker, string(review)) + "\n"
 		}
 		source[part] = []byte(strings.Replace(text, part+" in "+section+"\n", at, 1))
 	}
@@ -179,7 +185,7 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 	reviewType := plan.BuiltinRoles()[string(claim.RoleReviewer)].Type
 	for _, review := range reviews {
 		t.Run(string(review), func(t *testing.T) {
-			composer, err := newComposer(t.TempDir(), source, review)
+			composer, err := newComposer(t.TempDir(), source, Options{Review: review})
 			if err != nil {
 				t.Fatalf("newComposer: %v", err)
 			}
@@ -191,7 +197,11 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stepText strings.Builder
-			for _, path := range composer.ComposeStep(reviewType, promptFile).RolePromptPaths {
+			step, err := composer.ComposeStep(reviewType, promptFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range step.RolePromptPaths {
 				stepText.WriteString(read(t, []string{path}, nil))
 				stepText.WriteByte('\n')
 			}
@@ -217,26 +227,46 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			}
 		})
 	}
-	if _, err := newComposer(t.TempDir(), source, ""); err == nil {
+	if _, err := newComposer(t.TempDir(), source, Options{}); err == nil {
 		t.Fatal("newComposer took a Review no marker names, want it refused")
 	}
 }
 
-func TestAReviewsMarkerEndsItsLine(t *testing.T) {
+func TestAMarkerEndsItsLine(t *testing.T) {
 	t.Parallel()
 	if err := eachPart(func(name string, body []byte) error {
 		for number, line := range strings.Split(string(body), "\n") {
-			at := strings.Index(line, "<!-- review_on_github:")
-			if at < 0 {
-				continue
-			}
-			ends := slices.ContainsFunc(reviews, func(review Review) bool { return strings.HasSuffix(line, reviewMarker(review)) })
-			if !ends || strings.Count(line, "<!-- review_on_github:") != 1 {
-				t.Errorf("roles/%s line %d holds a marker that does not end it as one Review's marker does: %q", name, number+1, line[at:])
+			for marker, words := range markers {
+				start := "<!-- " + marker + ":"
+				at := strings.Index(line, start)
+				if at < 0 {
+					continue
+				}
+				ends := slices.ContainsFunc(words, func(word string) bool { return strings.HasSuffix(line, markerOf(marker, word)) })
+				if !ends || strings.Count(line, "<!--") != 1 {
+					t.Errorf("roles/%s line %d holds a marker that does not end it as %s's marker does: %q", name, number+1, marker, line[at:])
+				}
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read the embedded parts: %v", err)
+	}
+}
+
+// v-fix: the agents count the returns of a pull request by round. A round that ends with a changed
+// result or a `fail` is one return, however many of them it holds, and a CI fix that
+// commits no change and whose checks all pass is none.
+func TestTheRoundTextCountsOneReturnPerRoundAndNoneForAnUnchangedPassingFix(t *testing.T) {
+	t.Parallel()
+	pod := rolePart(t, "pod.md")
+	for _, sentence := range []string{
+		"Count one pull-request return for each round that ends with a changed result or a `fail`: a tester failure, a reviewer's `fail`, or a CI fix that commits a change.",
+		"A round with several of these is one return.",
+		"A CI fix that commits no change and whose checks all pass is no return.",
+	} {
+		if !strings.Contains(pod, sentence) {
+			t.Errorf("pod.md does not hold %q, want the agents told how a round counts as a return", sentence)
+		}
 	}
 }

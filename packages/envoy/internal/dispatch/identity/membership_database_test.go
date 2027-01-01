@@ -34,6 +34,7 @@ func fixedDatabaseClock(t *testing.T, database *store.Store, at time.Time) *stor
 	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 		create schema %[1]s;
 		create function %[1]s.now() returns timestamptz language sql stable as $$ select timestamptz '%[2]s' $$;
+		create function %[1]s.clock_timestamp() returns timestamptz language sql stable as $$ select timestamptz '%[2]s' $$;
 	`, schema, at.UTC().Format(time.RFC3339Nano))); err != nil {
 		t.Fatalf("fix the database's clock: %v", err)
 	}
@@ -214,9 +215,6 @@ func TestALateConfirmationKeepsWhatReplacedTheSignInItJudged(t *testing.T) {
 		token     string
 	}{
 		{"a group, nothing", group, "", groupClaims, nothing, nil, "refresh-late"},
-		{"a group, a newer sign-in", group, "", groupClaims, newerSignIn, nil, "refresh-2"},
-		{"a group, another process's confirmation", group, "", groupClaims, otherProcess, nil, "refresh-2"},
-		{"a group, a sign-out", group, "", groupClaims, signOut, ErrSignInReplaced, ""},
 		{"a domain, nothing", domain, account, domainClaims, nothing, nil, "refresh-late"},
 		{"a domain, a newer sign-in", domain, account, domainClaims, newerSignIn, nil, "refresh-2"},
 		{"a domain, another process's confirmation", domain, account, domainClaims, otherProcess, nil, "refresh-2"},

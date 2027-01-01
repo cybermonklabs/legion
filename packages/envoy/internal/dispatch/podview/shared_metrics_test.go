@@ -15,13 +15,8 @@ import (
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
 
 func (r *Reader) Wait() {
-	for _, refresh := range []*metricRefresh{&r.metrics.spend, &r.metrics.turns} {
-		refresh.mu.Lock()
-		done := refresh.done
-		refresh.mu.Unlock()
-		if done != nil {
-			<-done
-		}
+	for _, metric := range []string{spendMetric, turnsMetric} {
+		<-r.metrics.refreshes.DoChan(metric, func() (any, error) { return nil, nil })
 	}
 }
 

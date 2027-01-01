@@ -27,7 +27,7 @@ func lookIDHarness(t *testing.T) (*harness, *workflow.Engine, *factRecorder) {
 	now := checkOpenedAt.Add(3 * time.Hour)
 	return newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleTester,
-		ProductionCheckBound: 336 * time.Hour, Clock: func() time.Time { return now }})
+		Clock: func() time.Time { return now }})
 }
 
 func reseedCheck(t *testing.T, h *harness, key string, change func(*record.ProductionCheck)) {
@@ -74,7 +74,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 	}{
 		{name: "a claim that served its testing run", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 			takeTask(t, h, tester.token, "outbox:testing-1", "Continue Workflow. Issue: LEGION-208. Phase: testing.", 1, 1)
 			if c := claimOf(t, tester); c.ServingRun() != 1 || c.ServingCheck() != (supervise.CheckLook{}) {
@@ -84,7 +84,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 		}},
 		{name: "a claim that served nothing", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			tester := readyClaimIn(t, h, "LEGION-208", "LEGION-208", claim.RoleTester)
 			if c := claimOf(t, tester); c.Pending != nil || c.ServingRun() != 0 || c.ServingCheck() != (supervise.CheckLook{}) {
 				t.Fatalf("the tester holds %+v and serves run %d and look %+v, want nothing", c.Pending, c.ServingRun(), c.ServingCheck())
@@ -93,7 +93,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 		}},
 		{name: "a confirmed look task", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			if p := claimOf(t, tester).Pending; p == nil || p.ConfirmedAt.IsZero() || p.LookID != checkLookID {
 				t.Fatalf("the tester holds %+v, want look 2's task confirmed", p)
@@ -102,7 +102,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 		}},
 		{name: "an unconfirmed look task", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 			machine, _ := h.supervisor.Machine(tester.token)
 			ctx := context.Background()
@@ -124,7 +124,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 		}},
 		{name: "no pending task", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			machine, _ := h.supervisor.Machine(tester.token)
 			if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
@@ -135,11 +135,11 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 			}
 			return tester
 		}},
-		{name: "a look ended by its bound", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
+		{name: "a look an earlier release ended by its bound", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			reseedCheck(t, h, "LEGION-208", func(check *record.ProductionCheck) {
-				wake := check.LookWakeAt.Add(workflow.CheckLookBound + workflow.CheckLookBound)
+				wake := check.LookWakeAt.Add(4 * time.Hour)
 				check.LookOpen, check.WakeAt = false, &wake
 			})
 			return newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
@@ -147,7 +147,7 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 		{name: "a root re-admitted", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 2, Status: "in_progress"})
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			return newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 		}},
 		{name: "a child re-entered", key: "LEGION-209", arrange: func(t *testing.T, h *harness) liveClaim {
@@ -156,14 +156,14 @@ func TestAReportGivingTheCurrentLooksIDIsRecordedWhateverTheTurn(t *testing.T) {
 			parent := "LEGION-208"
 			h.recordIssue(record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Parent: &parent, Project: testProject, Title: "LEGION-209", Phase: phase.Implementing, Generation: 2, Status: "in_progress"})
-			seedCheck(t, h, "LEGION-209", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-209", claim.RoleTester, false)
 			reseedCheck(t, h, "LEGION-209", func(check *record.ProductionCheck) { check.Tree = "LEGION-208" })
 			return newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleTester)
 		}},
 		{name: "the claim holds the testing task of a new run", key: "LEGION-208", arrange: func(t *testing.T, h *harness) liveClaim {
 			h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Project: testProject, Title: "LEGION-208", Phase: phase.Testing, Generation: 2, Status: "in_progress"})
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
 			takeTask(t, h, tester.token, "outbox:testing-2", "Continue Workflow. Issue: LEGION-208. Phase: testing.", 1, 2)
 			if c := claimOf(t, tester); c.Pending == nil || c.Pending.Generation != 2 || c.Pending.ConfirmedAt.IsZero() || c.ServingRun() != 2 {
@@ -230,41 +230,15 @@ func queuedLookRetirements(t *testing.T, h *harness, issue string) []record.Supe
 	return queued
 }
 
-func reportNamesOf(t *testing.T, task string) (time.Time, string) {
-	t.Helper()
-	_, value, ok := strings.Cut(task, "check_opened_at `")
-	if !ok {
-		t.Fatalf("the look's task gives no check_opened_at: %s", task)
-	}
-	value, _, ok = strings.Cut(value, "`")
-	if !ok {
-		t.Fatalf("the look's task gives no closing delimiter for its check_opened_at: %s", task)
-	}
-	opened, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		t.Fatalf("the look's task gives check_opened_at %q, which is no RFC 3339 instant: %v", value, err)
-	}
-	_, lookID, ok := strings.Cut(task, "look id `")
-	if !ok {
-		t.Fatalf("the look's task gives no look id: %s", task)
-	}
-	lookID, _, ok = strings.Cut(lookID, "`")
-	if !ok {
-		t.Fatalf("the look's task gives no closing delimiter for its look id: %s", task)
-	}
-	return opened, lookID
-}
-
 func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testing.T) {
 	t.Parallel()
-	h, engine, facts := lookIDHarness(t)
+	h, _, facts := lookIDHarness(t)
 	holdLooks(h)
 	ctx := context.Background()
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
-	wake := checkOpenedAt.Add(2 * time.Hour)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 	reseedCheck(t, h, "LEGION-208", func(check *record.ProductionCheck) {
-		check.Looks, check.LookOpen, check.WakeAt = 1, false, &wake
+		check.Looks, check.LookOpen, check.WakeAt = 1, true, nil
 		check.LookID, check.LookIDLook = "LOOKONEIDOFTHEFIRSTLOOKABC", 1
 	})
 
@@ -284,37 +258,46 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
 		t.Fatalf("start the agent's own turn: %v", err)
 	}
-	applyEntryFact(t, h, engine, "check-wake:LEGION-208:1", intake.CheckWakeDue{Issue: "LEGION-208", Look: 1, OpenedAt: checkOpenedAt,
-		WakeAt: wake, Reason: "the deploy of the merge commit reaches production"})
+	// Look 1's start as an earlier release queued it. The daemon queues no look start now.
+	lookOne := recordedCheck(t, h, "LEGION-208")
+	lookStart, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester,
+		Generation: machine.Claim().Generation, CheckLook: 1, CheckOpenedAt: checkOpenedAt, LookID: lookOne.CurrentLookID(),
+		Task: "Production check of LEGION-208, look 1."}, checkOpenedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().Enqueue(ctx, tx, lookStart) }); err != nil {
+		t.Fatalf("queue look 1's start: %v", err)
+	}
 	row, start := queuedStart(t, h, "LEGION-208", claim.RoleTester)
-	if current := recordedCheck(t, h, "LEGION-208").CurrentLookID(); start.CheckLook != 2 || start.LookID == "" || start.LookID != current {
-		t.Fatalf("the queued start is of look %d with look id %q, want look 2's with the check's current look id %q", start.CheckLook, start.LookID, current)
+	if start.CheckLook != 1 || start.LookID == "" || start.LookID != lookOne.CurrentLookID() {
+		t.Fatalf("the queued start is of look %d with look id %q, want look 1's with the check's current look id %q", start.CheckLook, start.LookID, lookOne.CurrentLookID())
 	}
 	id := fmt.Sprintf("outbox:%d", row)
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, ID: id, Row: row, Task: start.Task, Generation: start.Generation,
 		CheckLook: supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, LookID: start.LookID}); err != nil {
-		t.Fatalf("hand look 2's task to the tester: %v", err)
+		t.Fatalf("hand look 1's task to the tester: %v", err)
 	}
 	held := claimOf(t, tester)
 	if held.State != supervise.StateWorking || held.Pending == nil || held.Pending.ID != id || !held.Pending.ConfirmedAt.IsZero() {
-		t.Fatalf("the tester is %s holding %+v, want it in its own turn holding look 2's task unconfirmed", held.State, held.Pending)
+		t.Fatalf("the tester is %s holding %+v, want it in its own turn holding look 1's task unconfirmed", held.State, held.Pending)
 	}
 	if got := held.ServingCheck(); got != (supervise.CheckLook{}) {
 		t.Fatalf("the tester serves look %+v, want none: the turn match gives this report no look", got)
 	}
 
-	opened, lookID := reportNamesOf(t, held.Pending.Task)
+	opened, lookID := held.Pending.CheckLook.OpenedAt, held.Pending.LookID
 	if !opened.Equal(checkOpenedAt) || lookID != start.LookID {
-		t.Fatalf("the task gives check_opened_at %s and look id %q, want %s and look 2's id %q", opened, lookID, checkOpenedAt, start.LookID)
+		t.Fatalf("the held task names the check opened %s and look id %q, want %s and look 1's id %q", opened, lookID, checkOpenedAt, start.LookID)
 	}
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass",
 		CheckOpenedAt: &opened, LookID: lookID}))
-	want := intake.CheckReport{Issue: "LEGION-208", Claim: tester.token, Look: 2, OpenedAt: checkOpenedAt, Verdict: "pass", Summary: "driven in production"}
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: tester.token, Look: 1, OpenedAt: checkOpenedAt, Verdict: "pass", Summary: "driven in production"}
 	if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
-		t.Fatalf("the report = %+v, want %+v: look 2, the look its id names", got, want)
+		t.Fatalf("the report = %+v, want %+v: look 1, the look its id names", got, want)
 	}
-	if check := recordedCheck(t, h, "LEGION-208"); check.Open() || check.LookOpen || check.Outcome != record.CheckRecorded || check.Looks != 2 {
-		t.Fatalf("the check after the report = %+v, want look 2 ended and the check closed as recorded", check)
+	if check := recordedCheck(t, h, "LEGION-208"); check.Open() || check.LookOpen || check.Outcome != record.CheckRecorded || check.Looks != 1 {
+		t.Fatalf("the check after the report = %+v, want look 1 ended and the check closed as recorded", check)
 	}
 	if got := checkEvents(t, h, "LEGION-208"); got != 1 {
 		t.Fatalf("processed check events = %d, want the report's one", got)
@@ -325,23 +308,23 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		t.Fatalf("the queued retire_look rows = %+v, want the report's, marked reported, and then the close's", queued)
 	}
 	for i, payload := range queued {
-		if payload.Role != claim.RoleTester || payload.CheckLook != 2 || !payload.CheckOpenedAt.Equal(checkOpenedAt) {
-			t.Fatalf("retire_look row %d = %+v, want the tester's of look 2 of the check opened %s", i, payload, checkOpenedAt)
+		if payload.Role != claim.RoleTester || payload.CheckLook != 1 || !payload.CheckOpenedAt.Equal(checkOpenedAt) {
+			t.Fatalf("retire_look row %d = %+v, want the tester's of look 1 of the check opened %s", i, payload, checkOpenedAt)
 		}
 		retired, err := machine.RetireLookTask(ctx, supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}, payload.Reported)
 		if err != nil {
 			t.Fatalf("run retire_look row %d: %v", i, err)
 		}
 		if retired != (i == 0) {
-			t.Fatalf("retire_look row %d (reported %t) retired a task: %t, want only the report's row to retire look 2's task", i, payload.Reported, retired)
+			t.Fatalf("retire_look row %d (reported %t) retired a task: %t, want only the report's row to retire look 1's task", i, payload.Reported, retired)
 		}
 	}
 	for _, c := range []supervise.Claim{claimOf(t, tester), h.stored(tester.token)} {
-		if c.Pending != nil && c.Pending.CheckLook.Look == 2 {
-			t.Fatalf("the tester still holds look 2's task %+v, want it retired", c.Pending)
+		if c.Pending != nil && c.Pending.CheckLook.Look == 1 {
+			t.Fatalf("the tester still holds look 1's task %+v, want it retired", c.Pending)
 		}
-		if c.ServingCheckLook.Look != 2 || !c.ServingCheckLook.OpenedAt.Equal(checkOpenedAt) {
-			t.Fatalf("the tester serves look %+v, want look 2 of the check opened %s: the task was retired as served", c.ServingCheckLook, checkOpenedAt)
+		if c.ServingCheckLook.Look != 1 || !c.ServingCheckLook.OpenedAt.Equal(checkOpenedAt) {
+			t.Fatalf("the tester serves look %+v, want look 1 of the check opened %s: the task was retired as served", c.ServingCheckLook, checkOpenedAt)
 		}
 		if c.Budgets.PromptFailures != 0 || c.Budgets.PromptRetires != 0 {
 			t.Fatalf("the tester's budgets = %+v, want no prompt failures and no retirements", c.Budgets)
@@ -383,7 +366,7 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h, _, facts := lookIDHarness(t)
 			seedIssueAt(t, h, "LEGION-208", phase.Done)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			if tc.change != nil {
 				reseedCheck(t, h, "LEGION-208", tc.change)
 			}
@@ -423,7 +406,7 @@ func TestAReportWithoutTheCurrentLooksIDRecordsNothing(t *testing.T) {
 
 func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T) {
 	t.Parallel()
-	h, facts, tester, _ := mergedCloseBehindATestingTurn(t)
+	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	opened := recordedCheck(t, h, "LEGION-209").OpenedAt
 	for _, tc := range []struct {
 		lookID string
@@ -444,6 +427,7 @@ func TestANamedReportFromATestingTurnWithNoLookIDIsNoProductionPass(t *testing.T
 		theCheckIsUntouched(t, h, facts)
 	}
 
+	retireClosedTaskDelivery(t, tester, machine)
 	tester.worksLook(t, 1, opened)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass",
 		CheckOpenedAt: &opened, LookID: recordedCheck(t, h, "LEGION-209").LookID}))
@@ -458,7 +442,7 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 		t.Run(string(at), func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			seedIssueAt(t, h, "LEGION-208", at)
-			seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+			seedCheck(t, h, "LEGION-208", claim.RoleTester, false)
 			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
 
 			req := HandoffCompleteRequest{Summary: "tests pass", Verdict: "pass"}
@@ -478,15 +462,6 @@ func TestAPhaseCompletionCarryingALookIDIsRefused(t *testing.T) {
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
-			}
-
-			if at == phase.Testing {
-				req.GrantID = tester.grant(t)
-				completion(t, h.complete(req))
-				if got := facts.recorded(); len(got) != 1 {
-					t.Fatalf("facts after the completion without the look id = %#v, want the one completion", got)
-				}
-				lastCompletion(t, facts)
 			}
 		})
 	}

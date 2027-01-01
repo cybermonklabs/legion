@@ -126,8 +126,8 @@ var leftSessionRoutes = []leftSessionRoute{
 		operatorOn(t, h, token, "retry", RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the operator's legion claims retry --fresh-session, of a failed worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+	{"the operator's legion claims retry --fresh-session, of an exhausted worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
+		token := exhaustedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 		operatorOn(t, h, token, "retry", RetryRequest{FreshSession: true}, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},
@@ -136,8 +136,8 @@ var leftSessionRoutes = []leftSessionRoute{
 		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK)
 		return token, "LEGION-209", "ses_implementer"
 	}},
-	{"the controller's fresh_session, of a failed worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
-		token := failedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
+	{"the controller's fresh_session, of an exhausted worker: the asked retry with a fresh session", func(t *testing.T, h *harness) (claim.Token, string, string) {
+		token := exhaustedWorkerInPhase(t, h, claim.RoleImplementer, phase.Implementing)
 		controllerOn(t, h, "/legion/v1/claims/fresh-session", "LEGION-209", claim.RoleImplementer, http.StatusOK, http.StatusAccepted)
 		return token, "LEGION-209", "ses_implementer"
 	}},

@@ -42,22 +42,22 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 
 func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
-	var id string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into going_requests (author, project, words, ends_at)
-		values ('{"kind":"user","id":"alice"}', 'CENSUS', 'What did the census ask?', now() + interval '30 seconds')
-		returning id::text
-	`).Scan(&id); err != nil {
-		t.Fatalf("record a run of the command bar: %v", err)
-	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var id string
+		if err := tx.QueryRow(ctx, `
+			insert into going_requests (author, project, words, ends_at)
+			values ('{"kind":"user","id":"alice"}', 'CENSUS', 'What did the census ask?', now() + interval '30 seconds')
+			returning id::text
+		`).Scan(&id); err != nil {
+			return err
+		}
 		written, err := graphstore.WriteRun(ctx, tx, id)
 		if err == nil && !written.Held {
 			err = fmt.Errorf("the record holds no run %s", id)
 		}
 		return err
 	}); err != nil {
-		t.Fatalf("state the run in the store through its writer: %v", err)
+		t.Fatalf("record a run of the command bar with its node: %v", err)
 	}
 }
 

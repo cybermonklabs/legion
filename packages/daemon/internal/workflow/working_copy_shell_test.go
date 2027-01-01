@@ -67,7 +67,8 @@ func TestALaterRoleReusesItsWorkingCopyWithoutCreatingAnOriginRef(t *testing.T) 
 	if len(spans) == 0 {
 		t.Fatalf("reviewer's offer has no command: %q", offer)
 	}
-	const guard = `legion() { printf 'forbidden legion %s\n' "$*" >&2; exit 91; }
+	const guard = `which() { echo "$1"; }
+legion() { printf 'forbidden legion %s\n' "$*" >&2; exit 91; }
 gh() { printf 'forbidden gh %s\n' "$*" >&2; exit 92; }
 `
 	if out, err := l.Shell(guard + spans[1]); err != nil || strings.Contains(out, "forbidden ") {

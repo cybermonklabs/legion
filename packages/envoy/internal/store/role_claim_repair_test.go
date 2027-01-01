@@ -126,13 +126,60 @@ func (rig *repairRig) register(sessionID, instance string, topics ...string) Int
 	if _, err := rig.reg.RenewRoleClaims(ctx, sessionID, instance, row, 0, nil, HolderStatement{}); err != nil {
 		rig.t.Fatalf("renew %s's role claims: %v", sessionID, err)
 	}
+	rig.awaitCaughtUp("interest", rig.reg.watcher)
+	rig.awaitCaughtUp("role claim", rig.reg.roleWatcher)
 	return row
+}
+
+func (rig *repairRig) awaitCaughtUp(name string, watcher *kvwatch.Watcher) {
+	rig.t.Helper()
+	ctx := testwait.Context(rig.t)
+	testwait.Until(rig.t, "the "+name+" watcher to deliver every write of its bucket", func() (kvwatch.Progress, bool) {
+		progress, err := watcher.WaitCaughtUp(ctx, 0)
+		if err != nil {
+			rig.t.Fatalf("read the stream of the %s bucket: %v", name, err)
+		}
+		return progress, progress.CaughtUp
+	})
 }
 
 func loseRoleClaim(reg *Registry, role string) {
 	reg.holdersMu.Lock()
 	defer reg.holdersMu.Unlock()
 	reg.roleHolders.Remove(role)
+}
+
+func loseInterest(reg *Registry, sessionID string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.cache.Remove(sessionID)
+}
+
+func TestARefusedRolesClaimIsReadWhereNeitherCopyShowsItYet(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "PRIV.reviewer"
+		holder = "ses_claimed_through_another_listener"
+	)
+	rig := newRepairRig(t, func(roles natsgo.KeyValue) { putRoleClaim(t, roles, role, holder, repairBaseNow) })
+	rig.register(holder, roleClaimInstance, contracts.RoleTopicPrefix+role)
+	loseRoleClaim(rig.reg, role)
+	loseInterest(rig.reg, holder)
+	if held, err := rig.reg.RolesHeldBy(holder); err != nil || len(held) != 0 {
+		t.Fatalf("UNKNOWN: the registry's copies name the roles %q of %s, %v; want none and no error", held, holder, err)
+	}
+
+	read, err := rig.reg.RefusedRoleClaims(testwait.Context(t), holder, func(string) (bool, error) { return false, nil })
+	if err != nil || len(read) != 1 || read[role].HolderSessionID != holder {
+		t.Fatalf("the refused claims of %s read %+v, %v; want its one claim, of %s", holder, read, err, role)
+	}
+	loseRoleClaim(rig.reg, role)
+	loseInterest(rig.reg, holder)
+	ended, end := context.WithCancel(testwait.Context(t))
+	end()
+	if read, err := rig.reg.RefusedRoleClaims(ended, holder, func(string) (bool, error) { return false, nil }); err == nil {
+		t.Fatalf("the refused claims of %s read %+v and no error where the leader's row was not read, so the claim would stay unseen", holder, read)
+	}
 }
 
 func rolesBySession(t *testing.T, reg *Registry) map[string][]string {

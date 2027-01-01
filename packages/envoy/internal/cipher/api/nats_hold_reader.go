@@ -15,7 +15,7 @@ import (
 func (s *server) holdReadCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
 	operator, operatorErr := s.verifyHoldOperator(r)
 	if operatorErr == nil {
-		return caller{operator: operator.Account.Address}, true
+		return s.admitOperator(w, r, operator)
 	}
 	if r.Method != http.MethodGet || errors.Is(operatorErr, oidc.ErrIssuerUnavailable) {
 		s.refuseHoldCaller(w, "verify the operator's platform token", operatorErr)

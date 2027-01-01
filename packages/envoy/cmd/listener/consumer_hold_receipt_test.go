@@ -97,7 +97,7 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 			t.Fatalf("claim %s for %s: %v", role, next, err)
 		}
 		ctx := testwait.Context(t)
-		pull, err := rig.consumers.Pull(ctx, holder, rig.name)
+		pull, err := rig.consumers.Pull(ctx, holder, rig.name, nil)
 		if err != nil {
 			t.Fatalf("pull %s's session consumer as its relay does: %v", holder, err)
 		}
@@ -106,8 +106,8 @@ func TestTheConsumerHoldSendsNoReceipt(t *testing.T) {
 		if err != nil || msg.StreamSeq != rig.seq {
 			t.Fatalf("%s's consumer delivered %d (%v), want the frame at %d", holder, msg.StreamSeq, err, rig.seq)
 		}
-		relays := &sessionRelays{cfg: rig.harness.config, logger: rig.harness.config.logger}
-		if taken := relays.takeOverFrame(ctx, holder, msg, nil); !taken.handled {
+		relays := &sessionRelays{cfg: rig.harness.config, logger: rig.harness.config.logger, term: endlessTerm()}
+		if taken := relays.takeOverCheckedFrame(ctx, holder, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil); !taken.handled {
 			t.Fatalf("the relay did not copy the frame of %s away though the role's claim names %s", role, next)
 		}
 		awaitAcked(t, rig.consumers, holder, rig.seq)

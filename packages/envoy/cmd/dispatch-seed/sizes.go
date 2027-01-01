@@ -9,7 +9,10 @@ import (
 type sizes struct {
 	Scale float64
 
-	inboxReader string
+	reader inboxReaderSizes
+
+	answered answeredQuestions
+	embedder string
 
 	expertPress       bool
 	TotalEvents       int

@@ -55,18 +55,23 @@ func newAzureRig(t *testing.T, o Options) (*rig, *proxyrulestest.MicrosoftStand)
 	return newAzureRuledRig(t, azureRules(), o)
 }
 
-// newAzureRuledRig is the rig with the azure-login secret as the grant's one name, under rules,
-// and the stand-in token endpoint behind the bound host: the stand-in package's Microsoft
-// endpoint, which answers an exchange that carries the real federated token and records each form
-// it was sent. It answers token requests alone, so the same service plays the API these rows then
-// call with the access token: that is the shape of the design, since the proxy reads one of them
-// and streams the other. The bound host is the token authority, unless the row names another.
+// newAzureRuledRig is the rig under rules with grantAzure's grant and service. The bound host is the
+// token authority, unless the row names another.
 func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *proxyrulestest.MicrosoftStand) {
 	t.Helper()
 	if o.AzureAuthority == "" {
 		o.AzureAuthority = boundHost
 	}
 	r := newRuledRig(t, rules, o)
+	return r, grantAzure(r)
+}
+
+// grantAzure gives r the azure-login secret as the grant's one name, and the stand-in token endpoint
+// behind the bound host: the stand-in package's Microsoft endpoint, which answers an exchange that
+// carries the real federated token and records each form it was sent. It answers token requests
+// alone, so the same service plays the API these rows then call with the access token: that is the
+// shape of the design, since the proxy reads one of them and streams the other.
+func grantAzure(r *rig) *proxyrulestest.MicrosoftStand {
 	r.grants.connections[azureFederatedPlaceholder] = requests.AirlockConnection{
 		GrantID: testGrantID, EnrollmentID: testEnrollID, RequestID: testRequest, Issue: testIssue,
 		Names: map[string]requests.AirlockGrantName{
@@ -87,7 +92,7 @@ func newAzureRuledRig(t *testing.T, rules proxyrules.Rules, o Options) (*rig, *p
 		Lifetime:  azureLifetime * time.Second,
 	})
 	r.answerWith(stand.Answer)
-	return r, stand
+	return stand
 }
 
 // tokenRequest is one token request a command makes: the form az and the azure-identity library

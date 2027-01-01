@@ -26,7 +26,7 @@ import (
 	jose "github.com/go-jose/go-jose/v4"
 	"gopkg.in/yaml.v3"
 
-	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoybus/envoybustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cmdtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/oidc"
@@ -315,7 +315,7 @@ const identityProbeBody = `{"message":"identity probe","role":"-identity-probe"}
 func startCopysListener(t *testing.T, what, binary, issuer, accounts string) (*cmdtest.Process, int) {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	envoybustest.ProvisionURL(t, natsURL, 1)
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
 	cmd.Env = []string{

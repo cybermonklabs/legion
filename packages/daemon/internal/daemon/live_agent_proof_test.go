@@ -52,7 +52,7 @@ type liveAgentProof struct {
 	omp    string
 }
 
-func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
+func (r *liveAgentProof) listedClaim(token claim.Token) (api.OperatorClaim, int, bool) {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
 	if status != http.StatusOK {
@@ -64,24 +64,60 @@ func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
 	}
 	for _, held := range list.Claims {
 		if held.Token == token {
-			return held
+			return held, len(list.Claims), true
 		}
 	}
-	r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, len(list.Claims))
-	return api.OperatorClaim{}
+	return api.OperatorClaim{}, len(list.Claims), false
+}
+
+func (r *liveAgentProof) claim(token claim.Token) api.OperatorClaim {
+	r.t.Helper()
+	held, shown, found := r.listedClaim(token)
+	if !found {
+		r.t.Fatalf("the operator's inventory does not list claim %s (%d shown)", token, shown)
+	}
+	return held
 }
 
 func (r *liveAgentProof) awaitReady(token claim.Token) {
 	r.t.Helper()
 	var held api.OperatorClaim
-	r.await(string(token)+"'s pane to register and report ready", paneReady, func() bool {
-		held = r.claim(token)
+	var shown, unlisted int
+	var listed bool
+	var appeared time.Duration
+	started := time.Now()
+	ready := testwait.Holds(paneReady, 50*time.Millisecond, func() bool {
+		observed, count, found := r.listedClaim(token)
+		shown = count
+		if !found {
+			if listed {
+				r.t.Fatalf("claim %s left the operator's inventory (%d shown) before its pane reported ready; it was %s",
+					token, shown, held.State)
+			}
+			unlisted++
+			return false
+		}
+		held = observed
+		if !listed {
+			listed, appeared = true, time.Since(started)
+		}
 		if claimHeldIn(held, supervise.StateFailed, nil) {
 			r.t.Fatalf("%s failed before its pane reported ready; its workers' output is under %s",
 				token, r.rt.paneLogs)
 		}
 		return claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil)
 	})
+	if !ready && !listed {
+		r.t.Fatalf("timed out after %s: the operator's inventory never listed claim %s (%d shown at the last read)",
+			paneReady, token, shown)
+	}
+	if !ready {
+		r.t.Fatalf("timed out after %s waiting for %s's pane to register and report ready; it is %s", paneReady, token, held.State)
+	}
+	if unlisted > 0 {
+		r.note("%s was not in the operator's inventory for its first %d reads, and was listed %s after the wait began",
+			token, unlisted, appeared.Round(time.Millisecond))
+	}
 	r.note("%s is %s in session %s, plugin contract %d, process %s",
 		token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 }
@@ -240,6 +276,57 @@ func TestProofCheckoutRootRejectsUnrelatedModule(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The child that waits selects its claim listings through the process environment.
+func TestAwaitReadyNamesTheLastListedStateOfAClaimThatLeaves(t *testing.T) {
+	const childEnv = "LEGION_TEST_AWAIT_READY_LEAVES"
+	const token = claim.Token("claim-that-leaves")
+	if os.Getenv(childEnv) == "1" {
+		other := api.OperatorClaim{Token: "claim-that-stays", State: string(api.ClaimRunning)}
+		listings := [][]api.OperatorClaim{
+			{{Token: token, State: string(api.ClaimQueued)}},
+			{{Token: token, State: string(api.ClaimStarting)}, other},
+			{other},
+		}
+		var mu sync.Mutex
+		reads := 0
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method != http.MethodGet || req.URL.Path != "/legion/v1/operator/claims" {
+				http.Error(w, "not the operator's claim listing", http.StatusNotFound)
+				return
+			}
+			mu.Lock()
+			listing := listings[min(reads, len(listings)-1)]
+			reads++
+			mu.Unlock()
+			if err := json.NewEncoder(w).Encode(api.OperatorClaims{Claims: listing}); err != nil {
+				t.Errorf("write the claim listing: %v", err)
+			}
+		}))
+		t.Cleanup(server.Close)
+		r := &liveAgentProof{liveProof: liveProof{t: t, d: &daemon{t: t, client: server.Client(), base: server.URL}}}
+		r.awaitReady(token)
+		return
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.CommandContext(t.Context(), self, "-test.run=^TestAwaitReadyNamesTheLastListedStateOfAClaimThatLeaves$", "-test.count=1")
+	child.Env = append(os.Environ(), childEnv+"=1", "LEGION_TEST_PG_DSN=")
+	out, err := child.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the wait accepted a claim that left the inventory:\n%s", out)
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok || exit.ExitCode() != 1 {
+		t.Fatalf("the waiting process failed without a test failure: %v\n%s", err, out)
+	}
+	want := fmt.Sprintf("claim %s left the operator's inventory (1 shown) before its pane reported ready; it was %s", token, api.ClaimStarting)
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("the wait's failure does not name the claim's last listed state; want %q in:\n%s", want, out)
+	}
+}
+
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -300,17 +387,26 @@ func buildProofLegion(t *testing.T, root, work string) string {
 
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
+	installProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
+}
+
+func installProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
+	t.Helper()
 	t.Cleanup(func() { takeDownOmpHome(t, home) })
-	packProofPlugins(t, root, work, home, profile, omp)
+	packProofPluginsFrom(t, root, plugins, work, home, profile, omp)
 }
 
 func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
+	t.Helper()
+	packProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
+}
+
+func packProofPluginsFrom(t *testing.T, root, plugins, work, home, profile, omp string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
 	testbin.OMPHome(t, omp, home)
-	plugins := proofPluginsDir()
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		tarball := filepath.Join(plugins, pkg+".tgz")
 		if plugins == "" {

@@ -8,7 +8,10 @@ import (
 	"testing"
 
 	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
 )
+
+var longestRepository = "Acme-" + strings.Repeat("o", 34) + "/widgets_" + strings.Repeat("n", 92)
 
 func operatorSpendAttributesFor(lane string) string {
 	return "acme.project=legion,acme.lane=" + lane + ",acme.credential=gateway,acme.person=sami@example.com"
@@ -185,6 +188,44 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 			launchOnly + ",legion.arms=memory%3Anone",
 			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.arms": "memory:none"},
 		},
+		{
+			"a worker of an issue in a repository", live,
+			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse("acme/widgets")},
+			live + "," + launchOnly + ",legion.repository=acme%2Fwidgets",
+			liveAttributes("legion.issue", issue, "legion.role", "implementer", "legion.repository", "acme/widgets"),
+		},
+		{
+			"a worker of an issue in a repository and an arm, which the arms still end", "",
+			SpawnSpec{Issue: issue, Role: claim.RoleTester, Repository: ghrepo.MustParse("Acme_Corp/widgets.go"),
+				Variants: []Variant{{Experiment: "memory", Name: "none"}}},
+			issuePair + ",legion.role=tester,legion.repository=acme_corp%2Fwidgets.go,legion.arms=memory%3Anone",
+			map[string]string{"legion.issue": issue, "legion.role": "tester", "legion.repository": "acme_corp/widgets.go", "legion.arms": "memory:none"},
+		},
+		{
+			"a worker of a repository GitHub spells with capitals", "",
+			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse("Acme/Widgets")},
+			launchOnly + ",legion.repository=acme%2Fwidgets",
+			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.repository": "acme/widgets"},
+		},
+		{
+			"a worker whose repository a rename moved, which names GitHub's current name", "",
+			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse("sjawhar/legion"),
+				CurrentRepository: ghrepo.MustParse("CyberMonkLabs/Legion")},
+			launchOnly + ",legion.repository=cybermonklabs%2Flegion",
+			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.repository": "cybermonklabs/legion"},
+		},
+		{
+			"an operator value that already names the repository", "legion.repository=old/name," + live,
+			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse("acme/widgets")},
+			"legion.repository=old/name," + live + "," + launchOnly + ",legion.repository=acme%2Fwidgets",
+			liveAttributes("legion.issue", issue, "legion.role", "implementer", "legion.repository", "acme/widgets"),
+		},
+		{
+			"the longest repository GitHub allows", "",
+			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse(longestRepository)},
+			launchOnly + ",legion.repository=" + strings.Replace(strings.ToLower(longestRepository), "/", "%2F", 1),
+			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.repository": strings.ToLower(longestRepository)},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := SpendResourceAttributes(tc.operator, tc.spec)
@@ -200,8 +241,8 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 
 func TestSpendAttributeKeysAreTheOnesTheComposerWrites(t *testing.T) {
 	composed := SpendResourceAttributes("", SpawnSpec{Issue: "INFRA-312", Role: claim.RoleTester,
-		Variants: []Variant{{Experiment: "memory", Name: "memory"}}})
-	for _, key := range []string{SpendIssueAttribute, SpendRoleAttribute, SpendArmsAttribute} {
+		Repository: ghrepo.MustParse("acme/widgets"), Variants: []Variant{{Experiment: "memory", Name: "memory"}}})
+	for _, key := range []string{SpendIssueAttribute, SpendRoleAttribute, SpendRepositoryAttribute, SpendArmsAttribute} {
 		if !strings.Contains(composed, key+"=") {
 			t.Errorf("the composed value %q holds no %s member", composed, key)
 		}
@@ -238,6 +279,7 @@ func TestSpendAttributesRefusalAppliesTheDetectorsOwnRules(t *testing.T) {
 		{"a member naming legion.issue", "acme.project=legion,legion.issue=SHOP-1", `its member "legion.issue=SHOP-1" names legion.issue, which the runtime writes into every launch itself`},
 		{"a member naming legion.role, percent-encoded", "legion%2Erole=tester", `its member "legion%2Erole=tester" names legion.role, which the runtime writes into every launch itself`},
 		{"a member naming legion.arms", "acme.project=legion,legion.arms=memory%3Anone", `its member "legion.arms=memory%3Anone" names legion.arms, which the runtime writes into every launch that runs in an experiment's arm`},
+		{"a member naming legion.repository", "acme.project=legion,legion.repository=acme%2Fwidgets", `its member "legion.repository=acme%2Fwidgets" names legion.repository, which the runtime writes into every launch that works in a repository`},
 		{"a member of U+0085 alone, which the detector keeps and throws on",
 			"acme.project=legion,\u0085",
 			fmt.Sprintf("its member %q does not split on = into exactly one key and one value", "\u0085")},
@@ -254,6 +296,30 @@ func TestSpendAttributesRefusalAppliesTheDetectorsOwnRules(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheLongestRepositoryGitHubAllowsFitsTheDetectorsLimit(t *testing.T) {
+	if _, err := ghrepo.Parse("repository", longestRepository); err != nil {
+		t.Fatalf("ghrepo.Parse(%q): %v", longestRepository, err)
+	}
+	owner, name, _ := strings.Cut(longestRepository, "/")
+	for _, longer := range []string{owner + "a/" + name, owner + "/" + name + "a"} {
+		if _, err := ghrepo.Parse("repository", longer); err == nil {
+			t.Errorf("ghrepo.Parse(%q) accepts it, so %q is not the longest repository a launch can carry", longer, longestRepository)
+		}
+	}
+	composed := SpendResourceAttributes("", SpawnSpec{Issue: "INFRA-312", Role: claim.RoleTester, Repository: ghrepo.MustParse(longestRepository)})
+	for _, member := range strings.Split(composed, ",") {
+		value, ok := strings.CutPrefix(member, SpendRepositoryAttribute+"=")
+		if !ok {
+			continue
+		}
+		if why := SpendAttributesRefusal("acme.repository=" + value); why != "" {
+			t.Errorf("the detector's rules refuse the value %q the runtime writes for the longest repository: %s", value, why)
+		}
+		return
+	}
+	t.Errorf("the composed value %q holds no %s member", composed, SpendRepositoryAttribute)
 }
 
 func TestSpendAttributesRefusalNamesOnlyTheMemberItRefuses(t *testing.T) {

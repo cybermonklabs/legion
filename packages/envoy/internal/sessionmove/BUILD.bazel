@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sessionmove",
+    srcs = [
+        "entry.go",
+        "next.go",
+        "outside.go",
+        "run.go",
+        "topics.go",
+        "words.go",
+    ],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/sessionmove",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/roleframe",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "sessionmove_test",
+    size = "small",
+    srcs = [
+        "refusals_test.go",
+        "runs_test.go",
+        "sessionmove_test.go",
+        "world_test.go",
+    ],
+    deps = [
+        ":sessionmove",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/sessionmove/sessionmovetest",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

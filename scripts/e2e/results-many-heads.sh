@@ -138,11 +138,11 @@ changed=$(git -C "$root" status --porcelain | wc -l)
 head_bin=$work/bin/envoy-dispatch-head
 base_bin=$work/bin/envoy-dispatch-base
 go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/listener" ./cmd/listener ||
   fail "the head's ./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the head's envoy-dispatch and envoy-listener from $head_commit ($changed paths changed in the working copy)"
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
@@ -150,8 +150,11 @@ git init -q "$work/baseline-git"
 git -C "$work/baseline-git" remote add origin "$origin"
 git -C "$work/baseline-git" fetch -q --depth 1 origin "$baseline" ||
   fail "could not fetch the baseline $baseline from the checkout's origin"
-git -C "$work/baseline-git" archive "$baseline" packages/envoy | tar -x -C "$work/baseline-src" ||
-  fail "could not take packages/envoy out of the baseline $baseline"
+baseline_modules=$(git -C "$work/baseline-git" ls-tree --name-only "$baseline" -- go.mod go.sum) ||
+  fail "could not list the root of the baseline $baseline"
+# shellcheck disable=SC2086 # one path a word
+git -C "$work/baseline-git" archive "$baseline" packages/envoy $baseline_modules | tar -x -C "$work/baseline-src" ||
+  fail "could not take packages/envoy and its module files out of the baseline $baseline"
 go -C "$work/baseline-src/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch ||
   fail "the baseline's ./cmd/dispatch did not build"
 head_sha256=$(sha256sum "$head_bin" | cut -c1-64)
@@ -218,7 +221,7 @@ note "every stack's server serves $dispatch_url"
 pass
 
 start_stack() {
-  local dir=$1 server=$2 db=$3 port nats_address nats_url stack_envoy_port=$envoy_port
+  local dir=$1 server=$2 db=$3 id=${4:-} port nats_address nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
   local listener_url='' listener_address
   local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
@@ -251,6 +254,11 @@ start_stack() {
   github_url=http://127.0.0.1:$stack_github_port
   await_start fake_github "$fake_github_pid" 60 "the fake GitHub to answer /healthz" \
     curl -fsS --max-time 2 "$github_url/healthz"
+  if [ "$id" = c2-full ]; then
+    curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' \
+      --data-binary '[{"route":"pull","status":500,"count":1000000},{"route":"commit_pulls","status":500,"count":1000000}]' \
+      "$github_url/__fixture/faults" >/dev/null || fail "could not block REST pull identities during event intake"
+  fi
   if [ -f "$work/github-seed.json" ]; then
     curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' \
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
@@ -296,6 +304,7 @@ start_stack() {
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_URL="http://127.0.0.1:$stack_envoy_port"
     NATS_URLS="$nats_url"
+    ENVOY_MACHINE_ID=dispatch-local
   )
   if [ -n "$dispatch_kept" ]; then
     setting_flags "${settings[@]}"
@@ -359,7 +368,7 @@ for line in "${cells[@]}"; do
   cell_created=''
   admin_sql "create database $cell_db template $seed_db" || fail "could not copy the seeded database"
   cell_created=1
-  start_stack "$evidence_root/cells/$id" "$bin" "$cell_url"
+  start_stack "$evidence_root/cells/$id" "$bin" "$cell_url" "$id"
   status=0
   driver cell "$id" "$evidence_root/cells/$id/stack.json" || status=$?
   kill -0 "$dispatch_pid" 2>/dev/null || note "envoy-dispatch exited during cell $id; see $evidence_root/cells/$id/logs/dispatch.log"

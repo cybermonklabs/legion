@@ -18,7 +18,7 @@ func New() (p.Provider, error) {
 		WithRepository("https://github.com/cybermonklabs/legion").
 		WithLicense("Apache-2.0").
 		WithPluginDownloadURL(downloadURL).
-		WithGoImportPath("github.com/cybermonklabs/legion/packages/envoy/infra/sdk/go/envoyinfra").
+		WithGoImportPath("github.com/sjawhar/envoy/infra/sdk/go/envoyinfra").
 		WithComponents(
 			infer.ComponentF(host.NewListener),
 			infer.ComponentF(aws.NewNatsService),
@@ -34,7 +34,7 @@ func New() (p.Provider, error) {
 		WithFunctions(
 			infer.Function(&DeclaredGraphDigest{}),
 		).
-		WithResources(infer.Resource(&Gate{})).
+		WithResources(infer.Resource(&Gate{}), infer.Resource(&AccountGate{})).
 		Build()
 	if err != nil {
 		return p.Provider{}, err

@@ -40,9 +40,11 @@ var (
 )
 
 var allowed = []string{
+	"cmd/legion-store-check: (*check).bootProject uses TakeEpoch",
+	"cmd/legion-store-check: (*check).open uses store.OpenGated",
+	"cmd/legion-store-check: (*check).openCopy uses store.OpenGated",
+	"cmd/migration-rollback-check: applyReplayMigrations uses pg.Open",
 	"internal/agentsession/sessionlog: Open uses pg.Open",
-	"internal/app/admincmd: openMergeHistoryStore uses store.OpenGated",
-	"internal/app/admincmd: runMergeHistoryReport uses store.TransactWith READ ONLY",
 	"internal/daemon: run uses TakeEpoch",
 	"internal/daemon: run uses store.OpenGated",
 	"internal/platform/pg: (*Pool).Ping uses AcquireUngated",

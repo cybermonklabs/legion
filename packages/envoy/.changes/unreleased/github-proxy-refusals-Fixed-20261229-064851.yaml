@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The GitHub proxy (`/api/github/rest/`) no longer copies GitHub's error text into a refusal it
+  writes itself or into a log line. A token GitHub does not mint is refused 502 `GITHUB_UPSTREAM`
+  with "GitHub installation token could not be minted", and a read past the size limit names the
+  limit but no longer the endpoint. An answer GitHub gives to a read, a 404 among them, is still
+  relayed as GitHub sent it. The proxy's warnings, the one for stored facts it could not read
+  among them, name an error by its Go types, the site that logged it and, for a rate limit,
+  GitHub's status and the wait, never by its text. Every other refusal of the proxy keeps its
+  bytes, and the access-log line of each refusal names its code.
+time: 2026-12-29T06:48:51Z
+custom:
+    Issue: github-proxy-refusals

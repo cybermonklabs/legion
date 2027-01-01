@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
 )
 
@@ -86,8 +85,8 @@ func (c *commonFlags) validate() error {
 	if c.broker.Empty() {
 		return errors.New("--broker (or AGENT_SECRETS_URL) is required")
 	}
-	if cipherclient.ProxiedLocalhost(c.broker.Raw()) {
-		return fmt.Errorf("--broker (or AGENT_SECRETS_URL) %w", cipherclient.ErrProxiedLocalhost)
+	if err := c.broker.RefuseProxiedLocalhost("--broker (or AGENT_SECRETS_URL)"); err != nil {
+		return err
 	}
 	if c.tokenFile == "" {
 		return errors.New("--account-token-file (or AGENT_SECRETS_ACCOUNT_TOKEN_FILE) is required")

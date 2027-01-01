@@ -1,8 +1,13 @@
 package session
 
 import (
+	"context"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
@@ -65,4 +70,104 @@ func TestASessionAnotherListenerRegisteredAsTheFirstReadStartsIsListedOnceTheRea
 		t.Fatal("this copy holds the other listener's session before its read began: the order this row forces did not hold")
 	}
 	listedOnceComplete(t, r, window, waits, "ses_elsewhere")
+}
+
+type answeredStreams struct {
+	jetstream.JetStream
+	then atomic.Pointer[func()]
+}
+
+func (s *answeredStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := s.JetStream.Stream(ctx, name)
+	if then := s.then.Swap(nil); then != nil {
+		(*then)()
+	}
+	return stream, err
+}
+
+type heldEntryCache struct {
+	sessionCache
+	key     string
+	held    atomic.Bool
+	release chan struct{}
+}
+
+func (c *heldEntryCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
+	if c.held.Load() && entry.Key == c.key {
+		<-c.release
+	}
+	c.sessionCache.Apply(entry, read)
+}
+
+// TestACopyIsNotCaughtUpWhileItsWatchIsReadAnew: a session gains PRIV, another session registers after
+// it, and this listener's watch has brought neither. Its leader answers with the last of these writes.
+// Then the session's entry is written again and the watch starts anew: its scan has brought the other
+// session, and the copy still holds the entry without PRIV. It counts as caught up only once the scan
+// has ended.
+func TestACopyIsNotCaughtUpWhileItsWatchIsReadAnew(t *testing.T) {
+	t.Parallel()
+	const gaining, later = "ses_gaining", "ses_later"
+	client := setupNATS(t)
+	r, other := givenUpRegistry(t, client), givenUpRegistry(t, client)
+	put := func(id string, projects ...string) {
+		t.Helper()
+		if err := other.Put(id, SessionEntry{SelfSubscribed: true, MachineID: "other-machine", Projects: projects}); err != nil {
+			t.Fatalf("store %s's entry through the other listener: %v", id, err)
+		}
+	}
+	projects := func(id string) ([]string, bool) {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		row, found := r.cache.Get(id)
+		if !found {
+			return nil, false
+		}
+		return row.entry.Projects, true
+	}
+	put(gaining, "INFRA")
+	waitCaughtUp(t, "this copy to hold the session's first entry", r)
+	awaitFollowing(t, "this listener's first read to complete", r.watch())
+	r.watcher.End(testwait.Context(t))
+	kv := r.watcher.KV()
+	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
+	streams := &answeredStreams{JetStream: kv.Streams()}
+	scan := &heldEntryCache{sessionCache: sessionCache{r}, key: gaining, release: make(chan struct{})}
+	r.watcher = kvwatch.New("session registry", bus.NewKeyValue(kv.Legacy(), window, streams), scan, kvwatchtest.WithoutStreamProbe())
+	t.Cleanup(r.StopWatch)
+	release := sync.OnceFunc(func() { close(scan.release) })
+	t.Cleanup(release)
+	t.Cleanup(window.LetThrough)
+	window.Release()
+	r.watcher.Start()
+	awaitFollowing(t, "the watch that brings no later write to complete its read", r.watch())
+	put(gaining, "INFRA", "PRIV")
+	put(later, "INFRA")
+
+	anew := func() {
+		put(gaining, "INFRA", "PRIV")
+		scan.held.Store(true)
+		if err := r.Rewatch(testwait.Context(t), client.Conn); err != nil {
+			t.Errorf("read the watch anew: %v", err)
+			return
+		}
+		testwait.Until(t, "the new scan to bring the later session", func() (bool, bool) {
+			_, found := projects(later)
+			return found, found
+		})
+	}
+	streams.then.Store(&anew)
+	caughtUp, err := r.CaughtUp(testwait.Context(t), 0)
+	if t.Failed() {
+		t.FailNow()
+	}
+	if held, _ := projects(gaining); err != nil || caughtUp || !slices.Equal(held, []string{"INFRA"}) {
+		t.Fatalf("amid the new scan the copy is caught up: %t (%v), and names %v for the session; want it behind with INFRA alone", caughtUp, err, held)
+	}
+
+	release()
+	awaitFollowing(t, "the new scan to end", r.watch())
+	caughtUp, err = r.CaughtUp(testwait.Context(t), 0)
+	if held, _ := projects(gaining); err != nil || !caughtUp || !slices.Equal(held, []string{"INFRA", "PRIV"}) {
+		t.Fatalf("after the new scan the copy is caught up: %t (%v), and names %v for the session; want it caught up with INFRA and PRIV", caughtUp, err, held)
+	}
 }

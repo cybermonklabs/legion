@@ -309,7 +309,7 @@ func registrationBodies(t *testing.T, r *pauseDaemonRig, issue string, contract 
 	t.Helper()
 	bodies := map[string][]byte{}
 	for name, path := range map[string]string{"state": "/legion/v1/state", "record": "/legion/v1/issues/" + issue + "/record"} {
-		status, body := registrationRequest(t, r, path, contract)
+		status, body := untilStateAnswers(t, func() (int, []byte) { return registrationRequest(t, r, path, contract) })
 		if status != http.StatusOK {
 			t.Fatalf("%s at %d = %d: %s", path, contract, status, body)
 		}

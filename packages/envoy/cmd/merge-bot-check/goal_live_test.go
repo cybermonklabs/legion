@@ -109,6 +109,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 		searchReset                       time.Time
 		takeSearch                        bool
 		tokenLife                         int64
+		pullsLimitReset                   time.Duration
 	}
 	type liveReading struct {
 		goalReplay
@@ -121,6 +122,7 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	live := func(t *testing.T, fault liveFault, extra ...string) liveReading {
 		t.Helper()
 		clk := cmp.Or(fault.clock, clock.Real())
+		pullsLimitLifts := clk.Now().Add(2 * time.Hour)
 		var pullsCalls, stackReads, heldReads, expired atomic.Int64
 		var lowServed atomic.Bool
 		search := goalSearchBudget{clock: clk}
@@ -238,6 +240,12 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": map[string]any{"stack": stack}}}})
 			case strings.HasPrefix(path, "/repos/acme/widgets/commits/") && strings.HasSuffix(path, "/pulls"):
 				pullsCalls.Add(1)
+				if fault.pullsLimitReset > 0 && clk.Now().Before(pullsLimitLifts) {
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(clk.Now().Add(fault.pullsLimitReset).Unix(), 10))
+					http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+					return
+				}
 				sha := strings.TrimSuffix(strings.TrimPrefix(path, "/repos/acme/widgets/commits/"), "/pulls")
 				if fault.pullsFail != "" && (fault.pullsFail == sha || fault.pullsFail == "*") {
 					http.Error(w, `{"message":"Server Error"}`, http.StatusBadGateway)
@@ -553,6 +561,24 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			g := live(t, liveFault{clock: fake, searchLeft: tc.left, searchReset: fake.Now().Truncate(time.Second).Add(2 * time.Second), takeSearch: tc.take})
 			if g.code != 0 || g.searchRefusals != tc.wantRefused {
 				t.Errorf("%s: exit=%d (want 0), %d searches refused (want %d); output %s", tc.name, g.code, g.searchRefusals, tc.wantRefused, g.report())
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		reset time.Duration
+		calls int64
+		want  string
+	}{
+		{"commit reads refused for a rate limit for 2 hours", time.Minute, 4, "HTTP 403, refused for a rate limit 4 times"},
+		{"commit reads refused for a rate limit that resets past the deadline", 45 * time.Minute, 1, "would pass merge-bot-check's 30-minute deadline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			fake.MoveAtEachArm(t)
+			g := live(t, liveFault{clock: fake, pullsLimitReset: tc.reset})
+			if g.code != 3 || g.pullsCalls != tc.calls || !strings.Contains(g.stderr, "UNKNOWN: GitHub GET /repos/acme/widgets/commits/") || !strings.Contains(g.stderr, tc.want) || strings.Contains(g.stdout, "PASS") {
+				t.Errorf("exit=%d after %d commit reads; want 3 after %d, naming %q; output %s", g.code, g.pullsCalls, tc.calls, tc.want, g.report())
 			}
 		})
 	}

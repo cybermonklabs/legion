@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
+import type { TranscriptSources } from "@legion/contracts"
 import type { ChannelConnection } from "../src/channel-topics"
 import { type CodexDeliveries, NO_DELIVERIES } from "../src/codex/codex-inbox"
 
@@ -16,6 +17,7 @@ interface CodexKindsStreamOptions {
   readonly connection: ChannelConnection
   readonly sessionId: string
   readonly now: () => number
+  readonly transcriptSources: () => TranscriptSources
 }
 
 type StartStream = (options: CodexKindsStreamOptions) => CodexKindsStream

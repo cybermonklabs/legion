@@ -1,0 +1,22 @@
+# nats-loss-introspection-redirect-followed: a redirect takes a token's question and the account token to another address, whose answer counts as the broker's
+# package: ./internal/ciphertoken/
+# must fail: TestARedirectOfTheBrokersAddressIsNoAnswerAndTheQuestionGoesNoFurther
+--- a/packages/envoy/internal/ciphertoken/brokertoken.go
++++ b/packages/envoy/internal/ciphertoken/brokertoken.go
+@@ -23,7 +23,6 @@
+ 
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/ratelimit"
+-	"github.com/cybermonklabs/legion/packages/envoy/internal/redirects"
+ 	"github.com/cybermonklabs/legion/packages/envoy/internal/weborigin"
+ 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
+ )
+@@ -240,7 +239,7 @@
+ 		brokerURL: strings.TrimRight(options.BrokerURL, "/"),
+ 		account:   options.Account,
+ 		origins:   origins,
+-		http:      redirects.Refused(client),
++		http:      client,
+ 		arm:       options.WaitArm,
+ 		strategy:  rfc9449.NewDefaultStrategy(proofConfig{}, withoutNonces{options.Replay}),
+ 		address:   options.Address,

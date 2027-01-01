@@ -5,6 +5,7 @@ export const ORIGIN_MAIN = "refs/remotes/origin/main";
 interface Exit {
   code: number;
   stdout: string;
+  stderr: string;
 }
 
 export async function run(cmd: string[], accept: (code: number) => boolean): Promise<Exit> {
@@ -15,11 +16,11 @@ export async function run(cmd: string[], accept: (code: number) => boolean): Pro
     proc.exited,
   ]);
   if (!accept(code)) throw new Error(`${cmd.join(" ")} failed (${code}): ${stderr.trim()}`);
-  return { code, stdout };
+  return { code, stdout, stderr };
 }
 
 export const success = (code: number) => code === 0;
-const anyExit = () => true;
+export const anyExit = () => true;
 
 export class GitRepo {
   constructor(

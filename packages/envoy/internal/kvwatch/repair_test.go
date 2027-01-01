@@ -10,6 +10,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus/bustest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
@@ -173,7 +174,7 @@ func TestAWatcherRepairedAfterItsConsumerWentLogsOneWarn(t *testing.T) {
 	end := make(ending, 1)
 	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), into, answeredRewatch(t),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	if err := w.WaitReady(testwait.Context(t)); err != nil {
@@ -208,7 +209,7 @@ func TestAWatcherWhoseBucketIsGoneReportsOnlyWhenItsWaitPasses(t *testing.T) {
 	end := make(ending, 1)
 	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(), answeredRewatch(t),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	if err := w.WaitReady(testwait.Context(t)); err != nil {
@@ -256,7 +257,7 @@ func TestAWatcherNothingRepairsLogsWhenItsMinutePasses(t *testing.T) {
 	end := make(ending, 1)
 	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	if err := w.WaitReady(testwait.Context(t)); err != nil {
@@ -294,7 +295,7 @@ func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
 	end := make(ending, 1)
 	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(), answeredRewatch(t),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	t.Cleanup(w.Stop)
 	w.Start()
 	if err := w.WaitReady(testwait.Context(t)); err != nil {
@@ -343,7 +344,7 @@ func TestAWatcherStoppedOnPurposeLogsNeither(t *testing.T) {
 	logger, records := jsonLogger(t)
 	w := kvwatch.New("test cache", kv, newSeen(),
 		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
+		kvwatchtest.WithoutStreamProbe())
 	w.Start()
 	eventually(t, "the first scan", w.Ready)
 

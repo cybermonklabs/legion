@@ -1,14 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
-import {
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
+import { type HeldPress, useHeldThroughPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import {
   badgeMed,
@@ -20,7 +13,7 @@ import { DraftNaming } from "../refs/agent-registry";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
-import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-target";
+import { issueSummaryQuery, summarySpec, useReferenceQuery } from "../refs/reference-queries";
 import { RecordIssue } from "../refs/role-holders";
 import { type DispatchReferenceRoute, referenceHref } from "../refs/routes";
 import { documentSourceOf, readTextReferences, type TextSource } from "../refs/text-references";
@@ -125,37 +118,6 @@ export function useDraftPills(draft: string, source: DraftSource): readonly Refe
   }, [engine, issue, text, reading]);
 }
 
-const PRESS_ENDS = ["pointerup", "pointercancel", "contextmenu"] as const;
-
-function usePillsHeldThroughPress(pills: readonly ReferencePill[]): {
-  readonly drawn: readonly ReferencePill[];
-  readonly holdThroughPress: () => void;
-} {
-  const [held, setHeld] = useState<readonly ReferencePill[]>();
-  const drawn = held ?? pills;
-  const stopFollowing = useRef<(() => void) | undefined>(undefined);
-  const holdThroughPress = () => {
-    stopFollowing.current?.();
-    setHeld(drawn);
-    let release: number | undefined;
-    const stop = () => {
-      window.clearTimeout(release);
-      for (const end of PRESS_ENDS) window.removeEventListener(end, ended, true);
-      stopFollowing.current = undefined;
-    };
-    const ended = () => {
-      release ??= window.setTimeout(() => {
-        stop();
-        setHeld(undefined);
-      }, 0);
-    };
-    for (const end of PRESS_ENDS) window.addEventListener(end, ended, true);
-    stopFollowing.current = stop;
-  };
-  useEffect(() => () => stopFollowing.current?.(), []);
-  return { drawn, holdThroughPress };
-}
-
 function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   return (
@@ -181,10 +143,10 @@ export function DraftPills({
   holdOn,
   pills,
 }: {
-  holdOn: RefObject<(() => void) | undefined>;
+  holdOn: RefObject<((press: HeldPress) => void) | undefined>;
   pills: readonly ReferencePill[];
 }): ReactNode {
-  const { drawn, holdThroughPress } = usePillsHeldThroughPress(pills);
+  const { drawn, holdThroughPress } = useHeldThroughPress(pills);
   useLayoutEffect(() => {
     holdOn.current = holdThroughPress;
     return () => {

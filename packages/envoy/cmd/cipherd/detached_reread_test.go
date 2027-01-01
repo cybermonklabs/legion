@@ -20,6 +20,7 @@ import (
 const (
 	thePeersTold         = "the other pods were told to reread"
 	theDetachedWaitBegan = "the stop began waiting for the work run after its answer"
+	theKeptWaitBegan     = "the stop began waiting for the answers handed out before they were stored"
 )
 
 func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
@@ -63,8 +64,8 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 	testwait.Receive(t, "the reread run after the 202 to reach the store", entered)
 
 	shutdownReturned, stopped := make(chan struct{}), make(chan struct{})
-	var shutdownDeadline, waitDeadline time.Time
-	var shutdownHasDeadline, waitHasDeadline bool
+	var shutdownDeadline, waitDeadline, keptDeadline time.Time
+	var shutdownHasDeadline, waitHasDeadline, keptHasDeadline bool
 	go func() {
 		defer close(stopped)
 		stop(t.Context(), brokerStop{
@@ -81,6 +82,11 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 				waitDeadline, waitHasDeadline = ctx.Deadline()
 				ran.record(theDetachedWaitBegan)
 				return detached.Wait(ctx)
+			},
+			WaitKept: func(ctx context.Context) error {
+				keptDeadline, keptHasDeadline = ctx.Deadline()
+				ran.record(theKeptWaitBegan)
+				return nil
 			},
 			EndServing: func() { ran.record(theServingEnded) },
 			CloseStore: func() { ran.record(theStoreClosed) },
@@ -102,8 +108,11 @@ func TestStopWaitsForARereadRunAfterItsAnswer(t *testing.T) {
 		t.Fatalf("Shutdown deadline = %v (set=%t), WaitDetached deadline = %v (set=%t); want the same deadline for both",
 			shutdownDeadline, shutdownHasDeadline, waitDeadline, waitHasDeadline)
 	}
-	want := []string{theShutdownReturned, theDetachedWaitBegan, thePeersTold, theServingEnded, theStoreClosed}
+	want := []string{theShutdownReturned, theDetachedWaitBegan, thePeersTold, theKeptWaitBegan, theServingEnded, theStoreClosed}
 	if !ran.is(want...) {
-		t.Fatalf("the stop ran %s; want %s: the reread run after its answer finishes, and tells the other pods, before the serving context ends and the store closes", &ran, strings.Join(want, " -> "))
+		t.Fatalf("the stop ran %s; want %s: the reread run after its answer finishes, and tells the other pods, and the answers handed out first are stored, before the serving context ends and the store closes", &ran, strings.Join(want, " -> "))
+	}
+	if !keptHasDeadline || !keptDeadline.Equal(shutdownDeadline) {
+		t.Fatalf("WaitKept deadline = %v (set=%t); want the shutdown's %v", keptDeadline, keptHasDeadline, shutdownDeadline)
 	}
 }

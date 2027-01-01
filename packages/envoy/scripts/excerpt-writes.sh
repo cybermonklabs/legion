@@ -153,6 +153,8 @@ root="$(cd ../.. && pwd)"
 readonly root
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/port-file.sh
 . "$root/scripts/e2e/lib/port-file.sh"
+entry_fields=$(<"$root/packages/dispatch/e2e/acceptance/dispatch-lines.jq")
+readonly entry_fields
 
 list_items=0
 if ((large)); then
@@ -364,14 +366,13 @@ start_server() {
       DISPATCH_NATS_DISABLED=1
       DISPATCH_LISTEN_HOST=127.0.0.1
       DISPATCH_TEST_HOOKS=1
-      DISPATCH_TEST_HOLD_DECISIONS_STEP=1
     )
     export "${settings[@]}"
     exec python3 "$root/scripts/e2e/lib/held-port.py" exec --port-file "$scratch/port-$side" \
       --fd-env DISPATCH_LISTEN_FD \
       --pass PATH --pass HOME --pass TMPDIR --pass DATABASE_URL --pass DISPATCH_AGENT_TOKEN \
       --pass DISPATCH_IDENTITY --pass DISPATCH_IDENTITY_HEADER_TRUSTED --pass DISPATCH_NATS_DISABLED \
-      --pass DISPATCH_LISTEN_HOST --pass DISPATCH_TEST_HOOKS --pass DISPATCH_TEST_HOLD_DECISIONS_STEP \
+      --pass DISPATCH_LISTEN_HOST --pass DISPATCH_TEST_HOOKS \
       --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' \
       -- "$binary"
   ) >"$server_log" 2>&1 &
@@ -487,7 +488,15 @@ mention_xmins() {
 }
 
 deferral_line() {
-  grep -m 1 -E "it holds more blocks than a write indexes in its own request\".* artifact=$document_id version=$1 blocks=[0-9]+" "$server_log"
+  local line
+  line="$(jq -Rrn --arg doc "$document_id" --arg version "$1" "$entry_fields"'first(inputs | . as $raw
+    | line_fields
+    | select((.message | strings | endswith("it holds more blocks than a write indexes in its own request"))
+        and (.artifact | tostring) == $doc and (.version | tostring) == $version
+        and (.blocks | tostring | test("^[0-9]+$")))
+    | $raw)' "$server_log")" || return 1
+  [[ -n "$line" ]] || return 1
+  printf '%s\n' "$line"
 }
 
 drain_state() {

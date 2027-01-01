@@ -10,9 +10,10 @@
   With a token of another project (project Q, where the first is project P) each write on project P's objects is accepted too, but for the daemon script's step record, its rating, its experiment, its commits, its plan and its attestation, refused 403 `STEP_WRITER`, and its role holders, refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token's session is no daemon's.
   Its clear of project P's controller is refused 403 `ROLE_HOLDER_FORBIDDEN`, since that token is neither that project's daemon's nor a person's.
   Its four replies are refused 403 `ACTOR_SESSION_MISMATCH`, since they name the daemon's session and that token proves another.
-  `WriteHandoff` is refused 403 `HANDOFF_FORBIDDEN`: only the issue's own-project daemon with its broker token writes its step handoff.
   `OutageJoin` and `OutageEnd` are refused 403 `PROJECT_SCOPE`: that project's outage endpoint takes that project's token.
   Its `PostNoticeComment`, whose text ends in the marker of an outbox row and which names an artifact refusal, is refused 403 `NOTICE_DAEMON_REQUIRED`, since that token's session is no daemon's.
+  Task custody, launch execution, task waits, prepared-pull checks, run reports and workflow imports reject the control with 403 `RUN_REPORT_FORBIDDEN`.
+  Task-form plan selection rejects it with 403 `STEP_WRITER`, checked admission with 403 `STATUS_WRITE_NOT_PERMITTED`, and verified close with 403 `CLOSE_CALLER_FORBIDDEN`.
   An upload into another session's conversation is refused 403 `SESSION_SCOPE`;
   and `TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession`, under the tmux runtime with `dispatch_token_broker` on a tmux server of its own: the managing architect's pane runs `dispatch issue-update --status todo` on a triage child of its Legion root in a project under Dispatch's parent-status rule, and Dispatch accepts it as the pane's own session, which the daemon registered at the broker with a key of the pane's own; the same move with the shared bearer is refused 403 `STATUS_WRITE_NOT_PERMITTED`, and with another pane's key the broker trades nothing;
 
@@ -21,7 +22,11 @@
   Each test writes its tables to `TMPDIR` and logs their path.
   Each test the mode selects must print its own `--- PASS` line, which [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) reads, and a run whose go test exits 0 fails naming each test that printed none, since a skipped test and a `-run` that matches no test exit 0 too.
   go test's output is kept in a file under `TMPDIR`, whose path the run prints before go test starts.
-  The Envoy listener and GitHub are stand-ins that know no session and no installation, but for one role, whose holder the listener names as the daemon's own session.
+  The Envoy listener and GitHub are stand-ins.
+  The listener names the daemon's own session as the holder of one role.
+  When a delivery asks for any other session, the listener answers that the session is stopped, so Dispatch settles that delivery at its first try.
+  The GitHub stand-in serves one repository and installation for the document-only close fixture.
+  Its default branch points at the recorded result's commit.
   No test request reaches a cluster or a deployed instance of the broker, Dispatch or GitHub.
 
 For `scripts/red-at-base.sh`, the script prints `== <test>` for each test the mode selects before go test starts, and after go test `ok <test>` for each that printed its own `--- PASS` line or `FAIL <test>: <why>` for each that did not.
@@ -41,11 +46,22 @@ The export function disables xtrace only for the export.
 The rest of the script keeps the caller's tracing setting.
 `bash -x` prints no DSN credentials.
 
-## Marked writes and request addresses
+## Verified close
+
+The own-project daemon requests verified close on a separate document-only issue whose default-branch check has a standing pass.
+The proof reads back its verified disposition and confirms it has no cancellation-fold sequence.
+
+## Commands at the same time
+
+`TestARoleWritesEveryKindWithItsOwnToken` runs the `dispatch` commands that need no result of one another at the same time.
+Each of them reaches Dispatch through a recording proxy of its own, whose origin `DISPATCH_PROOF_ORIGINS` names, so the tables tell its requests from the others'.
+Every request in the tables must carry `DPoP` and an active token of the session that its client writes as.
+
+## Keyed writes and request addresses
 
 `TestARoleWritesEveryKindWithItsOwnToken` runs `daemonScript` with the daemon's project P token, then with the project Q control token.
-In each invocation, the script calls `SetStatusAt` and `SetStatusMarked`.
-Each marked write uses a fresh UUID, key round 0 and the sequence from a fresh `IssueRow` read.
-`HandOver` uses another fresh `IssueRow` read after the marked write.
+In each invocation, the script calls `SetStatusAt` and `SetStatusAtKeyed`.
+The keyed write uses a fresh UUID and the sequence from a fresh `IssueRow` read.
+`HandOver` uses another fresh `IssueRow` read after the keyed write.
 
 The request tables and the control's address check classify `/api/v1/` and `/api/v2/` paths by the same resource and project rules.

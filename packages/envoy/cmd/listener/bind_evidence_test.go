@@ -74,6 +74,24 @@ func TestABindKeepsItsFirstHolderReadUntilItSucceeds(t *testing.T) {
 	}
 }
 
+func TestAnAbandonedBindCannotChangeTheNextAcquisition(t *testing.T) {
+	t.Parallel()
+	holder := &bindEvidenceHolder{}
+	stopped := holder.acquire()
+	stopped.discard()
+	next := holder.acquire()
+	info := &nats.ConsumerInfo{PushBound: true, Config: nats.ConsumerConfig{DeliverSubject: "another-pod"}}
+	stopped.read(info, time.Now(), "")
+	stopped.bound("old-deliver-subject")
+	if holder.holderEpoch() != 0 || holder.evidence() != nil || holder.acquire() != next {
+		t.Fatal("the cancelled bind recorded a holder read or replaced the next acquisition")
+	}
+	next.bound("new-deliver-subject")
+	if got := holder.evidence(); got == nil || got.acquisition != next.ordinal || got.deliverSubject != "new-deliver-subject" {
+		t.Fatalf("the current bind did not record its evidence: %+v", got)
+	}
+}
+
 // The acquisition's first holder read precedes the mark in both rows. Completing the bind must
 // leave that later mark valid; a further holder read after the mark must invalidate it even though
 // the acquisition already kept its first holder as evidence.

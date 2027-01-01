@@ -10,6 +10,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/goroutinetest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
@@ -81,7 +82,7 @@ func TestAnAbandonedWatchersDiscardEnds(t *testing.T) {
 			_, kv := bucket(t, uri)
 			into := newSeen()
 			timers := &pending{}
-			w := kvwatch.New("test cache", kv, into, kvwatch.WithStreamProbeInterval(0),
+			w := kvwatch.New("test cache", kv, into, kvwatchtest.WithoutStreamProbe(),
 				kvwatch.WithAfterFunc(timers.afterFunc()))
 			t.Cleanup(w.Stop)
 			w.Start()

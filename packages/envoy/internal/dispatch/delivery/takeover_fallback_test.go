@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/natslayout"
 	"github.com/cybermonklabs/legion/packages/envoy/testnatsstream"
 )
 
@@ -36,7 +37,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 		default:
 		}
 	}
-	tuningFor(t).checked.Store(&checked)
+	setChecked(t, tuningFor(t), &checked)
 
 	grants := startDispatchGrantServer(t)
 	admin := grants.admin
@@ -234,7 +235,7 @@ type dispatchGrantServer struct {
 func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	t.Helper()
 	g := &dispatchGrantServer{
-		head:        natsgrant.Dispatch("fallback-machine"),
+		head:        natsgrant.Dispatch("fallback-machine", natslayout.StoreAccountWords()),
 		plainCreate: "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable,
 	}
 	if !slices.Contains(g.head.Publish, g.plainCreate) {

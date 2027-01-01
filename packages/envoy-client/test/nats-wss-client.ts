@@ -39,13 +39,16 @@ async function open(server: string): Promise<NatsConnection> {
         name: "transport-test",
         credential: { kind: "seed", seed: { value: seed, source: "test" } },
       }),
-      ...(process.env.NATS_TEST_DISCOVERY === "1"
+      ...(process.env["NATS_TEST_DISCOVERY"] === "1"
         ? {
             ignoreClusterUpdates: false,
             reconnectTimeWait: 100,
             reconnectJitter: 0,
             noRandomize: true,
           }
+        : {}),
+      ...(process.env["NATS_TEST_RECONNECT"] === "1"
+        ? { reconnectTimeWait: 100, reconnectJitter: 0, reconnectJitterTLS: 0 }
         : {}),
       timeout: 5_000,
     },
@@ -67,7 +70,7 @@ async function deliver(nc: NatsConnection): Promise<void> {
   const subject = `transport.test.${crypto.randomUUID().replaceAll("-", "")}`;
   const sub = nc.subscribe(subject);
   await nc.flush();
-  const advertised = process.env.NATS_TEST_ADVERTISEMENT;
+  const advertised = process.env["NATS_TEST_ADVERTISEMENT"];
   if (advertised !== undefined) {
     if (!(nc instanceof NatsConnectionImpl)) {
       throw new Error("the NATS connection has no server list");
@@ -83,12 +86,12 @@ async function deliver(nc: NatsConnection): Promise<void> {
       throw new Error("the server did not advertise its alternate address");
     }
     const listed = nc.protocol.servers.getServers().some((server) => server.listen === advertised);
-    if (listed !== (process.env.NATS_TEST_DISCOVERY === "1")) {
+    if (listed !== (process.env["NATS_TEST_DISCOVERY"] === "1")) {
       throw new Error("the NATS client did not apply the requested discovery setting");
     }
   }
-  const restarting = process.env.NATS_TEST_SERVER_RESTART === "1";
-  if (restarting || process.env.NATS_TEST_RECONNECT === "1") {
+  const restarting = process.env["NATS_TEST_SERVER_RESTART"] === "1";
+  if (restarting || process.env["NATS_TEST_RECONNECT"] === "1") {
     const configuredServer = nc.getServer();
     const reconnected = (async () => {
       for await (const status of nc.status()) {

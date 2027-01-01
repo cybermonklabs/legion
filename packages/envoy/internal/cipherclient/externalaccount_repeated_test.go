@@ -21,6 +21,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient/repeatprobe"
+	"github.com/cybermonklabs/legion/packages/envoy/roundtrip"
 	"github.com/cybermonklabs/legion/packages/envoy/testexec"
 )
 
@@ -271,7 +272,7 @@ func routedClient(t *testing.T, routes map[string]string) *http.Client {
 		}
 		to[host] = u
 	}
-	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	return &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		if standIn, ok := to[r.URL.Host]; ok {
 			r = r.Clone(r.Context())
 			r.URL.Scheme, r.URL.Host, r.Host = standIn.Scheme, standIn.Host, standIn.Host

@@ -117,16 +117,6 @@ func PointerKinds() []string {
 	return kinds
 }
 
-func PlacementKinds() []string {
-	kinds := make([]string, 0, len(pointerRules))
-	for _, rule := range pointerRules {
-		if rule.placement {
-			kinds = append(kinds, rule.kind)
-		}
-	}
-	return kinds
-}
-
 func InvokedSeqSQL(idExpr string) string {
 	return `(select min(invoked.seq) from graph_tuples invoked
 		where invoked.from_kind = '` + KindLens + `' and invoked.from_id = ` + idExpr + `

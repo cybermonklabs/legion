@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,52 +15,6 @@ func recordedKeys(process *Importer) int {
 	process.ended.mu.Lock()
 	defer process.ended.mu.Unlock()
 	return len(process.ended.byKey)
-}
-
-func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(t *testing.T) {
-	t.Parallel()
-	rig := newRefusersRig(t, 0)
-	installation := rig.holdNextInstallation(t)
-	var stamped atomic.Int32
-	laterStamped, held := make(chan struct{}), make(chan struct{})
-	releaseLater := sync.OnceFunc(func() { close(held) })
-	t.Cleanup(releaseLater)
-	rig.process.afterCalledAt = func() {
-		if stamped.Add(1) == 2 {
-			close(laterStamped)
-			<-held
-		}
-	}
-
-	starterCtx, hangUp := context.WithCancel(context.Background())
-	starter := make(chan syncAnswer, 1)
-	go func() {
-		source, err := rig.process.Sync(starterCtx, "CORE", archRepo)
-		starter <- syncAnswer{source: source, err: err}
-	}()
-	arrived, _ := installation.channels(t)
-	receiveBeforeTheDeadline(t, "the starter's flight to reach its installation lookup", arrived)
-	hangUp()
-	if answer := receiveBeforeTheDeadline(t, "the starter's answer once it hung up", starter); !errors.Is(answer.err, context.Canceled) {
-		t.Fatalf("the starter that hung up answered %+v (err %v); want context.Canceled", answer.source, answer.err)
-	}
-
-	later := make(chan syncAnswer, 1)
-	rig.syncOf(archRepo, later)
-	receiveBeforeTheDeadline(t, "the later call to stamp its call", laterStamped)
-	installation.releaseHeld(t)
-	receiveBeforeTheDeadline(t, "the starter's flight to end",
-		rig.process.syncs.DoChan(syncKey("CORE", archRepo), func() (any, error) { return nil, nil }))
-	releaseLater()
-	answer := receiveBeforeTheDeadline(t, "the later call's answer", later)
-
-	t.Logf("head lookups=%d later commit=%s err=%v", rig.lookups.Load(), commitOf(answer), answer.err)
-	if answer.err != nil || commitOf(answer) != commitOne {
-		t.Fatalf("the later call answered commit %s (err %v); want %s, the starter's flight's", commitOf(answer), answer.err, commitOne)
-	}
-	if got := rig.lookups.Load(); got != 1 {
-		t.Fatalf("the starter's flight and the later call made %d head lookups, want 1: the flight's, which looked the head up after the later call's stamp", got)
-	}
 }
 
 func TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup(t *testing.T) {

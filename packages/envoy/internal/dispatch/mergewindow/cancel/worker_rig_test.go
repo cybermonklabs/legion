@@ -24,6 +24,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/clock/clocktest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
@@ -74,7 +75,7 @@ func (r *rig) worker(name string, db cancel.DB) *cancel.Worker {
 	r.t.Cleanup(transport.CloseIdleConnections)
 	client, err := githubapp.NewCancelClient(&auth.AppConfig{ID: testAppID, ClientID: testClientID, PEM: r.pem}, r.gh.server.URL,
 		githubapp.WithHTTPClient(&http.Client{Transport: namedTransport{name: name, base: transport}}),
-		githubapp.WithLimits(r.limits), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(r.t)))
+		githubapp.WithLimits(r.limits), githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(r.t)))
 	if err != nil {
 		r.t.Fatalf("new cancel client: %v", err)
 	}

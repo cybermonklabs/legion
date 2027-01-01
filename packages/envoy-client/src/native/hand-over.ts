@@ -1,9 +1,20 @@
 import type { Envelope } from "@legion/contracts";
 import type { RoleCatchupAnswer, RoleMailCopy } from "@legion/contracts/envoy-native";
-import type { RefusalReason, RoleItem, RoleWord } from "./host";
-
-export const HOST_CALLS_MAX = 16;
-export const PUT_OFF_MS = 5_000;
+import type { HostWord, RefusalReason, RoleItem } from "./host";
+import {
+  EMPTY_ROW,
+  type Entry,
+  forget,
+  forgetFrom,
+  isWaiting,
+  markFailed,
+  type Named,
+  giveNext as nextOf,
+  put,
+  type Row,
+  reached,
+  takeWord,
+} from "./row";
 
 type RoleMailPage = Extract<RoleCatchupAnswer, { readonly result: "page" }>;
 
@@ -22,55 +33,37 @@ export type Ending = { readonly copy: string; readonly seq: bigint } & (
   | { readonly kind: "refuse"; readonly reason: RefusalReason }
 );
 
-type Place =
-  | { readonly kind: "waiting" | "put-off" | "gone" }
-  | { readonly kind: "open"; readonly call: number; readonly old: boolean };
-
-interface Entry {
-  readonly item: RoleItem;
-  readonly place: Place;
-  readonly since?: number;
-  readonly refused?: boolean;
-  readonly failed?: true;
-}
-
-export interface HandOver {
+export interface HandOver extends Row<RoleItem> {
   readonly held: boolean;
   readonly isOfOther: boolean;
-  readonly row: readonly Entry[];
   readonly endings: readonly Ending[];
   readonly endedInRead: ReadonlySet<string>;
   readonly toldNewer: ReadonlySet<string>;
-  readonly savedGap: number;
-  readonly calls: number;
-  readonly answeredAt: number;
-  readonly paused: boolean;
+  readonly shownGaps: ReadonlySet<number>;
+  readonly heldAtGap: ReadonlySet<string>;
   readonly reading: boolean;
   readonly next: bigint | undefined;
   readonly owed: boolean;
+  readonly isStale: boolean;
   readonly asked: boolean;
 }
 
-const WAITING: Place = { kind: "waiting" };
-const PUT_OFF: Place = { kind: "put-off" };
-const GONE: Place = { kind: "gone" };
 const NONE: ReadonlySet<string> = new Set();
 
 export function newHandOver(): HandOver {
   return {
+    ...EMPTY_ROW,
     held: false,
     isOfOther: false,
-    row: [],
     endings: [],
     endedInRead: NONE,
     toldNewer: NONE,
-    savedGap: 0,
-    calls: 0,
-    answeredAt: 0,
-    paused: false,
+    shownGaps: new Set(),
+    heldAtGap: NONE,
     reading: false,
     next: undefined,
     owed: false,
+    isStale: false,
     asked: false,
   };
 }
@@ -78,16 +71,12 @@ export function newHandOver(): HandOver {
 export function cut(state: HandOver): HandOver {
   return {
     ...state,
-    row: state.row
-      .map(
-        (entry): Entry =>
-          entry.place.kind === "open" ? { ...entry, place: { ...entry.place, old: true } } : entry
-      )
-      .flatMap(forgotten),
+    ...forget(state, isCopy),
     endedInRead: NONE,
     reading: false,
     next: undefined,
     owed: true,
+    isStale: true,
     asked: false,
   };
 }
@@ -97,14 +86,12 @@ export function hold(state: HandOver): HandOver {
 }
 
 export function lose(state: HandOver): HandOver {
-  const { row, ...rest } = cut(state);
+  const left = cut(state);
   return {
-    ...rest,
-    row: row.map(({ item, place, since }) => ({
-      item,
-      place,
-      ...(place.kind === "open" && since !== undefined ? { since } : {}),
-    })),
+    ...left,
+    entries: left.entries.map(({ key, item, place, since }) =>
+      untimed({ key, item, place, since })
+    ),
     held: false,
     toldNewer: NONE,
   };
@@ -122,12 +109,10 @@ export function readWanted(state: HandOver): bigint | undefined {
   if (!state.held || state.reading) return undefined;
   if (state.owed) return 0n;
   if (state.next !== undefined) {
-    const held = reached(state.row).some(
-      ({ place }) => place.kind === "waiting" || place.kind === "put-off"
-    );
-    return held ? undefined : state.next;
+    const isFull = reached(state.entries).some(({ place }) => place.kind !== "open");
+    return isFull ? undefined : state.next;
   }
-  return state.asked && !state.row.some(isWaiting) ? 0n : undefined;
+  return state.asked && !state.entries.some(isWaiting) ? 0n : undefined;
 }
 
 export function startRead(state: HandOver): { readonly state: HandOver; readonly after: bigint } {
@@ -141,7 +126,7 @@ export function repeatRead(state: HandOver, after: bigint): HandOver {
 }
 
 export function takePage(
-  state: HandOver,
+  before: HandOver,
   after: bigint,
   page: RoleMailPage,
   read: (mail: RoleMailCopy) => CopyReading
@@ -149,70 +134,75 @@ export function takePage(
   readonly state: HandOver;
   readonly refusals: readonly Extract<Ending, { kind: "refuse" }>[];
   readonly newer: readonly NewerCopy[];
+  readonly isDropped: boolean;
 } {
-  if (state.owed && after !== 0n) {
-    return { state: { ...state, reading: false }, refusals: [], newer: [] };
+  const { gap_at } = page;
+  const isNewGap = gap_at !== null && !before.shownGaps.has(gap_at);
+  const state = isNewGap ? putGap(before, gap_at) : before;
+  const isDropped = isNewGap && after !== 0n;
+  if (after !== 0n && (isDropped || state.owed)) {
+    const again = { ...state, reading: false, next: undefined, owed: true };
+    return { state: again, refusals: [], newer: [], isDropped };
   }
   const end = page.more ? page.next : undefined;
   const brought = new Set(page.copies.map((mail) => mail.copy));
-  const row = state.row.filter(({ item, place }) => {
+  const entries = state.entries.filter(({ item, place }) => {
     if (place.kind !== "gone" || item.kind === "gap") return true;
     const { copy, seq } = item.mail;
     return brought.has(copy) || seq <= after || (end !== undefined && seq > end);
   });
+  const heldAtGap = new Set(
+    entries.map(({ key }) => key).filter((key) => state.heldAtGap.has(key))
+  );
   const inWork = new Set([...state.endings.map((end) => end.copy), ...state.endedInRead]);
-  for (const { item, place } of row) {
-    if (item.kind === "copy" && place.kind !== "gone") inWork.add(item.mail.copy);
+  for (const { item, place } of entries) {
+    if (item.kind !== "gap" && place.kind !== "gone") inWork.add(item.mail.copy);
   }
+  const known: Named<RoleItem>[] = [];
   const refusals: Extract<Ending, { kind: "refuse" }>[] = [];
   const newer: NewerCopy[] = [];
+  const toldNewer = new Set(state.toldNewer);
   for (const mail of page.copies) {
     if (inWork.has(mail.copy)) continue;
+    inWork.add(mail.copy);
     const reading = read(mail);
     if ("newer" in reading) {
-      if (!state.toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
+      if (!toldNewer.has(mail.copy)) newer.push({ mail, format: reading.newer });
+      toldNewer.add(mail.copy);
     } else if ("known" in reading) {
-      put(row, { kind: "copy", mail, envelope: reading.known }, state.paused);
-    } else refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
+      known.push({ key: mail.copy, item: { kind: "copy", mail, envelope: reading.known } });
+    } else if (reading.never.kind === "unreadable") {
+      known.push({ key: mail.copy, item: { kind: "unreadable", mail } });
+    } else {
+      refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
+    }
   }
-  putGap(row, page.gap_at, state.savedGap);
   return {
     state: {
       ...state,
-      row,
+      ...put({ ...state, entries }, known, inOrder(heldAtGap)),
+      heldAtGap,
       endings: [...state.endings, ...refusals],
-      toldNewer: new Set([...state.toldNewer, ...newer.map(({ mail }) => mail.copy)]),
+      toldNewer,
       reading: false,
       next: end,
       owed: false,
+      isStale: false,
     },
     refusals,
     newer,
+    isDropped,
   };
 }
 
-function put(row: Entry[], item: Extract<RoleItem, { kind: "copy" }>, paused: boolean): void {
-  const { mail } = item;
-  const gone = row.findIndex((entry) => isGone(entry, mail));
-  const old = row[gone];
-  const entry: Entry = { ...old, item, place: old !== undefined && paused ? PUT_OFF : WAITING };
-  if (old?.item.kind === "copy" && old.item.mail.seq === mail.seq) {
-    row[gone] = entry;
-    return;
-  }
-  if (old !== undefined) row.splice(gone, 1);
-  const at = row.findIndex((other) => other.item.kind === "copy" && other.item.mail.seq > mail.seq);
-  row.splice(at === -1 ? row.length : at, 0, entry);
-}
-
-function putGap(row: Entry[], at: number | null, saved: number): void {
-  if (at === null || at <= saved) return;
-  if (row.some(({ item }) => item.kind === "gap" && item.at === at)) return;
-  const before = row.findIndex(({ place }) => place.kind === "waiting" || place.kind === "gone");
-  row.splice(before === -1 ? row.length : before, 0, {
-    item: { kind: "gap", at },
-    place: WAITING,
-  });
+function putGap(state: HandOver, at: number): HandOver {
+  const row = put(state, [{ key: `gap ${at}`, item: { kind: "gap", at } }], () => false);
+  return {
+    ...state,
+    ...row,
+    shownGaps: new Set([...state.shownGaps, at]),
+    heldAtGap: new Set(state.entries.map((entry) => entry.key)),
+  };
 }
 
 export function giveNext(
@@ -223,85 +213,46 @@ export function giveNext(
   readonly give?: { readonly call: number; readonly item: RoleItem };
   readonly at?: number;
 } {
-  if (!state.held) return { state };
-  let { row } = state;
-  if (state.paused) {
-    const first = row.findIndex(({ place }) => place.kind === "put-off" || place.kind === "gone");
-    if (first !== -1 && row.slice(first).some(({ place }) => place.kind === "open"))
-      return { state };
-    const at = state.answeredAt + PUT_OFF_MS;
-    if (now < at) return { state, at };
-    row = row.map((entry) =>
-      entry.place.kind === "put-off" ? { ...entry, place: WAITING } : entry
-    );
-  }
-  const open = row.filter(({ place }) => place.kind === "open").length;
-  const index = reached(row).findIndex(isWaiting);
-  const entry = row[index];
-  if (entry === undefined || open >= HOST_CALLS_MAX) return { state };
-  const call = state.calls + 1;
-  return {
-    state: {
-      ...state,
-      row: replaced(row, index, {
-        ...entry,
-        place: { kind: "open", call, old: false },
-        since: entry.since ?? now,
-      }),
-      calls: call,
-      paused: false,
-    },
-    give: { call, item: entry.item },
-  };
-}
-
-function reread(state: HandOver, row: readonly Entry[], index: number): HandOver {
-  return {
-    ...state,
-    row: row.flatMap((entry, at) => (at < index ? [entry] : forgotten(entry))),
-    next: undefined,
-    owed: true,
-  };
-}
-
-function forgotten(entry: Entry): Entry[] {
-  if (entry.item.kind === "gap" || entry.place.kind === "open") return [entry];
-  return entry.place.kind === "waiting" ? [] : [{ ...entry, place: GONE }];
+  if (!state.held || state.isStale) return { state };
+  const { row, ...next } = nextOf(state, now);
+  return { ...next, state: { ...state, ...row } };
 }
 
 export function takeAnswer(
   state: HandOver,
   call: number,
-  word: RoleWord,
+  word: HostWord,
   now: number
 ): { readonly state: HandOver; readonly end?: Ending } {
-  const index = state.row.findIndex(({ place }) => place.kind === "open" && place.call === call);
-  const entry = state.row[index];
-  if (entry?.place.kind !== "open") return { state };
-  const { item } = entry;
-  const answered = { ...state, answeredAt: now };
-  const refused = item.kind === "gap" && typeof word !== "string";
-  if (word === "not-now" || refused) {
-    const { since, ...rest } = entry;
-    const left = state.held && since !== undefined ? { ...rest, since } : rest;
-    const row = replaced(state.row, index, { ...left, place: PUT_OFF, refused });
-    const putOff = { ...answered, paused: true };
-    const kept =
-      item.kind === "gap" ||
-      (!entry.place.old && !state.row.slice(0, index).some(({ place }) => place.kind === "gone"));
-    return { state: state.held && kept ? { ...putOff, row } : reread(putOff, row, index) };
+  const { row, taken } = takeWord(state, call, word, now, isCopy);
+  if (taken === undefined) return { state };
+  const { item, index, goes } = taken;
+  const answered = { ...state, ...row };
+  if (goes !== "ended") {
+    if (state.held && (goes === "from memory" || !isCopy(item))) return { state: answered };
+    const left = state.held
+      ? row
+      : {
+          ...row,
+          entries: row.entries.map((entry, at) => (at === index ? untimed(entry) : entry)),
+        };
+    return {
+      state: { ...answered, ...forgetFrom(left, index, isCopy), next: undefined, owed: true },
+    };
   }
-  const row = state.row.filter((other) => other !== entry);
-  if (item.kind === "gap") {
-    return { state: { ...answered, row, savedGap: Math.max(state.savedGap, item.at) } };
-  }
-  if (state.isOfOther) return { state: { ...answered, row } };
+  if (item.kind === "gap" || state.isOfOther) return { state: answered };
   const { copy, seq } = item.mail;
+  const reason = item.kind === "unreadable" ? { kind: item.kind } : refusalOf(word);
   const end: Ending =
-    typeof word === "string"
-      ? { kind: "receipt", copy, seq }
-      : { kind: "refuse", copy, seq, reason: word.never };
-  return { state: { ...answered, row, endings: [...state.endings, end] }, end };
+    reason === undefined ? { kind: "receipt", copy, seq } : { kind: "refuse", copy, seq, reason };
+  return { state: { ...answered, endings: [...state.endings, end] }, end };
+}
+
+function refusalOf(word: HostWord): RefusalReason | undefined {
+  if (word === "handled" || word === "handled-before") return undefined;
+  return typeof word === "string"
+    ? { kind: "host_refused" }
+    : { kind: "agent_input_refused", case: word.never };
 }
 
 export function takeFailure(
@@ -309,12 +260,8 @@ export function takeFailure(
   call: number,
   now: number
 ): { readonly state: HandOver; readonly isNews: boolean } {
-  const isOfCall = ({ place }: Entry) => place.kind === "open" && place.call === call;
-  const isNews = !state.row.some((entry) => isOfCall(entry) && entry.failed);
-  const row = state.row.map((entry) =>
-    isOfCall(entry) ? { ...entry, failed: true as const } : entry
-  );
-  return { state: takeAnswer({ ...state, row }, call, "not-now", now).state, isNews };
+  const { row, isNews } = markFailed(state, call);
+  return { state: takeAnswer({ ...state, ...row }, call, "not-now", now).state, isNews };
 }
 
 export function ended(state: HandOver, copy: string): HandOver {
@@ -325,34 +272,20 @@ export function ended(state: HandOver, copy: string): HandOver {
   };
 }
 
-export function hostSince(state: HandOver): number | undefined {
-  const times = state.row.flatMap(({ since }) => (since === undefined ? [] : [since]));
-  return times.length === 0 ? undefined : Math.min(...times);
+function isCopy({ kind }: RoleItem): boolean {
+  return kind !== "gap";
 }
 
-export function refusedGapSince(state: HandOver): number | undefined {
-  return state.row.find(({ refused }) => refused)?.since;
+function inOrder(heldAtGap: ReadonlySet<string>): (one: RoleItem, other: RoleItem) => boolean {
+  const seqOf = (item: RoleItem) =>
+    item.kind === "gap" || heldAtGap.has(item.mail.copy) ? undefined : item.mail.seq;
+  return (one, other) => {
+    const seq = seqOf(one);
+    const next = seqOf(other);
+    return seq !== undefined && next !== undefined && seq < next;
+  };
 }
 
-export function hostIsDone(state: HandOver): boolean {
-  return !state.row.some(({ place }) => place.kind === "open");
-}
-
-function reached(row: readonly Entry[]): readonly Entry[] {
-  const gone = row.findIndex(({ place }) => place.kind === "gone");
-  return gone === -1 ? row : row.slice(0, gone);
-}
-
-function isWaiting(entry: Entry): boolean {
-  return entry.place.kind === "waiting";
-}
-
-function isGone(entry: Entry | undefined, mail: RoleMailCopy): boolean {
-  return (
-    entry?.place.kind === "gone" && entry.item.kind === "copy" && entry.item.mail.copy === mail.copy
-  );
-}
-
-function replaced(row: readonly Entry[], index: number, entry: Entry): readonly Entry[] {
-  return row.map((other, at) => (at === index ? entry : other));
+function untimed(entry: Entry<RoleItem>): Entry<RoleItem> {
+  return entry.place.kind === "open" ? entry : { ...entry, since: undefined };
 }

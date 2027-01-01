@@ -1,0 +1,159 @@
+name: Store Check Image
+
+on:
+  pull_request:
+    paths:
+      - packages/daemon/cmd/legion-store-check/**
+      - packages/daemon/docker/store-check.Dockerfile
+      - packages/daemon/internal/record/**
+      - packages/daemon/internal/store/**
+      - .github/scripts/repo-paths.sh
+      - .github/workflows/store-check-image.yaml
+      - go.mod
+  push:
+    branches: [main]
+    paths:
+      - packages/daemon/cmd/legion-store-check/**
+      - packages/daemon/docker/store-check.Dockerfile
+      - packages/daemon/internal/**
+      - .github/scripts/repo-paths.sh
+      - .github/workflows/store-check-image.yaml
+      - go.mod
+  workflow_dispatch:
+
+concurrency:
+  group: store-check-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # An expression compares strings ignoring case, so github.ref == 'refs/heads/main' also holds
+  # on a branch named Main.
+  ref:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      main: ${{ steps.ref.outputs.main }}
+    steps:
+      - id: ref
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
+          echo "main=$main" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: ref
+    if: needs.ref.outputs.main == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build without pushing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/daemon/docker/store-check.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: false
+          tags: store-check:sha-${{ env.BUILT_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.BUILT_SHA }}
+
+  publish:
+    needs: ref
+    if: needs.ref.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      BUILT_SHA: ${{ github.sha }}
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          persist-credentials: false
+
+      - name: Derive the image repository
+        id: image
+        run: |
+          image=$(.github/scripts/repo-paths.sh store_check_image)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/daemon/docker/store-check.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ env.IMAGE }}:sha-${{ env.BUILT_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.BUILT_SHA }}
+
+  attest:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.publish.outputs.image }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
+
+      - name: Record the pin
+        env:
+          REF: ${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}
+        run: |
+          {
+            echo "### Store check image"
+            echo
+            echo "\`$REF\`"
+          } >> "$GITHUB_STEP_SUMMARY"

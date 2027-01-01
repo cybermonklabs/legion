@@ -8,6 +8,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/architecture/notes"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/rank"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/fold"
 )
@@ -324,7 +325,7 @@ func (p *seedPlan) planComponents() {
 func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)
-	states := []string{"open", "answered", "resolved"}
+	states := pmdoc.AskStateChoices
 	var pickIssue func() int
 	if s.expertPress {
 		pickIssue = p.expertPressIssuePicker(true)

@@ -71,7 +71,7 @@ func (*Tracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) 
 func (t *Tracer) trace(ctx context.Context, sql string, args []any) {
 	refused := treelock.ProjectRead(ctx) != nil
 	held := treelock.HeldOf(ctx)
-	taken := held != nil && held.Mark()
+	taken := held != nil && held.Taken()
 	t.mu.Lock()
 	t.sent++
 	t.mu.Unlock()

@@ -627,8 +627,8 @@ func TestTheRegularStepAndThePreviousReleaseKeepEachOthersProgress(t *testing.T)
 }
 
 // TestTheRegularStepStartsFromThePreviousReleasesProgressWhereItStandsForTheRule: at its first
-// pass, with no progress of its own, the regular deploy runs step lists from the progress the
-// previous release keeps as "runs/deploy" minus the overlap where that progress is later than the
+// pass, with no progress of its own, the pull request checks listing starts from the progress the
+// previous release keeps as "runs/pr_checks" minus the overlap where that progress is later than the
 // settings' last save by more than previousRunsProgressMargin and no run it would skip holds job
 // rows another rule derived, and from the backfill window otherwise: where the save came after
 // that progress, where it came less than the margin before it, where a pass of the previous

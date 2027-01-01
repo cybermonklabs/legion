@@ -96,9 +96,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "control: the movement of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.MarkIssueMoved(ctx, tx, "LEGION-999", at))
 		}},
-		{name: "its stalled tree told", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkTreeStalledTold(ctx, tx, key, at))
-		}, marks: true},
 		{name: "its merge snapshot", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			if _, err := store.PutMergeSnapshot(ctx, tx, key, merge); err != nil {
 				t.Fatal(err)
@@ -282,7 +279,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 				must(t, store.PutDispatchIssue(ctx, tx, reading))
 				sql(`insert into dispatch_issue_refills (project) values ('LEGION') on conflict (project) do update set refilled_at = null`)(t, ctx, tx)
 			}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-				_, _, err := store.TakeDispatchRefill(ctx, tx, "LEGION")
+				_, _, err := store.TakeDispatchRefill(ctx, tx, "LEGION", nil)
 				must(t, err)
 			}, marks: true},
 		{name: "a root's ask", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {

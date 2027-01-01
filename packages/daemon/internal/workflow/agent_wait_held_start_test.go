@@ -26,7 +26,7 @@ const legacyWaitConversionStamp = 20261218200127
 
 const attestationBlockIdentityStamp = 20261222161400
 
-var seedReadColumns = map[int]bool{20261224115612: true, 20261224115613: true, 20261224115614: true}
+var seedReadColumns = map[int]bool{20261224115612: true, 20261224115613: true, 20261224115614: true, 20261228153509: true, 20261228153523: true}
 
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
@@ -121,6 +121,22 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	return pool, st
 }
 
+func legacyWaitRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
+	t.Helper()
+	root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Generation: 1,
+		Phase: phase.Implementing, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"}
+	legacyRoot(t, pool, root.Key, root.Phase, nil, "in_progress")
+	return root
+}
+
+func legacyWaitChild(t *testing.T, pool *pgxpool.Pool, child record.Issue) {
+	t.Helper()
+	execSQL(t, pool, `insert into issues (key, tree, project, title, parent, phase, generation, status, rank, last_dispatch_seq,
+		repo, default_branch, github_repo) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		child.Key, child.Tree, child.Project, child.Title, child.Parent, string(child.Phase), int64(child.Generation), child.Status,
+		child.Rank, child.LastDispatchSeq, child.Repo, child.DefaultBranch, child.GitHubRepo)
+}
+
 func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 	t.Parallel()
 	busy := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
@@ -176,18 +192,26 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		t.Parallel()
 		pool, st := poolBeforeTheLegacyWaitConversion(t)
 		engine, _ := waitEngine()
-		root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
-		seedKeyed(t, pool, root.Key, root.Generation,
-			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+		root := legacyWaitRoot(t, pool)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &stepClock)
+			ctx, gen := t.Context(), int64(root.Generation)
+			if err := seedLegacyAgentWaitPlan(ctx, tx, root, treeRoleToken(t, root.Key, claim.RoleArchitect), 1); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, $2, 'x', 1, 'implementer', 'implementation', 'k', 'k'),
+				       ($1, $2, 'y', 1, 'implementer', 'implementation', 'k', 'k'),
+				       ($1, $2, 'z', 1, 'implementer', 'implementation', '', 'implementer'),
+				       ($1, $2, 'z', 2, 'reviewer', 'review', '', 'reviewer')`, root.Key, gen); err != nil {
+				return err
+			}
+			return nil
 		})
 		var mark int64
-		if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks where issue = $1 and generation = $2 and task = 'y' and step_wait = 'agent'`,
-			root.Key, int64(root.Generation)).Scan(&mark); err != nil || mark != 0 {
-			t.Fatalf("y's row reads mark %d (%v) before the deploy, want a wait for its agent with mark 0: the case is not seeded", mark, err)
+		if err := pool.QueryRow(t.Context(), `select agent_wait_effect from plan_tasks
+			where issue = $1 and generation = $2 and task = 'y' and step_wait = 'agent' and step_wait_since = $3`,
+			root.Key, int64(root.Generation), stepClock).Scan(&mark); err != nil || mark != 0 {
+			t.Fatalf("y's row reads mark %d (%v) before the deploy, want its wait since %s with mark 0: the case is not seeded", mark, err, stepClock)
 		}
 		if _, err := st.Migrate(t.Context()); err != nil {
 			t.Fatalf("deploy: %v", err)
@@ -208,20 +232,27 @@ func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
 	ctx := t.Context()
 	pool, st := poolBeforeTheLegacyWaitConversion(t)
 	engine, _ := waitEngine()
-	root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
+	root := legacyWaitRoot(t, pool)
 	owner := stepChildRecord("LEGION-209", phase.Implementing, nil)
-	seedIssue(t, pool, owner)
+	legacyWaitChild(t, pool, owner)
 	seedWakeClaimOf(t, pool, owner.Key, claim.RoleArchitect, "session-owner", 0)
 	architectLive(t, pool, owner.Key)
 	child := stepChildRecord("LEGION-210", phase.Testing, nil)
 	child.Parent = &owner.Key
-	seedIssue(t, pool, child)
-	seedKeyed(t, pool, child.Key, child.Generation,
-		keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
-		keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
-		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	legacyWaitChild(t, pool, child)
+	// This database predates the columns that the current plan writer requires.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.store.SetStepWait(ctx, tx, child.Key, child.Generation, "y", record.StepWaitAgent, &stepClock)
+		if err := seedLegacyAgentWaitPlan(ctx, tx, child, treeRoleToken(t, owner.Key, claim.RoleArchitect), 2); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+			values ($1, $2, 'x', 1, 'implementer', 'implementation', '', 'implementer'),
+			       ($1, $2, 'x', 2, 'tester', 'testing', 'k', 'k'),
+			       ($1, $2, 'y', 1, 'implementer', 'implementation', '', 'implementer'),
+			       ($1, $2, 'y', 2, 'tester', 'testing', 'k', 'k'),
+			       ($1, $2, 'z', 1, 'implementer', 'implementation', '', 'implementer'),
+			       ($1, $2, 'z', 2, 'reviewer', 'review', '', 'reviewer')`, child.Key, int64(child.Generation))
+		return err
 	})
 
 	var legacyMark int64
@@ -259,4 +290,21 @@ func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
 	if wantOwner := treeRoleToken(t, owner.Key, claim.RoleArchitect); count != 1 || gotOwner != wantOwner {
 		t.Fatalf("the obligation table holds %d starts of %s with owner %q, want one with owner %q", count, subject, gotOwner, wantOwner)
 	}
+}
+
+func seedLegacyAgentWaitPlan(ctx context.Context, tx pgx.Tx, issue record.Issue, architect string, position int) error {
+	gen := int64(issue.Generation)
+	if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ($1, $2, 1, 'owner', $3, $4, $5)`, issue.Key, gen, planArtifact, architect, stepClock); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into plan_tasks
+		(issue, generation, task, plan_version, block_text, needs, state, running_kind, position, step_wait, step_wait_since)
+		values ($1, $2, 'x', 1, 'Do x.', '{}', 'running', 'step', $3, '', null),
+		       ($1, $2, 'y', 1, 'Do y.', '{}', 'running', 'step', $3, 'agent', $4),
+		       ($1, $2, 'z', 1, 'Do z.', '{x,y}', 'waiting', '', 0, '', null)`, issue.Key, gen, position, stepClock); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ($1, 'k', 'k', $2)`, issue.Key, gen)
+	return err
 }

@@ -12,6 +12,7 @@ func operatorHeldRows() []string {
 	return []string{
 		bus.NotificationsHoldBarrier,
 		bus.MailboxHoldBarrier,
+		bus.RoleMailboxHoldBarrier,
 		native.AgentInputCutSubject,
 		jsAPI + "STREAM.MSG.GET." + bus.Stream,
 		bus.RoleLeaseAccountsMovedKey,
@@ -24,6 +25,8 @@ func heldPublishStream(subject string) string {
 		return bus.Stream
 	case bus.MailboxHoldBarrier:
 		return native.MailboxStream
+	case bus.RoleMailboxHoldBarrier:
+		return native.RoleMailboxStream
 	}
 	return ""
 }

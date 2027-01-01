@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,56 +157,85 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 
 func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) {
 	t.Parallel()
-	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
-	const (
-		role   = "kept-claim-abandoned"
-		holder = "ses_kept_claim_abandoned"
-	)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-abandoned-00")
-	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
-		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
-	}
-	key := roleForwardDedupePrefix + item.DedupeKey
+	for name, row := range map[string]struct{ last, behind time.Duration }{
+		"one claim": {},
+		"another claim before the first one's window has passed": {last: 45 * time.Second},
+		"a claim that a clock ahead of the listener's wrote":     {behind: 2 * bus.KeptRoleClaimWindow},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			last := row.last
+			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
+			const (
+				role   = "kept-claim-abandoned"
+				holder = "ses_kept_claim_abandoned"
+			)
+			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-abandoned-00")
+			if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+				t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
+			}
+			key := roleForwardDedupePrefix + item.DedupeKey
 
-	ctx := testwait.Context(t)
-	stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
-	if err != nil {
-		t.Fatalf("read role %s's kept lane: %v", role, err)
-	}
-	clk := newClaimPauseClock()
-	claim := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, stored.Sequence))
-	if _, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), claim, 0); err != nil {
-		t.Fatalf("write the claim role %s's killed drain left: %v", role, err)
-	}
+			ctx := testwait.Context(t)
+			stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))
+			if err != nil {
+				t.Fatalf("read role %s's kept lane: %v", role, err)
+			}
+			claim := func(after uint64) uint64 {
+				t.Helper()
+				body := []byte(fmt.Sprintf(`{"kept":0,"claiming":%d}`, stored.Sequence))
+				at, err := harness.client.PublishCursorAt(ctx, bus.KeptRoleCursorSubject(role), body, after)
+				if err != nil {
+					t.Fatalf("write the claim role %s's killed drain left: %v", role, err)
+				}
+				return at
+			}
+			claimed := claim(0)
+			sleeps := clocktest.New(time.Now())
+			met := sleeps.Now()
+			var claimedLater atomic.Int64
+			sinceClaim := func() time.Time { return sleeps.Now().Add(-row.behind - time.Duration(claimedLater.Load())) }
 
-	claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
-	var handed []string
-	cfg := harness.config
-	cfg.forwardRole = inlineForward(func(_ string, forwarded contracts.Envelope, _ string, _ time.Duration) error {
-		handed = append(handed, forwarded.DedupeKey)
-		return nil
-	})
-	held := cfg
-	held.clock = clk
-	heldCtx, cancelHeld := context.WithCancel(ctx)
-	defer cancelHeld()
-	ended := startDrain(heldCtx, held, role, clk.Now)
-	if end := endedOrClaimPaused(t, clk, ended); !end.paused {
-		t.Fatalf("the drain ended (%v) without pausing for the outstanding claim", end.err)
-	}
-	cancelHeld()
-	if err := testwait.Receive(t, "the drain that found the claim outstanding to end", ended); err != nil {
-		t.Fatalf("the drain that found the claim outstanding: %v", err)
-	}
-	if len(handed) != 0 {
-		t.Fatalf("a drain forwarded %v while another drain's claim of that copy could still be forwarding it; a kept copy reaches exactly one holder", handed)
-	}
-
-	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
-	if err := drainKeptRole(ctx, cfg, role, past); err != nil {
-		t.Fatalf("the drain that took the abandoned claim over: %v", err)
-	}
-	if !slices.Equal(handed, []string{key}) {
-		t.Fatalf("the drain past the claim's window handed over %v, want the copy under %s the killed drain claimed and never forwarded", handed, key)
+			claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
+			handed := make(chan string, 1)
+			cfg := harness.config
+			cfg.clock = clocktest.TimeoutsAtGiveUp(t, sleeps)
+			cfg.forwardRole = inlineForward(func(_ string, forwarded contracts.Envelope, _ string, _ time.Duration) error {
+				handed <- forwarded.DedupeKey
+				return nil
+			})
+			ended := startDrain(ctx, cfg, role, sinceClaim)
+			var first time.Duration
+			stands := last + row.behind + bus.KeptRoleClaimWindow
+			for sleeps.Now().Sub(met) < stands {
+				wakes, end := endedOrAsleep(t, sleeps, ended)
+				passed := sleeps.Now().Sub(met)
+				if !end.paused {
+					t.Fatalf("the drain ended (%v) %s after it met another drain's claim, which stands until %s", end.err, passed, stands)
+				}
+				if len(handed) != 0 {
+					t.Fatalf("a drain forwarded %s while another drain's claim of that copy could still be forwarding it; a kept copy reaches exactly one holder", <-handed)
+				}
+				first = cmp.Or(first, wakes.Sub(met))
+				if later := time.Duration(claimedLater.Load()); later != last && wakes.Sub(met) > last {
+					sleeps.Advance(last - passed)
+					claimed = claim(claimed)
+					claimedLater.Store(int64(last))
+				}
+				sleeps.Advance(wakes.Sub(sleeps.Now()))
+			}
+			if first > 2*time.Second {
+				t.Fatalf("the drain that met another drain's claim looked again after %s, and most claims end within milliseconds", first)
+			}
+			if err := testwait.Receive(t, "the drain that took the abandoned claim over to end", ended); err != nil {
+				t.Fatalf("the drain that took the abandoned claim over: %v", err)
+			}
+			if passed, bound := sleeps.Now().Sub(met), stands+roleKeepDrainRetryCap; passed > bound {
+				t.Fatalf("the drain took the claim over after %s, want it within %s", passed, bound)
+			}
+			if got := testwait.Receive(t, "the copy that the killed drain claimed and never forwarded", handed); got != key {
+				t.Fatalf("the drain past the claim's window handed over %s, want %s", got, key)
+			}
+		})
 	}
 }

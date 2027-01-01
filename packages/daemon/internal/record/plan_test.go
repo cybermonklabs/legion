@@ -121,9 +121,9 @@ func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 			t.Fatalf("the plan of %s after the refusal = %#v, want none", planIssue, got)
 		}
 		var rows int
-		must(t, tx.QueryRow(ctx, `select count(*) from plan_steps where issue = $1 and generation = 3`, planIssue).Scan(&rows))
+		must(t, tx.QueryRow(ctx, `select count(*) from retained_roles where issue = $1 and generation = 3`, planIssue).Scan(&rows))
 		if rows != 0 {
-			t.Fatalf("plan_steps holds %d rows of %s at generation 3 after the refusal, want none", rows, planIssue)
+			t.Fatalf("retained_roles holds %d rows of %s at generation 3 after the refusal, want none", rows, planIssue)
 		}
 	})
 }
@@ -389,7 +389,7 @@ func TestDeletePlanRemovesEachOfItsTables(t *testing.T) {
 		must(t, NewStore().DeletePlan(ctx, tx, planIssue, 0))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, table := range []string{"issue_plans", "plan_tasks", "plan_steps", "plan_roles"} {
+		for _, table := range []string{"issue_plans", "plan_tasks", "retained_task_roles", "plan_roles"} {
 			var left int
 			must(t, tx.QueryRow(ctx, "select count(*) from "+table+" where issue = $1 and generation = 0", planIssue).Scan(&left))
 			if left != 0 {

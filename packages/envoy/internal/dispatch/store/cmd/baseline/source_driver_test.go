@@ -113,7 +113,7 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 		p := &proof{
 			log: &testLog{t: t}, server: server, repo: repo.dir, scratch: t.TempDir(),
 			head: headSet{migrations: head, migrate: func(ctx context.Context, opened *store.Store) error {
-				return opened.MigrateSetWithAppliedTexts(ctx, withBaseline.fs(), map[int]string{1: want[i]})
+				return migrateSet(ctx, opened, withBaseline.fs(), map[int]string{1: want[i]})
 			}},
 		}
 		baseline := migration(t, head, baselineName(cutVersion))
@@ -201,7 +201,7 @@ func TestAnOlderCheckpointProvesUnderALaterHeadAndRefusesWrongPinnedAppliedText(
 	p := &proof{
 		log: &testLog{t: t}, server: server, repo: repo.dir, scratch: t.TempDir(),
 		head: headSet{migrations: laterHead, migrate: func(ctx context.Context, opened *store.Store) error {
-			return opened.MigrateSetWithAppliedTexts(ctx, laterHeadFiles.fs(), map[int]string{
+			return migrateSet(ctx, opened, laterHeadFiles.fs(), map[int]string{
 				1: pgmigrate.Checksum([]byte(original1)),
 				2: pgmigrate.Checksum([]byte(edited2)),
 			})

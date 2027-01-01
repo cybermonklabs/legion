@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "unanswered",
+    srcs = ["unanswered.go"],
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/fanout/unanswered",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/kvpublish",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "unanswered_test",
+    size = "small",
+    srcs = ["unanswered_test.go"],
+    embed = [":unanswered"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

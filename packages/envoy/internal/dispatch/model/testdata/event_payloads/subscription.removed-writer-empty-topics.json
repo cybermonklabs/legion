@@ -1,0 +1,10 @@
+{
+  "type": "subscription.removed",
+  "payload": {
+    "session_id": "subscriber-session",
+    "by": { "kind": "session", "id": "subscriber-session" },
+    "topics": [],
+    "request_event_id": 803,
+    "reported": true
+  }
+}

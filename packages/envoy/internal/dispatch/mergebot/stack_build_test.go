@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergebot_test
 
 import (
@@ -8,28 +10,6 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/conflicts"
 )
-
-func githubStack(first, n int) []mergewindow.PullRequest {
-	prs := make([]mergewindow.PullRequest, n)
-	for i := range prs {
-		p := readyPull(first+i, 1)
-		p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: first, Trunk: botBranch}, true
-		if i > 0 {
-			p.BaseRef = prs[i-1].HeadRef
-		}
-		prs[i] = p
-	}
-	return prs
-}
-
-func plainPulls(first, n int) []mergewindow.PullRequest {
-	prs := make([]mergewindow.PullRequest, n)
-	for i := range prs {
-		prs[i] = readyPull(first+i, 1)
-		prs[i].StackKnown = true
-	}
-	return prs
-}
 
 func numbers(first, last int) []int {
 	var out []int

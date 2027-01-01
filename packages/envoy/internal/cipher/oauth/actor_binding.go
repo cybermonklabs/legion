@@ -11,6 +11,7 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/accesscount"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
 )
@@ -143,7 +144,7 @@ func stampActorClaims(claims *oauthwire.Claims, b oauthstore.ActorBinding) {
 	if b.ProjectScope == oauthwire.ProjectScopeNamed && len(b.Projects) == 1 {
 		claims.LegacyProject = b.Projects[0]
 	}
-	claims.ActorUID, claims.Owner, claims.BindingGeneration = b.ActorUID, b.Owner, b.Generation
+	claims.ActorUID, claims.Owner, claims.BindingGeneration, claims.BindingID = b.ActorUID, b.Owner, b.Generation, b.ID
 }
 
 func (p *Provider) trackActorResponse(ctx context.Context, b oauthstore.ActorBinding, response oauth2.AccessResponder) error {
@@ -164,7 +165,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		http.NotFound(w, r)
 		return
 	}
-	ctx := r.Context()
+	ctx := accesscount.Track(r.Context())
 	proofs := r.Header.Values("DPoP")
 	if len(proofs) != 1 {
 		p.writeError(ctx, w, nil, oauth2.ErrInvalidDPoPProof)
@@ -191,6 +192,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 	}
 	claims := oauthwire.Claims{Introspectors: p.exchange.introspectorsOf(pilot.Principal())}
 	stampActorClaims(&claims, b)
+	expectProjects(ctx, claims.Projects)
 	if err := p.heldRefusal(ctx, claims.Person); err != nil {
 		p.writeError(ctx, w, nil, err)
 		return
@@ -202,6 +204,10 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 	at := p.exchange.lifetimeClock().Now()
 	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at)
 	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
+	if err := p.tellPath(ctx, request, response, true); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -217,6 +223,9 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 		return fail(err)
 	}
 	defer p.store.Rollback(tx)
+	if err := p.holdAccess(tx, claims); err != nil {
+		return nil, nil, err
+	}
 	b, err := p.lockActorBinding(tx, id)
 	if err != nil {
 		return nil, nil, err
@@ -248,6 +257,7 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	if err := p.trackActorResponse(tx, b, response); err != nil {
 		return nil, nil, err
 	}
+	stateAuthority(response, request, claims)
 	if err := p.store.Commit(tx); err != nil {
 		return fail(err)
 	}

@@ -67,8 +67,8 @@ type handoverSettled struct {
 
 func settleHandover(t *testing.T, clk *clocktest.Fake, cancel context.CancelFunc, ended <-chan error) error {
 	t.Helper()
-	pauses := []time.Time{clk.Now().Add(roleKeepDrainRetryPause), clk.Now().Add(bus.KeptRoleClaimWindow)}
-	settled := testwait.Until(t, fmt.Sprintf("the handover to return or to arm its pause of %s or %s", roleKeepDrainRetryPause, bus.KeptRoleClaimWindow),
+	pause := clk.Now().Add(roleKeepDrainRetryPause)
+	settled := testwait.Until(t, fmt.Sprintf("the handover to return or to arm its pause of %s", roleKeepDrainRetryPause),
 		func() (handoverSettled, bool) {
 			select {
 			case err := <-ended:
@@ -76,7 +76,7 @@ func settleHandover(t *testing.T, clk *clocktest.Fake, cancel context.CancelFunc
 			default:
 			}
 			armed := clk.Armed()
-			return handoverSettled{armed: armed}, slices.ContainsFunc(pauses, func(at time.Time) bool { return slices.Contains(armed, at) })
+			return handoverSettled{armed: armed}, slices.Contains(armed, pause)
 		})
 	cancel()
 	if !settled.returned {

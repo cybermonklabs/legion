@@ -20,6 +20,15 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/cipheraddr"
 )
 
+func ownBound(own time.Duration, registered *time.Duration) time.Duration {
+	if own != 0 {
+		return own
+	}
+	return programbound.Of(registered)
+}
+
+var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
+
 type transportError struct {
 	program string
 	said    string

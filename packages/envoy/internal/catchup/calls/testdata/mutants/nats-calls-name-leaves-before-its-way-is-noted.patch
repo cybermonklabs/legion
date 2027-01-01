@@ -1,0 +1,14 @@
+# nats-calls-name-leaves-before-its-way-is-noted: a name leaves the record although nobody has noted that its handovers lead here.
+# package: ./internal/catchup/calls/
+# must fail: TestANameLeavesOnlyOnceItsWayIsNoted
+--- a/packages/envoy/internal/catchup/calls/replaced.go
++++ b/packages/envoy/internal/catchup/calls/replaced.go
+@@ -241,7 +241,7 @@
+ 	if len(led) == 0 {
+ 		return look
+ 	}
+-	waits := led
++	var waits []string
+ 	if known, err := c.settings.Keeper.Names(ctx, store, session); err == nil {
+ 		if _, stay, err := c.settings.Keeper.NoteLed(ctx, store, session, known, led); err == nil {
+ 			waits = stay

@@ -146,7 +146,7 @@ func TestAKeyWrittenThroughBetweenAReadsCreateAndItsBeginSurvivesTheRead(t *test
 				t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 			}
 		},
-		options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0)},
+		options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe()},
 	})
 	if r.w.Following() {
 		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
@@ -259,109 +259,7 @@ func streamInfo(t *testing.T, kv bus.KeyValue) *jetstream.StreamInfo {
 	return stream.CachedInfo()
 }
 
-func TestAKeyTakenBeforeAReadsStreamReadIsNoEvidenceForIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name       string
-		takenAfter bool
-	}{
-		{name: "taken before the read's stream read", takenAfter: false},
-		{name: "taken after the read's stream read", takenAfter: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			_, kv := bucket(t, testnats.URL(t))
-			w := kvwatch.New("test cache", kv, newSeen())
-			copied := kvwatch.NewCopy(kvwatch.Rows[bool]{Decode: func(kvwatch.Entry) (bool, bool, error) { return true, true, nil }})
-			kvwatch.SetStreamReads(w, 1)
-			copied.BeginRead(kvwatch.Read{LastSeq: 30, StreamRead: 1})
-			copied.CompleteRead()
-			if tc.takenAfter {
-				kvwatch.SetStreamReads(w, 2)
-			}
-			if outcome := copied.Put(w, w.Epoch(), "taken", true, 40); outcome != kvwatch.Applied {
-				t.Fatalf("the write into the copy came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
-			}
-			kvwatch.SetStreamReads(w, 2)
-			copied.BeginRead(kvwatch.Read{LastSeq: 35, StreamRead: 2})
-			copied.CompleteRead()
-			if _, kept := copied.Get("taken"); kept != tc.takenAfter {
-				t.Fatalf("the key taken at revision 40 %s, before a read at 35: kept %v, want %v", tc.name, kept, tc.takenAfter)
-			}
-		})
-	}
-}
-
-func TestAWriteInTheLaterOfTwoOverlappingWatchesGapSurvivesWhenTheyInstallInOrder(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	w := kvwatch.New("test cache", kv, newSeen())
-	copied := kvwatch.NewCopy(kvwatch.Rows[bool]{Decode: func(kvwatch.Entry) (bool, bool, error) { return true, true, nil }})
-	kvwatch.SetStreamReads(w, 1)
-	copied.BeginRead(kvwatch.Read{LastSeq: 10, StreamRead: 1})
-	copied.CompleteRead()
-	kvwatch.SetStreamReads(w, 3)
-	if outcome := copied.Put(w, w.Epoch(), "K", true, 40); outcome != kvwatch.Applied {
-		t.Fatalf("the write at 40 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
-	}
-	copied.BeginRead(kvwatch.Read{LastSeq: 20, StreamRead: 2})
-	copied.BeginRead(kvwatch.Read{LastSeq: 30, StreamRead: 3})
-	copied.CompleteRead()
-	if _, kept := copied.Get("K"); !kept {
-		t.Fatal("the write at 40, after the later watch's stream read, was swept by the later read")
-	}
-}
-
-func TestATakeAfterADiscardedWatchsStreamReadIsEvidenceForTheReadThatInstalls(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	w := kvwatch.New("test cache", kv, newSeen())
-	copied := kvwatch.NewCopy(kvwatch.Rows[bool]{Decode: func(kvwatch.Entry) (bool, bool, error) { return true, true, nil }})
-	kvwatch.SetStreamReads(w, 2)
-	if outcome := copied.Put(w, w.Epoch(), "K", true, 40); outcome != kvwatch.Applied {
-		t.Fatalf("the write at 40 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
-	}
-	copied.BeginRead(kvwatch.Read{LastSeq: 30, StreamRead: 1})
-	copied.CompleteRead()
-	if _, kept := copied.Get("K"); !kept {
-		t.Fatal("the write at 40, after the installed read's stream read, was swept by that read")
-	}
-	kvwatch.SetStreamReads(w, 3)
-	copied.BeginRead(kvwatch.Read{LastSeq: 35, StreamRead: 3})
-	copied.CompleteRead()
-	if _, kept := copied.Get("K"); kept {
-		t.Fatal("the write at 40 was kept by a read whose stream read came after it, with no delivery of it")
-	}
-}
-
-func TestARecreatedBucketsFirstReadMarksNothingOfTheOldBucket(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	w := kvwatch.New("test cache", kv, newSeen())
-	copied := kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
-		return string(entry.Value), true, nil
-	}})
-	kvwatch.SetStreamReads(w, 2)
-	if outcome := copied.Put(w, w.Epoch(), "K", "old", 500); outcome != kvwatch.Applied {
-		t.Fatalf("the write at 500 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
-	}
-	copied.BeginRead(kvwatch.Read{Recreated: true, LastSeq: 3, StreamRead: 2})
-	copied.CompleteRead()
-	if value, kept := copied.Get("K"); kept {
-		t.Fatalf("after the recreated bucket's first read: K kept as %q, want it removed with its fence", value)
-	}
-	if err := copied.Delivered(kvwatch.Entry{Key: "K", Op: kvwatch.OpPut, Value: []byte("new"), Revision: 4}); err != nil {
-		t.Fatalf("deliver K at 4: %v", err)
-	}
-	if value, _ := copied.Get("K"); value != "new" {
-		t.Fatalf("after the new bucket's record at 4: K = %q, want %q", value, "new")
-	}
-}
-
-func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
+func TestAFenceRefusesOlderResultsUntilAReadRemovesItWithItsKey(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -388,17 +286,16 @@ func TestAWriteTheFenceDropsIsNoEvidenceForARead(t *testing.T) {
 			copied := kvwatch.NewCopy(kvwatch.Rows[string]{Decode: func(entry kvwatch.Entry) (string, bool, error) {
 				return string(entry.Value), true, nil
 			}})
-			kvwatch.SetStreamReads(w, 1)
-			copied.BeginRead(kvwatch.Read{LastSeq: 30, StreamRead: 1})
-			copied.CompleteRead()
 			if outcome := copied.Put(w, w.Epoch(), "K", "pre-restore", 40); outcome != kvwatch.Applied {
 				t.Fatalf("the write at 40 came to outcome %d, want Applied (%d)", outcome, kvwatch.Applied)
 			}
-			kvwatch.SetStreamReads(w, 2)
 			if outcome := tc.write(t, &copied, w); outcome != kvwatch.Fenced {
 				t.Fatalf("the %s at 34 came to outcome %d, want Fenced (%d)", tc.name, outcome, kvwatch.Fenced)
 			}
-			copied.BeginRead(kvwatch.Read{LastSeq: 33, StreamRead: 2})
+			if value, _ := copied.Get("K"); value != "pre-restore" {
+				t.Fatalf("after the refused %s at 34: K = %q, want %q", tc.name, value, "pre-restore")
+			}
+			copied.BeginRead(kvwatch.Read{LastSeq: 33})
 			copied.CompleteRead()
 			if value, kept := copied.Get("K"); kept {
 				t.Fatalf("after the read: K kept as %q, want it removed with its fence", value)

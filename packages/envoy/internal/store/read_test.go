@@ -10,6 +10,7 @@ import (
 
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 	natsgo "github.com/nats-io/nats.go"
@@ -385,7 +386,7 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	reg, held, delayed := rebuiltRegistry(t, conn, kvwatch.WithStreamProbeInterval(0))
+	reg, held, delayed := rebuiltRegistry(t, conn, kvwatchtest.WithoutStreamProbe())
 	reg.watcher.Start()
 	waitFor(t, reg.watcher.Following)
 
@@ -511,7 +512,7 @@ func TestARemovalOverACacheFencedAtZeroStoresNoRow(t *testing.T) {
 			t.Parallel()
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			reg, held, _ := rebuiltRegistry(t, conn, kvwatch.WithStreamProbeInterval(0))
+			reg, held, _ := rebuiltRegistry(t, conn, kvwatchtest.WithoutStreamProbe())
 			reg.watcher.Start()
 			waitFor(t, reg.watcher.Following)
 			const sessionID = "ses_removal_fenced_at_zero"

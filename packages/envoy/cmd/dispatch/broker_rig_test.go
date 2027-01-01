@@ -15,10 +15,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/cipheroauth"
 	"github.com/cybermonklabs/legion/packages/envoy/ciphertest"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/oauthwire"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dpopproof"
 )
 
 const (
@@ -30,9 +29,9 @@ func brokerToken(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) strin
 	t.Helper()
 	form := url.Values{
 		"grant_type":         {cipherclient.GrantTypeTokenExchange},
-		"client_id":          {oauthwire.ExchangeClientID},
+		"client_id":          {cipheroauth.ExchangeClientID},
 		"subject_token":      {rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, uuid.NewString())},
-		"subject_token_type": {oauthwire.SubjectTokenTypeKubernetes},
+		"subject_token_type": {cipheroauth.SubjectTokenTypeKubernetes},
 	}
 	request, err := http.NewRequest(http.MethodPost, rig.URL+cipherclient.TokenPath, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -57,7 +56,7 @@ func brokerToken(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) strin
 func brokerHeaders(t *testing.T, key *ecdsa.PrivateKey, token, method, path string) http.Header {
 	t.Helper()
 	hash := sha256.Sum256([]byte(token))
-	proof, err := dpopproof.Sign(key, method, revokeOrigin+path, "", base64.RawURLEncoding.EncodeToString(hash[:]))
+	proof, err := ciphertest.SignDPoP(key, method, revokeOrigin+path, "", base64.RawURLEncoding.EncodeToString(hash[:]))
 	if err != nil {
 		t.Fatalf("sign a proof: %v", err)
 	}

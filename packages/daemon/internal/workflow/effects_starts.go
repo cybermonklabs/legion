@@ -155,7 +155,7 @@ func (e *Engine) reviveArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil || !child {
 		return err
 	}
-	if run.Claim == nil || run.Claim.State != supervise.StateFailed {
+	if run.Claim == nil || !supervise.IsGone(run.Claim.State) {
 		return nil
 	}
 	if architectStartQueued(run, at) {
@@ -192,15 +192,40 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 	return queuedStartActs(run, 0, "") || queuedStartActs(run, 0, current)
 }
 
-func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
-	requested, err := changeCarriesRequest(ctx, tx, e.store, issue)
+func (e *Engine) StartAdmittedChildArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
-		return record.SuperviseRequest{}, err
+		return err
 	}
+	return e.enqueue(ctx, tx, issue.Key, start)
+}
+
+func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue record.Issue) (record.SuperviseRequest, error) {
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.GenerationOf("start", claim.RoleArchitect),
 		Readmission: issue.Readmitted()}
-	if requested {
-		start.Task = requestedTask(issue)
+	if start.Readmission != nil && !record.OnNextChange(issue) {
+		open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+		if err != nil {
+			return record.SuperviseRequest{}, err
+		}
+		brief := ArchitectStart{Root: issue}
+		for _, defect := range open {
+			if defect.CarriedBy != issue.Generation {
+				continue
+			}
+			switch defect.Kind {
+			case record.DefectKindCheck:
+				if defect.Generation < issue.Generation && defect.Result != "" {
+					brief.RetainedChecks = append(brief.RetainedChecks, defect)
+				}
+			case record.DefectKindRequest:
+				brief.CarriedRequests = append(brief.CarriedRequests, defect)
+			}
+		}
+		if len(brief.RetainedChecks) != 0 {
+			start.Task = ArchitectStartTask(brief)
+			return start, nil
+		}
 	}
 	return start, nil
 }

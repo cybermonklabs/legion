@@ -41,9 +41,6 @@ func (p *deliveryRankProof) noSettingReader() {
 	earlier := p.earlierDaemon()
 	p.startEarlierDaemon(a)
 	a.legionSetting(a.d.base)
-	board.replace(p.branchStamped(), rankSigningKey)
-	board.cutover(a)
-	board.replace(p.unstampedBranch(), rankSigningKey)
 	if _, err := board.pool.Exec(p.t.Context(), `update project_rank_orders set rank_order = 'priority_first' where project_key = $1`, a.cfg.Project); err != nil {
 		p.t.Fatal(err)
 	}

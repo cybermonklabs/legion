@@ -19,6 +19,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/daemon/internal/api"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
@@ -182,7 +183,7 @@ func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 				admission := shapeAdmission(t, 1)
 				shapeRoot(t, pool, tc.root, record.P1)
 				shapeMember(t, pool, tc.root, tc.key, "todo", 1, record.P3, before)
-				listed, err := servingDispatch(t, shapeBody(t, "listing-"+tc.http+".json", todo...)).ListIssues(context.Background(), shapeProject, nil)
+				listed, err := servingDispatch(t, dispatchtest.RawPage(shapeBody(t, "listing-"+tc.http+".json", todo...))).ListIssues(context.Background(), shapeProject, nil)
 				if err != nil || len(listed) != 1 {
 					t.Fatalf("list the issues: %d issues, %v; want the one row", len(listed), err)
 				}

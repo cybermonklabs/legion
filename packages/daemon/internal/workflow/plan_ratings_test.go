@@ -59,6 +59,27 @@ func defaultPlanNamed(name string, generation uint64) record.PlanRecord {
 		Tasks: []record.PlanRecordTask{{ID: "default", BlockID: "default:" + id, Steps: slices.Clone(todaysDefaultSteps), Needs: &[]string{}}}}
 }
 
+func retainedPlanNode(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.PlanRecord {
+	t.Helper()
+	if writes := planWrites(t, pool, key); len(writes) != 0 {
+		t.Fatalf("%s queued positional plans %+v over the Dispatch task plan", key, writes)
+	}
+	standing := planStandingOf(t, pool, stepEngine(nil), key, generation)
+	if standing.plan == nil {
+		t.Fatalf("no retained plan for %s generation %d", key, generation)
+	}
+	issue := record.Issue{Key: key, Generation: generation}
+	return planNode(issue, walksOf(key, standing.plan), standing.plan)
+}
+
+func assertRetainedPlan(t *testing.T, pool *pgxpool.Pool, key string, want record.PlanRecord) {
+	t.Helper()
+	got := retainedPlanNode(t, pool, key, want.Generation)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("retained plan of %s = %+v, want %+v", key, got, want)
+	}
+}
+
 var retroPlace = record.StepPlace{Task: "default", Kind: "retro"}
 
 func retroEndsAndRatings(t *testing.T, pool *pgxpool.Pool, issue string) (ends, rated []record.StepRecord) {
@@ -82,14 +103,10 @@ func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 	firstStep(t, pool, engine, root.Key)
 
 	first := defaultPlanNamed("LEGION-208/1", 1)
-	if plans := planWrites(t, pool, root.Key); len(plans) != 1 || !reflect.DeepEqual(plans[0], first) {
-		t.Fatalf("the move out of admitted wrote the plans %+v, want the one %+v", plans, first)
-	}
+	assertRetainedPlan(t, pool, root.Key, first)
 
 	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
-	if plans := planWrites(t, pool, root.Key); len(plans) != 1 {
-		t.Fatalf("the move out of planning left %d plan records, want the one the start wrote", len(plans))
-	}
+	assertRetainedPlan(t, pool, root.Key, first)
 
 	readmitted := *issueRecord(t, pool, root.Key)
 	readmitted.Generation = 2
@@ -107,13 +124,11 @@ func TestTheWorkStartsWithTheDefaultPlan(t *testing.T) {
 	}
 	openTheGate()
 	second := defaultPlanNamed("LEGION-208/2", 2)
-	if plans := planWrites(t, pool, root.Key); !reflect.DeepEqual(plans, []record.PlanRecord{first, second}) {
-		t.Fatalf("the gate of run 2 left the plans %+v, want run 1's %+v and run 2's %+v", plans, first, second)
-	}
+	assertRetainedPlan(t, pool, root.Key, first)
+	assertRetainedPlan(t, pool, root.Key, second)
 	openTheGate()
-	if plans := planWrites(t, pool, root.Key); len(plans) != 2 {
-		t.Fatalf("a second opening of run 2's gate left %d plan records, want the two the two runs wrote: %+v", len(plans), plans)
-	}
+	assertRetainedPlan(t, pool, root.Key, first)
+	assertRetainedPlan(t, pool, root.Key, second)
 }
 
 func TestAChildsPlanIsNamedByItsOwnKey(t *testing.T) {
@@ -125,9 +140,7 @@ func TestAChildsPlanIsNamedByItsOwnKey(t *testing.T) {
 		stepChild(t, pool, child.key, phase.Admitted, nil)
 		firstStep(t, pool, engine, child.key)
 		want := defaultPlanNamed(child.name, 3)
-		if plans := planWrites(t, pool, child.key); len(plans) != 1 || !reflect.DeepEqual(plans[0], want) {
-			t.Errorf("the start of %s's work wrote the plans %+v, want the one %+v, named by %s", child.key, plans, want, child.name)
-		}
+		assertRetainedPlan(t, pool, child.key, want)
 	}
 	if plans := planWrites(t, pool, "LEGION-208"); len(plans) != 0 {
 		t.Errorf("the children's starts wrote the plans %+v under their root, want none", plans)

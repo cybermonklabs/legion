@@ -219,7 +219,7 @@ func (r *reportRig) loseHeldLaneRead(t *testing.T) {
 
 func (r *reportRig) takeDown(t *testing.T) {
 	t.Helper()
-	r.relay.cut()
+	r.relay.sever()
 	testwait.Eventually(t, "the client to find its connection to its server gone", func() bool {
 		return r.harness.client.Connection().Status() == natsgo.RECONNECTING
 	})

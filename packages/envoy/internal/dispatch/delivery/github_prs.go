@@ -14,9 +14,10 @@ import (
 )
 
 // ErrPullRequestNotFound is a 404 or 410 from GitHub fetching a specific pull request: the pull
-// request or its repository no longer exists, or no longer reaches this token. A permanent
-// condition, unlike every other FetchPullRequest failure (a transient 5xx, a rate limit) --
+// request or its repository no longer exists, or no longer reaches this token. The reconcile takes
+// it as permanent, unlike every other FetchPullRequest failure (a transient 5xx, a rate limit) --
 // reconcile.completePartialPullRequest marks the row unfetchable rather than retrying it forever.
+// The work of an event is kept instead (fateOf), since the token can reach the pull request again.
 var ErrPullRequestNotFound = errors.New("pull request not found or gone")
 
 // FetchedPullRequest is one pull request's GitHub facts: everything RawPullRequest needs for the
@@ -48,6 +49,7 @@ type githubUser struct {
 }
 
 type pullRequestPayload struct {
+	ID             int64         `json:"id"`
 	Number         int           `json:"number"`
 	Title          string        `json:"title"`
 	HTMLURL        string        `json:"html_url"`
@@ -68,16 +70,43 @@ type pullRequestPayload struct {
 		Ref  string `json:"ref"`
 		SHA  string `json:"sha"`
 		Repo *struct {
+			ID       int64  `json:"id"`
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
+			ID       int64  `json:"id"`
 			Archived bool   `json:"archived"`
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
+
+	headRepositoryDeleted bool
+}
+
+func (p *pullRequestPayload) UnmarshalJSON(data []byte) error {
+	type pullResponse pullRequestPayload
+	var response pullResponse
+	if err := json.Unmarshal(data, &response); err != nil {
+		return err
+	}
+	*p = pullRequestPayload(response)
+	if p.Head.Repo != nil {
+		return nil
+	}
+	var source struct {
+		Head struct {
+			Repo json.RawMessage `json:"repo"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(data, &source); err != nil {
+		return err
+	}
+	p.headRepositoryDeleted = string(source.Head.Repo) == "null"
+	return nil
 }
 
 type commitPayload struct {

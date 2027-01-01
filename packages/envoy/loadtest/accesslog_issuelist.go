@@ -43,7 +43,10 @@ const (
 	advancesAnyValue  = "any"
 )
 
-const dispatchSharedPool = 51
+const (
+	dispatchSharedPool            = 42
+	dispatchIndexBuildConnections = 6
+)
 
 const unmeasured = "unmeasured: the log holds no line of it"
 
@@ -88,6 +91,11 @@ type listForm struct {
 	filters      []string
 	onePriority  bool
 	priorityPage bool
+	priorityList bool
+}
+
+func onlyPriorityListKeys(keys []string) bool {
+	return !slices.ContainsFunc(keys, func(key string) bool { return key != "advances" && key != "open" })
 }
 
 func (f *listForm) addFilter(key string) {
@@ -103,10 +111,11 @@ func templateForm(template string) listForm {
 	}
 	f := listForm{route: "GET " + pattern}
 	_, query, _ := strings.Cut(template, "?")
-	var ids []string
+	var ids, keys []string
 	keyword := false
 	for _, pair := range strings.Split(query, "&") {
 		key, value, _ := strings.Cut(pair, "=")
+		keys = append(keys, key)
 		if hole, ok := queryHoleKeys[key]; ok {
 			key = hole
 		}
@@ -121,6 +130,7 @@ func templateForm(template string) listForm {
 	}
 	f.onePriority = f.route == issueListV1Route && len(ids) == 1 && !keyword
 	f.priorityPage = f.onePriority && ids[0] == "{"+largestPriorityHole+"}"
+	f.priorityList = f.onePriority && onlyPriorityListKeys(keys)
 	return f
 }
 
@@ -129,10 +139,12 @@ func lineForm(l accessLine) listForm {
 	if !slices.Contains(issueListRoutes, f.route) {
 		return listForm{}
 	}
-	for _, key := range strings.Split(l.QueryKeys, ",") {
+	keys := strings.Split(l.QueryKeys, ",")
+	for _, key := range keys {
 		f.addFilter(key)
 	}
 	f.onePriority = f.route == issueListV1Route && l.AdvancesForm == accesslog.AdvancesFormOne
+	f.priorityList = f.onePriority && onlyPriorityListKeys(keys)
 	return f
 }
 
@@ -162,6 +174,7 @@ func (p percentiles) cell() string {
 
 type issueListRow struct {
 	routeReport
+	ToFirstByte     int
 	FirstByteMs     percentiles
 	ElapsedMs       percentiles
 	DBMs            percentiles
@@ -186,6 +199,9 @@ func issueListRowOf(name string, lines []accessLine, offered int) issueListRow {
 		if l.FirstByte {
 			firstByte = append(firstByte, l.FirstByteMs)
 		}
+		if l.toFirstByte() {
+			r.ToFirstByte++
+		}
 		elapsed[i], db[i] = l.ElapsedMs, l.DBMs
 		r.Streamed = r.Streamed || l.Streamed
 	}
@@ -199,26 +215,32 @@ type streamHolds struct {
 	LongestMs int64
 }
 
+type lineSpan struct{ from, to time.Time }
+
+func mostAtOnce(spans []lineSpan) int {
+	slices.SortFunc(spans, func(a, b lineSpan) int { return a.from.Compare(b.from) })
+	most := 0
+	var open []time.Time
+	for _, s := range spans {
+		open = slices.DeleteFunc(open, func(end time.Time) bool { return !end.After(s.from) })
+		open = append(open, s.to)
+		most = max(most, len(open))
+	}
+	return most
+}
+
 func streamHoldsOf(lines []accessLine) streamHolds {
-	type hold struct{ from, to time.Time }
-	var holds []hold
+	var holds []lineSpan
 	var s streamHolds
 	for _, l := range lines {
 		if !l.Held {
 			continue
 		}
-		from := l.At.Add(time.Duration(l.StreamHoldStartMs-l.ElapsedMs) * time.Millisecond)
-		holds = append(holds, hold{from, from.Add(time.Duration(l.StreamHoldMs) * time.Millisecond)})
+		from := l.started().Add(time.Duration(l.StreamHoldStartMs) * time.Millisecond)
+		holds = append(holds, lineSpan{from, from.Add(time.Duration(l.StreamHoldMs) * time.Millisecond)})
 		s.LongestMs = max(s.LongestMs, l.StreamHoldMs)
 	}
-	s.Lines = len(holds)
-	slices.SortFunc(holds, func(a, b hold) int { return a.from.Compare(b.from) })
-	var open []time.Time
-	for _, h := range holds {
-		open = slices.DeleteFunc(open, func(end time.Time) bool { return !end.After(h.from) })
-		open = append(open, h.to)
-		s.Most = max(s.Most, len(open))
-	}
+	s.Lines, s.Most = len(holds), mostAtOnce(holds)
 	return s
 }
 
@@ -280,6 +302,7 @@ type issueListReport struct {
 	Holds        streamHolds
 	Cores        *postgresCores
 	CoresWhy     string
+	SharedPool   int
 	V2Forms      bool
 	Last         *issueListReport
 	LastFrom     time.Time
@@ -351,7 +374,10 @@ func issueListReportOf(lines []accessLine, mix *routeMix, offered map[string]int
 		mf, isForm := forms[name]
 		isForm = isForm && tagged
 		if isForm {
-			f.filters, f.onePriority, f.priorityPage = mf.filters, mf.onePriority, mf.priorityPage
+			f.filters, f.onePriority, f.priorityPage, f.priorityList = mf.filters, mf.onePriority, mf.priorityPage, mf.priorityList
+		}
+		l.ToLastByte = f.priorityList
+		if isForm {
 			byForm[name] = append(byForm[name], l)
 			if len(parts) >= 2 {
 				valueName := name + "/" + parts[1]
@@ -910,7 +936,7 @@ func writeIssueListRows(md *markdown, title, about string, rows, last []issueLis
 	for i, r := range rows {
 		judgedMs := percentiles{N: r.Completed, P50: r.P50Ms, P95: r.P95Ms, P99: r.P99Ms}
 		cells := []string{"`" + r.Route + "`", r.offeredCell(), strconv.Itoa(r.Completed), judgedMs.cell(), r.FirstByteMs.cell(), r.ElapsedMs.cell(), r.DBMs.cell(),
-			fmt.Sprintf("%d / %d", r.FirstByteMs.N, r.Completed-r.FirstByteMs.N), strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
+			fmt.Sprintf("%d / %d", r.ToFirstByte, r.Completed-r.ToFirstByte), strconv.Itoa(r.Slow), strconv.Itoa(r.Faults), strconv.Itoa(r.Refused), strconv.Itoa(r.Left)}
 		switch {
 		case pagers && r.Pager != nil:
 			cells = append(cells, strconv.Itoa(r.Pager.Pages), strconv.Itoa(r.Pager.LastPages), strconv.Itoa(r.Pager.Faults))
@@ -936,7 +962,7 @@ func (rep *issueListReport) writeStreams(md *markdown) {
 	md.line("\n## The streams' cost\n")
 	md.line("A streamed answer holds one connection of Dispatch's shared pool from its request's start (its line's time less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; %d lines carry a hold. Postgres's cores are from the in-window samples of samples.json.\n", rep.Holds.Lines)
 	md.header("measure", "the run", "budget")
-	md.row("most streams held at one time", strconv.Itoa(rep.Holds.Most), fmt.Sprintf("the shared pool's %d connections", dispatchSharedPool))
+	md.row("most streams held at one time", strconv.Itoa(rep.Holds.Most), "the shared pool's "+sharedPoolText(rep.SharedPool))
 	md.row("longest `stream_hold_ms`", strconv.FormatInt(rep.Holds.LongestMs, 10), "-")
 	mean, minute := "-", "-"
 	if c := rep.Cores; c != nil {
@@ -1064,8 +1090,8 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 				subject: fmt.Sprintf("Each form of group %d", n)}, judge)
 		}
 	} else {
-		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
-		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge, false, false)
+		writeIssueListRows(&md, "The issue list's routes and filters", "Each route of the issue list; the list of one priority, `GET /api/v1/issues` whose advances filter names one priority id (a form of the mix by its template, any other line by `advances_form=one`); and each new filter of the /api/v2 issue list over its lines of both /api/v2 routes (a form by its template, any other line by `query_keys`). A line is judged to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, and the list of one priority, alone or with `open`, to its `elapsed_ms` though it streams; `≥ 1 s` counts the judged times of 1,000 ms or more, and `5xx` the lines of status 500 or more and those with `aborted=true`.", rep.Routes, nil, judge, false, false)
+		writeIssueListRows(&md, "The size classes", "Each size class of `GET /api/v1/issues` by its lines' `bytes`, judged on the read limits as a route is, each line to its `first_byte_ms` where it carries one and to its `elapsed_ms` otherwise, so a class of streamed answers is judged to its first byte but for the lists of one priority in it; its offered count is each form's offered count spread over the classes of that form's lines.", rep.Classes, nil, judge, false, false)
 		if len(rep.Forms) > 0 {
 			writeIssueListRows(&md, "The forms", "Each form of the mix, by the `User-Agent` loadgen-issue-list/<form> its requests carry, at the base and at the head alike. A form is reported and fails only when unmeasured or, at the head, on a `499` of a form whose answers streamed.", rep.Forms, nil, judge, false, false)
 		}
@@ -1110,7 +1136,7 @@ func issueListVerdict(w io.Writer, rep *issueListReport, judge, head, offersKnow
 		case rep.V2Forms:
 			md.line("\nPASS: every one of %d rows of the /api/v2 issue list meets the read limits%s (each /api/v2 route, each filter and each form of the mix, a line judged to its first byte where it carries one)", rep.rows(), both)
 		default:
-			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route, the list of one priority, each filter and each size class within them, a line judged to its first byte where it carries one; each form measured, and at the head a streamed form with no 499), and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
+			md.line("\nPASS: every one of %d rows of the issue list meets the read limits (each route, the list of one priority, each filter and each size class within them, a line judged to its first byte where it carries one, and the list of one priority to its last; each form measured, and at the head a streamed form with no 499), and the run's shares of GET /api/v1/issues's size classes are within production's", rep.rows())
 		}
 		each, it := "in the window", "in the window"
 		if len(rep.Groups) > 0 {

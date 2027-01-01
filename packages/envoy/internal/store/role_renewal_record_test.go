@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -427,7 +428,7 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 	roles := countRoleReads(t, rig.reg)
 
 	recorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(holder, cause)
+	rig.reg.RecordRenewalFailures(holder, cause, rig.reg.CopiedRoles(holder), nil)
 	if cause.calls != 0 {
 		t.Errorf("recording failures formatted the shared cause %d times, want none", cause.calls)
 	}
@@ -446,7 +447,7 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 
 	rig.clock.Set(recorded.Add(2 * window))
 	otherRecorded := rig.clock.Now()
-	rig.reg.RecordRenewalFailures(other, cause)
+	rig.reg.RecordRenewalFailures(other, cause, rig.reg.CopiedRoles(other), nil)
 	requireRenewalFailure(t, rig.reg, otherRole, other, otherRecorded, cause)
 	if _, err := rig.reg.ReapRoleClaims(ctx, alive, 0, window); err != nil {
 		t.Fatalf("the role claim reaper's pass: %v", err)
@@ -462,6 +463,93 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 	}
 	if _, kept := rig.reg.RenewalFailedWithin(otherRole, other, 2*window); !kept {
 		t.Fatalf("the reaper's pass pruned %s's failure younger than the live window", other)
+	}
+}
+
+// TestARequestKeepsNoRecordOfAnEarlierHolderOutsideTheLimits holds a role that a session held in one outage and only
+// states in the next. The statement is a record of its own, of one whole window, and gives way like each other one that
+// rests on a request. It does not prolong the record of the first outage, and that one stays for its own window. The
+// reaper ages each of the two by its own time, and a renewal that writes clears both.
+func TestARequestKeepsNoRecordOfAnEarlierHolderOutsideTheLimits(t *testing.T) {
+	t.Parallel()
+	const (
+		session = "ses_states_what_it_held"
+		early   = "held-in-an-early-outage"
+		late    = "held-in-a-late-outage"
+		window  = contracts.SessionLiveWindow
+	)
+	rig := newRepairRig(t, nil)
+	cause := errors.New("the list of private projects did not answer")
+	state := func(session string, roles ...string) {
+		t.Helper()
+		epochs := HolderEpochs{}
+		for _, role := range roles {
+			epochs[role] = 1
+		}
+		if onlyStated := rig.reg.RecordRenewalFailures(session, cause, nil, epochs); len(onlyStated) != len(roles) {
+			t.Fatalf("%d of the %d roles that %s states were recorded as stated alone, want each", len(onlyStated), len(roles), session)
+		}
+	}
+	onRecord := func(role string) bool {
+		_, failed := rig.reg.RenewalFailedWithin(role, session, window)
+		return failed
+	}
+	reap := func() {
+		t.Helper()
+		if _, err := rig.reg.ReapRoleClaims(context.Background(), func(string) bool { return true }, 0, window); err != nil {
+			t.Fatalf("the role claim reaper's pass: %v", err)
+		}
+	}
+
+	start := rig.clock.Now()
+	rig.reg.RecordRenewalFailures(session, cause, []string{early}, nil)
+	rig.clock.Set(start.Add(window - time.Second))
+	rig.reg.RecordRenewalFailures(session, cause, []string{late}, nil)
+	state(session, early, late)
+	rig.clock.Set(start.Add(window + time.Second))
+	if !onRecord(early) {
+		t.Errorf("2 seconds after the statement %s is not on record, while the record of the first outage still stands beside it", early)
+	}
+	reap()
+	if !onRecord(early) || !onRecord(late) {
+		t.Fatalf("2 seconds after the statement %s is on record %v and %s %v, want both", early, onRecord(early), late, onRecord(late))
+	}
+
+	for request := range 4096 / 64 {
+		var roles []string
+		for i := range 64 {
+			roles = append(roles, fmt.Sprintf("made-up-%d-%d", request, i))
+		}
+		state("ses_makes_up_roles", roles...)
+	}
+	if failure, kept := rig.reg.RenewalFailedWithin(early, session, 3*window); kept {
+		t.Errorf("%s is on record from %s after 4,096 newer statements and a reaper's pass past the window of the outage in which the session held it", early, failure.At)
+	}
+	if !onRecord(late) {
+		t.Errorf("4,096 statements pushed out the record of %s, inside the window of the outage in which the session held it", late)
+	}
+
+	state(session, late)
+	claimRoleAs(t, rig.reg, session, "m1", late, roleClaimInstance)
+	if !onRecord(late) {
+		t.Fatalf("the claim of %s cleared its record, want it to stand until a renewal", late)
+	}
+	rig.clock.Set(rig.clock.Now().Add(time.Minute))
+	if _, err := rig.reg.RenewRoleClaims(context.Background(), session, roleClaimInstance, registeredRow(t, rig.reg, session), 0, nil, HolderStatement{}); err != nil {
+		t.Fatalf("the renewal of %s: %v", late, err)
+	}
+	if failure, kept := rig.reg.RenewalFailedWithin(late, session, 3*window); kept {
+		t.Errorf("%s is on record from %s after a renewal that wrote its claim", late, failure.At)
+	}
+
+	const lastMadeUp = "made-up-63-63"
+	if _, kept := rig.reg.RenewalFailedWithin(lastMadeUp, "ses_makes_up_roles", window); !kept {
+		t.Fatalf("%s is not on record a minute after its statement", lastMadeUp)
+	}
+	rig.clock.Set(rig.clock.Now().Add(window))
+	reap()
+	if failure, kept := rig.reg.RenewalFailedWithin(lastMadeUp, "ses_makes_up_roles", 3*window); kept {
+		t.Errorf("the reaper's pass kept the statement of %s from %s, more than a live window old", lastMadeUp, failure.At)
 	}
 }
 

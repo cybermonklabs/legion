@@ -48,6 +48,7 @@ class Evidence:
     failures: set = field(default_factory=set)
     unjudged: set = field(default_factory=set)
     attempts: dict = field(default_factory=dict)
+    failure_markers: set = field(default_factory=set)
     failed_report_labels: set = field(default_factory=set)
     read: bool = False
     error: str = ''
@@ -97,10 +98,18 @@ class Evidence:
             coordinate = tuple(identity.get(key, 1) for key in ('run', 'shard', 'attempt'))
             if any(type(n) is not int or n < 1 for n in coordinate):
                 raise ValueError('invalid test attempt coordinate')
-            k = (*target, *coordinate)
-            if k in self.attempts:
+            attempt = (*target, *coordinate)
+            if attempt in self.attempts:
+                original_label, result = self.attempts[attempt]
+                status = result.get('status')
+                if (attempt not in self.failure_markers and original_label == report_label
+                        and status in TEST_FAILURES and self.tests.get(target) == status
+                        and result.get('testActionOutput')
+                        and event['testResult'] == {'status': BUILD_STATUS, 'executionInfo': {}}):
+                    self.failure_markers.add(attempt)
+                    return
                 raise ValueError('duplicate test attempt')
-            self.attempts[k] = (report_label, event['testResult'])
+            self.attempts[attempt] = (report_label, event['testResult'])
 
 
 def read_events(path, command, exit_code, head_sha, stopped_at=None):
@@ -269,7 +278,7 @@ def hosted_report_candidates(evidence, namespaced):
                 paths[key] = tuple((folder / directory / 'test.xml').as_posix() for folder in folders)
                 continue
         target = legacy_report_directory(target, run, shard, attempt)
-        repeated_attempt = repeated[(raw_label, run, shard, attempt)] > 1
+        repeated_attempt = key in evidence.failure_markers or repeated[(raw_label, run, shard, attempt)] > 1
         destinations = () if repeated_attempt else (target,)
         if repeated_attempt or try_alternates:
             destinations += (target / sha256(configuration.encode()).hexdigest(),)
@@ -624,6 +633,21 @@ def revision(text):
     return text
 
 
+def saved_failures(path, args, phase):
+    """The failed targets of this phase, and its first error, in the record this job wrote earlier for this command."""
+    try:
+        saved = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return [], None
+    same = dict(version=1, producer=args.producer, run_id=args.run_id, head_sha=args.head_sha, command=args.command)
+    if args.command is None or not isinstance(saved, dict) or any(saved.get(key) != value for key, value in same.items()):
+        return [], None
+    rows = saved.get('failed_targets')
+    rows = [row for row in rows if isinstance(row, dict) and row.get('phase') == phase] if isinstance(rows, list) else []
+    error = saved.get('first_error')
+    return rows, error if isinstance(error, dict) and error.get('phase') == phase else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bep', type=Path)
@@ -635,11 +659,15 @@ def main():
     parser.add_argument('--stopped-at', type=int, metavar='BYTES',
                         help='size of the event file when the command was stopped; without it no event of a stopped command counts')
     parser.add_argument('--earlier', type=Path, help='record of the build before these tests, whose other failures this record also names')
+    parser.add_argument('--later', type=Path, help='record of a test command after these tests, whose failures this record also names')
     parser.add_argument('--head-sha', required=True, type=revision)
     parser.add_argument('--base-sha', type=revision)
     parser.add_argument('--producer', required=True)
     parser.add_argument('--run-id', required=True)
     parser.add_argument('--xml-index', type=Path, help='JSON object mapping BEP XML URIs to paths relative to this index')
+    parser.add_argument('--saved', type=Path,
+                        help='record this job wrote earlier for this command, whose failed targets and first error of this phase '
+                             'this record keeps if it cannot read the whole event file')
     args = parser.parse_args()
     if args.termination == 'exited' and (args.command is None or args.exit_code is None or not 0 <= args.exit_code < 124 or args.exit_code == 8):
         parser.error('exited requires the Bazel command and its non-interrupted exit code')
@@ -656,12 +684,21 @@ def main():
               for label, config, kind, status in sorted(evidence.failures)]
     error = evidence.first_error()
     first_error = error and dict(phase=phase, text=error)
+    if args.saved and evidence.state != 'complete':
+        rows, saved_error = saved_failures(args.saved, args, phase)
+        named = {(row['label'], row['configuration'], row['kind']) for row in failed}
+        failed += [row for row in rows if (row.get('label'), row.get('configuration'), row.get('kind')) not in named]
+        first_error = saved_error or first_error
     if args.earlier:
         earlier = json.loads(args.earlier.read_text(encoding='utf-8'))
         # Bazel gives one target different configurations in a build and in a test.
         named = {(row['label'], row['kind']) for row in failed}
         failed[:0] = [row for row in earlier['failed_targets'] if (row['label'], row['kind']) not in named]
         first_error = earlier['first_error'] or first_error
+    if args.later:
+        later = json.loads(args.later.read_text(encoding='utf-8'))
+        failed += later['failed_targets']
+        first_error = first_error or later['first_error']
     record = {
         'version': 1,
         'producer': args.producer,
@@ -673,6 +710,9 @@ def main():
         'exit_code': args.exit_code,
         'event_file': evidence.state,
         'events_read': evidence.read,
+        # The length the stream had when the workflow took its snapshot, before its cleanup, and the
+        # bound this record counts to. A reader of the uploaded stream needs it to read the same events.
+        'stopped_at': args.stopped_at,
         'tests_judged': tests,
         'test_summaries': [dict(label=label, configuration=config or None, status=status)
                            for (label, config), status in sorted(evidence.tests.items())],

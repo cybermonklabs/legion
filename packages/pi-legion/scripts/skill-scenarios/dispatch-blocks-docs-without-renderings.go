@@ -5,7 +5,7 @@ import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 const SkillScenariosDocsGlue = "SeedText's and ReplaceText's steps"
 
 func SkillScenariosSeed(markdown string) (string, error) {
-	tree, _, err := parseWrittenReplacing(nil, markdown)
+	tree, err := parseReplacing(nil, markdown)
 	if err != nil {
 		return "", err
 	}

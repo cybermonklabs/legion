@@ -68,7 +68,7 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 		return fmt.Errorf("this machine is told of no sign-in client: set %s and %s to the device-flow client a person signs in with",
 			cipherclient.SignInClientIDVar, cipherclient.SignInClientSecretFileVar)
 	}
-	machine, skipped, err := machineSource(ctx, true)
+	machine, skipped, err := machineSourceAt(ctx, base, true)
 	if err != nil {
 		return err
 	}
@@ -127,18 +127,13 @@ func login(ctx context.Context, stdout, stderr io.Writer, approve bool) error {
 		return err
 	}
 	store := cipherclient.SignIns(homeGetenv)
-	var earlierKey string
-	if approve {
-		if earlier, err := store.Read(store.Path(record.Person)); err == nil {
-			earlierKey = earlier.Thumbprint
-		}
-	}
-	if err := store.Write(record); err != nil {
+	earlierKeys, err := store.Replace(record)
+	if err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "%s is signed in on this machine (enrollment %s)\n", record.Person, idWords(base, record.EnrollmentID))
 	if approve {
-		if earlierKey != "" {
+		for _, earlierKey := range earlierKeys {
 			fmt.Fprintf(stderr, "Your earlier sign-in (%s) stays live. Revoke it in Dispatch's Settings.\n", redact.OneLine(shortKey(earlierKey)))
 		}
 		request := token.ApproveRequest
@@ -290,8 +285,7 @@ func enrollUnderCredential(ctx context.Context, base cipheraddr.Address, key *ec
 	return answer.EnrollmentID, nil
 }
 
-func registerSignInSession(ctx context.Context, record cipherclient.SignInRecord, boxKey *ecdsa.PrivateKey) (cipherclient.SignInRecord, error) {
-	base := brokerBaseURL()
+func registerSignInSession(ctx context.Context, base cipheraddr.Address, store cipherclient.SignInStore, record cipherclient.SignInRecord, boxKey *ecdsa.PrivateKey, bound bool) (cipherclient.SignInRecord, error) {
 	if base.Empty() {
 		return record, fmt.Errorf("%s is required: it names the secrets broker %s's session registers at", brokerURLVar, record.Person)
 	}
@@ -299,10 +293,14 @@ func registerSignInSession(ctx context.Context, record cipherclient.SignInRecord
 	if err != nil {
 		return record, err
 	}
-	if record.EnrollmentID, err = enrollUnderCredential(ctx, base, boxKey, record.Thumbprint, token.CredentialID, record.Person); err != nil {
+	enrollment, err := enrollUnderCredential(ctx, base, boxKey, record.Thumbprint, token.CredentialID, record.Person)
+	if err != nil {
 		return record, err
 	}
-	return record, cipherclient.SignIns(homeGetenv).Write(record)
+	if bound {
+		return store.UpdateBoundEnrollment(record, enrollment)
+	}
+	return store.UpdateEnrollment(record, enrollment)
 }
 
 func tradeSignIn(ctx context.Context, base cipheraddr.Address, record cipherclient.SignInRecord, boxKey *ecdsa.PrivateKey) (*cipherclient.Token, error) {
@@ -313,7 +311,7 @@ func tradeSignIn(ctx context.Context, base cipheraddr.Address, record cipherclie
 	if err != nil {
 		return nil, err
 	}
-	machine, skipped, err := machineSource(ctx, true)
+	machine, skipped, err := machineSourceAt(ctx, base, true)
 	if err != nil {
 		return nil, err
 	}

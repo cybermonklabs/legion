@@ -12,6 +12,7 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/cybermonklabs/legion/packages/envoy/listenerwire/native"
 )
@@ -67,6 +68,7 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
+	facts.LetRowsDiffer(t, writes.database.Pool)
 	left := seedPreStoreFollowers(t, writes)
 	seedCopiesOnDispatchsForm(t, writes.database, left)
 
@@ -118,6 +120,7 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 func requireTheSessionBatchLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database
+	facts.LetRowsDiffer(t, database.Pool)
 	seedPreStoreFollowers(t, writes)
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
 		store.IssueOwner("CENS-1"))

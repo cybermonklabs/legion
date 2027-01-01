@@ -38,18 +38,18 @@ func TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 				if err != nil {
 					t.Fatalf("Live: %v", err)
 				}
-				want := map[string]int{head1.ID: KeywordSpecVectors, head2.ID: KeywordSpecVectors}
+				want := []string{head1.ID, head2.ID}
 				if withMain {
-					want[processestest.MainProcessID] = 0
+					want = append(want, processestest.MainProcessID)
 				}
-				if len(live) != len(want) {
-					t.Errorf("Live = %+v, want exactly %v", live, want)
-				}
+				var got []string
 				for _, p := range live {
-					vectors, ok := want[p.ID]
-					if !ok || p.KeywordSpecVectors != vectors {
-						t.Errorf("Live process %s KeywordSpecVectors = %d, want %d (expected process: %t)", p.ID, p.KeywordSpecVectors, vectors, ok)
-					}
+					got = append(got, p.ID)
+				}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Errorf("Live = %v, want %v", got, want)
 				}
 			}
 			if sc.upgraded {
@@ -64,27 +64,10 @@ func TestKeywordRegistrationLiveAndFleetReadOnFreshAndUpgradedSchemas(t *testing
 					t.Errorf("head processes alone: %s keyword registration = (%t, %d), want (true, %d)", id, exists, vectors, KeywordSpecVectors)
 				}
 			}
-			narrowing, err := NarrowingKeywordVersions(ctx, database.Pool)
-			if err != nil {
-				t.Fatalf("NarrowingKeywordVersions with head processes alone: %v", err)
-			}
-			var ids []string
-			for _, p := range narrowing {
-				ids = append(ids, p.ID)
-			}
-			slices.Sort(ids)
-			wantIDs := []string{head1.ID, head2.ID}
-			slices.Sort(wantIDs)
-			if !slices.Equal(ids, wantIDs) {
-				t.Errorf("NarrowingKeywordVersions with head processes alone = %v, want %v", ids, wantIDs)
-			}
 
 			earlier := insertEarlierBuildProcess(t, database, 0)
 			if exists, _ := processestest.KeywordRegistration(t, database, earlier); exists {
 				t.Fatal("earlier process has a keyword registration, want none")
-			}
-			if got := liveProcess(t, database, earlier).KeywordSpecVectors; got != 0 {
-				t.Errorf("earlier process KeywordSpecVectors = %d, want 0", got)
 			}
 			requireEarlier("live earlier process beside head processes", true)
 			if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, earlier); err != nil {

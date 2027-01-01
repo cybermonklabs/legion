@@ -1,7 +1,3 @@
-//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/bus dispatch://INFRA-7179
-//envoyboundary:allow import github.com/cybermonklabs/legion/packages/envoy/internal/cistore dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.Connection dispatch://INFRA-7179
-//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7179
 package main
 
 import (
@@ -16,7 +12,8 @@ import (
 	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/cistore"
-	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/core"
+
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/auth"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/cireconcile"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
@@ -49,7 +46,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	logger := logging.New("ci-reconcile")
+	logger := ciReconcileLogger()
 	windowApp := ""
 	if app.ID > 0 {
 		windowApp = strconv.FormatInt(app.ID, 10)
@@ -76,6 +73,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 		VerdictAppID: verdict,
 		Logger:       slog.Default(),
 		Pace:         cireconcile.RequestPace,
+		VerifyPace:   cireconcile.VerifyRequestPace,
 		PassTimeout:  interval,
 		Instance:     instance.get,
 	}, nil
@@ -93,18 +91,22 @@ func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.Re
 
 type ciRecordStamps struct{ records *cistore.ClientReader }
 
-func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (api.CIStamp, bool, error) {
+func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha string) (core.CIStamp, bool, error) {
 	state, found, err := s.records.Head(ctx, owner, repo, number, sha)
 	if err != nil || !found {
-		return api.CIStamp{}, false, err
+		return core.CIStamp{}, false, err
 	}
-	return api.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
+	return core.CIStamp{VerifiedRev: state.VerifiedRev, VerifiedStream: state.VerifiedStream}, true, nil
 }
 
 const ciVerifyWatchEnd = 5 * time.Second
 
 func newCIVerifyWatch() *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(logging.New("ci-reconcile"))
+	return cistore.NewVerifyWatch(ciReconcileLogger())
+}
+
+func ciReconcileLogger() *logging.Logger {
+	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
 }
 
 func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {

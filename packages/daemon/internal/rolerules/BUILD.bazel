@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolerules",
+    srcs = ["rolerules.go"],
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/rolerules",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "rolerules_test",
+    size = "small",
+    srcs = ["rolerules_test.go"],
+    data = [
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+    ],
+    deps = [":rolerules"],
+)

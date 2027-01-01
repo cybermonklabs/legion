@@ -46,13 +46,14 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 		t.Fatalf("read the consumer of %s before the next owner's restart: %v", sessionID, err)
 	}
 	awaitSessionConsumerStored(t, old.harness.client.Conn, sessionID)
+	leavePullWaiting(t, old.harness.client.Conn, sessionID)
 
 	hooks := testnats.Hook(t)
 	pullRequest := hooks.Hold(testnats.ClientPublish, testnats.Subject("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer),
 		testnats.Where("published by the next owner's connection", func(e testnats.Event) bool {
 			return strings.HasPrefix(e.Client, nextOwnerConnection)
 		}))
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	reached := pullRequest.Reached(t)
 	restarted, err := old.consumers.Info(ctx, sessionID)
 	if err != nil {
@@ -60,9 +61,12 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	}
 	t.Logf("the next owner's pull request is held at %s; the consumer was created at %s before the restart and at %s after it, with %d awaiting an ack and %d waiting",
 		reached, before.Created, restarted.Created, restarted.NumAckPending, restarted.NumWaiting)
+	if restarted.Created.Equal(before.Created) {
+		t.Fatalf("control: the next owner's restart kept the consumer of %s, want it created again", sessionID)
+	}
 
 	mark := hooks.Mark()
-	old.relays.setOwned(false)
+	old.relays.clearOwned(nil)
 	requireWholeRelayHandOver(t, old, sessionID, framesAtOneInstant)
 	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."
 	for _, seq := range stored {
@@ -74,7 +78,9 @@ func TestForcedOrderAHandOverBeforeTheRestartedNextOwnersPullReturnsFramesInStre
 	}
 	pullRequest.Release()
 
-	back := standIn.receive(t, framesAtOneInstant)
+	back := standIn.receive(t, 1)
+	standIn.reply(back[0], bus.RelayReplyReceived)
+	back = append(back, standIn.receive(t, framesAtOneInstant-1)...)
 	delivered := make([]uint64, len(back))
 	order := make([]string, len(back))
 	for i, frame := range back {

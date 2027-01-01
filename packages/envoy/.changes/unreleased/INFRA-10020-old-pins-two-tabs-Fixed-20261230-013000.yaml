@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Two open tabs of the web app no longer undo each other while they move the agent pins that an old browser kept. A pin that one tab has moved is not sent again by the other, so an agent that you unpinned meanwhile stays unpinned.
+  A reload in the middle of that move sends the pin once and not twice, so a pin that Dispatch cannot mark no longer ends in a "Not saved" line.
+time: 2026-12-30T01:30:00Z
+custom:
+  Issue: INFRA-10020

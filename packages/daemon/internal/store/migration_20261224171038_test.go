@@ -23,8 +23,18 @@ func headCheck(t *testing.T, store *Store, table string) string {
 
 func TestAReviewAssignmentAndASubmittedReviewTakeASHA256Head(t *testing.T) {
 	t.Parallel()
-	store := migratedStore(t)
-	for _, table := range []string{"review_assignments", "submitted_reviews"} {
+	store := emptyStore(t)
+	migrateThrough(t, store, reviewHeadsSHA256Version-1)
+	tables := []string{"review_assignments", "submitted_reviews"}
+	for _, table := range tables {
+		if check := headCheck(t, store, table); !strings.Contains(check, "{40}") || strings.Contains(check, "{64}") {
+			t.Fatalf("%s_head_check before the widening = %s, want only the 40-digit head", table, check)
+		}
+	}
+	if applied := migrateThrough(t, store, reviewHeadsSHA256Version); applied != 1 {
+		t.Fatalf("migrate through the review-head widening applied %d migrations, want this one", applied)
+	}
+	for _, table := range tables {
 		if check := headCheck(t, store, table); !strings.Contains(check, "{40}") || !strings.Contains(check, "{64}") {
 			t.Errorf("%s_head_check on a migrated store = %s, want the 40-or-64 head", table, check)
 		}
@@ -37,7 +47,8 @@ func TestAReviewAssignmentAndASubmittedReviewTakeASHA256Head(t *testing.T) {
 // under (TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes).
 func TestTheReviewHeadMigrationCarriesNoWayBackAndARollbackKeepsEveryReviewOfEitherWidth(t *testing.T) {
 	t.Parallel()
-	store := migratedStore(t)
+	store := emptyStore(t)
+	migrateThrough(t, store, reviewHeadsSHA256Version)
 	sha1, sha256 := strings.Repeat("a1", 20), strings.Repeat("b2", 32)
 	execAll(t, store,
 		`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
@@ -58,20 +69,28 @@ func TestTheReviewHeadMigrationCarriesNoWayBackAndARollbackKeepsEveryReviewOfEit
 	if got := rowsAsText(t, store, reviews); !slices.Equal(got, want) {
 		t.Fatalf("control: the seeded reviews = %q, want %q", got, want)
 	}
+	checks := make(map[string]string, 2)
+	for _, table := range []string{"review_assignments", "submitted_reviews"} {
+		check := headCheck(t, store, table)
+		if !strings.Contains(check, "{40}") || !strings.Contains(check, "{64}") {
+			t.Fatalf("%s_head_check before the rollback = %s, want the widened check", table, check)
+		}
+		checks[table] = check
+	}
 	if block, err := migrations.WayBack(reviewHeadsSHA256Version); !errors.Is(err, migrations.ErrNoWayBack) {
 		t.Fatalf("the way back of %d = %q, %v; want none: the migration carries no way back", reviewHeadsSHA256Version, block, err)
 	}
-	chain, err := migrations.WaysBackAbove(reviewHeadsSHA256Version - 1)
-	if err != nil {
-		t.Fatalf("read the ways back above %d: %v", reviewHeadsSHA256Version-1, err)
+	through := migrations.ExplicitNonMergingTasks
+	above := len(migrationsThrough(t, through)) - len(migrationsThrough(t, reviewHeadsSHA256Version))
+	if applied := migrateThrough(t, store, through); applied != above {
+		t.Fatalf("migrate through explicit non-merging tasks applied %d migrations, want the %d above the review-head widening", applied, above)
 	}
-	for _, wayBack := range chain {
-		if wayBack.Version == reviewHeadsSHA256Version {
-			t.Fatalf("the rollback chain below %d runs %s's way back, want none", reviewHeadsSHA256Version, wayBack.Name)
-		}
+	if got := timesRecorded(t, store, through); got != 1 {
+		t.Fatalf("before the rollback %d is recorded %d times, want 1", through, got)
 	}
-	if len(chain) > 0 {
-		runTheWaysBack(t, openWayBackConn(t, store), reviewHeadsSHA256Version-1, 0, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, store), reviewHeadsSHA256Version-1, through, "LEGION")
+	if got := timesRecorded(t, store, through); got != 0 {
+		t.Fatalf("after the rollback %d is recorded %d times, want 0: its way back ran", through, got)
 	}
 	if got := timesRecorded(t, store, reviewHeadsSHA256Version); got != 1 {
 		t.Fatalf("after the rollback %d is recorded %d times, want 1: a migration with no way back stays recorded", reviewHeadsSHA256Version, got)
@@ -79,9 +98,9 @@ func TestTheReviewHeadMigrationCarriesNoWayBackAndARollbackKeepsEveryReviewOfEit
 	if got := rowsAsText(t, store, reviews); !slices.Equal(got, want) {
 		t.Fatalf("the reviews after the rollback = %q, want %q: every assignment and submission of either width kept, each submission with its GitHub review id", got, want)
 	}
-	for _, table := range []string{"review_assignments", "submitted_reviews"} {
-		if check := headCheck(t, store, table); !strings.Contains(check, "{40}") || !strings.Contains(check, "{64}") {
-			t.Errorf("%s_head_check after the rollback = %s, want the widened check the release before writes under", table, check)
+	for table, want := range checks {
+		if check := headCheck(t, store, table); check != want {
+			t.Errorf("%s_head_check after the rollback = %s, want %s", table, check, want)
 		}
 	}
 }

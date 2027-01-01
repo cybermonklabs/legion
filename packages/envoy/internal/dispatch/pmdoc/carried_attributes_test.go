@@ -1,9 +1,13 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"math"
 	"os"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -83,6 +87,142 @@ func TestAnAttributeGoDoesNotReadSurvivesAServerWrite(t *testing.T) {
 	}
 	if got := suggestion["status"]; got != "pending" {
 		t.Errorf("proofSuggestion status = %#v, want %q", got, "pending")
+	}
+}
+
+type editorAttributes struct {
+	Type      string         `json:"type"`
+	Defaults  map[string]any `json:"defaults"`
+	Documents []struct {
+		Attrs  map[string]any `json:"attrs"`
+		Update []byte         `json:"yjs_update_v1_b64"`
+	} `json:"documents"`
+}
+
+func readEditorAttributes(t *testing.T) (nodes, marks []editorAttributes) {
+	t.Helper()
+	var browser struct {
+		Nodes []editorAttributes `json:"nodes"`
+		Marks []editorAttributes `json:"marks"`
+	}
+	readAttributeCaptureJSON(t, "testdata/browser-attributes.json", &browser)
+	if len(browser.Nodes) == 0 || len(browser.Marks) == 0 {
+		t.Fatalf("browser attributes fixture has %d node types and %d mark types", len(browser.Nodes), len(browser.Marks))
+	}
+	return browser.Nodes, browser.Marks
+}
+
+func TestAServerWriteKeepsEveryAttributeTheEditorWrote(t *testing.T) {
+	t.Parallel()
+	nodes, marks := readEditorAttributes(t)
+	markHash := regexp.MustCompile(`--[a-zA-Z0-9+/=]{8}":`)
+	written := func(doc *crdt.Doc) string {
+		return markHash.ReplaceAllString(attributeJSON(t, rawAttributeXML(t, doc.GetXmlFragment("prosemirror"))), `":`)
+	}
+	for _, typ := range slices.Concat(nodes, marks) {
+		for _, document := range typ.Documents {
+			editor, server := crdt.New(crdt.WithClientID(2)), crdt.New(crdt.WithClientID(3))
+			if err := crdt.ApplyUpdateV1(editor, document.Update, nil); err != nil {
+				t.Fatal(err)
+			}
+			writeAttributeTree(t, server, readAttributeTree(t, editor))
+			if got, want := written(server), written(editor); got != want {
+				t.Errorf("%s: the server wrote\n\t%s\nthe editor wrote\n\t%s", typ.Type, got, want)
+			}
+		}
+	}
+}
+
+func TestEveryAttributeHasTheEditorsNameAndItsOwnField(t *testing.T) {
+	t.Parallel()
+	nodes, marks := readEditorAttributes(t)
+	checkAttributeCodecs(t, nodes, nodeAttrCodecs)
+	checkAttributeCodecs(t, marks, markAttrCodecs)
+}
+
+func checkAttributeCodecs[I any](t *testing.T, types []editorAttributes, codecs map[string]attrCodec[I]) {
+	t.Helper()
+	editor := make(map[string]editorAttributes)
+	for _, typ := range types {
+		editor[typ.Type] = typ
+	}
+	if got, want := slices.Sorted(maps.Keys(codecs)), slices.Sorted(maps.Keys(editor)); !slices.Equal(got, want) {
+		t.Fatalf("Go reads attributes of %q, the editor's schema has them for %q", got, want)
+	}
+	for name, codec := range codecs {
+		attrs := editor[name].Documents[0].Attrs
+		if got, want := slices.Sorted(maps.Keys(codec.byName)), slices.Sorted(maps.Keys(attrs)); !slices.Equal(got, want) {
+			t.Errorf("%s has the attributes %q, the editor's schema has %q", name, got, want)
+		}
+		for attr, value := range attrs {
+			read, _ := codec.decode(map[string]any{attr: value}, false, false, false)
+			if got := presentAttributes(read); !slices.Equal(got, []string{attr}) {
+				t.Errorf("%s: the attribute %s alone is read into the fields of %q", name, attr, got)
+			}
+		}
+		var empty I
+		for _, attr := range presentAttributes(codec.fill(empty, nil)) {
+			if _, ok := editor[name].Defaults[attr]; !ok {
+				t.Errorf("%s: the display may leave out %s, for which the editor's schema has no default", name, attr)
+			}
+		}
+	}
+}
+
+func presentAttributes(core any) []string {
+	var present []string
+	for field, value := range reflect.ValueOf(core).Fields() {
+		if value.Interface().(interface{ Present() bool }).Present() {
+			present = append(present, field.Tag.Get("attr"))
+		}
+	}
+	return present
+}
+
+func TestTheDisplayLeavesOutOnlyDefaultsTheEditorFillsBack(t *testing.T) {
+	t.Parallel()
+	nodes, marks := readEditorAttributes(t)
+	kept := make(map[string]map[string]any)
+	check := func(typ editorAttributes, display func(attrs map[string]any) map[string]any) {
+		kept[typ.Type] = display(typ.Defaults)
+		for _, document := range typ.Documents {
+			filled := maps.Clone(typ.Defaults)
+			maps.Copy(filled, display(document.Attrs))
+			if got, want := attributeJSON(t, filled), attributeJSON(t, document.Attrs); got != want {
+				t.Errorf("%s: the display with the editor's defaults filled back is\n\t%s\nwant\n\t%s", typ.Type, got, want)
+			}
+		}
+	}
+	for _, typ := range nodes {
+		check(typ, func(attrs map[string]any) map[string]any {
+			return (&jsonNode{Type: typ.Type, Attrs: attrs}).toNode().toDisplayJSON().Attrs
+		})
+	}
+	for _, typ := range marks {
+		check(typ, func(attrs map[string]any) map[string]any {
+			text := &jsonNode{Type: "text", Text: "text", Marks: []jsonMark{{Type: typ.Type, Attrs: attrs}}}
+			return text.toNode().toDisplayJSON().Marks[0].Attrs
+		})
+	}
+
+	const path = "testdata/display-defaults.json"
+	next, err := json.MarshalIndent(kept, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next = append(next, '\n')
+	if os.Getenv("PMDOC_WRITE_DISPLAY") != "" {
+		if err := os.WriteFile(path, next, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(next, want) {
+		t.Errorf("the defaults that the display writes changed:\n%s\n%s has\n%s\nif that is meant, run with PMDOC_WRITE_DISPLAY=1, and raise DisplayTreeVersion where a tree read from Markdown can hold a changed attribute", next, path, want)
 	}
 }
 

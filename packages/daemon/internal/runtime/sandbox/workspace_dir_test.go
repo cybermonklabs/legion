@@ -1,6 +1,10 @@
 package sandbox
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/rolestart"
+)
 
 func TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory(t *testing.T) {
 	t.Parallel()
@@ -9,7 +13,7 @@ func TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := workerSpec(t)
-	want, err := WorkspaceDir(spec.Repository, spec.Issue)
+	want, err := rolestart.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}

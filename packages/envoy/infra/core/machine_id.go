@@ -4,17 +4,12 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/cybermonklabs/legion/packages/envoy/consumernames"
 	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
 )
 
 const machineIDCarryRefusal = ", which a hub's grant entries or the watchdog's files cannot carry"
 
 func CheckMachineID(input, id string) error {
-	return CheckMachineIDInMode(input, id, "")
-}
-
-func CheckMachineIDInMode(input, id, consumerNames string) error {
 	if id == "" {
 		return InputErrorf(input, "%s is empty", input)
 	}
@@ -29,7 +24,7 @@ func CheckMachineIDInMode(input, id, consumerNames string) error {
 			return InputErrorf(input, "%s contains whitespace other than a space%s", input, machineIDCarryRefusal)
 		}
 	}
-	if err := bus.CheckListenerMachineIDInMode(id, consumernames.Mode(consumerNames)); err != nil {
+	if err := bus.CheckListenerMachineID(id); err != nil {
 		return InputErrorf(input, "%s %w", input, err)
 	}
 	return nil

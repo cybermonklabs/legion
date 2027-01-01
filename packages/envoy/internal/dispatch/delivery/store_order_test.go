@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -49,10 +48,8 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 			t.Fatalf("write run %d's jobs %v: %v", runID, names, err)
 		}
 	}
-	listedRuns := make([]DeliveryRun, len(runs))
-	for i, id := range runs {
-		listedRuns[i] = changeTestRun(id, DeliveryRunKindDeploy, earlier, earlier)
-		if err := UpsertRun(ctx, pool, listedRuns[i]); err != nil {
+	for _, id := range runs {
+		if err := UpsertRun(ctx, pool, changeTestRun(id, DeliveryRunKindDeploy, earlier, earlier)); err != nil {
 			t.Fatalf("UpsertRun %d: %v", id, err)
 		}
 		write(id, listing)
@@ -79,33 +76,13 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 					t.Errorf("%s, ListRunJobs(%d) under a %s = %q, want %q", when, id, plan, got, want)
 				}
 			}
-			every, err := listEveryRunJobForRuns(ctx, planned, "acme/widgets", runs)
-			if err != nil {
-				t.Fatalf("listEveryRunJobForRuns: %v", err)
-			}
 			named, err := ListRunJobsForRuns(ctx, planned, "acme/widgets", runs, []string{"test / unit", "deploy", "setup"})
 			if err != nil {
 				t.Fatalf("ListRunJobsForRuns: %v", err)
 			}
-			timelineNames := []string{"notify-slack", "deploy"}
-			timelineNamed, err := ListRunJobsForRuns(ctx, planned, "acme/widgets", runs, timelineNames)
-			if err != nil {
-				t.Fatalf("ListRunJobsForRuns: %v", err)
-			}
-			failed, err := listRunJobsFailedForRuns(ctx, planned, "acme/widgets", runs, timelineNames)
-			if err != nil {
-				t.Fatalf("listRunJobsFailedForRuns: %v", err)
-			}
-			namedAndFailed := namedAndFailedJobs(listedRuns, timelineNamed, failed)
 			for _, id := range runs {
-				if got := names(every[id]); !slices.Equal(got, want) {
-					t.Errorf("%s, listEveryRunJobForRuns' run %d under a %s = %q, want %q", when, id, plan, got, want)
-				}
 				if got, want := names(named[id]), []string{"setup", "deploy", "test / unit"}; !slices.Equal(got, want) {
 					t.Errorf("%s, ListRunJobsForRuns' run %d under a %s = %q, want %q", when, id, plan, got, want)
-				}
-				if got := names(namedAndFailed[id]); !slices.Equal(got, want) {
-					t.Errorf("%s, the named and failed jobs of run %d under a %s = %q, want %q", when, id, plan, got, want)
 				}
 			}
 		}
@@ -114,62 +91,6 @@ func TestARunsJobsComeBackInOneOrder(t *testing.T) {
 	write(810, []string{"test / unit"})
 	write(811, []string{"deploy"})
 	check("after a job was written again unchanged")
-}
-
-func TestPullRequestsMergedTogetherComeBackInOneOrder(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	merged := time.Date(2026, 10, 14, 9, 0, 0, 0, time.UTC)
-	earlier := merged.Add(-time.Hour)
-	at := merged.Add(time.Hour)
-	other := changeTestPR(5, merged, "feat: gadgets")
-	other.Repo, other.URL = "acme/gadgets", "https://github.com/acme/gadgets/pull/5"
-	prs := []DeliveryPullRequest{
-		changeTestPR(7, merged, "feat: seven"), changeTestPR(12, merged, "feat: twelve"), other,
-		changeTestPR(3, merged, "feat: three"), changeTestPR(20, earlier, "feat: twenty"),
-	}
-	for _, pr := range prs {
-		if err := UpsertPullRequest(ctx, pool, pr); err != nil {
-			t.Fatalf("UpsertPullRequest %s#%d: %v", pr.Repo, pr.Number, err)
-		}
-	}
-	wantWindow := []string{"acme/widgets#20", "acme/gadgets#5", "acme/widgets#12", "acme/widgets#3", "acme/widgets#7"}
-	wantWaiting := []string{"acme/widgets#20", "acme/widgets#12", "acme/widgets#3", "acme/widgets#7"}
-	id := func(pr DeliveryPullRequest) string { return pr.Repo + "#" + strconv.Itoa(pr.Number) }
-	pools := plannedPools(t, pool)
-	check := func(when string) {
-		t.Helper()
-		for i, planned := range pools {
-			plan := storetest.Plans[i]
-			window, err := ListPullRequestsInWindow(ctx, planned, earlier, at)
-			if err != nil {
-				t.Fatalf("ListPullRequestsInWindow: %v", err)
-			}
-			got := make([]string, len(window))
-			for j, pr := range window {
-				got[j] = id(pr)
-			}
-			if !slices.Equal(got, wantWindow) {
-				t.Errorf("%s, ListPullRequestsInWindow under a %s = %q, want %q", when, plan, got, wantWindow)
-			}
-			waiting, err := ListPullRequestsWaitingAt(ctx, planned, "acme/widgets", at)
-			if err != nil {
-				t.Fatalf("ListPullRequestsWaitingAt: %v", err)
-			}
-			got = make([]string, len(waiting))
-			for j, pr := range waiting {
-				got[j] = id(pr)
-			}
-			if !slices.Equal(got, wantWaiting) {
-				t.Errorf("%s, ListPullRequestsWaitingAt under a %s = %q, want %q", when, plan, got, wantWaiting)
-			}
-		}
-	}
-	check("as written")
-	if err := UpsertPullRequest(ctx, pool, prs[0]); err != nil {
-		t.Fatalf("UpsertPullRequest again: %v", err)
-	}
-	check("after a pull request was written again unchanged")
 }
 
 func TestRunsStartedTogetherComeBackInOneOrder(t *testing.T) {

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -44,18 +43,14 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		firstStep(t, pool, engine, root.Key)
 
 		first := seededNode(root.Key, root.Generation, 1, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"implementer:b"}, "a"))
-		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{first}) {
-			t.Fatalf("the plan nodes of %s at its gate's opening = %+v, want the one node holding a and b, b needing a: %+v", root.Key, got, first)
-		}
+		assertRetainedPlan(t, pool, root.Key, first)
 
 		mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			block("a", ""), block("b", "", "a"), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 
 		second := seededNode(root.Key, root.Generation, 2, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"implementer:b"}, "a"),
 			nodeTask("c", []string{"implementer:c", "tester:c"}, "b"))
-		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{first, second}) {
-			t.Fatalf("the plan nodes of %s after version 2 = %+v, want the first and then %+v, whole", root.Key, got, second)
-		}
+		assertRetainedPlan(t, pool, root.Key, second)
 	})
 
 	t.Run("the plan of tasks a to e", func(t *testing.T) {
@@ -69,9 +64,7 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 
 		want := seededNode(root.Key, root.Generation, 1, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"tester:b"}),
 			nodeTask("c", []string{"reviewer:c"}, "b"), nodeTask("d", []string{"tester:d"}, "a", "c"), nodeTask("e", []string{"implementer:e"}, "d"))
-		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{want}) {
-			t.Fatalf("the plan nodes of %s at its gate's opening = %+v, want the one node holding a to e with their needs: %+v", root.Key, got, want)
-		}
+		assertRetainedPlan(t, pool, root.Key, want)
 	})
 
 	t.Run("a carried run of two tasks", func(t *testing.T) {
@@ -88,9 +81,7 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 		})
 
 		want := seededNode(root.Key, root.Generation, 1, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"implementer:b"}, "a"))
-		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{want}) {
-			t.Fatalf("the plan nodes of the carried %s = %+v, want the one node holding a and b, b needing a: %+v", root.Key, got, want)
-		}
+		assertRetainedPlan(t, pool, root.Key, want)
 	})
 }
 
@@ -294,7 +285,7 @@ func TestAnOwnersPlanKeepsTheDefaultTasksBlock(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedDefaultPlan(t, pool, root.Key, root.Generation)
 	own := "default:" + PlanID(root.Key, root.Generation)
-	execSQL(t, pool, `update plan_tasks set block_id = $2, state = 'running', running_kind = 'step', position = 2
+	execSQL(t, pool, `update plan_tasks set block_id = $2, state = 'running', running_kind = 'step', progress.position = 2
 		where issue = $1 and task = 'default'`, root.Key, own)
 	standAsRows(t, pool, root.Key)
 	records := record.NewStore()
@@ -325,7 +316,7 @@ type taskRun struct{ id, block string }
 
 func taskRunsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []taskRun {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select record->>'id', block_id from step_starts where issue = $1 and task = $2 order by starts`, key, task)
+	rows, err := pool.Query(t.Context(), `select record->>'id', block_id from retained_runs where issue = $1 and task = $2 order by starts`, key, task)
 	if err != nil {
 		t.Fatalf("read the runs of %s of %s: %v", task, key, err)
 	}

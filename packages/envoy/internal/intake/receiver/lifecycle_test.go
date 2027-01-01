@@ -41,9 +41,9 @@ func TestTheReceiverAnswersHealthByItsState(t *testing.T) {
 			}
 			require.Equal(t, want, code)
 			require.Equal(t, listenerwire.HealthStarting, body.Status)
-			require.Contains(t, body.Error, "NATS")
+			require.Contains(t, body.Error, "opening intake queues")
 		}
-		s.Ready(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }), nil, func() bool { return true }, nil)
+		s.Ready(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }), nil, nil)
 		for _, path := range []string{"/healthz", "/readyz"} {
 			code, body := healthAnswer(t, s, path)
 			require.Equal(t, 200, code)
@@ -96,7 +96,7 @@ func TestTheReceiverStopStateTable(t *testing.T) {
 				release := make(chan struct{})
 				defer close(release)
 				if row.ready {
-					s.Ready(http.NotFoundHandler(), nil, func() bool { return true }, func() error {
+					s.Ready(http.NotFoundHandler(), nil, func() error {
 						if row.stuck {
 							<-release
 						}

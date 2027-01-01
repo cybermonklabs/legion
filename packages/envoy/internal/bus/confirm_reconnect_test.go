@@ -133,18 +133,19 @@ type sliceError struct{ cause any }
 
 func (sliceError) Error() string { return "slice error" }
 
+// SameError never panics on a value that cannot be compared, and counts it as a change.
 func TestSameErrorTreatsAValueThatCannotBeComparedAsChanged(t *testing.T) {
 	t.Parallel()
-	if sameError(sliceError{[]int{1}}, sliceError{[]int{1}}) {
+	if SameError(sliceError{[]int{1}}, sliceError{[]int{1}}) {
 		t.Fatal("two incomparable error values read as the same error")
 	}
 	shared := errors.New("shared")
-	if !sameError(shared, shared) {
+	if !SameError(shared, shared) {
 		t.Fatal("one error value read as a change")
 	}
 }
 
-func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
+func answeringServer(t *testing.T, deny string, ack string, moreDenied ...string) *nats.Conn {
 	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
@@ -191,8 +192,10 @@ func answeringServer(t *testing.T, deny string, ack string) *nats.Conn {
 					reply = fields[2]
 				}
 			case len(fields) == 1 && fields[0] == "PING" && published:
-				if deny != "" {
-					fmt.Fprintf(conn, "-ERR 'Permissions Violation for Publish to %q'\r\n", deny)
+				for _, subject := range append([]string{deny}, moreDenied...) {
+					if subject != "" {
+						fmt.Fprintf(conn, "-ERR 'Permissions Violation for Publish to %q'\r\n", subject)
+					}
 				}
 				fmt.Fprint(conn, "PONG\r\n")
 				if sid, ok := sids[reply]; ok && ack != "" {

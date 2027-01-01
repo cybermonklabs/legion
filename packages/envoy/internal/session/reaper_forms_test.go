@@ -347,11 +347,11 @@ func TestAReapersUnreadCountIsCompleteOnlyOnAStreamThatHoldsNoMessage(t *testing
 	reaper := SessionReaper{Client: client, clock: clocktest.New(now)}
 	requireCount := func(what string, lastSeen int64, readsEnd time.Time, messages uint64, bounded bool) {
 		t.Helper()
-		stream, read := reaper.streamState(ctx)
-		if !read || stream.LastSeq != 1 || stream.Msgs != messages {
-			t.Fatalf("UNKNOWN: the stream's state is %+v, %t; want %d messages up to sequence 1", stream, read, messages)
+		stream, err := reaper.streamState(ctx)
+		if err != nil || stream.LastSeq != 1 || stream.Msgs != messages {
+			t.Fatalf("UNKNOWN: the stream's state is %+v, %v; want %d messages up to sequence 1", stream, err, messages)
 		}
-		if count, got := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, readsEnd); count != 0 || got != bounded {
+		if count, got := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, *stream, readsEnd); count != 0 || got != bounded {
 			t.Errorf("%s: the count is %d with bounded=%t, want 0 with bounded=%t", what, count, got, bounded)
 		}
 	}
@@ -395,7 +395,7 @@ func TestAReaperCountsFromTheRecordItJudged(t *testing.T) {
 		t.Fatalf("store the newer record: %v", err)
 	}
 	clock.Advance(3 * time.Minute)
-	if candidates := registry.goneCandidates(clock.Now()); len(candidates) != 1 || candidates[0].revision != 0 || candidates[0].lastSeen >= judged {
+	if candidates := registry.goneCandidates(clock.Now()); len(candidates) != 1 || candidates[0].revision != 0 || candidates[0].entry.UpdatedAt >= judged {
 		t.Fatalf("UNKNOWN: the round's candidates are %+v; want one of an older record than %d, with no revision", candidates, judged)
 	}
 	if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {
@@ -416,6 +416,32 @@ func ownForm(t *testing.T) func(subject string, err error) string {
 		}
 		return subject
 	}
+}
+
+// TestAReaperStopsAtItsCapOfReads holds a round over a session with more new messages than the reads
+// it may spend on one subject. Two reads find the newest message and the first new one, which leaves
+// the count one short of the cap, and it is bounded. The round's clock stands still, so its time limit
+// does not end it.
+func TestAReaperStopsAtItsCapOfReads(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_mail_past_the_cap"
+	client := setupNATS(t)
+	clock := clocktest.New(time.Now().Add(-time.Second))
+	var logs logtest.Buffer
+	registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	registerInSession(t, registry, sessionID)
+	stream := client.JS()
+	for range reapStoredMessageCap + 10 {
+		if _, err := stream.PublishAsync(contracts.LegacyAgentSubject(sessionID), []byte("{}")); err != nil {
+			t.Fatalf("store a new message: %v", err)
+		}
+	}
+	testwait.Receive(t, "the new messages to be stored", stream.PublishAsyncComplete())
+	clock.Advance(3 * time.Minute)
+	if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {
+		t.Fatalf("the round reaped %d records, want the one past the horizon", reaped)
+	}
+	requireStoredCount(t, &logs, sessionID, reapStoredMessageCap-1, true)
 }
 
 func registerInSession(t *testing.T, registry *SessionRegistry, sessionID string) {
@@ -589,8 +615,11 @@ func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 			requireReaperUnreadableMetrics(t, met, row.writer, int64(wantErrors))
 
 			reads.Heal()
-			stream, _ := reaper.streamState(ctx)
-			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, reaper.clock.Now().Add(reapStoredReadBudget))
+			stream, err := reaper.streamState(ctx)
+			if err != nil {
+				t.Fatalf("read the stream's state: %v", err)
+			}
+			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, *stream, reaper.clock.Now().Add(reapStoredReadBudget))
 			if count != 1 || bounded {
 				t.Errorf("the healed stored-message walk = %d, bounded=%t; want the one project message and a complete count", count, bounded)
 			}
@@ -627,7 +656,13 @@ func requireReaperUnreadableMetrics(t *testing.T, registry *metrics.Registry, wr
 				fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_session", count),
 			}
 		}
+		for _, series := range bus.ClientUnreadableSeries(writer) {
+			if series.Writer != writer && series.Writer != "listener_role" && series.Writer != "listener_session" {
+				want = append(want, fmt.Sprintf("%s{stream=%q,writer=%q} 0", name, series.Stream, series.Writer))
+			}
+		}
 		slices.Sort(samples)
+		slices.Sort(want)
 		if !slices.Equal(samples, want) {
 			t.Errorf("the production metric handler serves %q; want only the configured stream/writer series %q", samples, want)
 		}

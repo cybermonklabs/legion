@@ -17,7 +17,7 @@ import (
 func proofFixture(t *testing.T) (*DPoPProofs, time.Time) {
 	t.Helper()
 	database := storetest.Open(t)
-	return NewDPoPProofs(database.Pool), databaseNow(t, database.Pool)
+	return NewArmedDPoPProofs(database.Pool, testwait.BoundArm(t)), databaseNow(t, database.Pool)
 }
 
 const windowProofURI = "https://dispatch.test/window"

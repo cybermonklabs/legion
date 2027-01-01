@@ -233,8 +233,13 @@ func (r *Rig) RawIntrospect(t *testing.T, token string) []byte {
 
 func (r *Rig) DelegationReplica(t *testing.T, accounts string) string {
 	t.Helper()
+	return r.DelegationReplicaWithJobs(t, accounts, DelegationServiceAccount+"=ACME")
+}
+
+func (r *Rig) DelegationReplicaWithJobs(t *testing.T, accounts, jobs string) string {
+	t.Helper()
 	identities := newIdentities(t, r.podIssuer, nil, r.secondIssuer, testwait.BoundArm(t), map[string]string{
-		"BROKER_EXCHANGE_ACCOUNTS": accounts, "BROKER_EXCHANGE_JOB_ACCOUNTS": DelegationServiceAccount + "=ACME",
+		"BROKER_EXCHANGE_ACCOUNTS": accounts, "BROKER_EXCHANGE_JOB_ACCOUNTS": jobs,
 	}).Registry
 	options := append(slices.Clone(r.providerOptions), func(c *providerConfig) { c.identities = identities })
 	provider := NewOAuthProvider(t, r.Store, r.podIssuer, options...)

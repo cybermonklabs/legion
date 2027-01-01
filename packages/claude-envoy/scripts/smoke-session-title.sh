@@ -46,7 +46,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 nats_version=$(GOWORK=off go -C "${repo_root}/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
-  fail "go list could not read the nats-server version packages/envoy/go.mod requires"
+  fail "go list could not read the nats-server version go.mod requires"
 readonly nats_bin="${workdir}/nats-server"
 build_nats_server "${repo_root}/packages/envoy" "$nats_version" "$nats_bin" >"${workdir}/nats-build.log" 2>&1 ||
   fail "nats-server ${nats_version}, the module packages/envoy links, did not build: $(cat "${workdir}/nats-build.log")"
@@ -170,7 +170,7 @@ start_listener() {
 start_nats nats
 readonly nats_url="$started_url"
 (cd "${repo_root}/packages/envoy" && go build -o "${workdir}/envoy-listener" ./cmd/listener &&
-  go build -o "${workdir}/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) ||
+  go build $(scripts/nats-server-stamp.sh) -o "${workdir}/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) ||
   fail "the Envoy listener or fixturebuckets did not build"
 "${workdir}/fixturebuckets" -url "$nats_url" >"${workdir}/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision the smoke's nats-server: $(cat "${workdir}/fixturebuckets.log")"
