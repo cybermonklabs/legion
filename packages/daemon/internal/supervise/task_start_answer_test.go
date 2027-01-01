@@ -210,6 +210,86 @@ func TestAHandedBackStartThatWaitsStartsOnceAfterTheWait(t *testing.T) {
 	}
 }
 
+// An end of the claim's session while a start that the roster's pass handed back to the machine (AnswerTaskStart)
+// waits for its launch leaves no standing ask (INFRA-10393). The daemon ends the session (RequestEnd, as an
+// end_session row, a lingering or moved tree, a pause or a project release ends it), and the end clears the launch's
+// retry (ended, letGo): nothing makes the start any more, and the pass has already answered it. So the start must
+// stand no more, or the start row that asked, and every later start row of the claim, waits for it for ever
+// (TaskStartWait), and the end must start nothing. The launch waits for its pod's update round, or for the end of the
+// hour that its failed launches fill. The control has no end: the retry after the wait makes the start, and the ask
+// ends. The test fails while a handed-back start stands after an end, with nothing to make it.
+func TestAnEndWhileAHandedBackStartWaitsLeavesNoStandingAsk(t *testing.T) {
+	t.Parallel()
+	podRound := []fake.SpawnResult{{Err: fmt.Errorf("launch %s: %w", testToken, runtime.ErrAwaitingPodRound)}}
+	for _, tc := range []struct {
+		name   string
+		claim  func() Claim
+		spawns []fake.SpawnResult
+		waited int
+		wait   func(h *harness) (time.Duration, bool)
+		end    bool
+	}{
+		{name: "the daemon ends the claim's session while the launch waits for its pod's update round", claim: queuedClaim, spawns: podRound,
+			waited: 1, wait: podRoundRetryWait, end: true},
+		{name: "the daemon ends the claim's session while the launch waits out the hour that its failed launches fill", claim: queuedWithinTheHour,
+			wait: launchFailureHoldWait, end: true},
+		{name: "control: no end while the launch waits for its pod's update round", claim: queuedClaim, spawns: podRound,
+			waited: 1, wait: podRoundRetryWait},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _ := refusingHarness(t, tc.claim(), func(h *harness) {
+				windowLimits(&h.deps)
+				h.deps.TaskClaim = func(_ context.Context, token claim.Token) (bool, error) { return token == testToken, nil }
+				h.deps.TaskStartDue = func(Claim) {}
+			})
+			h.rt.ScriptSpawn(tc.spawns...)
+			h.m.mu.Lock()
+			h.m.taskStartAsked = &askedTaskStart{requested: true, cause: "a by-command start row's retry"}
+			h.m.mu.Unlock()
+
+			still, err := h.m.AnswerTaskStart(h.ctx, false)
+			wait, waits := tc.wait(h)
+			if c := h.claim(); launchesOf(h) != tc.waited || c.Locator != nil || !waits || h.m.TaskStartWait() == nil {
+				t.Fatalf("the premise: the handed-back start = (%t, %v) made %d launch attempts, the claim is %s over %+v and waits %t, and TaskStartWait = %v; "+
+					"want %d attempts, no process, the launch's wait and the ask standing", still, err, launchesOf(h), c.State, c.Locator, waits, h.m.TaskStartWait(), tc.waited)
+			}
+			if tc.end {
+				h.must(RequestEnd{Claim: h.token, Reason: "the daemon ends the idle session"})
+				if c := h.claim(); c.State != StateQueued || c.Over || c.StopHolds() {
+					t.Fatalf("the premise: after the end the claim is %s, over %t, its stop holding %t; want it queued, not over, with no stop",
+						c.State, c.Over, c.StopHolds())
+				}
+			}
+
+			h.advance(wait)
+
+			h.m.mu.Lock()
+			armed, asked := h.m.launchMet(), h.m.taskStartAsked
+			h.m.mu.Unlock()
+			c, left := h.claim(), h.m.TaskStartWait()
+			t.Logf("after the wait: %d launch attempts; the claim %s over %+v; TaskStartWait %v; ask %+v; a retry or wake armed %t",
+				launchesOf(h), c.State, c.Locator, left, asked, armed)
+			if !tc.end {
+				if launchesOf(h) != tc.waited+1 || c.Locator == nil || left != nil {
+					t.Fatalf("control: after the wait %d launch attempts, the claim is %s over %+v, and TaskStartWait = %v; want one more attempt, a process and no wait",
+						launchesOf(h), c.State, c.Locator, left)
+				}
+				return
+			}
+			if left != nil {
+				t.Fatalf("after the daemon ended the claim while its handed-back launch waited, the claim is %s with process %+v after %d launch attempts, "+
+					"no retry or wake is armed (%t), and TaskStartWait = %v (ask %+v); want no standing ask: nothing makes or answers it, "+
+					"so the start row that asked and every later start row of the claim would wait for ever", c.State, c.Locator, launchesOf(h), armed, left, asked)
+			}
+			if launchesOf(h) != tc.waited || c.Locator != nil {
+				t.Fatalf("after the end the claim made %d launch attempts in all and is %s over %+v; want no attempt after the end and no process",
+					launchesOf(h), c.State, c.Locator)
+			}
+		})
+	}
+}
+
 // podRoundRetryWait is the wait of a launch for its pod's update round: the machine tries the launch again after
 // podRoundRetry (startWaitsForPodRound).
 func podRoundRetryWait(*harness) (time.Duration, bool) { return podRoundRetry, true }
