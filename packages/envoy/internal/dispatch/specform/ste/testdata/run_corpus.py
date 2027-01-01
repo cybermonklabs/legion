@@ -7,7 +7,8 @@ the list of {"rule", "match"} of the hard ("advisory-free") findings that ste-li
 this file, gives that string, in ste-lint's order. It prints them. With --write it writes them to
 corpus-findings.jsonl beside this file instead: the golden data that
 TestPortMatchesSteLintOnTheCorpus compares with the Go port's findings. Run it with --write after
-a change to the corpus or to ste-lint.py.
+a change to the corpus or to ste-lint.py. The corpus holds no string with a code fence: ste-lint
+skips the lines of a fence, and the Go port reads them.
 """
 import importlib.util
 import json

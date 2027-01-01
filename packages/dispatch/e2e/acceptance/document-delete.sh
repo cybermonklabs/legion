@@ -221,7 +221,7 @@ make_project() {
 tree() {
   project="D${stamp}$(printf '%02d' "$number")"
   make_project "$project"
-  send POST "/api/v1/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
+  send POST "/api/v2/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
     --argjson w "$(writer)" '{project: $p, title: $t, spec: ("The spec of " + $t + ".\n"), force: true, actor: $w}')"
   want_status 201 "$row" "create the issue of $row"
   key="$(jq -er '.key' "$work/body")" || fail "$row" "create the issue of $row" "no key: $(body)"
@@ -229,7 +229,7 @@ tree() {
 }
 
 set_status() {
-  request person PATCH "/api/v1/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
+  request person PATCH "/api/v2/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
   want_status 200 "$row" "$2"
   pass "$row" "$2"
 }
@@ -242,9 +242,18 @@ owner_path() {
 }
 
 upload() {
-  local text ref_key
+  local text ref_key held token=""
   if [[ $# -ge 3 ]]; then
-    text="$(jq -cn --arg n "$2" --arg c "$3" --argjson w "$(writer)" '{name: $n, content: $c, actor: $w}')"
+    get "$(owner_path "$1")/artifacts"
+    want_status 200 "$row" "read the documents of ${1#*:}"
+    held="$(jq -r --arg n "$2" '[.[] | select(.name == $n) | .id][0] // ""' "$work/body")"
+    if [[ -n "$held" ]]; then
+      get "/api/v1/artifacts/$held/text"
+      want_status 200 "$row" "read the token of $2 in ${1#*:}"
+      token="$(jq -er '.token' "$work/body")" || fail "$row" "read the token of $2 in ${1#*:}" "no token: $(body)"
+    fi
+    text="$(jq -cn --arg n "$2" --arg c "$3" --arg t "$token" --argjson w "$(writer)" \
+      '{name: $n, content: $c, actor: $w} + (if $t == "" then {} else {precondition: {document: $t}} end)')"
   else
     text="$(jq -cn --arg n "$2" --argjson w "$(writer)" '{name: $n, actor: $w}')"
   fi
@@ -950,7 +959,7 @@ walk() {
 }
 
 walk_reaching() {
-  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" anchored_ask="$8" w ref block_ref node version
+  local key="$1" id="$2" slug="$3" block="$4" ask="$5" suggestion="$6" lens="$7" anchored_ask="$8" w ref block_ref node
   w="$(writer)"
   ref="dispatch://$key/artifact/$slug"
   block_ref="$ref#b-${block//_/%5F}"
@@ -965,18 +974,17 @@ walk_reaching() {
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
-  route "POST /api/v1/asks/{id}/rewrites of its block ask" person POST "/api/v1/asks/$ask/rewrites"
+  route "PUT /api/v2/asks/{id}/rewrite of its block ask" person PUT "/api/v2/asks/$ask/rewrite" \
+    '{"instructions": "Make it shorter."}'
+  route "PUT /api/v2/asks/{id}/rewrite of an issue ask anchored to the document" person PUT \
+    "/api/v2/asks/$anchored_ask/rewrite" '{"instructions": "Make it shorter."}'
   route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
-  route "POST /api/v1/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
-    "/api/v1/asks/$anchored_ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/rewrites"
-  for version in v1 v2; do
-    route "POST /api/$version/asks/{id}/instructed-rewrites of its block ask" person POST \
-      "/api/$version/asks/$ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
-    route "POST /api/$version/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
-      "/api/$version/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
-  done
+  route "POST /api/v2/asks/{id}/instructed-rewrites of its block ask" person POST \
+    "/api/v2/asks/$ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
+  route "POST /api/v2/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
+    "/api/v2/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
   route "POST /api/v2/definitions of its words" person POST "/api/v2/definitions" \
     "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
   route "POST /api/v2/definitions of its block ask" person POST "/api/v2/definitions" \
@@ -992,8 +1000,6 @@ walk_reaching() {
   route "GET /api/v1/references?to={block}@v2" agent GET "/api/v1/references?to=$(q "$block_ref@v2")"
   route "GET /api/v2/references?to={block}" agent GET "/api/v2/references?to=$(q "$block_ref")"
   route "GET /api/v2/references?to={block}@v2" agent GET "/api/v2/references?to=$(q "$block_ref@v2")"
-  route "POST /api/v1/issues/{key}/lenses on the document" agent POST "/api/v1/issues/$key/lenses" \
-    "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
   route "POST /api/v2/issues/{key}/lenses on the document" agent POST "/api/v2/issues/$key/lenses" \
     "$(jq -cn --arg o "$ref" --argjson w "$w" '{on: $o, kind: "trade-off", actor: $w}')"
   route "POST /api/v1/issues/{key}/nodes/{id}/findings under its lens" agent POST \
@@ -1029,7 +1035,7 @@ suggest() {
 }
 
 premortem() {
-  send POST "/api/v1/issues/$1/lenses" "$(jq -cn --arg o "dispatch://$1/artifact/$2" --argjson w "$(writer)" \
+  send POST "/api/v2/issues/$1/lenses" "$(jq -cn --arg o "dispatch://$1/artifact/$2" --argjson w "$(writer)" \
     '{on: $o, kind: "pre-mortem", actor: $w}')"
   want_status 201 "$row" "invoke a pre-mortem on $2"
   lens="$(jq -er '.address' "$work/body")" || fail "$row" "invoke a pre-mortem on $2" "no address: $(body)"

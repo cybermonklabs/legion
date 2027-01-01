@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const thingsRows = "create table things (id integer, kind text); insert into things select i, 'kind ' || i % 7 from generate_series(1, 100) i"
@@ -62,32 +63,6 @@ func openSecondStore(t *testing.T, databaseURL string, files map[string]string, 
 	})
 	store.migrations = loadSet(t, files)
 	return withTestDeadline(t, store)
-}
-
-func owedNames(t *testing.T, store *Store) []string {
-	t.Helper()
-	owed, err := store.OwedIndexes(context.Background())
-	if err != nil {
-		t.Fatalf("OwedIndexes: %v", err)
-	}
-	names := []string{}
-	for _, index := range owed {
-		names = append(names, index.Schema+"."+index.Index)
-	}
-	return names
-}
-
-func declaredNames(t *testing.T, store *Store) []string {
-	t.Helper()
-	declared, err := store.DeclaredIndexes(context.Background())
-	if err != nil {
-		t.Fatalf("DeclaredIndexes: %v", err)
-	}
-	names := []string{}
-	for _, index := range declared {
-		names = append(names, index.Schema+"."+index.Index)
-	}
-	return names
 }
 
 func holdKey(t *testing.T, store *Store, key int64, shared bool) (free func()) {
@@ -366,6 +341,9 @@ func TestDeclaredIndexesReadsNoneWhereItsTableDoesNotStand(t *testing.T) {
 	shadowed := openWithSearchPath(t, database, "ib_shadow,public")
 	shadowed.migrations = database.migrations
 	for which, store := range map[string]*Store{"the store": database, "a store whose search_path names ib_shadow first": shadowed} {
+		if err := store.SettleFirstTries(ctx); err != nil {
+			t.Errorf("with public.index_build_declarations dropped, %s's SettleFirstTries answered %v, want nil", which, err)
+		}
 		if declared, err := store.DeclaredIndexes(ctx); err != nil || len(declared) != 0 {
 			t.Errorf("with public.index_build_declarations dropped, %s's DeclaredIndexes answered %+v, %v; want no row and no error", which, declared, err)
 		}
@@ -376,6 +354,53 @@ func TestDeclaredIndexesReadsNoneWhereItsTableDoesNotStand(t *testing.T) {
 	}
 	if stands {
 		t.Error("public.index_build_declarations stands after the reads, want none created")
+	}
+}
+
+// OwedIndexes answers no row and no error on a database that no build has migrated, as a server that
+// waits for the migrate step reads it: public.schema_migrations is dropped under a store that owes
+// things_kind. The control: a read with no look for the table answers SQLSTATE 42P01.
+func TestOwedIndexesReadsNoneOnADatabaseThatWasNeverMigrated(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := owedStore(t, map[string]string{
+		"0001_things.up.sql":      thingsRows,
+		"0002_things_kind.up.sql": markedSQL("things_kind", "things (kind)"),
+	})
+	if owed, err := database.OwedIndexes(ctx); err != nil || len(owed) != 1 {
+		t.Fatalf("OwedIndexes answered %+v, %v before the drop, want things_kind alone", owed, err)
+	}
+	if _, err := database.Pool.Exec(ctx, "drop table public.schema_migrations"); err != nil {
+		t.Fatal(err)
+	}
+	if owed, err := database.OwedIndexes(ctx); err != nil || len(owed) != 0 {
+		t.Errorf("with no public.schema_migrations, OwedIndexes answered %+v, %v; want no row and no error", owed, err)
+	}
+}
+
+// The owed set's read on a connection that its caller holds takes no other one of the pool, as the
+// meaning graph pass reads it between two builds: a pass that waited for a second connection while
+// it holds one could wait for good. The control is OwedIndexes under the same context, which reads
+// through the pool and is refused.
+func TestTheOwedReadOnAHeldConnectionTakesNoOther(t *testing.T) {
+	t.Parallel()
+	database, _ := owedStore(t, map[string]string{
+		"0001_things.up.sql":      thingsRows,
+		"0002_things_kind.up.sql": markedSQL("things_kind", "things (kind)"),
+	})
+	conn, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	ctx, release := poolguard.HoldsConnection(t.Context())
+	defer release()
+	owed, err := database.owedIndexesOn(ctx, conn.Conn())
+	if err != nil || len(owed) != 1 || owed[0].Index != "things_kind" {
+		t.Errorf("on the held connection the read answered %+v, %v; want things_kind alone", owed, err)
+	}
+	if owed, err := database.OwedIndexes(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
+		t.Errorf("through the pool the read answered %+v, %v; want %v", owed, err, poolguard.ErrNestedAcquire)
 	}
 }
 
@@ -498,7 +523,7 @@ func TestOnlyRetirementTakesAnIndexOutOfTheOwedSet(t *testing.T) {
 	}
 }
 
-// An index an operator built by hand is not owed: graph_tuples_current_in, dropped and built again
+// An index an operator built by hand is not owed: graph_tuples_person_nodes_in, dropped and built again
 // by its own definition without concurrently, is not in OwedIndexes, and BuildOwedIndexes builds
 // nothing. While it is dropped, the control, OwedIndexes holds it.
 func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
@@ -506,20 +531,20 @@ func TestAnIndexBuiltByHandIsNotOwed(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	var definition string
-	if err := store.Pool.QueryRow(ctx, "select pg_get_indexdef('graph_tuples_current_in'::regclass)").Scan(&definition); err != nil {
+	if err := store.Pool.QueryRow(ctx, "select pg_get_indexdef('graph_tuples_person_nodes_in'::regclass)").Scan(&definition); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Pool.Exec(ctx, "drop index graph_tuples_current_in"); err != nil {
+	if _, err := store.Pool.Exec(ctx, "drop index graph_tuples_person_nodes_in"); err != nil {
 		t.Fatal(err)
 	}
-	if got := owedNames(t, store); !slices.Equal(got, []string{"public.graph_tuples_current_in"}) {
-		t.Fatalf("with graph_tuples_current_in dropped OwedIndexes answered %v, want it alone", got)
+	if got := owedNames(t, store); !slices.Equal(got, []string{"public.graph_tuples_person_nodes_in"}) {
+		t.Fatalf("with graph_tuples_person_nodes_in dropped OwedIndexes answered %v, want it alone", got)
 	}
 	if _, err := store.Pool.Exec(ctx, definition); err != nil {
-		t.Fatalf("build graph_tuples_current_in by hand: %v", err)
+		t.Fatalf("build graph_tuples_person_nodes_in by hand: %v", err)
 	}
 	if got := owedNames(t, store); len(got) != 0 {
-		t.Errorf("with graph_tuples_current_in built by hand OwedIndexes answered %v, want none", got)
+		t.Errorf("with graph_tuples_person_nodes_in built by hand OwedIndexes answered %v, want none", got)
 	}
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || len(built) != 0 {
 		t.Errorf("BuildOwedIndexes answered %q, %v; want nothing built", built, err)

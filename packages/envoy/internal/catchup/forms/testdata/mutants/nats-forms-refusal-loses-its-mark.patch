@@ -1,0 +1,14 @@
+# nats-forms-refusal-loses-its-mark: a refused number whose sender has been told reads as one that still has to be told, so its copy comes back.
+# package: ./internal/catchup/forms/
+# must fail: TestARefusalThatIsToldNeedsNoSecondWrite
+--- a/packages/envoy/internal/catchup/forms/record.go
++++ b/packages/envoy/internal/catchup/forms/record.go
+@@ -72,7 +72,7 @@
+ 		return fail("refused", err)
+ 	}
+ 	for _, refusal := range refused {
+-		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice, Told: refusal.Told})
++		numbers.Refused = append(numbers.Refused, mailrules.RefusalReservation{Seq: refusal.Seq, Notice: refusal.Notice})
+ 	}
+ 	asked, err := stores.DecodeNumbered(record.MustAsk)
+ 	if err != nil {

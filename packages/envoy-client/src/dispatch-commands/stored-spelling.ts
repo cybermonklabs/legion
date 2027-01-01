@@ -1,11 +1,12 @@
-import { PATH_KEEPS_BYTES, pathKeepsBytesOf, runOf } from "@legion/contracts";
 import {
   type DirectiveAttribute,
-  sameAttributeValue,
-  type TypedOpener,
+  PATH_KEEPS_BYTES,
+  pathKeepsBytesOf,
+  runOf,
   typedFenceBrace,
-  typedOpenerAt,
-} from "../typed-block-opener";
+} from "@legion/contracts";
+import { cutText } from "@legion/contracts/text-cut";
+import { sameAttributeValue, type TypedOpener, typedOpenerAt } from "../typed-block-opener";
 
 interface HeadedOpener extends TypedOpener {
   readonly head: string;
@@ -79,7 +80,7 @@ function rebuiltLineClause(aligned: AlignedOpener | undefined): string {
 }
 
 function reorderedBlockLine(line: number, opener: HeadedOpener): string {
-  const named = `${opener.name} block${opener.id === undefined ? "" : ` ${opener.id}`}`;
+  const named = `${opener.type} block${opener.id === undefined ? "" : ` ${opener.id}`}`;
   const order = opener.attributes.map((attribute) => attribute.name).join(", ");
   return `This upload put the attributes of ${named} (line ${line}) in the order Dispatch stores: ${order}.`;
 }
@@ -515,7 +516,7 @@ const STORED_TEXT_PRINTED = 2000;
 
 function storedTextPrinted(stored: string): { readonly text: string; readonly cut: string } {
   if (stored.length <= STORED_TEXT_PRINTED) return { text: stored, cut: "" };
-  const head = stored.slice(0, STORED_TEXT_PRINTED);
+  const head = cutText(stored, STORED_TEXT_PRINTED);
   const lastLineFeed = head.lastIndexOf("\n");
   const text = lastLineFeed === -1 ? head : head.slice(0, lastLineFeed + 1);
   return {

@@ -78,6 +78,7 @@ func TestNoWorkIsLostOrDoneTwiceWhereverTheLauncherDies(t *testing.T) {
 
 func scenario(t *testing.T, into string) []image {
 	r := newRig(t)
+	r.keepsLogin = true
 	c := &camera{t: t, r: r, into: into, known: make(map[string]bool)}
 	r.watch = c.take
 	turns, overloaded := 0.0, false
@@ -166,6 +167,7 @@ func wantOrder(t *testing.T, r *rig) {
 func recovers(t *testing.T, picture image) {
 	time.Sleep(time.Until(picture.at) + time.Millisecond)
 	r := newRig(t)
+	r.keepsLogin = true
 	for _, name := range []string{"config", "journal", "saved"} {
 		from := filepath.Join(picture.dir, name)
 		if _, err := os.Stat(from); err != nil {

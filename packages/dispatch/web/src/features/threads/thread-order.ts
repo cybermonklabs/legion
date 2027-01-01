@@ -1,4 +1,4 @@
-import { useUserPreference } from "../shell/userPreference";
+import { useUserPreference } from "../../hooks/userPreference";
 
 export const THREAD_ORDERS = ["oldest", "newest"] as const;
 export type ThreadOrder = (typeof THREAD_ORDERS)[number];

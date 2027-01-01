@@ -110,7 +110,7 @@ export function replyBlockProblem(
   kind: ItemKind,
   value: string
 ): string | undefined {
-  if (!/^dispatch:\/\/[^#]*#b-/.test(value)) return undefined;
+  if (!value.startsWith("dispatch://") || !value.includes("#b-")) return undefined;
   const form = `dispatch://KEY/${kind}/<id>#b-<block id>`;
   const ref = parseDispatchRef(value);
   if (ref?.kind !== "block") {

@@ -22,10 +22,12 @@ import {
   documentTransport,
   holdFirstRequest,
   markSpan,
+  type PageReading,
   pickVersion,
   selectEditorText,
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
+import { expectView, viewPanel } from "./issue-views";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
@@ -152,12 +154,12 @@ async function landingSettled(
   );
 }
 
-async function markLanded(page: Page, markId: string): Promise<void> {
-  await expect(markSpan(page, markId)).toBeInViewport({ timeout: 0 });
+async function markLanded(page: Page, markId: string, reading?: PageReading): Promise<void> {
+  await expect(markSpan(page, markId, reading)).toBeInViewport({ timeout: 0 });
   await expect
     .poll(
       async () =>
-        markSpan(page, markId)
+        markSpan(page, markId, reading)
           .first()
           .evaluate((element) => {
             const toGo = (scroll: number, limit: number, offset: number) =>
@@ -366,18 +368,19 @@ test("a composer opened from the document is in the margin's view after a commen
 
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
-    if (testInfo.project.name === "iphone") {
+    const reading = { behindDialog: testInfo.project.name === "iphone" };
+    if (reading.behindDialog) {
       await sheet.getByRole("button", { name: "Open review panel" }).click();
       await expect(sheet).toHaveAttribute("data-expanded", "true");
     }
     await expect(card).toBeInViewport();
-    await markLanded(page, markId);
+    await markLanded(page, markId, reading);
     await landingSettled(sheet);
 
     const selected = "Paragraph 2: surrounding context";
-    await documentEditor(page).getByText(selected).scrollIntoViewIfNeeded();
-    await selectEditorText(page, selected);
-    await barAction(page, "Comment");
+    await documentEditor(page, reading).getByText(selected).scrollIntoViewIfNeeded();
+    await selectEditorText(page, selected, reading);
+    await barAction(page, "Comment", reading);
 
     const composer = sheet.locator("[data-margin-composer]");
     await expect(composer).toBeVisible();
@@ -479,10 +482,7 @@ for (const state of crossDocumentLandingStates) {
       await (await searchHit(page, "must show its quote")).click();
       await expect(page).toHaveURL(`/issues/${issue.key}/spec?comment=${comment.id}`);
       if (!state.holdIssuePageCode) {
-        await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute(
-          "aria-selected",
-          "true"
-        );
+        await expectView(page, "Spec");
       }
 
       const sheet = page.getByTestId("margin-sheet");
@@ -511,11 +511,11 @@ const hiddenEditorJourneys = [
     namedVersion: false,
     async hide(page: Page): Promise<() => Promise<void>> {
       await page.getByRole("tab", { name: "Conversation" }).click();
-      const conversation = page.getByRole("tabpanel", { name: "Conversation" });
+      const conversation = viewPanel(page, "Conversation");
       await expect(conversation).toBeVisible();
       return async () => {
         await conversation.getByRole("link", { name: "Open in document" }).click();
-        await expect(page.getByRole("tabpanel", { name: "Spec" })).toBeVisible();
+        await expect(viewPanel(page, "Spec")).toBeVisible();
       };
     },
   },
@@ -1059,12 +1059,15 @@ test("a past version's comment link marks its quote where the answer carried no 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await serveWithoutDisplayTrees(page);
+    const taken = await serveWithoutDisplayTrees(page);
     await page.goto(
       `/issues/${issue.key}/artifact/spec?v=1&comment=${encodeURIComponent(comment.id)}`
     );
     const versionView = page.getByRole("region", { name: "Document version 1" });
     await expect(versionView.locator(`[data-id="${comment.id}"]`)).toHaveText("quoted words");
+    expect([...taken], "the version's reading was taken out").toContain(
+      `/api/v1/artifacts/${issue.primary_artifact_id}/versions/1 markdown_tree`
+    );
     await expect(
       page.getByText("Text changed. The selected range no longer exists in this document.")
     ).toHaveCount(0);

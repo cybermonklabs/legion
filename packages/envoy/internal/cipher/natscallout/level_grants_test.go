@@ -27,7 +27,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	inventory := natsgrant.LevelExample()
 	builderOf := map[config.NATSServiceKind]string{
 		config.NATSListener: "Listener", config.NATSWebhookListener: "WebhookListener", config.NATSEdgeListener: "Edge",
-		config.NATSDispatch: "Dispatch", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
+		config.NATSDispatch: "Dispatch", config.NATSDispatchListener: "DispatchListener", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
 		config.NATSOSSVFind: "OSSVFind", config.NATSOSSVFindConsumers: "OSSVFindConsumers", config.NATSTopology: "Topology",
 		config.NATSIntakeReceiver: "IntakeReceiver", config.NATSMeasure: "Measure", config.NATSJSRead: "JSRead",
 		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
@@ -35,12 +35,14 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
 		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
-		config.NATSSessionMove:   "SessionMove",
+		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
 		config.NATSConnectionCut: "ConnectionCut",
+		config.NATSFanout:        "kind:" + natsgrant.KindFanout, config.NATSFanoutAnswer: "FanoutAnswer",
+		config.NATSSessionWatch: "SessionWatch",
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession",
-		"RoleDispatch", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
 		builder string
@@ -56,18 +58,25 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
-	operator := func(builder, user string, layout natslayout.Layout) {
-		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, natsgrant.OperatorPhaseHeld)
+	operatorIn := func(phase natsgrant.OperatorPhase, builder, user string, layout natslayout.Layout) {
+		decision, admitted, err := operatorDecision(config.NATSService{Kind: config.NATSOperator, AllProjects: true}, user, layout, phase)
 		require.NoError(t, err)
 		require.True(t, admitted, "%s at %q", user, layout.Step)
 		grants = append(grants, grant{builder, issued(inventory, decision)})
+	}
+	operator := func(builder, user string, layout natslayout.Layout) {
+		operatorIn(natsgrant.OperatorPhaseHeld, builder, user, layout)
 	}
 	operator("HoldCensus", natscred.HoldCensusUser, natslayout.Layout{})
 	stores := 0
 	for _, layout := range layouts {
 		operator("HeldClientsOperator", natscred.ServiceUser, layout)
 		for _, account := range layout.StoreAccounts() {
-			operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
+			if layout.Step == natslayout.StepNative {
+				operatorIn(natsgrant.OperatorPhaseReleased, "OperatorReleasedIn", natslayout.OperatorUser(account.Name), layout)
+			} else {
+				operator("OperatorHeldIn", natslayout.OperatorUser(account.Name), layout)
+			}
 			stores++
 		}
 	}
@@ -92,7 +101,8 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	held := Deps{DaemonProjects: func(string, string) ([]string, bool) { return []string{project}, true }}
 	permissions, err := entryGrant(held, daemon, "")
 	require.NoError(t, err)
-	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
+	scoped, _ := serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{})
+	grants = append(grants, grant{"WithinProjects(Daemon)", issued(inventory, scoped)})
 
 	var signed, declared []string
 	for _, grant := range grants {

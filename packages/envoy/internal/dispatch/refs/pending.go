@@ -15,6 +15,7 @@ type PendingBlockAsk struct {
 	ID         string
 	IssueKey   *string
 	ArtifactID *string
+	Project    *string
 }
 
 type pendingContextKey struct{}

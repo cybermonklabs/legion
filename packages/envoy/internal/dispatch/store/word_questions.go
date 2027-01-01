@@ -65,34 +65,61 @@ type WordsSeen struct {
 	Viewer []byte
 }
 
-func readerWordsAsked(login string, until *time.Time, seen WordsSeen) (string, []any) {
-	arguments, definition := []any{login, until}, ""
-	if seen.Clause != nil {
-		arguments = append(arguments, seen.Viewer)
-		definition = `
-			and exists (select from definitions d where d.person = q.person and 'define:' || d.id::text = q.text_key
-				and ` + seen.Clause("d", "$3") + `)`
+type wordsKept struct {
+	condition func(parameter string) string
+	bound     any
+}
+
+func (seen WordsSeen) kept() wordsKept {
+	if seen.Clause == nil {
+		return wordsKept{}
+	}
+	return wordsKept{bound: seen.Viewer, condition: func(viewer string) string {
+		return `exists (select from definitions d where d.person = q.person and 'define:' || d.id::text = q.text_key
+				and ` + seen.Clause("d", viewer) + `)`
+	}}
+}
+
+func ofNoOtherPrivateProject(project string) wordsKept {
+	return wordsKept{bound: project, condition: func(own string) string {
+		return `(q.project = ` + own + ` or not exists (select from projects p
+				where p.visibility = 'private' and (q.project is null or p.key = q.project)))`
+	}}
+}
+
+func readerWordsAsked(login string, until *time.Time, kept wordsKept) (string, []any) {
+	arguments, condition := []any{login, until}, ""
+	if kept.condition != nil {
+		arguments, condition = append(arguments, kept.bound), `
+			and `+kept.condition("$3")
 	}
 	return `
 	with asked as (
 		select q.id, btrim(word) as word, q.written_at, place
 		from word_questions q, unnest(q.words) with ordinality as named(word, place)
 		where q.person = $1 and q.state = 'done' and q.about_words
-			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''` + definition + `
+			and ($2::timestamptz is null or q.written_at < $2) and btrim(word) <> ''` + condition + `
 	)`, arguments
 }
 
-func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time) ([]ReaderWord, error) {
-	words, _, err := s.ReaderWordsPage(ctx, login, before, WordsSeen{}, readerWordsLimit, 0)
+// ReaderWords is what a person asked about before a time, for a model that writes a text of project. A word that
+// the person asked about in another project stays out while that project is private, since others read what Rewrite
+// writes and Define builds the same record. A word whose project is not known stays out while any project is private.
+func (s *Store) ReaderWords(ctx context.Context, login string, before time.Time, project string) ([]ReaderWord, error) {
+	words, _, err := s.readerWords(ctx, login, before, ofNoOtherPrivateProject(project), readerWordsLimit, 0)
 	return words, err
 }
 
-func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, seen WordsSeen, limit, offset int) (words []ReaderWord, total int, err error) {
+func (s *Store) ReaderWordsPage(ctx context.Context, login string, before time.Time, seen WordsSeen, limit, offset int) ([]ReaderWord, int, error) {
+	return s.readerWords(ctx, login, before, seen.kept(), limit, offset)
+}
+
+func (s *Store) readerWords(ctx context.Context, login string, before time.Time, kept wordsKept, limit, offset int) (words []ReaderWord, total int, err error) {
 	var until *time.Time
 	if !before.IsZero() {
 		until = &before
 	}
-	asked, arguments := readerWordsAsked(login, until, seen)
+	asked, arguments := readerWordsAsked(login, until, kept)
 	bound := len(arguments)
 	rows, err := s.Pool.Query(ctx, asked+`
 		select (array_agg(word order by written_at desc, id desc, place desc))[1], count(distinct id)::int,

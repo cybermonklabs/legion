@@ -25,11 +25,10 @@ const (
 	DefaultBuildMaxObject = 256 << 20
 	// DefaultBuildMaxRun bounds the bytes of all of a run's objects that Dispatch holds at once.
 	DefaultBuildMaxRun = 1 << 30
-	// DefaultBuildNativePlatform is the platform used to query and run native parts.
-	DefaultBuildNativePlatform = "@rules_go//go/platform:linux_amd64"
 	// DefaultBuildArmPlatform is the platform whose compatibility the plan reads for a target that
-	// the native platform cannot run.
-	DefaultBuildArmPlatform = "@rules_go//go/platform:linux_arm64"
+	// the native platform cannot run, and on which the Arm part tests: rules_go's linux_arm64
+	// platform. Its go/platform labels are config settings, which Bazel refuses as a platform.
+	DefaultBuildArmPlatform = "@rules_go//go/toolchain:linux_arm64"
 	maxBuildManifestBytes   = 4 << 20
 	// BuildServiceWork is the work that a run with no result counts as cancelled, so the existing
 	// lost-runner path runs the same commit again and ends the staging at its third such end.
@@ -70,7 +69,9 @@ type BuildSettings struct {
 	WriterPin                  map[string]WriterPin
 }
 
-// WithDefaults fills each unset limit with the spec's value.
+// WithDefaults fills each unset limit with the spec's value. It leaves NativePlatform unset, so
+// the native parts test, and the plan queries them, on Bazel's default platform, the one main's
+// full suite tests on.
 func (s BuildSettings) WithDefaults() BuildSettings {
 	if s.Parts == 0 {
 		s.Parts = DefaultBuildParts
@@ -89,9 +90,6 @@ func (s BuildSettings) WithDefaults() BuildSettings {
 	}
 	if s.MaxRunBytes == 0 {
 		s.MaxRunBytes = DefaultBuildMaxRun
-	}
-	if s.NativePlatform == "" {
-		s.NativePlatform = DefaultBuildNativePlatform
 	}
 	if s.ArmPlatform == "" {
 		s.ArmPlatform = DefaultBuildArmPlatform

@@ -39,14 +39,20 @@ type TaskSettlement struct {
 }
 
 type Slot struct {
-	Key         string
-	Role        string
-	TeamRun     string
-	Attempt     string
-	Ready       bool
-	LaunchReady bool
-	Cancelled   bool
-	Releasing   bool
+	Key                string
+	Role               string
+	TeamRun            string
+	Attempt            string
+	Ready              bool
+	LaunchReady        bool
+	Cancelled          bool
+	Releasing          bool
+	ContinueAfterClose bool
+	// RetroWorker says the slot's claim is the agent of an open retro after the close of the issue. A closed
+	// issue keeps such a slot, as it keeps a retro's, and the process its launch runs, until that retro ends:
+	// the retro still uses the claim's session, as workflow's close spares the agent of each open retro
+	// (keptRetroAgents). Nothing starts the slot again for the retro.
+	RetroWorker bool
 }
 
 func Decide(issue Issue) []Action {
@@ -60,15 +66,16 @@ func Decide(issue Issue) []Action {
 			continue
 		}
 		action := Action{Task: slot.Key, Attempt: slot.Attempt}
-		retroAfterClose := issue.Closed && slot.Role == "retro"
-		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !retroAfterClose {
+		afterClose := issue.Closed && (slot.Role == "retro" || slot.ContinueAfterClose)
+		retroWorkerAfterClose := issue.Closed && slot.RetroWorker
+		if slot.Cancelled || slot.Releasing || issue.Stopped || issue.Closed && !afterClose && !retroWorkerAfterClose {
 			if own {
 				action.Kind = Release
 				actions = append(actions, action)
 			}
 			continue
 		}
-		if !(issue.Runnable && issue.Admitted || retroAfterClose && own) {
+		if !(issue.Runnable && issue.Admitted || afterClose && own) {
 			continue
 		}
 		if slot.Ready || own && slot.LaunchReady {

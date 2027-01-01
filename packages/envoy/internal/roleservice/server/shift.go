@@ -25,7 +25,8 @@ const (
 // Shifts serves role sends and calls on one connection after another. The hub ends every login, and no
 // connection is made again in place: an answer goes out only where it was judged, and what was read before a
 // loss of a store is not used after it. So a shift has its own connections, stores and engine, and the next
-// one takes the requests before the hub ends the last one.
+// one takes the requests before the hub ends the last one. All of them share what was seen of the leases and of
+// the groups.
 //
 // The first shift waits for its stores. Until then the service takes no request, so each one goes to a replica
 // that stands beside it. A later shift without stores waits too while the last one serves, and then takes the
@@ -40,13 +41,13 @@ const (
 type Shifts struct {
 	Calls   func() (*nats.Conn, error)
 	Stores  func() (*nats.Conn, error)
-	Open    func(ctx context.Context, conn *nats.Conn, seen *rolestore.SeenLeases, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
+	Open    func(ctx context.Context, conn *nats.Conn, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
 	Sends   *Sends
 	Options roleservice.Options
 
-	seen     rolestore.SeenLeases
+	seen     rolestore.Seen
 	on       atomic.Pointer[shift]
 	reported atomic.Pointer[string]
 }
@@ -126,10 +127,11 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 			s.Options.Logger.WarnContext(ctx, "the first pass on a new connection was not whole", "error", err)
 		}
 	}
-	own := Own{Engine: next.engine, Next: NewPass(calls, s.Options.Logger, s.Sends), Sends: s.Sends, Logger: s.Options.Logger}
+	pass := NewPass(calls, s.Options.Logger, s.Sends)
+	own := Own{Engine: next.engine, Next: pass, Sends: s.Sends, Logger: s.Options.Logger}
 	if next.endpoint, err = Serve(calls, own, s.Trusted, s.Sends, s.Options.Logger); err == nil {
 		flush, done := context.WithTimeout(ctx, shiftOpen)
-		err = errors.Join(next.endpoint.AnswerCalls(next.engine), calls.FlushWithContext(flush))
+		err = errors.Join(next.endpoint.AnswerCalls(next.engine, pass), calls.FlushWithContext(flush))
 		done()
 	}
 	if err != nil {

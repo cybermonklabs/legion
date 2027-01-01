@@ -5,11 +5,9 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -90,15 +88,7 @@ func (r indexBuildRig) migrate(t *testing.T, env map[string]string) (int, string
 	started := time.Now()
 	err := cmd.Run()
 	took := time.Since(started)
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-		return 0, output.String(), took
-	case errors.As(err, &exit) && exit.ExitCode() >= 0:
-		return exit.ExitCode(), output.String(), took
-	}
-	t.Fatalf("run migrate: %v\n%s", err, output.String())
-	return -1, "", took
+	return exitCode(t, cmd, err, output.String()), output.String(), took
 }
 
 func (r indexBuildRig) mustMigrate(t *testing.T, env map[string]string) {

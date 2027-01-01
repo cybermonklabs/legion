@@ -54,7 +54,7 @@ func cpuStack(n int64, frames ...string) cpStack {
 var httpRoot = []string{
 	"runtime.goexit", "net/http.(*conn).serve", "net/http.serverHandler.ServeHTTP", "net/http.(*ServeMux).ServeHTTP",
 	"net/http.HandlerFunc.ServeHTTP", dispatchPkg + "accesslog.HandlerFunc.func1", apiPkg + "routeContext.func1",
-	apiPkg + "(*server).refuseUnstorableParameters.func1",
+	dispatchPkg + "api/access.(*Server).RefuseUnstorableParameters.func1",
 }
 
 func request(frames ...string) []string { return append(slices.Clone(httpRoot), frames...) }
@@ -64,7 +64,7 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 		symbol string
 		want   string
 	}{
-		{"api/core.(*Server).GetArtifactText", "GetArtifactText"},
+		{"api/documents.(*Server).GetArtifactText", "GetArtifactText"},
 		{"api/github.(*Server).getGitHubAccount-fm", "getGitHubAccount"},
 		{"api/issues.(*Server).getIssueReferences-fm", "getIssueReferences"},
 		{"api/usecases.(*Server).closeParent-fm", "closeParent"},
@@ -86,7 +86,7 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 
 func TestCodepathsCountsSplitAPISubsystemFrames(t *testing.T) {
 	p := cpProfile(cpuTypes,
-		cpuStack(1, dispatchPkg+"api/core.(*Server).GetArtifactText"),
+		cpuStack(1, dispatchPkg+"api/documents.(*Server).GetArtifactText"),
 		cpuStack(2, dispatchPkg+"api/github.(*Server).getGitHubAccount"),
 		cpuStack(4, dispatchPkg+"api.(*server).getArtifactText"),
 		cpuStack(8, dispatchPkg+"api/apitest.DispatchRequest"),
@@ -117,9 +117,6 @@ func TestCodepathsKeepsEventStreamsInSSERow(t *testing.T) {
 		want  string
 	}{
 		{[]string{"runtime.goexit", dispatchPkg + "events.(*EventStreamRelay).run"}, entrySSE},
-		{[]string{"runtime.goexit", dispatchPkg + "api/core.(*EventStreamRelay).run"}, entrySSE},
-		{[]string{"runtime.goexit", dispatchPkg + "api.(*eventStreamRelay).run"}, entrySSE},
-		{request(dispatchPkg+"api.(*server).streamEvents-fm", dispatchPkg+"api.(*server).streamEvents"), entrySSE},
 		{[]string{"runtime.goexit", dispatchPkg + "api/apitest.(*EventStreamRelay).run"}, entryOther},
 	} {
 		slices.Reverse(tc.stack)
@@ -146,7 +143,7 @@ func cpuFixture() (*profile.Profile, map[string]int64) {
 		cpuStack(4, "runtime.goexit", dispatchPkg+"events.(*EventStreamRelay).run"),
 		cpuStack(6, "runtime.mcall", "runtime.park_m", "runtime.schedule", "runtime.findRunnable", "runtime.netpoll"),
 		cpuStack(1, "runtime.goexit", "example.com/mystery.run", "example.com/mystery.spin"),
-		cpuStack(9, request(dispatchPkg+"api/core.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
+		cpuStack(9, request(dispatchPkg+"api/documents.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
 			dispatchPkg+"pmdoc.walkNode", dispatchPkg+"pmdoc.len16")...),
 	)
 	return p, map[string]int64{
@@ -212,7 +209,7 @@ func TestCodepathsPrecedence(t *testing.T) {
 		stack []string
 		want  string
 	}{
-		{"a handler frame above a fold frame", request(dispatchPkg+"api/core.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument"), "HTTP GetArtifactText"},
+		{"a handler frame above a fold frame", request(dispatchPkg+"api/documents.(*Server).GetArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument"), "HTTP GetArtifactText"},
 		{"a handler loading a room", request(dispatchPkg+"api/documents.(*Server).uploadArtifact", docsPkg+"(*Service).publishLiveWrite", ygoWebsocketPkg+"(*Server).loadRoom", docsPkg+"(*roomRendering).observe"), "HTTP uploadArtifact"},
 		{"the document websocket", request(docsPkg+"(*Service).ServeHTTP", ygoWebsocketPkg+"(*Server).ServeHTTP", docsPkg+"(*roomRendering).observe"), "HTTP " + docWebsocketHandler},
 		{"an API function outside a request", []string{"runtime.goexit", dispatchPkg + "api/core.(*DeliveryHub).work", "encoding/json.Marshal"}, entryOther},
@@ -266,6 +263,31 @@ func TestCodepathsSubsystemsCountEachSampleOnceInEach(t *testing.T) {
 	}
 	if s := got["len16"]; !s.InProfile || math.Abs(*s.Share-9.0/52) > 1e-12 {
 		t.Errorf("len16: in profile %v, share %v; want present at 9/52", s.InProfile, *s.Share)
+	}
+}
+
+func TestCodepathsCountsTheUTF16LengthUnderEitherName(t *testing.T) {
+	t.Parallel()
+	p := cpProfile(cpuTypes,
+		cpuStack(17, "testing.(*B).run1.func1", "testing.(*B).runN",
+			dispatchPkg+"text.BenchmarkUnits16",
+			dispatchPkg+"text.Units16"),
+		cpuStack(4, request(apiPkg+"(*server).getArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument",
+			dispatchPkg+"pmdoc.walkNode", dispatchPkg+"pmdoc.len16")...),
+	)
+	subs, err := subsystems(p, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]cpSubsystem{}
+	for _, s := range subs {
+		got[s.Row] = s
+	}
+	if s := got["len16"]; s.Samples != 21 || !s.InProfile || !s.WritePath {
+		t.Errorf("len16: %d samples, in profile %v, write path %v; want both stacks' 21, present, a write-path row", s.Samples, s.InProfile, s.WritePath)
+	}
+	if s := got["pmdoc (document tree, render, block tokens)"]; s.Samples != 4 {
+		t.Errorf("pmdoc: %d samples, want the 4 of the stack through pmdoc", s.Samples)
 	}
 }
 

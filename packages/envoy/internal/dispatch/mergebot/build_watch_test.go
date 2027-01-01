@@ -250,15 +250,27 @@ func TestBuildWatchKeepsTheWorkerApartFromTheManagerWhatEverItsName(t *testing.T
 	}
 }
 
+var growingBuildWatchWaits = []time.Duration{
+	time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+}
+
+func requireWait(t *testing.T, fake *clocktest.Fake, what string, want time.Duration) {
+	t.Helper()
+	if armed := fake.AwaitArmed(t, what, 1); len(armed) != 1 || armed[0].Sub(fake.Now()) != want {
+		t.Fatalf("%s is armed for %v at %v, want one wait of %v", what, armed, fake.Now(), want)
+	}
+}
+
 func TestBuildWatchRetriesWithGrowingWaits(t *testing.T) {
 	t.Parallel()
 	unreachable := errors.New("the manager's API server is unreachable")
+	failures := len(growingBuildWatchWaits)
 	for _, tc := range []struct {
 		name string
 		fail func(*fakeWatchStream)
 	}{
-		{"failed_read", func(s *fakeWatchStream) { s.listErrors = []error{unreachable, unreachable, unreachable} }},
-		{"watch_ends_with_nothing", func(s *fakeWatchStream) { s.endEmpty = 3 }},
+		{"failed_read", func(s *fakeWatchStream) { s.listErrors = slices.Repeat([]error{unreachable}, failures) }},
+		{"watch_ends_with_nothing", func(s *fakeWatchStream) { s.endEmpty = failures }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -280,16 +292,47 @@ func TestBuildWatchRetriesWithGrowingWaits(t *testing.T) {
 				cancel()
 				<-stopped
 			})
-			for i, wait := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
-				fake.AwaitArmedAt(t, "the wait before the next read", fake.Now().Add(wait))
+			for i, wait := range growingBuildWatchWaits {
+				requireWait(t, fake, "the wait before the next read", wait)
 				if lists := r.mgr.streamState(BuildWatchJobs).lists - listed; lists != i+1 {
 					t.Fatalf("before wait %d the manager was listed %d times; want %d", i+1, lists, i+1)
 				}
 				fake.Advance(wait)
 			}
-			r.mgr.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.lists == listed+4 && s.active == 1 })
+			r.mgr.await(t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.lists == listed+failures+1 && s.active == 1 })
+			r.mgr.changed(BuildJob{Name: "mbb-other", UID: "uid-other", Labels: map[string]string{rigLabel: "token-of-no-run"}}, false)
+			r.mgr.fakeWatch.mu.Lock()
+			s := r.mgr.stream(BuildWatchJobs)
+			s.listErrors, s.lose = []error{unreachable}, true
+			r.mgr.notify()
+			r.mgr.fakeWatch.mu.Unlock()
+			requireWait(t, fake, "the first wait after a watch that delivered", time.Second)
 		})
 	}
+}
+
+func TestBuildWatchReadsTheUnfinishedRunsAgainAfterGrowingWaits(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	failReads := func(fail bool) {
+		r.jr.mu.Lock()
+		defer r.jr.mu.Unlock()
+		r.jr.readFail = fail
+	}
+	failReads(true)
+	fake := clocktest.New(r.now)
+	r.restartWithoutWaiting(func(tester *BuildTester) { tester.Clock = fake })
+	for i, wait := range growingBuildWatchWaits {
+		requireWait(t, fake, "the wait before the next read of the runs", wait)
+		if open := r.workers.streamState(BuildWatchJobs).active; open != 0 {
+			t.Fatalf("before wait %d %d worker Job watches are open; want none until the runs are read", i+1, open)
+		}
+		if i == len(growingBuildWatchWaits)-1 {
+			failReads(false)
+		}
+		fake.Advance(wait)
+	}
+	r.awaitWatches(1)
 }
 
 func TestBuildWatchKeepsItsListAcrossFailedOpens(t *testing.T) {

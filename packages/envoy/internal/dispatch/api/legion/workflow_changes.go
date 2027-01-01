@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type workflowChangesQuery struct {
@@ -29,7 +30,7 @@ var workflowChangesStatement = `
 	join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 	join issues i on i.key = n.attributes ->> 'issue'
 	where t.at >= $1 and t.at < $2
-	  and (n.kind = 'plan' or n.kind = 'step' and n.attributes ->> 'role' = 'acceptance')
+	  and (n.kind = 'plan' or n.kind = 'step' and n.attributes ->> 'role' = 'acceptance' and ` + access.WorkflowWriterClause("n.made_by", "$3") + `)
 	  and ` + access.ProjectClause("i.project_key", "$3") + `
 	order by 4, 2, 1`
 
@@ -41,5 +42,5 @@ func (s *Server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
 	for i := range changes {
 		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
 	}
-	core.WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
+	routing.WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
 }

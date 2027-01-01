@@ -3,6 +3,7 @@
 package bus_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -13,31 +14,61 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestARequestTakesNoStoredMessageForItsAnswer: the server delivers a stored `{"allowed":true}` on the exact address of a
-// request that waits, and Dispatch refuses the request after it. Control: let askOnOwnReply take its first message.
+// The server delivers a stored message on any address that a push consumer names, and the message keeps the subject that
+// it is stored under.
 func TestARequestTakesNoStoredMessageForItsAnswer(t *testing.T) {
 	t.Parallel()
 	client := keptClient(t)
 	conn := client.Connection()
-	const bucket = "forged"
+	const bucket, asked = "forged", "envoy.test.own_reply.asked"
 	_, err := client.JS().CreateKeyValue(&nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
 	require.NoError(t, err)
-	service, err := conn.Subscribe(bus.DispatchSessionAccessSubject, func(request *nats.Msg) {
+	service, err := conn.Subscribe(asked, func(request *nats.Msg) {
 		seen, err := conn.SubscribeSync(request.Reply)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		testnats.ForgeReplies(t, conn, bucket, request.Reply, []byte(`{"allowed":true,"settled":true}`), 1).Deliver(t)
+		forger := testnats.ForgeReplies(t, conn, bucket, request.Reply, []byte("forged"), 1)
+		forger.Deliver(t)
+		forger.RequireAccepted(t)
 		forged, err := seen.NextMsgWithContext(testwait.Context(t))
 		if err != nil || forged.Subject == request.Reply {
 			t.Errorf("the stored message on the request's address = %+v, %v; want it under its stream subject", forged, err)
 		}
-		_ = request.Respond([]byte(`{"allowed":false,"settled":true}`))
+		_ = request.Respond([]byte("answered"))
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = service.Unsubscribe() })
-	answer, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "asking"})
+	answer, err := bus.TransferReads(client).Requests.RequestWithContext(testwait.Context(t), asked, nil)
 	require.NoError(t, err)
-	require.Equal(t, bus.DispatchSessionAccessAnswer{Settled: true}, answer)
+	require.Equal(t, "answered", string(answer.Data))
+}
+
+func TestReplyAddressesShareNothingPastTheirPrefix(t *testing.T) {
+	t.Parallel()
+	client := keptClient(t)
+	const subject = "envoy.test.own_reply.addresses"
+	asked := make(chan string, 16)
+	service, err := client.Connection().Subscribe(subject, func(request *nats.Msg) {
+		asked <- request.Reply
+		_ = request.Respond([]byte("answered"))
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = service.Unsubscribe() })
+	requests := bus.TransferReads(client).Requests
+	var shared string
+	for n := range cap(asked) {
+		_, err := requests.RequestWithContext(testwait.Context(t), subject, nil)
+		require.NoError(t, err)
+		reply := testwait.Receive(t, "the request's reply address", asked)
+		require.Len(t, strings.TrimPrefix(reply, bus.TransferReplyPrefix), 26, "%q ends in the 26 characters of 128 random bits", reply)
+		if n == 0 {
+			shared = reply
+		}
+		for !strings.HasPrefix(reply, shared) {
+			shared = shared[:len(shared)-1]
+		}
+	}
+	require.Equal(t, bus.TransferReplyPrefix, shared, "what the reply addresses share")
 }

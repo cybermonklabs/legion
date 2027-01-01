@@ -12,14 +12,14 @@ func TestReadyHoldsAStackedLayerToTheRulesetsChecks(t *testing.T) {
 	bottom := stackBottom(readyPull(1, 1))
 	top := stackedOn(readyPull(2, 1), bottom)
 	for _, p := range []*mergewindow.PullRequest{&bottom, &top} {
-		p.GitHubReadiness.Rules.Required = []string{"ci-ok", "pr-title", "private-names"}
+		p.GitHubReadiness.Rules.Required = []string{"ci-ok", "pr-title", "check-metadata"}
 	}
-	control := *observedCheck(&top, "private-names")
-	removeObservedCheck(&top, "private-names")
+	control := *observedCheck(&top, "check-metadata")
+	removeObservedCheck(&top, "check-metadata")
 	in := botInput([]mergewindow.PullRequest{bottom, top}, 4)
 	got := mergebot.Build(in)
-	if len(got.LeftOut) != 1 || got.LeftOut[0].Number != 2 || got.LeftOut[0].Check != "private-names" {
-		t.Fatalf("stacked head without the ruleset's private-names: %+v", got)
+	if len(got.LeftOut) != 1 || got.LeftOut[0].Number != 2 || got.LeftOut[0].Check != "check-metadata" {
+		t.Fatalf("stacked head without a required check: %+v", got)
 	}
 	top.GitHubReadiness.HeadChecks.Contexts = append(top.GitHubReadiness.HeadChecks.Contexts, control)
 	got = mergebot.Build(in)

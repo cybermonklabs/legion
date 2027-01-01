@@ -13,10 +13,11 @@ import {
 } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { SendStoppedError } from "../writes/keyed-write";
+import { retryCanHelp } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import type { HeldSend } from "./held-sends";
+import { doubtedSendNote, SendMovedError } from "./send-request";
 import type { SessionSends } from "./useSessionSends";
 
 export function PendingSendTurn({
@@ -34,7 +35,7 @@ export function PendingSendTurn({
       {...ROW_MARKER}
     >
       <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
+        className={`max-w-[80%] rounded-lg px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
         <PendingSendLabel />
         <MarkdownBody
@@ -67,19 +68,22 @@ export function PendingSendStatus({
       {held.status === "refused" ? (
         <>
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">
-            {held.refusal instanceof SendStoppedError
+            {held.refusal instanceof SendMovedError
               ? held.refusal.message
-              : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
+              : (doubtedSendNote(held.refusal, held.request) ??
+                `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`)}
           </p>
-          <Button
-            onClick={(event) => {
-              armHeldClick(event);
-              sends.retry(held);
-            }}
-            variant="secondary-compact"
-          >
-            Retry
-          </Button>
+          {retryCanHelp(held.refusal) ? (
+            <Button
+              onClick={(event) => {
+                armHeldClick(event);
+                sends.retry(held);
+              }}
+              variant="secondary-compact"
+            >
+              Retry
+            </Button>
+          ) : null}
           <Button
             onClick={(event) => {
               armHeldClick(event);

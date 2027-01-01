@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -47,30 +47,20 @@ func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contra
 		t.Fatal(err)
 	}
 	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: delivery, Body: decoded}, body)
-	envelope.Topic = contracts.GithubCICopySubject(owner, name, contracts.GithubCheckRun, action)
+	envelope.Topic = contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject(owner, name, contracts.GithubCheckRun, action))
 	return envelope
 }
 
-func startWindowIntake(r *ciRig, window CIWindow) *CIIntake {
+func startWindowIntake(r *ciRig, window CIWindow) {
 	r.t.Helper()
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
-	if err != nil {
-		r.t.Fatalf("connect the CI intake: %v", err)
-	}
+	client := r.connectIntake()
 	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, r.metrics)
 	intake.window = window
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		intake.Run(ctx)
-	}()
-	r.t.Cleanup(func() {
-		cancel()
-		testwait.Receive(r.t, "the CI intake to stop", done)
-		client.Close()
-	})
-	return intake
+	r.run(intake, client)
+	repairs, repairsClient := r.openLane(cievidence.NotificationsDurable)
+	repairs.window = window
+	r.run(repairs, repairsClient)
+	r.awaitRepairDurable()
 }
 
 func seedWindowLanePull(t *testing.T, ctx context.Context, pool *store.Pool, window []string, repo string, number int, head string, required ...string) {

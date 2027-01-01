@@ -33,8 +33,8 @@ export class ListLibrary {
     return this.#state.answeredCall;
   }
   get moment(): ListMoment {
-    const { answeredCall, savedNews } = this.#state;
-    return { answeredCall, savedNews };
+    const { answeredCall, changedCall, savedNews } = this.#state;
+    return { answeredCall, changedCall, savedNews };
   }
   get isHostAsked(): boolean {
     return isHostAsked(this.#state);

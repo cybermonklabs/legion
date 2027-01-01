@@ -236,6 +236,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	m.claim.BootRelaunchCancelled = true
 	m.cutShortEnd = nil
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
+	if kind != exitEnd {
+		m.claim.ArchitectExitStep = ""
+	}
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
@@ -248,6 +251,10 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	write := m.persist
 	if kind == releaseEnd && m.claim.UpdateRound != "" {
 		write = m.leaveRoundForRelease
+	}
+	if kind == askedStopEnd && m.claim.Role == claim.RoleArchitect && !m.claim.treeRoot() {
+		stored := write
+		write = func(ctx context.Context) error { return m.durableWrite(ctx, StateQueued, stored) }
 	}
 	if err := write(ctx); err != nil {
 		return err
