@@ -26,11 +26,11 @@ diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/in
 diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
 --- a/packages/envoy/internal/fanout/slice/core.go
 +++ b/packages/envoy/internal/fanout/slice/core.go
-@@ -179,7 +179,6 @@
+@@ -193,7 +193,6 @@
  	c.front = newFrontier(begins)
  	c.front.holding = true
  	c.reads, c.compared, c.stoodAt = newReads(from.Seq, start.compared), start.copiesRead, start.stoodAt
 -	c.reads.add(readMessage{Known: from})
  	c.reads.add(readMessage{Known: c.placedAt().Known})
- 	c.route = route.New(c.d.Lists, c.d.Visible, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)
- 	c.route.Owns(c.owns)
+ 	c.asked = judgements{Visibility: c.d.Visible, of: make(map[string]route.Judgement)}
+ 	c.route = route.New(c.d.Lists, c.asked, append(slices.Clone(c.d.Routing), route.TopicsOf(c.owns))...)

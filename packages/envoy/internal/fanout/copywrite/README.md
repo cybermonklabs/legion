@@ -103,7 +103,8 @@ This holds for the newest entry and for each lower one that the writer reads, su
 Such an entry between the known one and the newest hides what stands below it, so there the copy ends with `RecoveryRequired`, and the caller reads the mailbox itself.
 `Result.Damaged` of the first copy that stands after that is the entry's number, so that the caller can tell its session of the loss.
 A copy that isn't stored doesn't carry the number: it stays with the session until one is.
-An entry whose header cannot be parsed ends the copy with `RecoveryRequired`, and the caller can name that entry's number to `Recover`.
+An entry whose header cannot be parsed counts as missing at once, with the same two outcomes.
+As the newest entry it also ends the copy with `RecoveryRequired`, and the caller can name its number to `Recover`.
 
 |`Outcome`|`Cause`|Meaning|
 |---|---|---|
@@ -143,6 +144,7 @@ After every other outcome, the number that `Known` gives is the condition.
 ## A copy after one that has ended
 
 A lower number can mean that the own copy has ended by age, or that the stream has lost it, so the writer ends the copy with `LowerNumber` and the caller decides.
+It does so too where the leader's last number lies below an entry that the writer reads: a leader that lags can still get that entry, so the search for a gap or a word doesn't end there.
 `Recover(session, before, at, condition)` gives the writer both numbers, ends the hold and, like `Known`, answers whether it took effect.
 The next copy names `before`, the own copy, in `Envoy-Mailbox-Before`, and is written on `condition`.
 Where the own copy has ended, `condition` is the lower number; where it still stands and the leader only lagged, it is `before` again.
