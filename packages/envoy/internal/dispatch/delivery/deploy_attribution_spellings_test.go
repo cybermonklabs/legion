@@ -227,7 +227,7 @@ func TestAPassWaitsForAPullRequestHoldingNothingOfAnother(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = second.Rollback(rig.ctx) }()
-	if err := lockPullRequestRows(rig.ctx, second, "acme/widgets", 2); err != nil {
+	if err := lockPullRequestRows(rig.ctx, second, PullRequestKey{Repo: "acme/widgets", Number: 2}); err != nil {
 		t.Fatal(err)
 	}
 	pool, pid := oneConnectionPool(t, rig.pool)

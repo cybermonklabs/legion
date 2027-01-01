@@ -455,42 +455,42 @@ func moverKey(j storedJudgement) pullRequestKey {
 }
 
 func lockWrittenDeliveryRows(ctx context.Context, tx pgx.Tx, judged []storedJudgement) error {
+	var pulls []PullRequestKey
 	var repos []string
 	var numbers []int
 	for _, j := range judged {
 		if j.write != writeNothing {
+			pulls = append(pulls, PullRequestKey{Repo: j.repo, Number: j.number})
 			repos, numbers = append(repos, j.repo), append(numbers, j.number)
 		}
 	}
-	if len(repos) == 0 {
+	if len(pulls) == 0 {
 		return nil
 	}
-	if err := lockRowsAheadOfDeliveries(ctx, tx, repos, numbers); err != nil {
+	if err := lockPullRequestRows(ctx, tx, pulls...); err != nil {
 		return err
 	}
 	if err := lockUnfoundItemSources(ctx, tx, repos, numbers); err != nil {
 		return err
 	}
-	readAt := map[pullRequestKey]time.Time{}
-	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
-		var k pullRequestKey
-		var at time.Time
-		err := row.Scan(&k.repo, &k.number, &at)
-		readAt[k] = at
-		return err
-	}, `
+	rows, err := tx.Query(ctx, `
 		select pr.repo, pr.number, pr.updated_at from delivery_pull_requests pr
-		join unnest($1::text[], $2::int[]) as written(repo, number) on pr.repo = written.repo and pr.number = written.number
-		order by pr.repo collate "C", pr.number
-		for no key update of pr`, repos, numbers); err != nil {
-		return fmt.Errorf("lock the delivery rows the pass writes: %w", err)
+		join unnest($1::text[], $2::int[]) as written(repo, number) on pr.repo = written.repo and pr.number = written.number`, repos, numbers)
+	if err != nil {
+		return fmt.Errorf("read the delivery rows that the pass holds: %w", err)
+	}
+	readAt := map[PullRequestKey]time.Time{}
+	var pull PullRequestKey
+	var at time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&pull.Repo, &pull.Number, &at}, func() error { readAt[pull] = at; return nil }); err != nil {
+		return fmt.Errorf("read the delivery rows that the pass holds: %w", err)
 	}
 	for i := range judged {
 		j := &judged[i]
 		if j.write == writeNothing {
 			continue
 		}
-		if at, found := readAt[pullRequestKey{j.repo, j.number}]; !found || !at.Equal(j.readAt) {
+		if at, found := readAt[PullRequestKey{Repo: j.repo, Number: j.number}]; !found || !at.Equal(j.readAt) {
 			j.write = writeNothing
 		}
 	}

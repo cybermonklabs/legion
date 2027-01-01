@@ -287,14 +287,24 @@ const rowsAheadOfDeliveries = `, heads as materialized (
 		order by r.repo, r.run_id for update of r
 	)`
 
-func lockRowsAheadOfDeliveries(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	if err := store.ExecLockWait(ctx, tx, `
+func lockPullRequestRows(ctx context.Context, tx pgx.Tx, pulls ...PullRequestKey) error {
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	for i, pull := range pulls {
+		repos[i], numbers[i] = pull.Repo, pull.Number
+	}
+	batch := &store.LockBatch{}
+	store.QueueLockWait(batch, "lock the head, item and run rows", `
 	with moved as materialized (
 		select d.repo, d.number from unnest($1::text[], $2::int[]) given(repo, number)
 		join delivery_pull_requests d on lower(d.repo) = lower(given.repo) and d.number = given.number
 	)`+rowsAheadOfDeliveries+`
-	select count(*) from runs`, repos, numbers); err != nil {
-		return fmt.Errorf("lock the head, item and run rows of the stored pull requests: %w", err)
+	select count(*) from runs`, repos, numbers)
+	store.QueueLockWait(batch, "lock the delivery rows", `
+	select 1 from delivery_pull_requests d
+	join unnest($1::text[], $2::int[]) given(repo, number) on lower(d.repo) = lower(given.repo) and d.number = given.number
+	order by d.repo collate "C", d.number for no key update of d`, repos, numbers)
+	if err := store.SendBatch(ctx, tx, batch); err != nil {
+		return fmt.Errorf("lock the rows of the stored pull requests: %w", err)
 	}
 	return nil
 }
@@ -311,10 +321,7 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 			nonNil(a.BodyTrailerKeys), nonNil(a.CommitTrailerKeys), nonNil(a.TitleOnlyKeys)}
 		headRepo = a.HeadRepo
 	}
-	if err := lockRowsAheadOfDeliveries(ctx, tx, []string{pr.Repo}, []int{pr.Number}); err != nil {
-		return err
-	}
-	if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+	if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: pr.Repo, Number: pr.Number}); err != nil {
 		return err
 	}
 	var forgotten bool
@@ -409,7 +416,7 @@ const attributionGoneBackOff = `
 		and (attribution_inputs_stale or attribution_title_only_keys is null)`
 
 func storeAttributionInputs(ctx context.Context, tx pgx.Tx, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
-	if err := lockRowsAheadOfDeliveries(ctx, tx, []string{repo}, []int{number}); err != nil {
+	if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: repo, Number: number}); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `
@@ -429,7 +436,7 @@ func storeAttributionInputs(ctx context.Context, tx pgx.Tx, repo string, number 
 
 func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	err := withPullRequestHeadLock(ctx, pool, repo, number, func(tx pgx.Tx) error {
-		if err := lockRowsAheadOfDeliveries(ctx, tx, []string{repo}, []int{number}); err != nil {
+		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: repo, Number: number}); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `
@@ -492,7 +499,7 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 // newer facts than that judgment. It reports whether it left one, for the caller to judge again.
 func DeletePullRequest(ctx context.Context, pool *store.Pool, settings DeliverySettings, repo string, number int, readFrom time.Time) (left bool, err error) {
 	err = withPullRequestHeadLock(ctx, pool, repo, number, func(tx pgx.Tx) error {
-		if err := lockRowsAheadOfDeliveries(ctx, tx, []string{repo}, []int{number}); err != nil {
+		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: repo, Number: number}); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `

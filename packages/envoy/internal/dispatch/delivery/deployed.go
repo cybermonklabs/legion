@@ -128,7 +128,7 @@ func recordDeployedEvent(ctx context.Context, pool *store.Pool, broker *events.B
 			if err != nil {
 				return err
 			}
-			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
+			if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: pr.Repo, Number: pr.Number}); err != nil {
 				return fmt.Errorf("lock the pull request: %w", err)
 			}
 			tag, err := tx.Exec(ctx, `

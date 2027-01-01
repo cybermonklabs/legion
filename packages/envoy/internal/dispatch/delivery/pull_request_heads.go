@@ -706,7 +706,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 		}
 	}
 	if head.Reopened && head.EventAt != nil {
-		if err := lockRowsAheadOfDeliveries(ctx, tx, []string{head.Repo}, []int{head.Number}); err != nil {
+		if err := lockPullRequestRows(ctx, tx, PullRequestKey{Repo: head.Repo, Number: head.Number}); err != nil {
 			return headWritten{}, err
 		}
 		if _, err := tx.Exec(ctx, `

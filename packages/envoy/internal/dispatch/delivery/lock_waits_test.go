@@ -56,8 +56,8 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 			return err
 		}
 	}
-	aheadOfDelivery := func(ctx context.Context, tx pgx.Tx) error {
-		return lockRowsAheadOfDeliveries(ctx, tx, []string{"example/wait"}, []int{9})
+	pullRequestRows := func(ctx context.Context, tx pgx.Tx) error {
+		return lockPullRequestRows(ctx, tx, PullRequestKey{Repo: "example/wait", Number: 9})
 	}
 	deploys := func(ctx context.Context, tx pgx.Tx) error {
 		return lockDeployProgram(ctx, tx, "example/wait", "renderer")
@@ -138,9 +138,10 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
-		{Name: "a delivery's head (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_heads", "number", 9), Wait: aheadOfDelivery},
-		{Name: "a delivery's item (lockRowsAheadOfDeliveries)", Hold: heldRow("pull_request_items", "number", 9), Wait: aheadOfDelivery},
-		{Name: "a delivery's run (lockRowsAheadOfDeliveries)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: aheadOfDelivery},
+		{Name: "a delivery's head (lockPullRequestRows)", Hold: heldRow("pull_request_heads", "number", 9), Wait: pullRequestRows},
+		{Name: "a delivery's item (lockPullRequestRows)", Hold: heldRow("pull_request_items", "number", 9), Wait: pullRequestRows},
+		{Name: "a delivery's run (lockPullRequestRows)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: pullRequestRows},
+		{Name: "a delivery (lockPullRequestRows)", Hold: heldRow("delivery_pull_requests", "number", 9), Wait: pullRequestRows},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {

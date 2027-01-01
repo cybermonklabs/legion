@@ -370,8 +370,8 @@ func TestAGitSpelledHeadWriteAndAHolderOfItsItemBothFinish(t *testing.T) {
 			{"storing refused words", func(ctx context.Context, tx pgx.Tx) error {
 				return storeReadWords(ctx, tx, PullRequestHead{Repo: spelled, Number: number, itemWordsRefused: true})
 			}},
-			{"locking the rows ahead of its delivery row", func(ctx context.Context, tx pgx.Tx) error {
-				return lockRowsAheadOfDeliveries(ctx, tx, []string{spelled}, []int{number})
+			{"locking the rows of its delivery", func(ctx context.Context, tx pgx.Tx) error {
+				return lockPullRequestRows(ctx, tx, PullRequestKey{Repo: spelled, Number: number})
 			}},
 		} {
 			t.Run(step.name+" beside "+holder.name, func(t *testing.T) {
