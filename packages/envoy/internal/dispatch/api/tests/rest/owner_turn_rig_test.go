@@ -468,7 +468,7 @@ func turnUpload(target, name, content string) turnRequest {
 
 func turnRename(artifactID, name string) turnRequest {
 	return turnRequest{
-		name: "rename to " + name, method: http.MethodPatch, target: "/api/v1/artifacts/" + artifactID,
+		name: "rename to " + name, method: http.MethodPatch, target: "/api/v2/artifacts/" + artifactID,
 		body: map[string]any{"name": name},
 	}
 }

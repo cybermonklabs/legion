@@ -176,7 +176,7 @@ func (r *AnchorRig) RequireAsk(t *testing.T, when, id string, want apitest.Place
 
 func (r *AnchorRig) Blocks(t *testing.T) apitest.VersionBlocksAnswer {
 	t.Helper()
-	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v1/artifacts/"+r.Spec+"/text?blocks=true")
+	return apitest.ReadVersionBlocks(t, r.Handler, "/api/v2/artifacts/"+r.Spec+"?include=text,blocks")
 }
 
 func (r *AnchorRig) BlockID(t *testing.T, text string) string {

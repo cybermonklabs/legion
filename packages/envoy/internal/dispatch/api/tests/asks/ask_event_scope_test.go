@@ -911,7 +911,7 @@ func TestAnAskOnNoDocumentCarriesNoScope(t *testing.T) {
 		if primaries != 1 || primary != issue.PrimaryArtifactID {
 			t.Fatalf("the new issue holds %d primary documents (%s), want its spec %s alone", primaries, primary, issue.PrimaryArtifactID)
 		}
-		removal := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
+		removal := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
 		if removal.Code < 400 || !strings.Contains(removal.Body.String(), "it is the issue's spec") {
 			t.Fatalf("remove the issue's spec: status=%d body=%s, want a refusal naming the spec", removal.Code, removal.Body.String())
 		}

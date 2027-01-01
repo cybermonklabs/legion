@@ -143,20 +143,14 @@ func requireAskWithdrawn(t *testing.T, p *dispatchProcess, issueKey, askID, when
 
 func (p *dispatchProcess) newestVersionNumber(t *testing.T, artifactID string) int {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID, "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID, "", http.StatusOK)
 	var artifact struct {
-		Versions []struct {
-			Number int `json:"number"`
-		} `json:"versions"`
+		LatestVersion int `json:"latest_version"`
 	}
 	if err := json.Unmarshal(answer, &artifact); err != nil {
 		t.Fatalf("decode the document: %v: %s", err, answer)
 	}
-	newest := 0
-	for _, version := range artifact.Versions {
-		newest = max(newest, version.Number)
-	}
-	return newest
+	return artifact.LatestVersion
 }
 
 func (p *dispatchProcess) readVersionMarkdown(t *testing.T, artifactID string, number int) string {

@@ -94,7 +94,7 @@ func TestRetireDocument(t *testing.T) {
 	}
 
 	if state := apitest.ApprovalStateOf(t, handler, verification.ID); state == "approved" || state != "stale" {
-		t.Fatalf("GET /api/v1/artifacts/%s reads the retired document's approval %q, want it stale and not approved", verification.ID, state)
+		t.Fatalf("GET /api/v2/artifacts/%s reads the retired document's approval %q, want it stale and not approved", verification.ID, state)
 	}
 	for number := 1; number <= 2; number++ {
 		path := "/api/v1/artifacts/" + verification.ID + "/versions/" + strconv.Itoa(number)

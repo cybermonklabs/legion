@@ -74,11 +74,7 @@ func newNulFixture(t *testing.T, handler http.Handler) nulFixture {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "NUL fixture", "before\n")
 	fixture := nulFixture{issue: issue.Key, spec: issue.PrimaryArtifactID}
 
-	blocks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")
-	if blocks.Code != http.StatusOK {
-		t.Fatalf("read spec blocks: status=%d body=%s", blocks.Code, blocks.Body.String())
-	}
-	fixture.block = apitest.DecodeBody[[]model.ArtifactBlock](t, blocks)[0].ID
+	fixture.block = apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")[0].ID
 
 	projectDoc := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]any{
 		"name": "plan.md", "content": "# Plan\n\nbefore\n",

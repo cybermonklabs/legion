@@ -1893,7 +1893,7 @@ func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
 			}
 		}
 	}
-	if text := current.send(t, http.MethodGet, "/api/v1/artifacts/"+removed.id+"/text", "", asUser(dispatchTestLogin)); text.status != http.StatusNotFound || text.code() != "ARTIFACT_TEXT_NOT_FOUND" {
+	if text := current.send(t, http.MethodGet, "/api/v2/artifacts/"+removed.id+"?include=text", "", asUser(dispatchTestLogin)); text.status != http.StatusNotFound || text.code() != "ARTIFACT_TEXT_NOT_FOUND" {
 		t.Errorf("the %s answers the by-id text of the removed document with %s, want 404 ARTIFACT_TEXT_NOT_FOUND", builds.currentName(), text)
 	}
 	requireNoDeletionState(t, builds, "after the "+builds.currentName()+"'s deletes and restores", seeded...)

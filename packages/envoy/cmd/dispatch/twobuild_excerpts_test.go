@@ -372,18 +372,17 @@ type orderedBlock struct {
 
 func readDocumentBlocks(t *testing.T, p *dispatchProcess, artifactID string) (map[string]orderedBlock, map[string]orderedBlock) {
 	t.Helper()
-	var textResp struct {
-		Markdown string `json:"markdown"`
+	var live struct {
+		Markdown string                `json:"markdown"`
+		Blocks   []model.ArtifactBlock `json:"blocks"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/text", &textResp)
-	var blocks []model.ArtifactBlock
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/blocks", &blocks)
-	byID := make(map[string]orderedBlock, len(blocks))
-	byText := make(map[string]orderedBlock, len(blocks))
-	for i, b := range blocks {
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"?include=text,blocks", &live)
+	byID := make(map[string]orderedBlock, len(live.Blocks))
+	byText := make(map[string]orderedBlock, len(live.Blocks))
+	for i, b := range live.Blocks {
 		var slice string
-		if b.From >= 0 && b.To <= len(textResp.Markdown) && b.From <= b.To {
-			slice = textResp.Markdown[b.From:b.To]
+		if b.From >= 0 && b.To <= len(live.Markdown) && b.From <= b.To {
+			slice = live.Markdown[b.From:b.To]
 		}
 		ob := orderedBlock{Position: i, ID: b.ID, Text: slice}
 		byID[b.ID] = ob

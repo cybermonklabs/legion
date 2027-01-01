@@ -388,7 +388,7 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	for side, writer := range []*dispatchProcess{previous, current} {
 		untouched := makeTypedDocument(t, writer, builds.buildName(writer), issue, fmt.Sprintf("Removed through build %d.md", side))
 		a, b := rooms.open(t, 0, untouched.id, "read-write"), rooms.open(t, 1, untouched.id, "read-write")
-		writer.call(t, http.MethodDelete, "/api/v1/artifacts/"+untouched.id, "", http.StatusNoContent)
+		writer.call(t, http.MethodDelete, "/api/v2/artifacts/"+untouched.id, "", http.StatusNoContent)
 		committed := time.Now()
 		requireRoomEndedBy(t, a.ended, committed, 2*time.Second, "deletion at previous build")
 		requireRoomEndedBy(t, b.ended, committed, 2*time.Second, "deletion at current build")

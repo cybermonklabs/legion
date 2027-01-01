@@ -218,7 +218,7 @@ func approvalOf(t *testing.T, p *dispatchProcess, artifactID string) documentApp
 	var artifact struct {
 		Approval documentApproval `json:"approval"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID, &artifact)
 	return artifact.Approval
 }
 
@@ -756,9 +756,9 @@ func requireOneAnswerCase(t *testing.T, ctx context.Context, current *dispatchPr
 	requireKeptForm(t, ctx, database, fmt.Sprintf("%s: the copy's version %d", c.what, copyNumber), copyMarkdown, copied)
 	servedWithoutAttributes := func(when string) servedText {
 		t.Helper()
-		text := servedTextOf(t, current, "/api/v1/artifacts/"+copyDocument+"/text")
+		text := servedTextOf(t, current, "/api/v2/artifacts/"+copyDocument+"?include=text")
 		if opener := blockOpener(text.Markdown, c.sourceBlock); opener == "" || askServerAttribute.MatchString(opener) {
-			t.Errorf("%s: %s, GET /api/v1/artifacts/{id}/text read with Dispatch-Asks: 1 opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
+			t.Errorf("%s: %s, GET /api/v2/artifacts/{id}?include=text read with Dispatch-Asks: 1 opens the copy's block %q, want it holding none of the server-owned attributes:\n%s",
 				c.what, when, opener, text.Markdown)
 		}
 		return text

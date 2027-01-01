@@ -85,7 +85,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 		{"the ask's document", source.ID, "", ""},
 		{"the copy", copied.ID, askID, "dispatch://" + issue.Key + "/artifact/" + source.Slug},
 	} {
-		path := "/api/v1/artifacts/" + document.id + "/text"
+		path := "/api/v2/artifacts/" + document.id + "?include=text"
 		var forms [2]servedText
 		for index, readsAsks := range []bool{true, false} {
 			response := apitest.TextRead(t, handler, path, readsAsks)

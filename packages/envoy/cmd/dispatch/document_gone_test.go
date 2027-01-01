@@ -208,25 +208,22 @@ func headingSection(t *testing.T, p goneRequests, document, heading, last string
 	t.Helper()
 	var read struct {
 		Markdown string `json:"markdown"`
+		Blocks   []struct {
+			ID   string `json:"id"`
+			From int    `json:"from"`
+			To   int    `json:"to"`
+		} `json:"blocks"`
 	}
-	path := "/api/v1/artifacts/" + document + "/text"
+	path := "/api/v2/artifacts/" + document + "?include=text,blocks"
 	answer := p.send(t, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
 	if answer.status != http.StatusOK {
 		t.Fatalf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)
 	}
 	if err := json.Unmarshal(answer.body, &read); err != nil {
-		t.Fatalf("decode the text of %s: %v", document, err)
-	}
-	var blocks []struct {
-		ID   string `json:"id"`
-		From int    `json:"from"`
-		To   int    `json:"to"`
-	}
-	if err := json.Unmarshal(p.call(t, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", "", http.StatusOK), &blocks); err != nil {
-		t.Fatalf("decode the blocks of %s: %v", document, err)
+		t.Fatalf("decode the text and the blocks of %s: %v", document, err)
 	}
 	headingID, start, end := "", -1, -1
-	for _, block := range blocks {
+	for _, block := range read.Blocks {
 		switch read.Markdown[block.From:block.To] {
 		case heading:
 			headingID, start = block.ID, block.From

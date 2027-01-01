@@ -162,7 +162,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 			body: map[string]any{"question": "How many regions?"}},
 		turnUpload("/api/v1/issues/"+issue.Key, "spec", "uploaded\n"),
 		turnRebuild(document, "the rebuild"),
-		{name: "the removal", method: http.MethodDelete, target: "/api/v1/artifacts/" + removed},
+		{name: "the removal", method: http.MethodDelete, target: "/api/v2/artifacts/" + removed},
 	}
 	check, release := process.sendWhileReadsHang(t, document, turnReplace(document, turnParagraph(0), "checked"), "checked")
 	checkRemoved, releaseRemoved := process.sendWhileReadsHang(t, removed, turnReplace(removed, turnParagraph(0), "checked"), "checked")

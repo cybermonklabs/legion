@@ -425,7 +425,7 @@ func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
 		return
 	}
 
-	blocks := apitest.DecodeBody[[]apitest.BlockWithReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	counted := false
 	for _, block := range blocks {
 		if block.ID == long {

@@ -96,7 +96,7 @@ func TestCreateProjectIssueAndReadPrimaryDocument(t *testing.T) {
 		t.Fatalf("created issue event sequence: got %d, want 1", issue.LastSeq)
 	}
 
-	textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if textResponse.Code != http.StatusOK {
 		t.Fatalf("read primary document: status=%d body=%s", textResponse.Code, textResponse.Body.String())
 	}
@@ -142,7 +142,7 @@ func TestCreateIssueWithMissingOrBlankSpecGetsAnEmptyPrimaryDocument(t *testing.
 				PrimaryArtifactID string `json:"primary_artifact_id"`
 			}](t, issueResponse)
 
-			textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+			textResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 			if textResponse.Code != http.StatusOK {
 				t.Fatalf("read primary document: status=%d body=%s", textResponse.Code, textResponse.Body.String())
 			}
@@ -238,12 +238,12 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, issueResponse)
 
-	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	response := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"DOC_SERVICE_UNAVAILABLE"`) {
 		t.Fatalf("unavailable document response: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	blocks := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")
+	blocks := apitest.DispatchRequest(t, mux, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks", nil, "alice")
 	if blocks.Code != http.StatusServiceUnavailable || !strings.Contains(blocks.Body.String(), `"code":"DOC_SERVICE_UNAVAILABLE"`) {
 		t.Fatalf("unavailable document blocks: status=%d body=%s", blocks.Code, blocks.Body.String())
 	}
@@ -602,7 +602,7 @@ func TestArtifactVersions(t *testing.T) {
 	if replacement.Code != http.StatusCreated {
 		t.Fatalf("replace document: status=%d body=%s", replacement.Code, replacement.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+uploaded.Artifact.ID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+uploaded.Artifact.ID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"# Revised\n"`) {
 		t.Fatalf("read replaced document: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -883,8 +883,8 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
 		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
 		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
-		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
-		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
+		{name: "the primary document", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text"},
 		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
 		t.Run(read.name, func(t *testing.T) {

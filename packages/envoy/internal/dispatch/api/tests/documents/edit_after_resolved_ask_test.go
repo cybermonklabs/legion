@@ -150,7 +150,7 @@ func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec 
 // fails the test unless the read answers 200.
 func historyText(t *testing.T, handler http.Handler, document string) string {
 	t.Helper()
-	response := apitest.TextRead(t, handler, "/api/v1/artifacts/"+document+"/text?blocks=true", true)
+	response := apitest.TextRead(t, handler, "/api/v2/artifacts/"+document+"?include=text,blocks", true)
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s's text with its blocks: %d %s, want 200", document, response.Code, response.Body.String())
 	}

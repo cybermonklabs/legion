@@ -255,7 +255,7 @@ func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string)
 	t.Helper()
 	artifact := apitest.DecodeBody[model.Artifact](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+artifactID, false))
 	if artifact.Approval == nil {
-		t.Fatalf("GET /api/v1/artifacts/%s answers no approval", artifactID)
+		t.Fatalf("GET /api/v2/artifacts/%s answers no approval", artifactID)
 	}
 	return artifact.Approval.State + "/" + artifact.Approval.Kind
 }

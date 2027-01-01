@@ -104,7 +104,7 @@ func editBody(t *testing.T, find, with, token string, agent bool) string {
 
 func (p *dispatchProcess) textAndToken(t *testing.T, artifactID string) (string, string) {
 	t.Helper()
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK)
 	var document struct {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`

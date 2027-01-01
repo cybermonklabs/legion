@@ -282,7 +282,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		}
 	}
 
-	const approval = "a document's open approval request (GET /api/v1/artifacts/{id} approval, openApprovalAsksStatement)"
+	const approval = "a document's open approval request (GET /api/v2/artifacts/{id} approval, openApprovalAsksStatement)"
 	if state := apitest.ApprovalStateOf(t, handler, document.ID); state != "changes_requested" {
 		t.Errorf("%s reads document %s %s, want changes_requested: alice answered request %s, as its node holds it, though its row reads open",
 			approval, document.ID, state, approvalAsk)

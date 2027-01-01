@@ -238,7 +238,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		if whoami := rig.serve(withCookie); whoami.Code != http.StatusUnauthorized {
 			t.Fatalf("whoami under a revoked bearer beside the owner's valid cookie answered %d %s, want 401: the bearer decides, and the cookie's person is never answered", whoami.Code, whoami.Body.String())
 		}
-		if read := rig.serve(rig.bearerRequest(http.MethodGet, "/api/v1/artifacts/"+rig.artifactID+"/text", token.Token, nil)); read.Code != http.StatusUnauthorized {
+		if read := rig.serve(rig.bearerRequest(http.MethodGet, "/api/v2/artifacts/"+rig.artifactID+"?include=text", token.Token, nil)); read.Code != http.StatusUnauthorized {
 			t.Fatalf("a read under a revoked bearer answered %d %s, want 401", read.Code, read.Body.String())
 		}
 	})
@@ -361,7 +361,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 				r.Header.Set("Sec-Fetch-Site", "same-origin")
 			}},
 		} {
-			read := rig.request(http.MethodGet, "/api/v1/artifacts/"+private+"/text", nil)
+			read := rig.request(http.MethodGet, "/api/v2/artifacts/"+private+"?include=text", nil)
 			credential.present(read)
 			if refused := rig.serve(read); refused.Code != http.StatusNotFound {
 				t.Fatalf("a read of the private project's document under %s answered %d %s, want the API's 404", credential.name, refused.Code, refused.Body.String())
@@ -955,7 +955,7 @@ func (rig *agentBearerRig) documentText(t *testing.T) string {
 
 func (rig *agentBearerRig) documentTextAs(t *testing.T, cookie *http.Cookie, document string) string {
 	t.Helper()
-	response := rig.cookieRequestAs(t, cookie, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil)
+	response := rig.cookieRequestAs(t, cookie, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil)
 	var text struct {
 		Markdown string `json:"markdown"`
 	}

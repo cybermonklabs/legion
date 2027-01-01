@@ -98,7 +98,7 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 		t.Fatalf("tick item: status=%d body=%s", edited.Code, edited.Body.String())
 	}
 	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read text: status=%d body=%s", text.Code, text.Body.String())
 	}

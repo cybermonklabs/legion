@@ -435,10 +435,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, file).Artifact.Slug
 
-	blocks := apitest.DecodeBody[[]struct {
-		ID   string `json:"id"`
-		Type string `json:"type"`
-	}](t, w.As(t, alice, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, http.StatusOK))
+	blocks := apitest.DocumentBlocks(t, w.Rig.Handler, issue.PrimaryArtifactID, alice)
 	for _, block := range blocks {
 		if block.Type == "requirement" {
 			w.Values["block"] = block.ID

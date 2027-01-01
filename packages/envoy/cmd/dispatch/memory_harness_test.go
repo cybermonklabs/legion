@@ -990,7 +990,7 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	t.Helper()
 	text := &memoryWindow{
 		name: "text read", harness: textDB, kill: true,
-		during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
+		during: func(p *memoryServer) error { return p.tryGet("/api/v2/artifacts/" + artifactID + "?include=text") },
 	}
 	group.start(text)
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
@@ -1027,7 +1027,7 @@ func (p *memoryServer) tryColdTextReads(artifactID string, readers int) error {
 	var group sync.WaitGroup
 	for index := range readers {
 		group.Go(func() {
-			answer, err := p.trySend(http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+			answer, err := p.trySend(http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
 			if err == nil && answer.status != http.StatusOK {
 				err = fmt.Errorf("read %d: status %d body %.300s", index, answer.status, answer.body)
 			}
@@ -1116,7 +1116,7 @@ func (p *memoryServer) text(t *testing.T, artifactID string) string {
 }
 
 func (p *memoryServer) tryText(artifactID string) (string, error) {
-	answer, err := p.trySend(http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
+	answer, err := p.trySend(http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", nil, http.Header{"X-Dispatch-User": {"alice"}})
 	if err != nil {
 		return "", err
 	}

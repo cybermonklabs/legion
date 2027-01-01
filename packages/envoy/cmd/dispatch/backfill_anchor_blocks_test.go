@@ -129,7 +129,7 @@ func (w *anchorCommandWorld) blockOf(t *testing.T, quote string) string {
 			To   int    `json:"to"`
 		} `json:"blocks"`
 	}
-	w.send(t, "read the blocks of the document", http.MethodGet, "/api/v1/artifacts/"+w.artifactID+"/text?blocks=true",
+	w.send(t, "read the blocks of the document", http.MethodGet, "/api/v2/artifacts/"+w.artifactID+"?include=text,blocks",
 		nil, http.StatusOK, &read)
 	found := -1
 	for index, block := range read.Blocks {

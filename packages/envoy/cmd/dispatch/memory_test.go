@@ -101,7 +101,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 
 	reader := memory.start(t)
 	peak := reader.peakAboveIdle(t, func() {
-		reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
+		reader.get(t, "/api/v2/artifacts/"+artifactID+"?include=text")
 	})
 	reader.kill(t)
 	t.Logf("%s: %d durable updates, cold text peak %d MiB above idle", shape.name, updates, peak>>20)
@@ -293,7 +293,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	}
 	read := func(ids []string) {
 		for _, artifactID := range ids {
-			reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
+			reader.get(t, "/api/v2/artifacts/"+artifactID+"?include=text")
 		}
 	}
 	firstPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[:perFill]) })
@@ -529,7 +529,7 @@ func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}
-			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			server.get(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
 			if shape.byBytes {
 				if fill := documentCap - len(text) - 64; fill > 0 {
@@ -628,7 +628,7 @@ func TestAskEditsAndAnswersCannotGrowADocumentPastWhatOneUploadMayHold(t *testin
 			if route.refuses && !refused {
 				t.Errorf("all %d writes were taken, want the document's growth refused", asks)
 			}
-			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			server.get(t, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks")
 			text := server.text(t, issue.PrimaryArtifactID)
 			server.stop(t)
 			if len(text) > documentCap {

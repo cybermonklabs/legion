@@ -473,7 +473,7 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 		response.Approval.RequestedBy.ID != "s-architect" {
 		t.Fatalf("hand-back requested_by = %#v, want s-architect", response.Approval.RequestedBy)
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read artifact: status=%d body=%s", read.Code, read.Body.String())
 	}

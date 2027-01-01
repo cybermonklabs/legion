@@ -68,7 +68,7 @@ func closeBesideAFullDocument(t *testing.T, typed string, settled bool) {
 	}
 	reads := func(when, text, state string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes+"/text", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes+"?include=text", nil, "alice")
 		apitest.RequireTaken(t, "read the document "+when, response, http.StatusOK)
 		read := apitest.DecodeBody[struct {
 			Markdown string `json:"markdown"`

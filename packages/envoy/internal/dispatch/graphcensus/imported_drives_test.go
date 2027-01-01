@@ -313,7 +313,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "alice", http.StatusCreated)
 		},
 		Drive: func(t *testing.T) {
-			r.request(t, http.MethodDelete, "/api/v1/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
+			r.request(t, http.MethodDelete, "/api/v2/artifacts/"+r.removable, nil, "alice", http.StatusNoContent)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindArtifact, graphstore.AttributeState}: {"artifact_removed"},

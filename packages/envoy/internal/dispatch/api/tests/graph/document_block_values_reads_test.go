@@ -102,7 +102,7 @@ func writeBlocksToRead(t *testing.T) writtenBlocks {
 	for _, w := range []written{public, private} {
 		documents = append(documents, "dispatch://"+w.issue+"/spec", w.target, refs.BlockRef("dispatch://"+w.issue+"/artifact/blocks-md", "r2"))
 		add("GET /api/v1/issues/{key}/artifacts/{slug}/blocks", "/api/v1/issues/"+w.issue+"/artifacts/spec/blocks", "/api/v1/issues/"+w.issue+"/artifacts/blocks-md/blocks")
-		add("GET /api/v1/artifacts/{id}/text", "/api/v1/artifacts/"+w.spec+"/text?blocks=true", "/api/v1/artifacts/"+w.blocks+"/text?blocks=true")
+		add("GET /api/v2/artifacts/{id}", "/api/v2/artifacts/"+w.spec+"?include=text,blocks", "/api/v2/artifacts/"+w.blocks+"?include=text,blocks")
 		add("GET /api/v1/artifacts/{id}/versions/{number}", "/api/v1/artifacts/"+w.blocks+"/versions/2")
 	}
 	for _, version := range []string{"v1", "v2"} {

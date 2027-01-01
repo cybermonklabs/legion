@@ -46,7 +46,7 @@ func settleDocumentVersion(database *store.Store, documents docs.API, artifactID
 
 func assertRemovalRefused(t *testing.T, handler http.Handler, contract *testserver.TourContract, removeV2 core.ApiRouteForTest, database *store.Store, what string, document model.Artifact, status int, code, sentence string) {
 	t.Helper()
-	before, err := json.Marshal(readArtifact(t, handler, document.ID))
+	before, err := json.Marshal([]any{readArtifact(t, handler, document.ID), apitest.DocumentVersions(t, handler, document.ID)})
 	if err != nil {
 		t.Fatalf("encode %s before its refusal: %v", what, err)
 	}
@@ -60,7 +60,7 @@ func assertRemovalRefused(t *testing.T, handler http.Handler, contract *testserv
 			contract.Hold(t, removeV2, response)
 		}
 	}
-	after, err := json.Marshal(readArtifact(t, handler, document.ID))
+	after, err := json.Marshal([]any{readArtifact(t, handler, document.ID), apitest.DocumentVersions(t, handler, document.ID)})
 	if err != nil {
 		t.Fatalf("encode %s after its refusal: %v", what, err)
 	}

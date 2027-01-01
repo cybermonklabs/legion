@@ -40,7 +40,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	id := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, upload).Artifact.ID
-	text := apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+id+"/text", true)
+	text := apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+id+"?include=text", true)
 	if got := apitest.DecodeBody[markdownAnswer](t, text).Markdown; got != stored {
 		t.Fatalf("the document stores %q, want %q", got, stored)
 	}
@@ -60,7 +60,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 	if replacement.Code != http.StatusCreated {
 		t.Fatalf("the replacement upload answers %d %s, want 201", replacement.Code, replacement.Body)
 	}
-	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+id+"/text", false)).Markdown; got != stored {
+	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+id+"?include=text", false)).Markdown; got != stored {
 		t.Fatalf("the document stores %q after the replacement upload, want %q", got, stored)
 	}
 
@@ -92,7 +92,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 		kept = apitest.DecodeBody[struct {
 			Artifact model.Artifact `json:"artifact"`
 		}](t, taken).Artifact.ID
-		if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+kept+"/text", false)).Markdown; got != test.stored {
+		if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+kept+"?include=text", false)).Markdown; got != test.stored {
 			t.Errorf("the upload of %q stores %q, want %q", test.content, got, test.stored)
 		}
 	}
@@ -108,7 +108,7 @@ func TestAnUploadKeepsAReferenceStyleLink(t *testing.T) {
 		t.Fatalf("the edit to a definition that no link uses answers %d %s, want 200", edit.Code, edit.Body)
 	}
 	const want = "See [x](/u).\n\n\\[TODO]: fix\n"
-	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+kept+"/text", false)).Markdown; got != want {
+	if got := apitest.DecodeBody[markdownAnswer](t, apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+kept+"?include=text", false)).Markdown; got != want {
 		t.Errorf("the document stores %q after the edit, want %q", got, want)
 	}
 }

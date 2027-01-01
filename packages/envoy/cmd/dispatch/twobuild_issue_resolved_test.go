@@ -118,8 +118,8 @@ func TestTwoBuildsRollBackToTheEarlierBuildAndFindNothingDeleted(t *testing.T) {
 	untouched := makeTypedDocument(t, current, builds.currentName(), issue, "Removed before the rollback.md")
 	written, _ := uploadVersionedDocument(t, current, issue, "Kept through the rollback.md", "# Kept\n\nWords somebody wrote.\n")
 
-	current.call(t, http.MethodDelete, "/api/v1/artifacts/"+untouched.id, "", http.StatusNoContent)
-	if refused := current.send(t, http.MethodDelete, "/api/v1/artifacts/"+written, "", asUser(dispatchTestLogin)); refused.status != http.StatusConflict || refused.code() != "ARTIFACT_NOT_UNTOUCHED" {
+	current.call(t, http.MethodDelete, "/api/v2/artifacts/"+untouched.id, "", http.StatusNoContent)
+	if refused := current.send(t, http.MethodDelete, "/api/v2/artifacts/"+written, "", asUser(dispatchTestLogin)); refused.status != http.StatusConflict || refused.code() != "ARTIFACT_NOT_UNTOUCHED" {
 		t.Fatalf("the %s answers the delete of the written document with %s, want 409 ARTIFACT_NOT_UNTOUCHED", builds.currentName(), refused)
 	}
 	for _, version := range []string{"v1", "v2"} {

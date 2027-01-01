@@ -163,20 +163,19 @@ func blockIDOf(t *testing.T, p *dispatchProcess, artifactID, text string) string
 	t.Helper()
 	var live struct {
 		Markdown string `json:"markdown"`
+		Blocks   []struct {
+			ID   string `json:"id"`
+			From int    `json:"from"`
+			To   int    `json:"to"`
+		} `json:"blocks"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/text", &live)
-	var blocks []struct {
-		ID   string `json:"id"`
-		From int    `json:"from"`
-		To   int    `json:"to"`
-	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/blocks", &blocks)
-	for _, block := range blocks {
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"?include=text,blocks", &live)
+	for _, block := range live.Blocks {
 		if 0 <= block.From && block.From <= block.To && block.To <= len(live.Markdown) && live.Markdown[block.From:block.To] == text {
 			return block.ID
 		}
 	}
-	t.Fatalf("document %s lists no block whose text is %q: %+v\n%s", artifactID, text, blocks, live.Markdown)
+	t.Fatalf("document %s lists no block whose text is %q: %+v\n%s", artifactID, text, live.Blocks, live.Markdown)
 	return ""
 }
 

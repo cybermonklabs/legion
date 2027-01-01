@@ -33,9 +33,9 @@ func readAs[T any](t *testing.T, handler http.Handler, target string) T {
 	return apitest.DecodeBody[T](t, response)
 }
 
-func readArtifact(t *testing.T, handler http.Handler, artifactID string) documentkit.ArtifactRead {
+func readArtifact(t *testing.T, handler http.Handler, artifactID string) documentkit.ArtifactV2 {
 	t.Helper()
-	return readAs[documentkit.ArtifactRead](t, handler, "/api/v1/artifacts/"+artifactID)
+	return readAs[documentkit.ArtifactV2](t, handler, "/api/v2/artifacts/"+artifactID)
 }
 
 func readIssueEvents(t *testing.T, handler http.Handler, issueKey string) []core.ScopedEvent {
@@ -83,14 +83,15 @@ func TestADocumentTitleIsCorrectedWithoutMovingItsAddress(t *testing.T) {
 			"body": "A remark on the notes.", "anchor": map[string]any{"artifact": document.Slug, "quote": "A passage."},
 		}, "alice")
 
-		corrected := apitest.CorrectedTitle(t, handler, document.ID, "Launch notes")
+		corrected := apitest.DecodeBody[documentkit.ArtifactV2](t, apitest.WantStatus(t, "correct the title to Launch notes",
+			apitest.CorrectTitle(t, handler, document.ID, "Launch notes"), http.StatusOK))
 		if corrected.Name != "Launch notes" || corrected.Slug != document.Slug || corrected.RefKey != document.RefKey ||
 			corrected.ID != document.ID || corrected.Role != document.Role || corrected.Primary != document.Primary {
 			t.Fatalf("the corrected document = %#v, want %q under the slug %s and the reference key %s",
 				corrected, "Launch notes", document.Slug, document.RefKey)
 		}
-		if len(corrected.Versions) != 1 {
-			t.Fatalf("the corrected document holds %d versions, want the one it had", len(corrected.Versions))
+		if corrected.VersionCount != 1 {
+			t.Fatalf("the corrected document holds %d versions, want the one it had", corrected.VersionCount)
 		}
 		if stored := readArtifact(t, handler, document.ID); stored.Name != "Launch notes" || stored.Slug != document.Slug {
 			t.Fatalf("the document read back = %#v, want %q under the slug %s", stored, "Launch notes", document.Slug)

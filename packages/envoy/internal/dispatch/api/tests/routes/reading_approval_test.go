@@ -233,7 +233,7 @@ func requireApprovedAtTheCurrentVersion(t *testing.T, handler http.Handler, fixt
 				at = *got.Approval.Version
 			}
 		}
-		t.Fatalf("%s: GET /api/v1/artifacts/%s answers the approval %s at version %d with the latest version %d, so the current version is not approved: the carry reached version %d, and the person must approve version %d again",
+		t.Fatalf("%s: GET /api/v2/artifacts/%s answers the approval %s at version %d with the latest version %d, so the current version is not approved: the carry reached version %d, and the person must approve version %d again",
 			what, fixture.ArtifactID, state, at, latest, reached, latest)
 	}
 	if got.Approval.LatestVersion != written {

@@ -96,7 +96,7 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 		Asks     []model.TextAsk `json:"asks"`
 	}
 	for _, path := range []string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text",
 		"/api/v1/issues/" + issue.Key + "/artifacts/spec/text",
 	} {
 		var forms [2]servedText
@@ -181,7 +181,7 @@ func TestSearchAskBlockOptionDescription(t *testing.T) {
 		optionSearch.Results[0].Href != "/issues/"+issue.Key+"/spec#b-agent-ask" {
 		t.Fatalf("option-label search results = %#v", optionSearch.Results)
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || strings.Contains(text.Body.String(), `state=\"answered\"`) {
 		t.Fatalf("agent-owned server state survived in document: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -195,7 +195,7 @@ func TestDocumentRetypeRejectsUnknownTypeAndInvalidAttributes(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Retype validation", "Question\n")
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	if len(blocks) == 0 {
 		t.Fatal("document has no blocks")
 	}
@@ -260,7 +260,7 @@ func TestUploadsHoldAskBlocksToTheirContentRule(t *testing.T) {
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"?include=text", nil, "alice"))
 	if text.Markdown != "Notes.\n" {
 		t.Fatalf("notes after refused versions = %q, want them unchanged", text.Markdown)
 	}

@@ -124,7 +124,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		t.Fatalf("read work.md: %v", err)
 	}
 	read := apitest.DecodeBody[documentkit.ArtifactText](t, apitest.WantStatus(t, "read work.md",
-		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+artifact+"/text", nil, "alice"), http.StatusOK))
+		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text", nil, "alice"), http.StatusOK))
 	if want := `serves="` + block + " " + ours.Address + `"`; !strings.Contains(read.Markdown, want) {
 		t.Errorf("work.md reads %s, want it to hold %s", read.Markdown, want)
 	}

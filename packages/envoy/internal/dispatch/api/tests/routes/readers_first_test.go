@@ -137,7 +137,7 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	stored := newerversion.StoreNewerVersion(t, database.Pool, id, seed)
 	requireRead := func(prose string, version int) {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, path+"/text", nil)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+id+"?include=text", nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		request.Header.Set(texttrees.Header, "1")
 		response := httptest.NewRecorder()

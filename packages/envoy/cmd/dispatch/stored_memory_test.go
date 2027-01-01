@@ -179,11 +179,11 @@ func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 			reads := [...]*memoryWindow{
 				{
 					name: "text", harness: textDB, kill: true,
-					during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/text") },
+					during: func(p *memoryServer) error { return p.tryGet("/api/v2/artifacts/" + artifactID + "?include=text") },
 				},
 				{
 					name: "blocks", harness: blocksDB, kill: true,
-					during: func(p *memoryServer) error { return p.tryGet("/api/v1/artifacts/" + artifactID + "/blocks") },
+					during: func(p *memoryServer) error { return p.tryGet("/api/v2/artifacts/" + artifactID + "?include=blocks") },
 				},
 				{
 					name: "websocket load", harness: websocketDB, kill: true,

@@ -445,7 +445,7 @@ func TestACopiedAskAtACutNamesItsSource(t *testing.T) {
 		apitest.AnswerDecisionBlock(t, handler, wave, "alice", []string{"Two"}, "", nil)
 		apitest.AwaitTextShows(t, handler, copied, "its answered source", apitest.Contains(`state="answered"`, `copied_from="`+wave+`"`), nil)
 		for document, want := range map[string]string{source: `#wave state="open"`, copied: `#wave state="open" copied_from="` + wave + `"`} {
-			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+			then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 			asks := apitest.AskLines(apitest.DecodeBody[struct {
 				Asks []model.TextAsk `json:"asks"`
 			}](t, then).Asks)
@@ -479,7 +479,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	}
 	shows := func(document, want string) {
 		t.Helper()
-		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v1/artifacts/"+document+"/text", cut), true)
+		then := apitest.TextRead(t, handler, testserver.WithAsOf(t, "/api/v2/artifacts/"+document+"?include=text", cut), true)
 		asks := apitest.AskLines(apitest.DecodeBody[struct {
 			Asks []model.TextAsk `json:"asks"`
 		}](t, then).Asks)
@@ -519,8 +519,8 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	want := map[string]string{
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text?blocks=true": `"asks":[{"block_id":"wave","state":"open"}]`,
-		"/api/v1/artifacts/" + copied + "/text?blocks=true":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
+		"/api/v2/artifacts/" + issue.PrimaryArtifactID + "?include=text,blocks": `"asks":[{"block_id":"wave","state":"open"}]`,
+		"/api/v2/artifacts/" + copied + "?include=text,blocks":                  `"asks":[{"block_id":"wave","state":"open","copied_from":"` + wave + `"`,
 	}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()

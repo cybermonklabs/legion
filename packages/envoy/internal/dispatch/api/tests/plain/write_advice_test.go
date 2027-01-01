@@ -654,7 +654,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 	}
 	for _, test := range append(cases, []addedCase{
 		{name: "a retype into an ask block", ops: func(t *testing.T, artifactID string) []map[string]any {
-			blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
+			blocks := apitest.DocumentBlocks(t, handler, artifactID, "alice")
 			for _, block := range blocks {
 				if block.Type == "paragraph" {
 					return []map[string]any{{"op": "retype", "block": block.ID, "type": "ask", "attributes": map[string]any{"urgency": "high"}}}
@@ -676,7 +676,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 				issue := testserver.CreateAdviceIssue(t, handler, "ADDED", test.name, &specText)
 				body := map[string]any{"ops": test.ops(t, issue.PrimaryArtifactID)}
 				if guarded {
-					document := apitest.DecodeBody[apitest.DocumentPreconditionRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
+					document := apitest.DecodeBody[apitest.DocumentPreconditionRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
 					body["precondition"] = map[string]string{"document": document.Token}
 				}
 				edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", body, "alice")
@@ -692,7 +692,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 				}
 				want := append([]string{"decision"}, test.asks...)
 				var asks []string
-				for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")) {
+				for _, block := range apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice") {
 					if block.Type == "ask" {
 						asks = append(asks, block.ID)
 					}

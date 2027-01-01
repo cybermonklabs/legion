@@ -332,7 +332,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	if corpus.spec == "" {
 		t.Fatalf("%s holds no spec", full.Key)
 	}
-	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+corpus.spec+"/blocks", nil, "alice")) {
+	for _, block := range apitest.DocumentBlocks(t, handler, corpus.spec, "alice") {
 		corpus.statements = append(corpus.statements, refs.BlockRef("dispatch://"+corpus.issue+"/spec", block.ID))
 	}
 	slices.Sort(corpus.statements)

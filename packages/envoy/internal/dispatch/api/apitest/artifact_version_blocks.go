@@ -37,6 +37,21 @@ func EditToVersion(t *testing.T, handler http.Handler, artifactID string, versio
 	}
 }
 
+// DocumentBlocks is every block of the live document, in the order of the document.
+func DocumentBlocks(t testing.TB, handler http.Handler, artifactID, login string) []model.ArtifactBlock {
+	t.Helper()
+	path := "/api/v2/artifacts/" + artifactID + "?include=blocks"
+	response := DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+	read := DecodeBody[struct {
+		ID     string                 `json:"id"`
+		Blocks *[]model.ArtifactBlock `json:"blocks"`
+	}](t, response)
+	if response.Code != http.StatusOK || read.ID != artifactID || read.Blocks == nil {
+		t.Fatalf("GET %s: status=%d body=%s, want 200 with the document and its blocks", path, response.Code, response.Body.String())
+	}
+	return *read.Blocks
+}
+
 func ReadVersionBlocks(t *testing.T, handler http.Handler, target string) VersionBlocksAnswer {
 	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")

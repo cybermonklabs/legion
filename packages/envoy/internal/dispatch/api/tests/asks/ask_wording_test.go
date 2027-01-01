@@ -63,7 +63,7 @@ func TestAnAsksWordingIsBoundedWhereverItIsWritten(t *testing.T) {
 	}
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"))
 	if strings.Contains(text.Markdown, "#big") {
 		t.Fatalf("the document holds the refused ask block: %.200s", text.Markdown)
 	}

@@ -275,7 +275,7 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	v2 := core.TestHookV2PatternForTest("/api/v1/artifacts/{id}/_test/delete-mark")
 	v2 = strings.Replace(v2, "{id}", document.ID, 1)
 	readStatus := func() int {
-		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice").Code
+		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID, nil, "alice").Code
 	}
 
 	if answer := hook(v1, "remove"); answer.Code != http.StatusBadRequest {
@@ -351,7 +351,7 @@ func TestTheDeleteMarkHookRaisesTheCount(t *testing.T) {
 	if mark := apitest.ReadDeleteMark(t, database, refused.ID); mark.Held {
 		t.Fatalf("refused commit kept delete mark %+v", mark)
 	}
-	if answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+refused.ID, nil, "alice"); answer.Code != http.StatusOK {
+	if answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+refused.ID, nil, "alice"); answer.Code != http.StatusOK {
 		t.Fatalf("document after refused mark reads %d %s, want 200", answer.Code, answer.Body.String())
 	}
 	wantRemovals(2)

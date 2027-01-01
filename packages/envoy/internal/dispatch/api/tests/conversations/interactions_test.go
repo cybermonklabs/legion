@@ -618,7 +618,7 @@ func TestDocumentEditMapsMissingAndAmbiguousTargets(t *testing.T) {
 	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"TARGET_NOT_FOUND"`) {
 		t.Fatalf("missing edit: status=%d body=%s", missing.Code, missing.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK || !strings.Contains(text.Body.String(), `"markdown":"same same\n"`) {
 		t.Fatalf("failed edit changed document: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -638,7 +638,7 @@ func TestDocumentEditExtendsTableAfterCellAnchor(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("insert table row: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read edited table: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -665,7 +665,7 @@ func TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor(t *testing.T
 	if edited.Code != http.StatusOK {
 		t.Fatalf("insert paragraph: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+	text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 	if text.Code != http.StatusOK {
 		t.Fatalf("read edited table: status=%d body=%s", text.Code, text.Body.String())
 	}
@@ -2081,10 +2081,12 @@ func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 				t.Fatalf("unchanged operations = %v, want [0]", result.UnchangedOps)
 			}
 			apitest.SettleArmed(t, "the settlement the edit armed to run", documentClock)
-			read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil)
-			artifact := apitest.DecodeBody[model.Artifact](t, read)
-			if len(artifact.Versions) != 1 {
-				t.Fatalf("versions after an unchanged edit = %d, want the creating version only", len(artifact.Versions))
+			read := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil)
+			artifact := apitest.DecodeBody[struct {
+				VersionCount int `json:"version_count"`
+			}](t, read)
+			if artifact.VersionCount != 1 {
+				t.Fatalf("versions after an unchanged edit = %d, want the creating version only", artifact.VersionCount)
 			}
 		})
 	}
@@ -2096,7 +2098,7 @@ func TestArtifactTextReportsTheLatestVersion(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Text version", "before")
 	readVersion := func() *int {
 		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil)
+		response := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil)
 		if response.Code != http.StatusOK {
 			t.Fatalf("read text: status=%d body=%s", response.Code, response.Body.String())
 		}

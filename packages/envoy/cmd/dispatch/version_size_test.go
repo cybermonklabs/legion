@@ -230,7 +230,7 @@ type versionText struct {
 func (r *versionSizeRig) text(t *testing.T, artifactID string) versionText {
 	t.Helper()
 	var text versionText
-	if err := json.Unmarshal(r.process.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK), &text); err != nil || text.Token == "" {
+	if err := json.Unmarshal(r.process.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK), &text); err != nil || text.Token == "" {
 		t.Fatalf("read the text of %s: %v", artifactID, err)
 	}
 	return text

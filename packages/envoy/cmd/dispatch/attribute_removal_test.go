@@ -82,7 +82,7 @@ func documentName(t *testing.T, p *dispatchProcess, artifactID string) string {
 	var artifact struct {
 		Name string `json:"name"`
 	}
-	readJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
+	readJSON(t, p, "/api/v2/artifacts/"+artifactID, &artifact)
 	return artifact.Name
 }
 
@@ -264,9 +264,9 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			what, document string
 			paths          []string
 		}{
-			{"the first document", first, []string{"/api/v1/artifacts/" + first + "/text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(first) + "/text"}},
-			{"the second document", second, []string{"/api/v1/artifacts/" + second + "/text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(second) + "/text"}},
-			{"the project document", projectDocument, []string{"/api/v1/artifacts/" + projectDocument + "/text", "/api/v1/projects/RMV/artifacts/" + slugOf(projectDocument) + "/text"}},
+			{"the first document", first, []string{"/api/v2/artifacts/" + first + "?include=text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(first) + "/text"}},
+			{"the second document", second, []string{"/api/v2/artifacts/" + second + "?include=text", "/api/v1/issues/" + issue + "/artifacts/" + slugOf(second) + "/text"}},
+			{"the project document", projectDocument, []string{"/api/v2/artifacts/" + projectDocument + "?include=text", "/api/v1/projects/RMV/artifacts/" + slugOf(projectDocument) + "/text"}},
 		} {
 			_, stored := latestMarkdown(t, current, read.document)
 			if !askServerAttribute.MatchString(stored) {
@@ -286,7 +286,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 		}
 	})
 	t.Run("the asks member answers each ask block from the ask node", func(t *testing.T) {
-		served := servedTextOf(t, current, "/api/v1/artifacts/"+first+"/text")
+		served := servedTextOf(t, current, "/api/v2/artifacts/"+first+"?include=text")
 		t.Logf("the first document's asks: %s", encodeJSON(t, served.Asks))
 		sourceAsk := blockAskOf(t, current, issue, "shared")
 		for _, want := range []struct {
@@ -346,7 +346,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			}
 		}
 		answered, resolved := 0, 0
-		for _, entry := range servedTextOf(t, current, "/api/v1/artifacts/"+first+"/text").Asks {
+		for _, entry := range servedTextOf(t, current, "/api/v2/artifacts/"+first+"?include=text").Asks {
 			quotedID, _ := json.Marshal(entry.BlockID)
 			switch entry.State {
 			case asks.StateResolved:
@@ -381,7 +381,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 			t.Fatalf("dispatch artifact --force refused the text dispatch doc-read printed: %s", uploaded)
 		}
 		settledDocument(t, ctx, current, database, first)
-		if served := servedTextOf(t, current, "/api/v1/artifacts/"+first+"/text"); served.Markdown != markdown {
+		if served := servedTextOf(t, current, "/api/v2/artifacts/"+first+"?include=text"); served.Markdown != markdown {
 			t.Errorf("the first document after the upload of the text doc-read printed reads\n%s\nwant that text:\n%s", served.Markdown, markdown)
 		}
 	})
@@ -483,7 +483,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 				number, what, fifthCopy.block, copyOpenerOf(rendering), approvalState(approval), carried, prefix)
 		}
 	}
-	served := servedTextOf(t, current, "/api/v1/artifacts/"+fifth+"/text")
+	served := servedTextOf(t, current, "/api/v2/artifacts/"+fifth+"?include=text")
 	if uploaded := agentReplace(t, current, issue, fifth, served.Markdown); strings.Contains(string(uploaded.body), "superseded_approval") {
 		t.Errorf("the agent's upload of the fifth document's served text reports a superseded approval: %s", uploaded.body)
 	}

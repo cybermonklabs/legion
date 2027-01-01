@@ -71,8 +71,8 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 				t.Fatalf("the first insert was refused, want it taken: the document was made to have room for one more insert, so the second shows writes adding up")
 			}
 			text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
-			if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("/blocks after insert %d was refused: status=%d body=%.300s, want 200", refused, response.Code, response.Body.String())
+			if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks", nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("?include=blocks after insert %d was refused: status=%d body=%.300s, want 200", refused, response.Code, response.Body.String())
 			}
 			uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "spec.md", "precondition": apitest.UploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(text), "alice")
 			if uploaded.Code != http.StatusCreated {
@@ -169,9 +169,9 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	if refused == 0 {
 		t.Fatalf("all %d edits were taken, want the document's growth refused", asks)
 	}
-	for _, read := range []string{"/text", "/blocks"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s after edit %d was refused: status=%d body=%.300s, want 200", read, refused, response.Code, response.Body.String())
+	for _, include := range []string{"text", "blocks"} {
+		if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include="+include, nil, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("?include=%s after edit %d was refused: status=%d body=%.300s, want 200", include, refused, response.Code, response.Body.String())
 		}
 	}
 	if text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID); len(text) > 1<<20 {
@@ -381,9 +381,9 @@ func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 			}
 		}
 		refused(suggest(t, issue.Key, 5, strings.Repeat("a", 230_000)), "a document's margin holds at most 1 MiB (1048576 bytes)")
-		for _, read := range []string{"/text", "/blocks"} {
-			if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("%s after the refused suggestion: status=%d body=%.300s", read, response.Code, response.Body.String())
+		for _, include := range []string{"text", "blocks"} {
+			if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include="+include, nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("?include=%s after the refused suggestion: status=%d body=%.300s", include, response.Code, response.Body.String())
 			}
 		}
 		if text := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID); text != stored {
@@ -466,7 +466,7 @@ func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T
 			}
 		}
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice"); response.Code != http.StatusOK {
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the document's text after the refused anchors: status=%d body=%.300s", response.Code, response.Body.String())
 	}
 }

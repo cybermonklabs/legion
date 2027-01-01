@@ -91,7 +91,7 @@ func readDocumentState(t *testing.T, ctx context.Context, database *pgx.Conn, do
 func requireApprovedNow(t *testing.T, p *dispatchProcess, document, what string) {
 	t.Helper()
 	if approval := approvalOf(t, p, document); !approval.approvedLatest() {
-		t.Fatalf("%s: GET /api/v1/artifacts/%s answers %+v, want the current version approved", what, document, approval)
+		t.Fatalf("%s: GET /api/v2/artifacts/%s answers %+v, want the current version approved", what, document, approval)
 	}
 }
 

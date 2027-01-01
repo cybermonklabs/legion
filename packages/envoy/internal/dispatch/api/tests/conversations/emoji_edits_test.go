@@ -45,7 +45,7 @@ func TestDocumentEditsKeepEmojiWhenRowsAreReplacedInPlace(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Emoji table rows", emojiTable)
 
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	table := apitest.TableBlockOf(t, blocks).ID
 	applyEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
 		{"op": "delete_row", "block": table, "index": 4},
@@ -70,7 +70,7 @@ func TestDocumentEditsKeepEmojiInRowsNoOperationNames(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Emoji shifted rows", emojiTable)
 
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
+	blocks := apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	table := apitest.TableBlockOf(t, blocks).ID
 	applyEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
 		{"op": "delete_row", "block": table, "index": 1},

@@ -276,7 +276,9 @@ func blockTokensRead(t *testing.T, g *guarding) map[string]any {
 		ID    string `json:"id"`
 		Token string `json:"token"`
 	}
-	blocks := apitest.DecodeBody[[]guard](t, g.alice(t, http.MethodGet, "/api/v1/artifacts/"+g.record+"/blocks", nil))
+	blocks := apitest.DecodeBody[struct {
+		Blocks []guard `json:"blocks"`
+	}](t, g.alice(t, http.MethodGet, "/api/v2/artifacts/"+g.record+"?include=blocks", nil)).Blocks
 	if len(blocks) == 0 {
 		t.Fatalf("the document %s lists no block", g.record)
 	}

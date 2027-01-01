@@ -63,7 +63,7 @@ func TestAnEditPastTheDecodeCapAnswersOverHTTP(t *testing.T) {
 	path := "/api/v1/artifacts/" + artifact.ID
 	read := func() documentkit.ArtifactTextForTest {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path+"/text", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the document: status=%d body=%.400s", response.Code, response.Body.String())
 		}

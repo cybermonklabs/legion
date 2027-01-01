@@ -98,7 +98,7 @@ func TestWrittenTextReachesTheDocumentWithLineFeeds(t *testing.T) {
 		}},
 		{"a retype's attributes", func(t *testing.T, eol func(string) string) string {
 			_, artifactID := issue(t, "Question here\n")
-			blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice"))
+			blocks := apitest.DocumentBlocks(t, handler, artifactID, "alice")
 			ok(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "retype", "block": blocks[0].ID, "type": "callout", "attributes": map[string]any{"kind": "note", "title": eol("One\ntwo")}}},
 			}, "alice"), "retype")
