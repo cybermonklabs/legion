@@ -334,7 +334,7 @@ func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
 		return ""
 	}
 	state, _ := agents.State(token)
-	if state.Session != session || state.Compacting {
+	if state.Session != session {
 		return ""
 	}
 	return state.Turn

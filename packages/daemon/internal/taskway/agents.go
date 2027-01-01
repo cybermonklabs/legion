@@ -19,7 +19,7 @@ type AgentState struct {
 	Conversation string
 	Turn         string
 	WantsTask    bool
-	Compacting   bool
+	Compacting   bool // control
 	Thumbprint   string
 	PodToken     string
 }
