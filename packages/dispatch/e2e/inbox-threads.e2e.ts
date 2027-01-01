@@ -282,6 +282,17 @@ for (const { host, lines, width } of [
       refused = true;
       await route.fulfill({ json: { error: "Priority unavailable" }, status: 422 });
     });
+    const releaseRead = Promise.withResolvers<void>();
+    let readStarted = false;
+    if (host === "drawer") {
+      page.once("close", () => releaseRead.resolve());
+      await page.route(`**/api/v1/me/threads/${thread}/read`, async (route) => {
+        if (route.request().method() !== "PUT") return route.fallback();
+        readStarted = true;
+        await releaseRead.promise;
+        await route.continue();
+      });
+    }
     await page.setViewportSize({ height: 844, width });
     const at = `in the ${host} at ${width} px`;
     let card: Locator;
@@ -302,6 +313,8 @@ for (const { host, lines, width } of [
       await openAgents(page);
       await pressOnceTheShellListens(page, "i");
       card = page.getByRole("dialog", { name: "Inbox" }).locator(`[data-inbox-row="${id}"]`);
+      await expect(card.getByRole("img", { name: "Unread", exact: true }).first()).toBeVisible();
+      await expect.poll(() => readStarted, { message: "the real drawer read mark is waiting" }).toBe(true);
     }
     const still = [];
     for (const [what, part] of [
@@ -317,6 +330,10 @@ for (const { host, lines, width } of [
       .getByRole("button", { exact: true, name: "Retry" });
     await expect(retry).toBeVisible();
     expect(refused).toBe(true);
+    if (host === "drawer") {
+      releaseRead.resolve();
+      await expect(card.getByRole("img", { name: "Unread", exact: true })).toHaveCount(0);
+    }
 
     const words = await wordsUnderRefusal(card);
     expect(words.read.join(" "), `${at} the words the check reads`).toContain("Does the mirror");
