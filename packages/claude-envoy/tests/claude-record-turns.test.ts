@@ -6,6 +6,7 @@ import { type DeliveryReplyArgs, renderInbound } from "@legion/envoy-client/deli
 import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { commandKey, wordsKey } from "@legion/envoy-client/host/identity"
+import { place } from "@legion/envoy-client/host/placed"
 import { COMMAND_LATE_REPLY } from "@legion/envoy-client/host/record-delivery"
 import type { PersonEnd } from "@legion/envoy-client/host/session-mail-host"
 import { MOVED_BTW_REFUSAL, MOVED_COMMAND_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
@@ -29,7 +30,6 @@ import {
   ModRequestUnansweredError,
 } from "../src/mod-link"
 import { ComposerSendUnsure, type ModSession, modSession, NoteRefused } from "../src/mod-session"
-import { place } from "../src/placed"
 import { SessionIdentity } from "../src/session-identity"
 import {
   createUserTurnRouter,

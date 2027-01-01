@@ -40,12 +40,8 @@ const home = {
 };
 const version = Bun.spawnSync([omp, "--version"], { env: home });
 const reported = new TextDecoder().decode(version.stdout).trim();
-if (
-  version.exitCode !== 0 ||
-  (pin !== undefined &&
-    !reported.split(/[\s/@]+/).some((word) => word === pin || word === `v${pin}`))
-)
-  throw new Error(`The omp executable is not the pinned release ${pin}: ${reported}`);
+if (version.exitCode !== 0 || (pin !== undefined && reported !== `omp/${pin}`))
+  throw new Error(`The omp executable is not the pinned build ${pin}: ${reported}`);
 
 const bundle = readFileSync(plugin, "utf8");
 const operations = [

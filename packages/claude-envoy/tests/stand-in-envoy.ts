@@ -7,11 +7,12 @@ import type { DeliveryModes } from "@legion/envoy-client/host/transport-path"
 import { systemClock } from "@legion/envoy-client/native/clock"
 import type { NatsToken } from "@legion/envoy-client/nats-credential"
 import { pathToken } from "@legion/envoy-client/test/path-token"
+import type { RoleAnswer } from "@legion/envoy-client/test/stand-in-library"
 import type { ChannelConnection } from "../src/channel-topics"
 import type { NativeSessionOptions } from "../src/native-channel"
 import { NO_CONNECTION } from "../src/native-stream"
 import { FakeNats } from "./channel-session-harness"
-import { openConnection, type RoleAnswer, type RoleDesk, StandInLibrary } from "./stand-in-library"
+import { openConnection, type RoleDesk, StandInLibrary } from "./stand-in-library"
 
 export class StandInEnvoy {
   readonly libraries: StandInLibrary[] = []

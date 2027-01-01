@@ -30,9 +30,17 @@ import {
   settleUntil,
   withPacedReads,
 } from "../test/extension-harness";
-import { inRow } from "../test/listener-stand-in";
+import { inRow, natsState } from "../test/listener-stand-in";
 import { NEXT_SESSION, start, startAgain, useNativeRows } from "../test/native-rows";
-import { issueComment, reached, type RecordedTestHost, settlement } from "../test/recorded-rows";
+import {
+  holdRequest,
+  issueComment,
+  names,
+  reached,
+  type RecordedTestHost,
+  settlement,
+  WORDS,
+} from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
 import { completionsIn, followsIn, nativeNewsIn } from "../test/stored-records";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "./envoy-session";
@@ -177,6 +185,60 @@ describe("mail on the native path", () => {
   );
 
   test(
+    "a person's message that this session took, with no end and no line in its record, is typed once",
+    inRow(async () => {
+      const { host, envoy } = await start("taken-before");
+      const raw = personMail({ body: WORDS });
+      host.dispatch.storesAccepted(raw);
+      expect(await envoy.library.give("m-1", raw)).toBe("handled");
+      expect(host.typed).toEqual([{ text: WORDS, tag: RECORDED_MESSAGE }]);
+      expect(host.shown(WORDS)).toEqual([]);
+    })
+  );
+
+  test.each([
+    { first: "was handled", change: "a later edit time", isBusy: false, post: false },
+    { first: "waits in a busy turn", change: "a later edit time", isBusy: true, post: false },
+    { first: "was handled", change: "another recipient", isBusy: false, post: true },
+  ])(
+    "a frame that names a person's message that $first, with $change, is a card and no second turn",
+    async ({ isBusy, post }) =>
+      await inRow(async () => {
+        const { host, envoy } = await start(`changed-frame-${isBusy}-${post}`);
+        const raw = personMail({ body: WORDS, post });
+        host.dispatch.stores(raw);
+        if (isBusy) await host.startTurn();
+        const first = envoy.library.give("m-1", raw);
+        if (isBusy)
+          await until(
+            "Oh My Pi to queue the message",
+            rowProbe(() => host.queued(RECORDED_MESSAGE))
+          );
+        else expect(await first).toBe("handled");
+
+        const body = "words of the later frame";
+        const editedAt = new Date(Date.now() + 1_000).toISOString();
+        const changed = post
+          ? personMail({ body, post, event: "later" })
+              .replaceAll(`session:${RECORDED_SESSION}`, "session:ses_other")
+              .replace(`agent.${RECORDED_SESSION}.`, "agent.ses_other.")
+          : personMail({ body, editedAt, event: "later" });
+        const later = envoy.library.give("m-2", changed);
+        if (isBusy) {
+          await until(
+            "Oh My Pi to queue the later frame",
+            rowProbe(() => host.queuedCards() + host.typed.length > 1)
+          );
+          await host.endTurn();
+        }
+        expect(await Promise.all([first, later])).toEqual(["handled", "handled"]);
+        expect(host.typed).toEqual([{ text: WORDS, tag: RECORDED_MESSAGE }]);
+        expect(host.shown(body)).toHaveLength(1);
+        expect(host.dispatch.replies).toEqual([]);
+      })()
+  );
+
+  test(
     "a quiet event shows from the moment that the program is a Legion controller",
     inRow(async () => {
       const { host, envoy } = await start("quiet-events");
@@ -227,7 +289,11 @@ describe("mail on the native path", () => {
     })
   );
 
-  const carriedOut = (host: Partial<MailHarnessHost>, body: string) => {
+  const carriedOut = (
+    host: Partial<MailHarnessHost>,
+    body: string,
+    begin: (text: string) => Promise<void> = async () => undefined
+  ) => {
     const subject = `notifications.agent.${RECORDED_SESSION}`;
     const rendered = renderInbound(personMail({ body }), RECORDED_SESSION, subject);
     const { delivery } = rendered;
@@ -242,40 +308,44 @@ describe("mail on the native path", () => {
         startsTurn: true,
         subject,
       },
-      async () => undefined
+      begin
     );
   };
 
   test.each([
     { what: "a message", body: "Where is the dashboard?" },
     { what: "a command", body: "/cost" },
-  ])("$what that Oh My Pi prepares as it changes the conversation is not typed into the next one", async ({
-    body,
-  }) => {
-    let isHere = true;
-    const typed: string[] = [];
-    const host: Partial<MailHarnessHost> = {
-      sessionId: RECORDED_SESSION,
-      received: () => undefined,
-      commandKind: (text) => (text.startsWith("/") ? "slash" : undefined),
-      async prepareTurn() {
-        isHere = false;
-        return { content: body, pictures: [] };
-      },
-      requireHere() {
-        if (!isHere) throw new Error("the conversation has changed");
-      },
-      async typeInput(turn) {
-        typed.push(turn.body);
-        return { isSubmitted: true, handled: "prompt", reply: undefined };
-      },
-      records: { took: () => undefined } as unknown as MailHarnessHost["records"],
-      unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
-    };
-    const placed = carriedOut(host, body);
-    await expect(placed.admitted).rejects.toThrow("the conversation has changed");
-    expect(typed).toEqual([]);
-  });
+  ])(
+    "$what that Oh My Pi prepares as it changes the conversation is neither begun nor typed into the next one",
+    async ({ body }) => {
+      let isHere = true;
+      const begun: string[] = [];
+      const typed: string[] = [];
+      const host: Partial<MailHarnessHost> = {
+        sessionId: RECORDED_SESSION,
+        received: () => undefined,
+        commandKind: (text) => (text.startsWith("/") ? "slash" : undefined),
+        async prepareTurn() {
+          isHere = false;
+          return { content: body, pictures: [] };
+        },
+        requireHere() {
+          if (!isHere) throw new Error("the conversation has changed");
+        },
+        async typeInput(turn) {
+          typed.push(turn.body);
+          return { isSubmitted: true, handled: "prompt", reply: undefined };
+        },
+        records: { took: () => undefined } as unknown as MailHarnessHost["records"],
+        unwritten: { awaitTurn: () => undefined } as unknown as MailHarnessHost["unwritten"],
+      };
+      const placed = carriedOut(host, body, async (text) => {
+        begun.push(text);
+      });
+      await expect(placed.admitted).rejects.toThrow("the conversation has changed");
+      expect([begun, typed]).toEqual([[], []]);
+    }
+  );
 
   test.each([
     { what: "a message", body: "Where is the dashboard?", asks: 1 },
@@ -536,7 +606,7 @@ describe("a role of the session", () => {
   const claimedAgain = async (label: string, options: RecordedHostOptions = {}) => {
     const { host, envoy } = await start(label, new StandInEnvoy(), options);
     await host.takeRole("deployer");
-    envoy.roleAnswer = "none";
+    envoy.roleAnswer = undefined;
     envoy.library.answerClaim({ kind: "lost" });
     await settleUntil(() => host.shown("role deployer").length > 0);
     expect(host.shown("role deployer")).toHaveLength(1);
@@ -600,7 +670,7 @@ describe("a role of the session", () => {
     "a role asked for just before the program ended, which another session has now, is told in one line",
     inRow(async () => {
       const first = new StandInEnvoy();
-      first.roleAnswer = "none";
+      first.roleAnswer = undefined;
       const { host } = await start("role-asked", first);
       void host.takeRole("deployer");
       await settleUntil(() => first.library.taken.length > 0);
@@ -672,7 +742,7 @@ describe("a role of the session", () => {
       await host.takeRole("deployer");
       const details = async () => (await host.getRole("deployer")).details;
       expect(await details()).toMatchObject({ holder: RECORDED_SESSION });
-      envoy.roleAnswer = "none";
+      envoy.roleAnswer = undefined;
       for (const kind of ["lost", "pending"] as const) {
         envoy.library.answerClaim({ kind });
         expect(await details()).toEqual({ role: "deployer", note: expect.any(String) });
@@ -687,7 +757,7 @@ describe("a role of the session", () => {
     "a claim that is granted after the tool has stopped waiting is told",
     inRow(async () => {
       const envoy = new StandInEnvoy();
-      envoy.roleAnswer = "none";
+      envoy.roleAnswer = undefined;
       const { host } = await start("role-granted-late", envoy);
       expect((await claimPastTheLimit(host)).isError).toBe(true);
       expect(host.shown("role deployer")).toEqual([]);
@@ -1030,6 +1100,160 @@ describe("a move from the relay to the native path", () => {
         expect(host.dispatch.replies).toHaveLength(1);
         expect(host.shown(mail.body)).toHaveLength(reports);
       })()
+  );
+
+  test.each([
+    ["its save", "save"],
+    ["its whole text", "read"],
+  ] as const)(
+    "a side question that waits for %s as the path moves is asked once, and its person reads one answer",
+    async (_, held) =>
+      await inRow(async () => {
+        let asked = 0;
+        const envoy = new StandInEnvoy("legacy");
+        const { host } = await start(`side-question-${held}-at-the-move`, envoy, {
+          runEphemeralTurn: async () => {
+            asked += 1;
+            return { replyText: "main" };
+          },
+        });
+        const mail = JSON.parse(personMail({ mode: "btw", body: "Which branch is this?" }));
+        const payload = JSON.parse(mail.payload);
+        if (held === "read") payload.event.payload.body_truncated = true;
+        const raw = JSON.stringify({ ...mail, payload: JSON.stringify(payload) });
+        host.dispatch.stores(raw);
+        const reading = Promise.withResolvers<void>();
+        const journal = host.journal();
+        if (held === "read") host.dispatch.readsWaitFor = reading.promise;
+        else journal.hold((row) => names(row, '"kind":"hand-over"'));
+        host.relay(1, raw);
+        await until(
+          "the side question to wait",
+          rowProbe(() => (held === "read" ? host.dispatch.reads : journal.waiting()).length > 0)
+        );
+        await envoy.moveToNative();
+        await until(
+          "the relay to end",
+          rowProbe(() => natsState.closedNames.length > 0)
+        );
+        journal.release();
+        await until(
+          "the session to open its mail",
+          rowProbe(() => envoy.libraries.length > 0)
+        );
+
+        reading.resolve();
+        expect(await envoy.library.give("m-1", raw)).toBe("handled");
+        await until(
+          "the person to be answered",
+          rowProbe(() => host.dispatch.replies.length > 0)
+        );
+        await settle();
+        expect(asked).toBe(1);
+        expect(host.dispatch.replies.map(({ body }) => body.error)).toEqual([undefined]);
+      })()
+  );
+
+  test.each(["native", "relay"] as const)(
+    "a shell command whose start is being saved as the path moves to the %s path runs once, and its person reads one answer",
+    async (next) =>
+      await inRow(async () => {
+        const cwd = workDirectory();
+        const envoy = new StandInEnvoy(next === "native" ? "legacy" : "native");
+        const { host } = await start(`shell-start-to-${next}`, envoy, { cwd });
+        const raw = personMail({ body: "!echo run >> runs" });
+        host.dispatch.stores(raw);
+        const journal = host.journal();
+        journal.hold((row) => names(row, '"state":"started"'));
+        if (next === "native") host.relay(1, raw);
+        else void envoy.library.give("m-1", raw);
+        await until(
+          "the start to wait for its save",
+          rowProbe(() => journal.waiting().length > 0)
+        );
+        const moved = next === "native" ? envoy.moveToNative() : envoy.moveToRelay();
+        await until(
+          "the first path to end",
+          rowProbe(() =>
+            next === "native" ? natsState.closedNames.length > 0 : envoy.library.isClosed
+          )
+        );
+        await settle();
+        journal.release();
+        await moved;
+
+        if (next === "native") {
+          await until(
+            "the session to open its mail",
+            rowProbe(() => envoy.libraries.length > 0)
+          );
+          expect(await envoy.library.give("m-1", raw)).toBe("handled");
+        } else {
+          await until(
+            "the registration at the listener",
+            rowProbe(() => host.registrations.length > 0)
+          );
+          const inbox = host.relay(1, raw);
+          await settlement(host, inbox);
+          expect(host.settled(inbox)).toEqual(["done"]);
+        }
+        await settle();
+        expect(readFileSync(join(cwd, "runs"), "utf8")).toBe("run\n");
+        expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+      })()
+  );
+
+  const waitingAtTheMove = async (
+    label: string,
+    words: string,
+    options: RecordedHostOptions = {}
+  ): Promise<RecordedTestHost> => {
+    const envoy = new StandInEnvoy("legacy");
+    const { host } = await start(label, envoy, options);
+    const picture = holdRequest(host.dispatch, "first-shot");
+    const raw = personMail({
+      body: `${words}\n\n![first-shot.png](dispatch://LEGION-1/artifact/first-shot@v1)`,
+    });
+    host.relay(1, raw);
+    await until("the picture to be asked for", rowProbe(picture.isAsked));
+    await envoy.moveToNative();
+    await until(
+      "the session to open its mail",
+      rowProbe(() => envoy.libraries.length > 0)
+    );
+    picture.letGo();
+    expect(await envoy.library.give("m-1", raw)).toBe("handled");
+    await settle();
+    return host;
+  };
+
+  test(
+    "an accepted message that waits for its picture as the path moves is the person's turn once, and nobody reads that the session closed",
+    inRow(async () => {
+      const host = await waitingAtTheMove("accepted-at-the-move", WORDS);
+      expect(host.typed.map(({ tag }) => tag)).toEqual([RECORDED_MESSAGE]);
+      expect(host.dispatch.replies).toEqual([]);
+    })
+  );
+
+  test(
+    "a slash command that waits for its picture as the path moves runs once, and its person reads one answer",
+    inRow(async () => {
+      let runs = 0;
+      const host = await waitingAtTheMove("slash-command-at-the-move", "/branch", {
+        sendUserInput: async () => {
+          runs += 1;
+          return { handled: "command", output: "main" };
+        },
+      });
+      await until(
+        "the person to be answered",
+        rowProbe(() => host.dispatch.replies.length > 0)
+      );
+      await settle();
+      expect(runs).toBe(1);
+      expect(host.dispatch.replies.map(({ body }) => body.command_outcome)).toEqual(["ran"]);
+    })
   );
 
   test(
