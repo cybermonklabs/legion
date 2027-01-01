@@ -136,6 +136,12 @@ There, put that user in the place of `service` in both commands: `operator-notif
    - `stream not found` (`err_code` 10059) says that the hub does not hold it.
    - `Permissions Violation` says that the hub refused the call, whether the stream stands or not.
 
+## Deleting the stream `KV_envoy_privacy_answer`
+
+A hub can also hold a stream `KV_envoy_privacy_answer`, which the declared table does not name and which no program reads or writes.
+Delete it as you delete [`KV_envoy_waiting_items`](#deleting-the-stream-kv_envoy_waiting_items), with its own name in both steps: at the same time, with the same user in each account, and only where its `state.messages` is 0.
+It has no byte limit, so it takes nothing from `maxFileStoreGb`.
+
 ## What `gcp:NatsHub` deploys
 
 A hub whose `hostname` is `<h>` registers these resources, each a child of the hub and named after
@@ -1731,22 +1737,9 @@ The release that grants Dispatch its reply prefix adds the subscribe
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
 a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub without accounts reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release that adds the session-access service
-adds the leader read of `envoy_privacy_answer` to every set built on the listener grant, the
-request and its replies to `ListenerPermissions`, `ListenerHostPermissions`,
-`WebhookListenerHostPermissions` and `EdgePermissions`, both ends and the bucket's key write to
-`DispatchPermissions`, and the addresses of the server's answers about that bucket to each of these
-but `EdgePermissions`, while `SessionPermissions` and `DaemonPermissions` gain nothing; it changes
-the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
-`dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
-and a hub with none of them keeps its VM. A clustered hub without accounts reloads its users instead
-([A reload, not a replacement](#a-reload-not-a-replacement)).
 The release that adds the `session-move` kind gives two rights on `envoy_transfers`: its two leader reads, and the addresses of the server's answers to them (`bus.TransferReplyPrefix`).
 `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions` get both, `EdgePermissions` gets the reads alone, and `HostPermissions`, `SessionPermissions` and `DaemonPermissions` get neither.
 It changes the rendered users of every hub with a `listener`, a `listenerMachineId` or a `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub with none of them keeps its VM.
-A clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release that adds the `session_use_floor` key gives its write, and the addresses of the server's answers to it (`bus.SessionUseFloorReplyPrefix`), to `DispatchPermissions` alone.
-It changes the rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub without one keeps its VM.
 A clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that removes `envoy_waiting_items` takes the calls on that store, the addresses of the server's answers to them and the subjects of the edge hand-over out of `ListenerPermissions`, and so out of `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and the edge's own two hand-over subjects out of `EdgePermissions`.
@@ -1759,6 +1752,18 @@ Take the release in this order:
 2. Take `waitingItemsMetricsImage` out of the hub's inputs, and `KV_envoy_waiting_items` out of each `--stores` and `topology.stores` list, since this release refuses a name that it does not declare.
 3. Take the grants and the command `envoy-infra topology` of this release together.
    An `apply` or a `check` from before it reads the store's stream info, which these grants refuse, and stops there, before the stores after it, such as `ENVOY_CI_COPIES`.
+
+On the way back, take the earlier grants first and the earlier command after them.
+
+The release that removes `envoy_privacy_answer` and the session-access service takes the leader read of that bucket out of every set built on the listener grant: `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, `EdgePermissions` and `DispatchPermissions`.
+It takes the service's subjects and the addresses of its answers out of each of these but `HostPermissions`, which never held them, and the key writes of the bucket out of `DispatchPermissions`.
+It changes the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a `dispatchMachineId` user, or with a user on `EdgePermissions`, and replaces such a hub's VM once, with the outage below, and a hub with none of them keeps its VM.
+No user loses a deny, so no clustered hub rolls its pods through its deny digest: one without accounts reloads where it is ([A reload, not a replacement](#a-reload-not-a-replacement)), and one with accounts restarts its servers ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+Take the release in this order:
+
+1. Take `KV_envoy_privacy_answer` out of each `--stores` and `topology.stores` list, since this release refuses a name that it does not declare.
+2. Take the grants and the command `envoy-infra topology` of this release together.
+   An `apply` or a `check` from before it reads the bucket's stream info, which these grants refuse, and stops there, before the stores after it, such as `ENVOY_CI_EVENTS`.
 
 On the way back, take the earlier grants first and the earlier command after them.
 
@@ -2520,7 +2525,6 @@ A hub with no step asks for no such deny.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
-From `STORE`, where the containment cut puts `envoy_privacy_answer`, `CLIENTS` imports that bucket's key writes, which Dispatch makes, and its leader reads, which Dispatch and every listener make.
 For installations with the legacy hub intake login, `INTAKE` has no JetStream.
 The two stores declared by `internal/intake/stores`, `ENVOY_INTAKE_DELIVERIES`
 and `OBJ_envoy_intake_bodies`, sit in `JETSTREAM` at the first hold and in

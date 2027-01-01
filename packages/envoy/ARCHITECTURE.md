@@ -4111,6 +4111,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The records of moves sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of them only the listeners' and Dispatch's two leader reads (`natsgrant.TransferReads`).
   `Host` holds no subject of them, since a host's sessions share its user, so a grant takes the two reads from `Listener`, `DispatchListener` or `Dispatch` and never from `listenerGrant`.
   Those three ask on addresses under a reply prefix that `Host` cannot subscribe to, `bus.TransferReplyPrefix`, since a host hears each answer on the ordinary inbox; an edge listener asks on its own machine's inbox.
+  Each such request has an address of its own and takes only the message that has that address for its subject: nats.go's shared inbox gives whatever arrives there to the request that waits, and the server delivers a stored message on any address that a consumer names, under the subject that it is stored under.
+  Whoever sees such an address can still answer on it, since the answer of a direct get of any stored message has the address for its subject and the server checks no publish right for it.
+  A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
+  A list that names fewer records than the leader counts is refused, since a session without a record counts as one that never moved.
   Catch-up may read them: the declaration refuses every other storage call of its input on them.
   NATS checks no client's right to the reply address of its request, so in one account an answer can be aimed at a record's key; from the first hold on it comes back into the client's own account, which holds no records.
 
@@ -4253,29 +4257,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch's agent stream history route passes a session's page to the browser as the session wrote it, once `agentstream.ValidHistoryPage` holds.
   That check reads only the page's version, kind, session, frames and earlier cursor, and lets every other member through, so a piece of a picture in the conversation (`image`, with the cursor of the next piece) reaches the live view unchanged.
   `TestAnImagePieceIsAHistoryPageTheRelayPasses` fails if the check starts to refuse such a piece.
-
-## Session access
-
-- `bus.DispatchSessionAccess` is a listener's question to Dispatch about a session; no production call makes it or answers it.
-  It goes on a core NATS subject of the listener's kind: every listener in the cluster asks on one, and each edge listener on its own, which its grant alone publishes.
-  Dispatch reads who asks from that subject and never from the request, because an edge server stands at a public address and whoever breaks into it can write any request.
-  NATS checks the connection and the subjects, not the credential that a request names, so Dispatch trusts a listener in the cluster to name the one the session registered with.
-  A broken-in edge can learn whether any person may read an event and report a use of any session, but gets no content.
-  The answer to an edge listener is a verdict with no content, at an address that no other listener reads.
-  The question, and each read and write of the stored privacy answer, goes out with a reply address of its own and takes only the message that has that address for its subject.
-  nats.go's shared inbox gives whatever the server delivers there to the one request that waits, so a host user could answer a listener's read with a message that it stored.
-  Whoever sees such an address can answer on it as well: the server answers a direct get with the message that the asker stored, on whatever address the request names, and checks no publish right for it.
-  So no user of a session or a host sees an address of the stored answer that Dispatch or a listener in the cluster asks on.
-  A listener under a host's user has only the ordinary inbox, which the user of every host sees, so a session on any host can mislead it.
-  An answer that the stream's leader lists and cannot read is an error and never an absent one, since a listener takes an answer that was never stored for "nothing is private".
-  The stored answer has its own bucket, `envoy_privacy_answer`, because the sync of `envoy_private_projects` deletes each key that names no private project.
-  The bucket also reserves the key `session_use_floor` (`bus.SessionUseFloorKey`), which no server reads or writes.
-  The grants let Dispatch's user alone write that key and subscribe to `_INBOX_envoy._session_use_floor.` (`bus.SessionUseFloorReplyPrefix`), so nobody else sees the address of a request about it.
-  Every listener's user, an edge listener's included, and every host's user can read the key, since the leader read that they hold for `answer` covers the whole bucket.
-  A stored answer that carries the server's own headers, or whose header block has any other form than JetStream's own (`bus.LeaderServerWritten`), is no value.
-  While the hub's clients share one account, a listener or a host user can name a key of this bucket as the reply address of a request, and the server then stores a value of that user's choice, which can look like Dispatch's own.
-  Where the bucket's keys are imported from another account, the import's wildcard keeps such a value out.
-  A request looks at its caller's context right before it is sent, since nats.go holds its connection's lock through a reconnect's handshake.
 
 ## Delegated credentials
 

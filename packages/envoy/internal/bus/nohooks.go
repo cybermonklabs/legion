@@ -76,8 +76,6 @@ func (*Client) beforeConfirmedPublishForTest(context.Context) {}
 
 func (*Client) afterInstallForTest(*nats.Conn) {}
 
-func (*Client) beforeFailedReleaseForTest() {}
-
 func (*Client) lifeEndGateForTest() {}
 
 func (*clientTestHooks) beforeCoreSubscriptionForTest() {}
