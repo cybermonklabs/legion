@@ -14,12 +14,6 @@
         "string"
       ]
     },
-    "first_readiness": {
-      "items": {
-        "$ref": "#/components/schemas/MergeBotFirstReadinessV2"
-      },
-      "type": "array"
-    },
     "group_at": {
       "anyOf": [
         {
@@ -33,7 +27,6 @@
   },
   "required": [
     "first_group_at",
-    "first_readiness",
     "group_at",
     "active_stagings"
   ],
