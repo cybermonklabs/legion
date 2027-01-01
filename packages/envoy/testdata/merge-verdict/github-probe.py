@@ -13,8 +13,11 @@ GOOD = {'success', 'neutral', 'skipped'}
 EVENTS = ('status', 'repository_ruleset')
 PROFILES = ('legion', 'queue')
 LEGION_APP = 5341240
-QUEUE_NOT_APPLICABLE = ('the profile legion holds no merge queue: the bot merges, and main requires merge-bot '
-                        'from its App alone')
+WINDOW_APP = 5341305
+# The rules of required-set's profile cutover: ci stays required beside Dispatch's two checks.
+LEGION_CHECKS = {'ci', 'merge-bot', 'merge-window'}
+LEGION_RULES = f'ci, merge-bot from App {LEGION_APP} and merge-window from App {WINDOW_APP}, and no other check'
+QUEUE_NOT_APPLICABLE = f'the profile legion holds no merge queue: the bot merges, and main requires {LEGION_RULES}'
 
 
 class Unknown(ValueError):
@@ -112,9 +115,11 @@ class Probe:
              and type(rules['queue']) is bool, 'review/queue policy missing')
         own = 'merge-window' if rules['queue'] else 'merge-bot'
         if self.profile == 'legion':
-            need(not rules['queue'] and set(rules['checks']) == {'merge-bot'} and rules['checks']['merge-bot'] == LEGION_APP
+            pinned = rules['checks']
+            need(not rules['queue'] and set(pinned) == LEGION_CHECKS and ident(pinned['ci'])
+                 and pinned['merge-bot'] == LEGION_APP and pinned['merge-window'] == WINDOW_APP
                  and (self.candidate.get('actor_app_ids') or {}).get('post') == LEGION_APP,
-                 f'the profile legion requires merge-bot from App {LEGION_APP} alone, posted by that App, and no merge queue')
+                 f'the profile legion requires {LEGION_RULES}, merge-bot posted by App {LEGION_APP}, and no merge queue')
         else:
             need(own in rules['checks'] and len(rules['checks']) >= 2
                  and all(map(ident, rules['checks'].values())), 'required check identities missing')
@@ -466,8 +471,8 @@ def main():
     parser.add_argument('--candidate', required=True, type=Path, help='authorized repository and main-built candidate manifest')
     parser.add_argument('--record', required=True, type=Path, help='directory for GitHub and Dispatch evidence')
     parser.add_argument('--profile', choices=PROFILES,
-                        help="the rules judged: legion (merge-bot alone, no merge queue) or queue (the bot's and the "
-                             "native queue's routes); required to judge")
+                        help="the rules judged: legion (ci, merge-bot and merge-window, each from its App, and no merge "
+                             "queue) or queue (the bot's and the native queue's routes); required to judge")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--fixture', action='store_true', help='test the judge offline; never reports a live pass')
     mode.add_argument('--capture', metavar='LABEL', help='save a named live observation')

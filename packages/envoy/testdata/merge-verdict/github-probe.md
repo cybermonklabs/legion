@@ -20,8 +20,8 @@ bash "$probe" --repo "$GITHUB_PROBE_DISPOSABLE_REPO" --profile legion --candidat
 
 `--profile` selects the rules that the judge reads, and judging requires it:
 
-- `legion` has the rules of `required-set`'s profile `cutover`: `merge-bot` from App 5341240 alone is the required check, and no target has a merge queue.
-  `ci` is not required there, and the judge refuses a target that requires `ci-ok`, `ci` or any other check beside `merge-bot`, or `merge-bot` from another App.
+- `legion` has the rules of `required-set`'s profile `cutover`: the required checks are `ci`, `merge-bot` from App 5341240 and `merge-window` from App 5341305, and no target has a merge queue.
+  The judge refuses a target that lacks one of the three, requires `ci` from no App, requires `merge-bot` or `merge-window` from another App, or requires any other check, such as `ci-ok`.
   The candidate's posting identity (`actor_app_ids.post`) must be App 5341240, so the judged `merge-bot` is the one that identity posts.
   It runs every arm but `queue`, and records `queue` as not applicable, with its reason.
   It needs no `enqueue` actor and no `native` route, and refuses an `enqueue` actor.
@@ -40,7 +40,7 @@ Do not include tokens in these files.
 
 Use separate scratch targets for squash, native queue and zero generic approvals; the profile `legion` has no native queue target.
 On the profile `queue`, make the ordinary and wrong-App negatives at a fixed head and base, with all other required checks—including `merge-bot`—passing.
-On the profile `legion`, GitHub must refuse each of them by a rule that the profile holds: `ordinary` keeps the required review unmet while `merge-bot` from the pinned App passes, and the candidate leaves the head out as `not_approved`; `wrong_app` has `merge-bot` from another App passing and none from the pinned App, with the review and every other input met.
+On the profile `legion`, GitHub must refuse each of them by a rule that the profile holds: `ordinary` keeps the required review unmet while each required check passes from its pinned App, and the candidate leaves the head out as `not_approved`; `wrong_app` has `merge-bot` from another App passing and none from the pinned App, with `ci`, `merge-window`, the review and every other input met.
 Use the same head and base before and after review changes and before and after adding an optional failure.
 For the changes-requested control, keep the required number of approvals from reviewers with write permission at the same head.
 For the conflict control, keep the head fixed and advance the target with a commit that creates the conflict.
@@ -75,7 +75,7 @@ The final judge uses the rules-reader credential for the rule read-back, and a s
 | Arm | Required observation |
 | --- | --- |
 | `self_check` | An absent self-check allows selection, but GitHub refuses the pinned squash. The real staging run passes, the candidate posts the self-check for the tested head, and the pinned squash leaves the tested tree. |
-| `ordinary`, `wrong_app`, `review` | GitHub refuses the missing check, a green check from the wrong App, the missing approving review, and the changes-requested review. On the profile `legion`, `ordinary` is the unmet required review with `merge-bot` passing, and `wrong_app` is a green `merge-bot` from another App only. The matched passing arms merge. |
+| `ordinary`, `wrong_app`, `review` | GitHub refuses the missing check, a green check from the wrong App, the missing approving review, and the changes-requested review. On the profile `legion`, `ordinary` is the unmet required review with `ci`, `merge-bot` and `merge-window` passing, and `wrong_app` is a green `merge-bot` from another App only, with `ci` and `merge-window` passing. The matched passing arms merge. |
 | `optional`, `draft`, `conflict` | An optional failed check still allows a merge. A draft and a conflicting head do not enter and GitHub rejects each actual merge request. |
 | `fresh_base` | A target-base change invalidates the old verdict at the same head. The reader can take the head again only with a new base observation. |
 | `codeowner` | At zero generic approvals, GitHub refuses the owned head without owner approval and merges the same head once its owner approves. An unowned head merges without approval. Two null review decisions are not proof of owner-filtered holders or slots. |
