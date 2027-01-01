@@ -829,6 +829,25 @@ type starts struct {
 	phaseRows       []record.PhaseRow
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
+	loaded          map[string]int64
+}
+
+func noteLoaded(ctx context.Context, issue record.Issue) {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		if q.loaded == nil {
+			q.loaded = map[string]int64{}
+		}
+		q.loaded[issue.Key] = issue.RowVersion
+	}
+}
+
+func loadedVersion(ctx context.Context, issue record.Issue) int64 {
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		if version, loaded := q.loaded[issue.Key]; loaded {
+			return version
+		}
+	}
+	return issue.RowVersion
 }
 
 type applied struct {

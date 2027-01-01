@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "answer.go",
         "check.go",
+        "event_payloads.go",
         "floors.go",
         "grade.go",
         "labels.go",
@@ -20,7 +21,8 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/going/chips",
-        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",
@@ -30,6 +32,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/versions",

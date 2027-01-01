@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/fillplan.go b/packages/envoy/internal/fanout/fanouttest/fillplan.go
+--- a/packages/envoy/internal/fanout/fanouttest/fillplan.go
++++ b/packages/envoy/internal/fanout/fanouttest/fillplan.go
+@@ -213,7 +213,7 @@
+ 	}
+ 	sets, places := w.Arrangement.Sets, w.places()
+ 	f := &Filling{Config: cfg}
+-	p := &filler{f: f, day: day, rng: rand.New(rand.NewPCG(cfg.Seed, 0))}
++	p := &filler{f: f, day: day, rng: rand.New(rand.NewPCG(rand.Uint64(), 0))}
+ 	own := 0
+ 	for set := range sets {
+ 		for i, name := range w.Sessions {

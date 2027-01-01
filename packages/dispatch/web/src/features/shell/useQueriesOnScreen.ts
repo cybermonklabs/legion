@@ -89,6 +89,18 @@ function report(
   };
 }
 
+export function useNearScreen(): readonly [near: boolean, ref: OnScreenRef] {
+  const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
+  const ref = useCallback(
+    (element: Element | null) =>
+      element === null || typeof IntersectionObserver === "undefined"
+        ? undefined
+        : watch(element, setNear),
+    []
+  );
+  return [near, ref];
+}
+
 export function useQueriesOnScreen(
   queryKeys: readonly QueryKey[]
 ): readonly [onScreen: boolean, ref: OnScreenRef] {

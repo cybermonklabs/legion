@@ -17,9 +17,10 @@
 #   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it. Postgres starts with pg_textsearch preloaded, its
-#                           segment compression off, and log_parameter_max_length = 0 in
-#                           postgresql.conf, so that a logged statement carries no parameter values;
-#                           one already running with another setting is refused.
+#                           segment compression off, max_locks_per_transaction = 64, and
+#                           log_parameter_max_length = 0 in postgresql.conf, so that a logged
+#                           statement carries no parameter values; one already running with another
+#                           setting is refused.
 #   stack.sh seed [--force] [--min-events N] [--polls] [--corpus dispatch-seed|issue-lists|issue-list-scale]
 #                 [--asks-census FILE]
 #                           seed through Dispatch, then its production-shaped references (historically
@@ -27,6 +28,11 @@
 #                           outbox, vacuum, install the commit-time trigger, write seed.meta.json (its
 #                           corpus field holds --corpus's value, null without one) and keep the result
 #                           as the template database dispatch_seed. --force drops an existing seed first.
+#                           The issue list's two corpora are written with max_locks_per_transaction =
+#                           256, since a trigger holds one advisory lock for each issue until the
+#                           transaction ends and each corpus is one transaction. Their seed_seconds is
+#                           taken at 256. Postgres starts again at the default, 64, before
+#                           dispatch_seed exists, so no step is timed at 256. Every other seed runs at 64.
 #                           --min-events N clones comment.created events until the event log holds N
 #                           rows; on an existing seed with fewer, it extends that seed in place.
 #                           --polls runs loadgen seed-polls after seed-refs and links the recorded
@@ -659,8 +665,20 @@ ports_of() {
   esac
 }
 
+postgres_locks_check() {
+  local held
+  held=$(sql postgres 'show max_locks_per_transaction') || return 1
+  [[ $held == "$1" ]] ||
+    die "the running Postgres runs with max_locks_per_transaction '$held', not $1. Run stack.sh stop, then stack.sh start."
+}
+
+need_postgres() {
+  running postgres || die "Postgres is not running; stack.sh start first"
+  postgres_locks_check 64
+}
+
 start_postgres() {
-  local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} preloads=pg_textsearch settings=()
+  local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} locks=${2:-64} preloads=pg_textsearch settings=()
   if running postgres; then
     local running_preloads compression parameters
     running_preloads=$(sql postgres 'show shared_preload_libraries') || return 1
@@ -675,7 +693,8 @@ start_postgres() {
     parameters=$(sql postgres 'show log_parameter_max_length') || return 1
     [[ $parameters == 0 ]] ||
       die "the running Postgres runs with log_parameter_max_length '$parameters', not 0. Run stack.sh stop, then stack.sh start."
-    return 0
+    postgres_locks_check "$locks"
+    return
   fi
   if [ "$stats" = 1 ]; then
     preloads+=,pg_stat_statements
@@ -686,13 +705,22 @@ start_postgres() {
     printf 'log_parameter_max_length = 0\n' >>"$PGDATA/postgresql.conf"
   local log=$LOGS/postgres.out
   spawn postgres "$log" pg_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries="$preloads" -c pg_textsearch.compress_segments=off "${settings[@]}"
+    -c shared_preload_libraries="$preloads" -c pg_textsearch.compress_segments=off -c max_locks_per_transaction="$locks" "${settings[@]}"
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
+  postgres_locks_check "$locks"
   check_cluster_locale
   set_pid postgres "$(pid_of postgres)"
   # shellcheck disable=SC2016 # jq reads $on from --arg.
   stack_set '.pg_stat_statements = ($on == "1")' --arg on "$stats"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
+}
+
+restart_postgres() {
+  local stats
+  stats=$(jq -r 'if .pg_stat_statements then 1 else 0 end' "$STACK")
+  if running postgres; then sql postgres checkpoint >/dev/null || note "Postgres took no checkpoint before its restart"; fi
+  stop_one postgres
+  start_postgres "$stats" "$@"
 }
 
 start_proxy() {
@@ -1249,7 +1277,7 @@ cmd_seed() {
     shift
   done
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   corpus_options_check "$corpus"
   local seeded=false made=""
   if db_exists dispatch_seed; then seeded=true; fi
@@ -1308,7 +1336,7 @@ cmd_seed() {
   fi
   loadgen seed-refs -h >/dev/null 2>&1 ||
     die "the loadgen at $BIN was built from a checkout that has no seed-refs; run stack.sh setup with LOADTEST_SRC at a checkout that has it, then stack.sh seed --force. An older Dispatch needs a seed of its own: name it in LOADTEST_DISPATCH_SRC or LOADTEST_DISPATCH_COMMIT for that setup"
-  local command
+  local command locks=""
   case $corpus in
     dispatch-seed)
       loadgen seed-lists -h >/dev/null 2>&1 ||
@@ -1316,6 +1344,7 @@ cmd_seed() {
       dispatch_seed_tree "$BIN/envoy-dispatch.json" >/dev/null
       ;;
     issue-lists | issue-list-scale)
+      locks=256
       for command in seed-issue-lists seed-tokens; do
         loadgen "$command" -h >/dev/null 2>&1 ||
           die "the loadgen at $BIN was built from a checkout that has no $command, which --corpus $corpus runs; set up with a checkout that has it"
@@ -1349,10 +1378,13 @@ cmd_seed() {
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
   rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/issue-list-corpus.json" "$ROOT/polls-seed.json" \
     "$ROOT/seed-ask-ids.json" "$ROOT/seed-readers.txt"
-  sql postgres 'create database dispatch' >/dev/null
   trap 'stop_one dispatch' EXIT
+  if [ -n "$locks" ]; then
+    trap 'stop_one dispatch; restart_postgres' EXIT
+    restart_postgres "$locks"
+  fi
+  sql postgres 'create database dispatch' >/dev/null
   seed_writes "$corpus" "$polls" "$asks_census"
-  trap - EXIT
 
   local extension=null
   if [ -n "$min_events" ]; then
@@ -1380,6 +1412,8 @@ cmd_seed() {
        seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension} +
       (if $polls then {polls: true} else {} end) +
       (if $asks_sha == "" then {} else {asks_census_sha256: $asks_sha} end))' >"$SEED_META"
+  [ -z "$locks" ] || restart_postgres
+  trap - EXIT
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }
@@ -1391,7 +1425,7 @@ cmd_reset() {
   fi
   local log=${1:-$LOGS/dispatch.log}
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   db_exists dispatch_seed || die "no template database dispatch_seed; stack.sh seed first"
   stack_seed_check dispatch_seed
   stop_one dispatch
@@ -1418,9 +1452,7 @@ cmd_restart_dispatch() {
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
   env_file=$(jq -r '.dispatch_env_file // empty' "$STACK")
-  if [ "$command" = cold-restart ]; then
-    running postgres || die "Postgres is not running; stack.sh start first"
-  fi
+  need_postgres
   [ "$binary" != "$BIN/envoy-dispatch" ] || stack_seed_check "$db"
   stop_one dispatch
   if [ "$command" = cold-restart ]; then
@@ -1438,7 +1470,7 @@ cmd_restart_dispatch() {
 
 cmd_pg_statements() {
   need_stack
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   case ${1:-} in
     create) sql dispatch 'create extension if not exists pg_stat_statements' ;;
     reset) sql dispatch 'select pg_stat_statements_reset()' >/dev/null ;;
@@ -1457,7 +1489,7 @@ cmd_start_dispatch() {
   local log=${1:-$LOGS/dispatch.log} db
   need_stack
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh restart-dispatch starts it again"
-  running postgres || die "Postgres is not running; stack.sh start first"
+  need_postgres
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   db_exists "$db" || die "no database $db, which $STACK records Dispatch last ran on; stack.sh reset makes one"
   stack_seed_check "$db"

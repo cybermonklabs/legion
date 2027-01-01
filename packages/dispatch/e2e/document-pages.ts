@@ -10,6 +10,7 @@ import {
   patchIssue,
 } from "./api";
 import { documentEditor, placeCaret } from "./editor";
+import { settingsDrawn } from "./settings-drawn";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
@@ -61,9 +62,9 @@ function issueDocument(name: string, tab?: string) {
 }
 
 export const DOCUMENT_PAGES = [
-  { name: "Spec tab", seed: seedSpec },
-  { name: "Plan tab", seed: issueDocument("plan.md", "plan") },
-  { name: "Verification tab", seed: issueDocument("verification.md", "verification") },
+  { name: "Spec view", seed: seedSpec },
+  { name: "Plan view", seed: issueDocument("plan.md", "plan") },
+  { name: "Verification view", seed: issueDocument("verification.md", "verification") },
   { name: "issue document", seed: issueDocument("notes.md") },
   {
     name: "project document",
@@ -133,6 +134,7 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
   newIssuePage: async (page: Page, markdown: string) => {
     const document = await seedSpec(markdown);
     await page.goto("/settings");
+    await settingsDrawn(page);
     await page
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" })

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -194,12 +195,12 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select question from asks where id = $1::uuid`, askID).Scan(&question); err != nil {
 		t.Fatalf("read the question of the ask at the tie's near end: %v", err)
 	}
-	answer, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswer)
+	answer, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleAnswer)
 	if err != nil || !stated || question != "Which transport?" || answer != "Plain HTTP until a client streams." {
 		t.Fatalf("the ask at the tie's near end holds the question %q and the answer %q (stated %t, %v), want the question and bob's answer",
 			question, answer, stated, err)
 	}
-	selection, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleSelected)
+	selection, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, askID, graphstore.TupleSelected)
 	var selected []string
 	if err == nil && stated {
 		err = json.Unmarshal([]byte(selection), &selected)

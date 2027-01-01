@@ -14,8 +14,8 @@
 -- earlier image's settle left it: a running task, and a task held while it ran, wait for their
 -- attestation again, from the moment the verifying wait began, and a passed task waits for nothing;
 -- then it narrows the check again.
--- Run it in its place among the ways back the store's recorded application order determines ("The
--- ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md), only where
+-- Run it in its place among the ways back the store's recorded application order determines,
+-- only where
 -- recorded and absent from the destination release.
 --
 -- begin;

@@ -1,10 +1,28 @@
 package main
 
+import (
+	"cmp"
+	"fmt"
+	"math"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	meaningSlotsSetting                = "DISPATCH_MEANING_SLOTS"
+	searchKeywordListSetting           = "DISPATCH_SEARCH_KEYWORD_LIST"
+	searchKeywordListRestrictedSetting = "DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED"
+)
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 95,
 	Settings: []setting{
 		{Name: "DISPATCH_SEARCH_HEDGE_AFTER", Default: "no hedge: a meaning statement that runs out its `15s` bound is followed by one keyword read of `1s`", Required: "no",
-			Description: "How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it, a Go duration below `15s`, such as `9s`: the keyword statement runs on a second database connection, under what is left of the `15s` bound on a search statement. The search answers with the meaning answer whenever it comes within the bound, and cancels the keyword read if it still runs; otherwise it answers with the keyword hits, marked `degraded: \"meaning_timeout\"`, or `503 SEARCH_TIMEOUT` where the keyword read failed or found nothing. A search whose meaning statement answers sooner runs no second statement, and a search at a past time (`as_of`) keeps its own split of the bound. Read once at boot; a value that is not a positive Go duration below `15s` refuses startup." +
+			Description: "How long a search of the present lets its meaning statement run alone before it starts its keyword statement beside it, a Go duration below `15s`, such as `9s`: the keyword statement runs on a second database connection, under what is left of the `15s` bound on a search statement. The search answers with the meaning answer whenever it comes within the bound, and cancels the keyword read if it still runs; otherwise it answers with the keyword hits, marked `degraded: \"meaning_timeout\"`, or `503 SEARCH_TIMEOUT` where the keyword read failed or found nothing. A search whose meaning statement answers sooner runs no second statement, and a search at a past time (`as_of`) keeps its own split of the bound. Read once at boot; a value that is not a positive Go duration below `15s` refuses startup, and so does any value beside `DISPATCH_MEANING_VECTOR_ARMS=on`, whose searches already run their keyword read beside their meaning queue's helper connections." +
 				" The keyword statement uses its own read transaction. Its `statement_timeout` is the time left of " +
 				"the search statement bound. When Dispatch cancels the keyword read, pgx closes its connection. " +
 				"PostgreSQL stops the backend statement when it detects that the connection closed. Dispatch waits " +
@@ -15,9 +33,63 @@ var _ = declareSettingGroup(settingGroup{
 				"rows. In one past production measurement, the keyword statement for `merge window` took 3.7 s. " +
 				"The request log sets `search_fallback` to `keyword` when the keyword read decides the " +
 				"response. It sets `keyword-cancelled` when Dispatch discards that read."},
+		{Name: "DISPATCH_MEANING_VECTOR_ARMS", Default: "`off`", Required: "no",
+			Description: "`on` runs every meaning arm of search over `meaning_vectors` as the search's meaning queue once the `meaning_vectors` fill is done: each project's copies of a kind, a slice, are read exactly below the kind's bound (5,100 issue, 6,590 ask-part and 11,669 message-block copies; 10,000 document- or comment-block copies) and walked above it through the project's own graph of that kind, with sorts off so the walk is the plan, and each kind's walks are merged and read again by key for each window's full distance. A search runs the queue on its own database connection and up to 4 helper connections (1 for a search of one project), each reading the search's snapshot, beside its keyword read and under its one meaning slot; a helper waits 5 ms for its connection and otherwise stays out. A slice whose graph is built and not yet recorded warm by the prewarm is walked only within its share of the search's bound and 1 s a search in all; an issue, ask or message slice whose graph is not built is read exactly; a document or comment slice whose graph is cold or not built is left out; and a slice left out, or a reach the search could not read, marks the answer `degraded: \"meaning_partial\"` with its cause. Before the fill is done, `on` searches as `off` does. `off`, or unset, finds issues, asks and messages by meaning in one statement on one connection, which walks the graph of `embeddings` of each of those kinds, and ranks documents and comments by their keyword arms and, in a search of the present, the meaning of their own windows. It leaves out what `on` adds: a document or comment that shares no word with the search is not found, and since each of those graphs holds every project's vectors, a row the reader may not read, though never answered or counted, can change which readable issues, asks and messages are found. Any other value refuses the boot, and so does `on` beside `DISPATCH_SEARCH_HEDGE_AFTER`. Read once at boot, so turning it on or off rolls the server's pods, with no rebuild of the image. It turns the read side alone: the copies, a hiding write's delete of its owner's copies and its rebuild want, the owner repair, the repeat pass, the stale-copy sweep, the graph builds and the prewarm run either way, so the partitions are current and their graphs warm when the arms are turned on; turn it on once the fill is done and the graphs are built and recorded warm."},
+		{Name: meaningSlotsSetting, Default: fmt.Sprintf("`%d`", core.DefaultMeaningSlots), Required: "no",
+			Integer: &integerRule{Min: core.MinMeaningSlots, Max: math.MaxInt,
+				Expected: fmt.Sprintf("a whole number of at least %d: related-item checks leave one slot to searches", core.MinMeaningSlots)},
+			Description: fmt.Sprintf("How many meaning slots a process has, a whole number of at least %d. A search by meaning holds one slot from its embedding until its page is read, and a related-item check holds one for each of its embedding and its meaning reads. "+
+				"A search that finds every slot held waits up to 2 s for one and then answers by its words alone, marked `degraded: \"embedder_unavailable\"`. "+
+				"Related-item checks use at most all but one of the slots, so with a single slot none of them could search by meaning. "+
+				"The holder of a slot can have %d connections of the shared pool at once, so a process whose roles include `api` refuses to start where this setting times %[2]d is above `DISPATCH_POOL_SIZE_SHARED`, less the %[3]d connections of the background index builds where they also include `worker`. "+
+				"With this setting unset, such a process starts and logs a warning. Any other value refuses startup. Read once at boot.", core.MinMeaningSlots, searchkit.MeaningSlotConnections, store.IndexBuildConnections)},
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 		{Name: "DISPATCH_FILE_SEARCH", Default: "`off`", Required: "no",
 			Description: "Which uploaded text files a search finds by the words in them. `off` writes no file to the search table; `uploads` writes each file whose text Dispatch reads from now on: a new file, a new version, and an older file whose text it has not read yet. That holds from the moment every live process runs with it, and a file uploaded before that moment can stay out until `all`. `all` also writes, one at a time in the background, every text file that the search table lacks, once every live process serves the same build. Dispatch reads and stores the text of files at every value, so `all` later brings in the files that `off` and `uploads` left out. A lower value stops the writes that it leaves out, and files already in the search table can stay there. Read once at boot; any value but `off`, `uploads` or `all` stops the boot."},
+		{Name: searchKeywordListSetting, Default: "`kinds`", Required: "no",
+			Description: fmt.Sprintf("Which keyword list a search of the present ranks. `one` makes one list over every kind that the search asks for: the best %[1]d items that the reader may read, or the best %[2]d of each kind where the search names some of the five kinds, each by its exact score, and of equal scores the newest first. Where the search has a condition or a filter, where its projects hold fewer than %[3]d items, or where a restricted member's search names no project (`DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED`), each kind first gives its best %[2]d by the kind's own word statistics, and the list is made of those, so it then holds at most %[2]d of a kind. `kinds` makes a list of the best %[2]d of each kind and gives the exact score to the best %[4]d of each. "+
+				"With `one`, a server that ranks without pg_textsearch, and one whose index over every kind is missing or still being built, reads as with `kinds`. One whose fill of `search_items_bm25_terms` is not done, or whose table `search_items_unwritten` is missing, makes the lists of `kinds` too, but still chooses its index by the number of items in the projects that the reader may read. To turn `one` on, set it for the `worker` role first, and for the other roles once that worker's first pass has written the keyword indexes out; to turn it off, set the `worker` role last. Only a worker with `one` writes them out often, at 200 saved items or after ten minutes, and one with `kinds` does so at 5,000. Beside such a worker the one list can score a row too low and miss it, such as one that a key fill moved, and it scores up to 5,000 saved rows one by one. Read once at boot; any other value stops the boot.",
+				core.SearchKeywordListRows, contracts.SearchKindDepth, core.SearchKeywordListWideRows, searchkit.SearchBM25RescoreDepth)},
+		{Name: searchKeywordListRestrictedSetting, Default: "`kinds`", Required: "no",
+			Description: "Which keyword list Dispatch ranks for one kind of search, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`: the search of a restricted member that names no project. A restricted member is a person whose member kind is `restricted`: they see only the projects that they own and those whose access list names them or one of their groups, and no other project, not even a public one. `kinds` keeps for that search the lists of `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, `one` gives it the one list. " +
+				"A restricted member who names projects gets the one list like everybody else, and so does everybody who is not a restricted member, also where some project is private to others. So no project that is added or made private changes the list of anybody. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing. Read once at boot; any other value stops the boot."},
 	},
 })
+
+func searchOneKeywordList(env settingValues, name string) (bool, error) {
+	switch value := env.get(name); value {
+	case "", "kinds":
+		return false, nil
+	case "one":
+		return true, nil
+	default:
+		return false, fmt.Errorf("%s=%q (expected one or kinds)", name, value)
+	}
+}
+
+func checkMeaningSlotConnections(boot bootConfig, problems *settingProblems) {
+	const poolSetting = "DISPATCH_POOL_SIZE_SHARED"
+	if !boot.Roles.Has(roles.API) || problems.has(meaningSlotsSetting, poolSetting) {
+		return
+	}
+	pool, names := defaultSharedPoolSize, []string{meaningSlotsSetting}
+	if size := boot.PoolSizes.Shared; size != nil {
+		pool, names = *size, append(names, poolSetting)
+	}
+	setting := "of " + poolSetting
+	if boot.Roles.Has(roles.Worker) {
+		pool -= store.IndexBuildConnections
+		setting = fmt.Sprintf("that %s leaves the shared pool beside the %d of the background index builds", poolSetting, store.IndexBuildConnections)
+	}
+	slots := cmp.Or(boot.MeaningSlots, core.DefaultMeaningSlots)
+	switch {
+	case slots <= pool/searchkit.MeaningSlotConnections:
+	case boot.MeaningSlots == 0:
+		problems.logger.Warn("dispatch: the default meaning slots can hold more connections than the shared pool has",
+			"slots", slots, "connections_per_slot", searchkit.MeaningSlotConnections, "shared_pool", pool)
+	default:
+		problems.group("invalid", fmt.Errorf("%s=%d: the holder of a slot can have %d connections at once, so %[2]d slots can hold more than the %[4]d %[5]s: lower the slots, or give the pool at least %[3]d connections for each",
+			meaningSlotsSetting, slots, searchkit.MeaningSlotConnections, pool, setting), names...)
+	}
+}

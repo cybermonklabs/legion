@@ -179,24 +179,24 @@ func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
 	for _, document := range documents {
 		t.Run(document.name, func(t *testing.T) {
 			t.Parallel()
-			for _, marked := range []bool{false, true} {
+			for _, marks := range []int{0, 12, 47, 80} {
 				name := document.name
-				if marked {
-					name += " marked"
+				if marks > 0 {
+					name = fmt.Sprintf("%s at %d marks", document.name, marks)
 				}
 				tree, err := Parse(document.markdown)
 				if err != nil {
 					t.Fatalf("%s: %v", name, err)
 				}
-				if marked {
-					placeAnchorMarks(tree, 47, 47)
+				if marks > 0 {
+					placeAnchorMarks(tree, marks, int64(marks))
 				}
 				_, frag := writeTree(t, tree)
 				ranges, err := assertYTextRangesMatchFrozen(t, name, frag)
 				if err != nil {
 					t.Fatalf("%s: a document Update wrote is refused: %v", name, err)
 				}
-				if !document.realSize || !marked {
+				if !document.realSize || marks == 0 {
 					continue
 				}
 				formatted := false
@@ -358,28 +358,4 @@ func TestYTextRangesMatchesFrozenOnRefusals(t *testing.T) {
 			t.Fatalf("refused with %v, want ErrSchema", err)
 		}
 	})
-}
-
-func TestYTextRangesMatchesFrozenOnAnchorCorpus(t *testing.T) {
-	t.Parallel()
-	for _, document := range anchorCorpusMarkdown(t) {
-		t.Run(document.name, func(t *testing.T) {
-			checked := 0
-			for _, count := range []int{12, 47, 80} {
-				tree, err := Parse(document.markdown)
-				if err != nil {
-					t.Skipf("%s: Parse refused it (%T)", document.name, err)
-				}
-				placeAnchorMarks(tree, count, int64(count))
-				doc := crdt.New()
-				frag := doc.GetXmlFragment("prosemirror")
-				if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, frag, tree) }); err != nil {
-					t.Skipf("%s at %d marks: Update refused it (%T)", document.name, count, err)
-				}
-				ranges, _ := assertYTextRangesMatchFrozen(t, fmt.Sprintf("%s at %d marks", document.name, count), frag)
-				checked += len(ranges)
-			}
-			t.Logf("%s: %d Yjs texts checked", document.name, checked)
-		})
-	}
 }

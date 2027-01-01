@@ -170,26 +170,6 @@ func (g *listedProofGate) IssueEvent(ctx context.Context, key string, id int64) 
 	return nil, false, errors.New("dispatch: the read of the event timed out")
 }
 
-func (g *listedProofGate) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
-	events, err := g.Client.EventsAfter(ctx, key, after)
-	if err != nil {
-		return dispatch.EventPage{}, err
-	}
-	page := dispatch.EventPage{Last: after}
-	for _, raw := range events {
-		var head struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &head); err != nil {
-			return dispatch.EventPage{}, err
-		}
-		if head.Seq > after {
-			page.Events, page.Last = append(page.Events, raw), head.Seq
-		}
-	}
-	return page, nil
-}
-
 const (
 	listedRetrySecondListing = "a second listing at 7"
 	listedRetryQueueFull     = "both slots held"
@@ -214,18 +194,7 @@ func owedListedReplay(q *taskIssueQueue, issue string) ([]int64, int) {
 
 func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Issue, arm string) {
 	t.Helper()
-	barrier := make(chan struct{})
-	apply := r.queue.apply
-	r.queue.apply = func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if hint.Kind == listedProofBarrier {
-			select {
-			case <-barrier:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return apply(ctx, snapshot, hint)
-	}
+	r.listing(5, false)
 	gate := &listedProofGate{Client: r.w.dispatch, event: 1006, reached: make(chan struct{}), release: make(chan struct{}), failed: make(chan struct{})}
 	r.w.dispatch = gate
 	r.listOnly(7, false, writeChild)
@@ -233,15 +202,12 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 	select {
 	case <-gate.reached:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("the issue worker read no notice at 6 within 30s of the listing at 7 that proved the move at 5")
+		t.Fatalf("the issue worker read no notice at 6 within 30s of the listing at 7 after readmission at 5")
 	}
 	moved := r.child()
-	if moved.StoppedBy != listedProofSource || moved.StopSeq != 6 || moved.Generation != child.Generation+1 || moved.ReadmittedSeq != 5 ||
-		moved.LastDispatchSeq != 5 || r.starts() != 0 || !r.taken(6) || r.receipt() != 9 {
-		t.Fatalf("%s while its notice at 6 is read = stopped by %q at %d, generation %d, re-admitted at %d, cursor %d, %d start rows, notice at 6 taken %t, receipt of %s at %d; "+
-			"want the run the move at 5 opened (generation %d) held by %s at its notice at 6, taken from the history the issue worker read after that move, with the receipt at 9, the cursor at 5 and no start",
-			writeChild, moved.StoppedBy, moved.StopSeq, moved.Generation, moved.ReadmittedSeq, moved.LastDispatchSeq, r.starts(), r.taken(6), listedProofSource, r.receipt(),
-			child.Generation+1, listedProofSource)
+	if moved.ReadmittedSeq != 5 || moved.LastDispatchSeq != 5 || moved.StoppedBy != "" || moved.Generation <= child.Generation {
+		t.Fatalf("%s while its notice at 6 is read = generation %d, re-admitted at %d, cursor %d, stopped by %q; want the run the move at 5 opened, at cursor 5",
+			writeChild, moved.Generation, moved.ReadmittedSeq, moved.LastDispatchSeq, moved.StoppedBy)
 	}
 	if arm == listedRetrySecondListing {
 		r.listOnly(7, false, writeChild)
@@ -251,11 +217,9 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 			t.Fatalf("the second listing of %s at 7 waited for the issue worker's read of its notice at 6", writeChild)
 		default:
 		}
-		if got := r.child(); got.LastDispatchSeq != 5 || got.StoppedBy != listedProofSource || got.StopSeq != 6 || got.Generation != moved.Generation ||
-			r.starts() != 0 || !r.taken(6) || r.receipt() != 9 {
-			t.Fatalf("%s after the second listing at 7 = cursor %d, stopped by %q at %d, generation %d (%d while the notice is read), %d start rows, notice at 6 taken %t, receipt %d; "+
-				"want it as it stood while the notice is read: the cursor left at 5, held by %s at 6 in the same run, no start, the receipt at 9",
-				writeChild, got.LastDispatchSeq, got.StoppedBy, got.StopSeq, got.Generation, moved.Generation, r.starts(), r.taken(6), r.receipt(), listedProofSource)
+		if got := r.child(); got.LastDispatchSeq != 5 || got.StoppedBy != "" {
+			t.Fatalf("%s after the second listing at 7 = cursor %d, stopped by %q; want the cursor left at 5, before the notice at 6 the issue worker has not taken",
+				writeChild, got.LastDispatchSeq, got.StoppedBy)
 		}
 	}
 	close(gate.release)
@@ -273,6 +237,15 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		if arm == listedRetryOneSlotFree {
 			held = 1
 		}
+		barrier := make(chan struct{})
+		r.queue.prepare = func(ctx context.Context, _ string) error {
+			select {
+			case <-barrier:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
 		for range held {
 			if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: listedProofBarrier, Event: 1007, Revision: 7}, nil) {
 				t.Fatalf("the issue worker took no hint to hold one of the slots of %s", writeChild)
@@ -283,6 +256,15 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		if want := map[string][]int64{listedRetryQueueFull: {1006}, listedRetryOneSlotFree: nil}[arm]; !slices.Equal(events, want) || reads != 0 {
 			t.Fatalf("%s after the retry with %d of its 2 slots held = events %v owed, %d reads owed; want events %v owed and no read from the cursor",
 				writeChild, held, events, reads, want)
+		}
+		r.queue.mu.Lock()
+		queued := 0
+		if pending := r.queue.issues[writeChild]; pending != nil {
+			queued = pending.count
+		}
+		r.queue.mu.Unlock()
+		if queued != 2 {
+			t.Fatalf("%s has %d queued reads after retrying with %d of its slots held, want both slots occupied", writeChild, queued, held)
 		}
 		close(barrier)
 		testwait.Eventually(t, "the issue worker runs the hints that held its slots", idle)
@@ -300,13 +282,25 @@ func requireNoticeRetriedByEvent(t *testing.T, r listedProofRig, child record.Is
 		if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, true); err != nil {
 			t.Fatalf("the boot listing of %s at 7: %v", writeChild, err)
 		}
-		r.settle()
 		testwait.Eventually(t, "the issue worker runs what the boot listing hands it", idle)
+		if root := readIssue(t, r.w.pool, writeRoot); root == nil || root.Phase != phase.AwaitingChildren {
+			t.Fatalf("the retained root before paying the owed pass = %+v, want it awaiting children", root)
+		}
+		r.settle()
+		if root := readIssue(t, r.w.pool, writeRoot); root == nil || root.Phase != phase.Implementing {
+			t.Fatalf("the retained root after paying the owed pass = %+v, want it back at implementing", root)
+		}
 	}
 	r.queue.retry(t.Context())
 	testwait.Eventually(t, "the issue worker runs the retry", idle)
 	got := r.child()
-	bySeq, taken := r.receipt(), r.taken(6)
+	var bySeq int64
+	var taken bool
+	if err := r.w.pool.QueryRow(t.Context(), `select coalesce((select by_seq from issue_stops_seen where issue = $1 and by_key = $2), 0),
+		exists (select 1 from processed_events where source = 'dispatch' and event_id = $3)`,
+		writeChild, listedProofSource, intake.DispatchEventID(1006)).Scan(&bySeq, &taken); err != nil {
+		t.Fatalf("read the receipt and the fence of the notice at 6 of %s: %v", writeChild, err)
+	}
 	if got.StoppedBy != listedProofSource || bySeq != 9 || !taken || got.Generation != moved.Generation {
 		t.Fatalf("%s after the retry = stopped by %q, receipt of %s at %d, notice at 6 taken %t, generation %d (%d after the move at 5); want the notice at 6 settled at its own event: held by %s, its receipt at 9, in the run the move at 5 opened",
 			writeChild, got.StoppedBy, listedProofSource, bySeq, taken, got.Generation, moved.Generation, listedProofSource)
@@ -365,6 +359,14 @@ func TestAListingLeavesAStopAfterTheMoveItProvesToTheIssueWorker(t *testing.T) {
 
 			if tc.workerFirst {
 				r.edit(7)
+				applied, err := intake.Applied(t.Context(), r.w.pool, "dispatch", []string{intake.DispatchEventID(1006)})
+				if err != nil {
+					t.Fatalf("read whether the issue worker took the notice at 6: %v", err)
+				}
+				if got := r.child(); applied[intake.DispatchEventID(1006)] || got.Generation != child.Generation || got.StoppedBy != "" {
+					t.Fatalf("%s after the edit at 7 and before the listing = notice at 6 taken %t, generation %d, stopped by %q; want the closed run at generation %d and the notice left for the run the move at 5 opens",
+						writeChild, applied[intake.DispatchEventID(1006)], got.Generation, got.StoppedBy, child.Generation)
+				}
 			}
 			r.listing(7, false)
 			if tc.notice > 5 {
@@ -742,4 +744,417 @@ func TestAStopNoticeThatWaitedIsTakenOnceAParkPassesTheMoveItWaitedFor(t *testin
 			}
 		})
 	}
+}
+
+func TestAStopNoticeWhoseRetryFailsAfterThePark(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		park string
+	}{
+		{name: "a listing at 7 shows the park", park: "listing"},
+		{name: "the issue worker takes the park at 7, and its hint comes again", park: "worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			done := listedProofDone()
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(3, listedProofPerson, record.DoneStatus, false),
+				listedProofComment(4),
+				listedProofMove(5, listedProofPerson, "todo", false),
+				listedProofNotice(6, 9),
+				listedProofMove(7, listedProofPerson, "backlog", false),
+			}, done)
+			r.notice(6)
+			if got := r.child(); got.StoppedBy != "" || got.LastDispatchSeq != 3 || r.taken(6) {
+				t.Fatalf("%s after its notice at 6 = stopped by %q, cursor %d, notice taken %t; want the notice left untaken for the move at 5 its record has not taken",
+					writeChild, got.StoppedBy, got.LastDispatchSeq, r.taken(6))
+			}
+			var failed atomic.Bool
+			t.Cleanup(intake.UseTestHooks(intake.TestHooks{BeforeTransaction: func(ctx context.Context, source, id string, _ intake.Fact) error {
+				if source != "dispatch" || id != intake.DispatchEventID(1006) || failed.Load() {
+					return nil
+				}
+				var cursor int64
+				if err := r.w.pool.QueryRow(ctx, `select last_dispatch_seq from issues where key = $1`, writeChild).Scan(&cursor); err != nil || cursor < 7 {
+					return nil
+				}
+				failed.Store(true)
+				return errors.New("the transaction of the notice at 6 failed after the park at 7 committed")
+			}}))
+			r.snaps.mu.Lock()
+			r.snaps.snapshot.Revision, r.snaps.snapshot.Status = 7, "backlog"
+			r.snaps.mu.Unlock()
+			park := func() {
+				if tc.park == "worker" {
+					if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1007, Revision: 7, Lifecycle: true}, nil) {
+						t.Fatalf("the issue worker took no hint of the park of %s at 7", writeChild)
+					}
+					return
+				}
+				under := writeRoot
+				summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "backlog", Rank: "B",
+					Parent: &under, LastSeq: 7}
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("the listing of %s at 7: %v", writeChild, err)
+				}
+				r.settle()
+			}
+			drained := func(what string) {
+				testwait.Eventually(t, what, func() bool {
+					r.queue.mu.Lock()
+					defer r.queue.mu.Unlock()
+					return len(r.queue.issues) == 0
+				})
+			}
+			park()
+			drained("the issue worker runs what the park at 7 hands it")
+			if got := r.child(); !failed.Load() || got.LastDispatchSeq != 7 || r.taken(6) {
+				t.Fatalf("%s after the park at 7 = cursor %d, notice at 6 taken %t, its retry failed %t; want the park taken at cursor 7 and the retry of the notice at 6 failed once",
+					writeChild, got.LastDispatchSeq, r.taken(6), failed.Load())
+			}
+			if tc.park == "worker" {
+				park()
+				drained("the issue worker runs the park at 7 again")
+			}
+			r.queue.retry(t.Context())
+			drained("the issue worker runs the paced retry")
+			got := r.child()
+			if !r.taken(6) || r.receipt() != 9 {
+				t.Fatalf("%s after the paced retry = cursor %d, status %s, Dispatch status %s, stopped by %q at %d, generation %d, notice at 6 taken %t, receipt of %s at %d, a retry owed %t; "+
+					"want the notice at 6 taken at its own event, with its receipt at 9, though its retry failed after the park at 7 passed the move at 5",
+					writeChild, got.LastDispatchSeq, got.Status, got.DispatchStatus, got.StoppedBy, got.StopSeq, got.Generation,
+					r.taken(6), listedProofSource, r.receipt(), r.queue.owesRetry())
+			}
+		})
+	}
+}
+
+func listedSessionMove(seq int64, actor dispatch.Actor, status, role string) json.RawMessage {
+	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}, "changed": []string{"status"}}
+	if role != "" {
+		payload["status_role"] = role
+	}
+	return issueEvent(writeChild, seq, "issue.updated", actor, payload)
+}
+
+// TestAListingReplaysASessionsOwnTodoOfAChildItParked: session A parks writeChild at 2, and the
+// listing takes that park. The daemon misses A's todo at 3 and a backlog at 4, and a listing shows
+// backlog at 4. The listing replays A's todo through the custody write the issue worker runs for it
+// (record.ResumeOwnStop), so A's stop ends at 3 and the hold the listing then takes is the park at 4
+// in its mover's name, as the delivered events give it. Session B's own todo at 5 resumes the child.
+// A person's or the controller's backlog at 4 still holds after the same listing, and B's todo at 5
+// does not clear it.
+func TestAListingReplaysASessionsOwnTodoOfAChildItParked(t *testing.T) {
+	t.Parallel()
+	sessionA, sessionB := dispatch.Actor{Kind: "session", ID: "ses_a"}, dispatch.Actor{Kind: "session", ID: "ses_b"}
+	for _, tc := range []struct {
+		name    string
+		parks   dispatch.Actor
+		role    string
+		actor   string
+		resumed bool
+	}{
+		{name: "a second session's park and its own todo", parks: sessionB, actor: "session:ses_b", resumed: true},
+		{name: "a person's park after the session's todo", parks: listedProofPerson, actor: "user:a-person"},
+		{name: "the controller's park after the session's todo", parks: dispatch.Actor{Kind: "session", ID: "ses_controller"},
+			role: "controller", actor: record.StopActorController},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, client, _ := writeBoard(t, "backlog", 2, []json.RawMessage{listedSessionMove(2, sessionA, "backlog", "")}, nil)
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if hold := backlogStopHoldOf(t, w.pool, writeChild); hold.by != writeChild || hold.actor != "session:ses_a" || hold.seq != 2 {
+				t.Fatalf("the listing at 2 held %s by %q as %q at %d, want by itself as session:ses_a at 2", writeChild, hold.by, hold.actor, hold.seq)
+			}
+
+			// The rig's Dispatch hands out its stored log itself, which a listing may reorder in place:
+			// each step stores the whole log afresh, as Dispatch answers it.
+			moves := func(later ...json.RawMessage) []json.RawMessage {
+				return append([]json.RawMessage{listedSessionMove(2, sessionA, "backlog", ""), listedSessionMove(3, sessionA, "todo", ""),
+					listedSessionMove(4, tc.parks, "backlog", tc.role)}, later...)
+			}
+			client.logs[writeChild] = moves()
+			client.listed[1].LastSeq = 4
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if hold := backlogStopHoldOf(t, w.pool, writeChild); hold.by != writeChild || hold.actor != tc.actor || hold.seq != 4 {
+				t.Fatalf("the listing at 4 held %s by %q as %q at %d, want by itself as %q at 4", writeChild, hold.by, hold.actor, hold.seq, tc.actor)
+			}
+
+			client.logs[writeChild] = moves(listedSessionMove(5, sessionB, "todo", ""))
+			client.listed[1].LastSeq, client.listed[1].Status = 5, "todo"
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			hold, child := backlogStopHoldOf(t, w.pool, writeChild), readIssue(t, w.pool, writeChild)
+			if tc.resumed {
+				if hold.by != "" || child.DispatchStatus != "todo" || child.LastDispatchSeq != 5 {
+					t.Fatalf("session B's todo at 5 left %s held by %q as %q at %d, at %s revision %d; want no hold, at todo revision 5",
+						writeChild, hold.by, hold.actor, hold.seq, child.DispatchStatus, child.LastDispatchSeq)
+				}
+				return
+			}
+			if hold.by != writeChild || hold.actor != tc.actor || hold.seq != 4 {
+				t.Fatalf("session B's todo at 5 left %s held by %q as %q at %d, want the park at 4 by %q still holding",
+					writeChild, hold.by, hold.actor, hold.seq, tc.actor)
+			}
+		})
+	}
+}
+
+// TestAListingKeepsAParkAfterASessionsMissedTodoThatALaterMoveLeaves: session A parks writeChild at
+// 2, and the listing takes that park. The daemon misses A's todo at 3, a backlog at 4 and a person's
+// in_progress at 5, and a listing shows in_progress at 5. The listing ends A's stop and takes the park
+// at 4 in its mover's name, as the delivered events give it, and starts no work. Session B's own todo
+// at 6 then resumes the child only where B made that park.
+func TestAListingKeepsAParkAfterASessionsMissedTodoThatALaterMoveLeaves(t *testing.T) {
+	t.Parallel()
+	sessionA, sessionB := dispatch.Actor{Kind: "session", ID: "ses_a"}, dispatch.Actor{Kind: "session", ID: "ses_b"}
+	for _, tc := range []struct {
+		name    string
+		parks   dispatch.Actor
+		role    string
+		actor   string
+		resumed bool
+	}{
+		{name: "a second session's park and its own todo", parks: sessionB, actor: "session:ses_b", resumed: true},
+		{name: "a person's park after the session's todo", parks: listedProofPerson, actor: "user:a-person"},
+		{name: "the controller's park after the session's todo", parks: dispatch.Actor{Kind: "session", ID: "ses_controller"},
+			role: "controller", actor: record.StopActorController},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, client, _ := writeBoard(t, "backlog", 2, []json.RawMessage{listedSessionMove(2, sessionA, "backlog", "")}, nil)
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			moves := func(later ...json.RawMessage) []json.RawMessage {
+				return append([]json.RawMessage{listedSessionMove(2, sessionA, "backlog", ""), listedSessionMove(3, sessionA, "todo", ""),
+					listedSessionMove(4, tc.parks, "backlog", tc.role), listedSessionMove(5, listedProofPerson, "in_progress", "")}, later...)
+			}
+			client.logs[writeChild] = moves()
+			client.listed[1].LastSeq, client.listed[1].Status = 5, "in_progress"
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			hold, child := backlogStopHoldOf(t, w.pool, writeChild), readIssue(t, w.pool, writeChild)
+			if hold.by != writeChild || hold.actor != tc.actor || hold.seq != 4 || record.InWorkflow(*child) {
+				t.Fatalf("the listing at 5 left %s held by %q as %q at %d, in workflow %t (%s/%s gen %d); want held by itself as %q at 4, out of the workflow",
+					writeChild, hold.by, hold.actor, hold.seq, record.InWorkflow(*child), child.Phase, child.Status, child.Generation, tc.actor)
+			}
+
+			client.logs[writeChild] = moves(listedSessionMove(6, sessionB, "todo", ""))
+			client.listed[1].LastSeq, client.listed[1].Status = 6, "todo"
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			hold, child = backlogStopHoldOf(t, w.pool, writeChild), readIssue(t, w.pool, writeChild)
+			if tc.resumed {
+				if hold.by != "" || child.DispatchStatus != "todo" || child.LastDispatchSeq != 6 {
+					t.Fatalf("session B's todo at 6 left %s held by %q as %q at %d, at %s revision %d; want no hold, at todo revision 6",
+						writeChild, hold.by, hold.actor, hold.seq, child.DispatchStatus, child.LastDispatchSeq)
+				}
+				return
+			}
+			if hold.by != writeChild || hold.actor != tc.actor || hold.seq != 4 {
+				t.Fatalf("session B's todo at 6 left %s held by %q as %q at %d, want the park at 4 by %q still holding",
+					writeChild, hold.by, hold.actor, hold.seq, tc.actor)
+			}
+		})
+	}
+}
+
+// TestAListingTakesASessionsMissedOwnTodoOfAChildItParkedAtItsOwnEvent: on the native route, the
+// issue worker takes a park of writeChild at 2, and the daemon misses a todo at 3 that a listing at 3
+// shows. Where session A parked the child and A's own todo follows, the listing leaves that todo to
+// the issue worker at its own event, whose custody write ends A's stop (record.ResumeOwnStop): the
+// child re-enters the workflow at revision 3. A's todo does not clear a person's park, and session
+// B's todo does not clear A's.
+func TestAListingTakesASessionsMissedOwnTodoOfAChildItParkedAtItsOwnEvent(t *testing.T) {
+	t.Parallel()
+	sessionA, sessionB := dispatch.Actor{Kind: "session", ID: "ses_a"}, dispatch.Actor{Kind: "session", ID: "ses_b"}
+	for _, tc := range []struct {
+		name    string
+		parks   dispatch.Actor
+		todo    dispatch.Actor
+		actor   string
+		resumed bool
+	}{
+		{name: "the session's own todo", parks: sessionA, todo: sessionA, resumed: true},
+		{name: "a session's todo after a person's park", parks: listedProofPerson, todo: sessionA, actor: "user:a-person"},
+		{name: "another session's todo", parks: sessionA, todo: sessionB, actor: "session:ses_a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parent := writeRoot
+			child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Implementing,
+				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1, HandedOver: true,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(1, listedProofPerson, "in_progress", true, "title"),
+				listedProofMove(2, tc.parks, "backlog", true),
+				listedProofMove(3, tc.todo, "todo", true),
+			}, child, liveProofRoot())
+			idle := func() bool { r.queue.mu.Lock(); defer r.queue.mu.Unlock(); return len(r.queue.issues) == 0 }
+			r.snaps.mu.Lock()
+			r.snaps.snapshot.Status, r.snaps.snapshot.Revision, r.snaps.snapshot.Labeled = "backlog", 2, true
+			r.snaps.mu.Unlock()
+			if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Kind: "issue.updated", Event: 1002, Revision: 2, Lifecycle: true}, nil) {
+				t.Fatal("the issue worker refused the park's notification")
+			}
+			testwait.Eventually(t, "the issue worker takes the park", idle)
+			if got := r.child(); got.StoppedBy != writeChild || got.StopSeq != 2 {
+				t.Fatalf("the park at 2 left %s held by %q at %d, want by itself at 2", writeChild, got.StoppedBy, got.StopSeq)
+			}
+
+			r.snaps.mu.Lock()
+			r.snaps.snapshot.Status = "todo"
+			r.snaps.mu.Unlock()
+			r.listing(3, true)
+			r.settle()
+			testwait.Eventually(t, "the issue worker takes the listed todo", idle)
+			got := r.child()
+			if tc.resumed {
+				if got.StoppedBy != "" || !record.InWorkflow(got) || got.LastDispatchSeq != 3 || got.Generation != 2 {
+					t.Fatalf("the listing at 3 left %s held by %q, in workflow %t at revision %d, generation %d; want no hold, in the workflow at revision 3, generation 2",
+						writeChild, got.StoppedBy, record.InWorkflow(got), got.LastDispatchSeq, got.Generation)
+				}
+				return
+			}
+			if actor := backlogStopActor(t, r.w.pool, writeChild); got.StoppedBy != writeChild || actor != tc.actor || record.InWorkflow(got) {
+				t.Fatalf("the listing at 3 left %s held by %q as %q, in workflow %t; want the park at 2 by %q still holding",
+					writeChild, got.StoppedBy, actor, record.InWorkflow(got), tc.actor)
+			}
+		})
+	}
+}
+
+// TestASessionsTodoOfATreeRootItParkedClearsNoStopFromAListing: a tree root whose Dispatch issue has a
+// foreign parent is bound to no task of a parent's plan, so live delivery refuses a session's resume
+// of it (sessionResumesOwnStop). A listing that replays the session's todo refuses it too; the same
+// todo of a child of the tree names the session.
+func TestASessionsTodoOfATreeRootItParkedClearsNoStopFromAListing(t *testing.T) {
+	t.Parallel()
+	foreign, root := "OTHER-7", writeRoot
+	todo := intake.DispatchIssue{Key: writeChild, Status: "todo", StatusChanged: true, ActorSession: "ses_a"}
+	for _, tc := range []struct {
+		name  string
+		issue record.Issue
+		mover string
+	}{
+		{name: "a tree root with a foreign parent", issue: record.Issue{Key: writeChild, Tree: writeChild, Parent: &foreign}},
+		{name: "a child of the tree", issue: record.Issue{Key: writeChild, Tree: writeRoot, Parent: &root}, mover: "session:ses_a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.issue.StoppedBy, tc.issue.StopSeq = writeChild, 2
+			if got := sessionTodoActor(tc.issue, todo, 3); got != tc.mover {
+				t.Fatalf("the session's todo at 3 of %s held by itself at 2 names %q, want %q", tc.name, got, tc.mover)
+			}
+		})
+	}
+}
+
+func TestALabelRemovalListingTakesAStopNoticeThatWaited(t *testing.T) {
+	t.Run("the notice applies after the fallback advances the cursor", func(t *testing.T) {
+		testLabelRemovalListingNotice(t, false)
+	})
+	t.Run("the notice remains owed when the fallback's descendant wake fails", func(t *testing.T) {
+		testLabelRemovalListingNotice(t, true)
+	})
+}
+
+func testLabelRemovalListingNotice(t *testing.T, failWake bool) {
+	t.Helper()
+	child := listedProofDone()
+	child.Status, child.DispatchStatus, child.Phase = "in_progress", "in_progress", phase.Implementing
+	child.LastDispatchSeq, child.HandedOver = 2, true
+	closed := func(seq int64, labels []string) json.RawMessage {
+		return issueEvent(writeChild, seq, "issue.closed", listedProofPerson, map[string]any{
+			"key": writeChild, "title": writeChild, "status": record.DoneStatus, "parent": writeRoot,
+			"rank": "B", "labels": labels, "changed": []string{"status", "closed_at", "labels"},
+		})
+	}
+	r := newListedProofRig(t, []json.RawMessage{
+		closed(3, []string{dispatch.LegionLabel}),
+		listedProofMove(4, listedProofPerson, "in_progress", true),
+		listedProofNotice(5, 9),
+		closed(6, []string{}),
+		listedProofMove(7, listedProofPerson, "in_progress", false),
+	}, child)
+	if _, err := r.w.pool.Exec(t.Context(), `insert into dispatch_issue_refills (project) values ($1)
+		on conflict (project) do update set refilled_at = null`, child.Project); err != nil {
+		t.Fatalf("mark the project for boot refill: %v", err)
+	}
+	under := writeRoot
+	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: record.DoneStatus,
+		Rank: "B", Parent: &under, HandedOver: true, Labels: []string{dispatch.LegionLabel}, LastSeq: 3}
+	if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, true); err != nil {
+		t.Fatalf("refill the Dispatch mirror at the missed close: %v", err)
+	}
+	if got := r.child(); r.mirrored() != record.DoneStatus || got.LastDispatchSeq != 2 || got.StoppedBy != "" {
+		t.Fatalf("after boot refill at 3 = mirror %q, cursor %d, holder %q; want done in the mirror, cursor 2 and no holder",
+			r.mirrored(), got.LastDispatchSeq, got.StoppedBy)
+	}
+	r.notice(5)
+	if got := r.child(); got.LastDispatchSeq != 2 || got.StoppedBy != "" || r.taken(5) || r.receipt() != 0 {
+		t.Fatalf("after notice at 5 = cursor %d, holder %q, notice taken %t, receipt %d; want cursor 2 and the notice untaken",
+			got.LastDispatchSeq, got.StoppedBy, r.taken(5), r.receipt())
+	}
+
+	var wake *listedProofFailWake
+	if failWake {
+		const descendant = "CAPTURE-873"
+		member := listedProofDone()
+		parent := writeChild
+		member.Key, member.Title, member.Parent = descendant, descendant, &parent
+		putOutboxIssue(t, r.w.pool, r.w.records, member)
+		wake = &listedProofFailWake{Store: r.w.records, descendant: descendant}
+		r.w.records = wake
+	}
+
+	r.snaps.mu.Lock()
+	r.snaps.snapshot.Revision, r.snaps.snapshot.Status, r.snaps.snapshot.Labeled = 7, "in_progress", false
+	r.snaps.mu.Unlock()
+	summary.Status, summary.HandedOver, summary.Labels, summary.LastSeq = "in_progress", false, nil, 7
+	if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+		t.Fatalf("list the reopened child without a Legion label: %v", err)
+	}
+	if wake != nil {
+		if got := r.child(); !wake.failed.Load() || got.LastDispatchSeq != 7 || got.HandedOver || r.taken(5) || r.receipt() != 0 {
+			t.Fatalf("after the failed descendant wake = failure injected %t, cursor %d, handed over %t, taken %t, receipt %d; want cursor 7, no label and notice 5 still owed",
+				wake.failed.Load(), got.LastDispatchSeq, got.HandedOver, r.taken(5), r.receipt())
+		}
+		r.queue.retry(t.Context())
+		testwait.Eventually(t, "the issue worker runs the retry after the label removal", func() bool {
+			r.queue.mu.Lock()
+			defer r.queue.mu.Unlock()
+			return len(r.queue.issues) == 0
+		})
+	}
+	if got := r.child(); got.LastDispatchSeq != 7 || got.HandedOver || !r.taken(5) || r.receipt() != 9 {
+		t.Fatalf("after the unlabelled listing = cursor %d, handed over %t, notice at 5 taken %t, receipt %d; want cursor 7, no label and receipt 9 for notice 5",
+			got.LastDispatchSeq, got.HandedOver, r.taken(5), r.receipt())
+	}
+}
+
+type listedProofFailWake struct {
+	record.Store
+	descendant string
+	failed     atomic.Bool
+}
+
+func (s *listedProofFailWake) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	if key == s.descendant && !s.failed.Load() {
+		child, err := s.Store.Issue(ctx, tx, writeChild)
+		if err != nil {
+			return nil, err
+		}
+		if child != nil && child.LastDispatchSeq == 7 && !child.HandedOver && s.failed.CompareAndSwap(false, true) {
+			return nil, errors.New("reading the descendant after the label removal committed")
+		}
+	}
+	return s.Store.Issue(ctx, tx, key)
 }
