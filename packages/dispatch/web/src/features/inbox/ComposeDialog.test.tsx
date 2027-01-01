@@ -1442,7 +1442,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTES.message)).toBeTruthy();
+    expect(screen.getByText(stoppedSentAgain("your message", "delivered"))).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Send to 2" }).getAttribute("aria-disabled")
     ).toBeNull();
@@ -1459,7 +1459,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTES.comment)).toBeTruthy();
+    expect(screen.getByText(stoppedSentAgain("your comment", "posted"))).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send to 2" })).not.toHaveAttribute("aria-disabled");
     expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue("Status please");
   } finally {
@@ -1805,10 +1805,7 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
     await tick(0);
     const first = keys[0];
     expect(new Set(keys)).toEqual(new Set([first]));
-    expect(screen.getByText(/^Dispatch has not confirmed/).textContent).toBe(
-      "Dispatch has not confirmed your message: it may have been delivered. Sent again within 24 hours of " +
-        "the first try, it is delivered only once. After 24 hours, it can be delivered twice."
-    );
+    expect(screen.getByText(stoppedSentAgain("your message", "delivered"))).toBeVisible();
 
     keys.length = 0;
     await user.click(screen.getByRole("button", { name: "Send to 2" }));
@@ -1929,6 +1926,13 @@ test.each([
     }
   }
 );
+
+function stoppedSentAgain(what: string, made: string): string {
+  return (
+    `Dispatch has not confirmed ${what}: it may have been ${made}. Sent again within 24 hours of ` +
+    `the first try, it is ${made} only once. After 24 hours, it can be ${made} twice.`
+  );
+}
 
 async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): Promise<void> {
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
