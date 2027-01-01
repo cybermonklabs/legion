@@ -496,8 +496,8 @@ const replayMigrationBase = "daemon_migrations_base/state"
 // check was given as the previous release; for a release, it is a commit that main holds. The replay
 // builds the tests outside Bazel, which gives them no runfiles, so runReplayPackage points
 // RUNFILES_DIR at the runfiles directory below base and DAEMON_MIGRATION_BASE_STATE at the state file
-// in it. Without the two files, migrationtest.LoadBase skips its test, and fails it where
-// GITHUB_ACTIONS is true, as on the release runner, on both schemas.
+// in it. Without the two variables, LoadBase skips its test, and fails it where GITHUB_ACTIONS is
+// true; with the variables and without the files, it fails it.
 func writeReplayMigrationBase(base, previous string) error {
 	state := filepath.Join(base, replayRunfiles, filepath.FromSlash(replayMigrationBase))
 	if err := os.MkdirAll(filepath.Dir(state), 0o700); err != nil {
