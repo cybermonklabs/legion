@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -191,10 +192,15 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 		}
 	})
 
-	t.Run("flaky_test_recorded", func(t *testing.T) {
+	t.Run("flaky_test_recorded_with_owner", func(t *testing.T) {
 		r, g, _, finish := testerBuildStaging(t)
 		r.b.Modes[stagingRepo] = mergebot.ModeStage
-		written := captureMainFailureWrites(t, r)
+		var ownerReads []string
+		document, write := newMainFailureDocument(t, r, "flaky-owner@example.test", func(_ context.Context, repo, sha, pkg string) (string, error) {
+			ownerReads = append(ownerReads, repo+" "+sha+" "+pkg)
+			return "", nil
+		})
+		written := captureMainFailureWrites(t, r, write)
 		r.step(t)
 		first := r.first(t)
 		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
@@ -224,6 +230,24 @@ func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
 		if len(*written) == 0 || slices.ContainsFunc(*written, wrong) {
 			t.Fatalf("writes to main's failure document = %+v; want only the flaky batch of the second run, push %d, at the staging commit %s, with first run %d, the base %s and the first run's object %s for %s",
 				*written, s.Pushes[1].N, s.SHA, s.Pushes[0].N, s.BaseSHA, evidence, testerReachedTarget)
+		}
+		pkg, _, _ := strings.Cut(strings.TrimPrefix(testerReachedTarget, "//"), ":")
+		atBase := stagingRepo + " " + s.BaseSHA + " " + pkg
+		if len(ownerReads) == 0 || slices.ContainsFunc(ownerReads, func(read string) bool { return read != atBase }) {
+			t.Fatalf("the owner of %s was read at %q; want it read at the staging's base: %q", testerReachedTarget, ownerReads, atBase)
+		}
+		text := document.text(t)
+		var rows []string
+		for line := range strings.Lines(text) {
+			if strings.HasPrefix(line, "|") && strings.Contains(line, "`"+testerReachedTarget+"`") {
+				rows = append(rows, line)
+			}
+		}
+		run := fmt.Sprintf("%s %s/%d", stagingRepo, s.ID, s.Pushes[1].N)
+		if len(rows) != 1 || !strings.Contains(rows[0], "flaky-owner@example.test") || !strings.Contains(rows[0], evidence) ||
+			!strings.Contains(rows[0], "`"+s.SHA+"`") || !strings.Contains(rows[0], "`"+run+"`") || !strings.Contains(rows[0], "Flaky") {
+			t.Fatalf("main's failure document rows for %s = %q; want one flaky row with its owner, the second run %s, the staging commit %s and the first run's object %s\n%s",
+				testerReachedTarget, rows, run, s.SHA, evidence, text)
 		}
 		requireNoTesterGitHubWrites(t, g)
 	})
@@ -537,16 +561,16 @@ type writtenMainFailures struct {
 	failures map[string]string
 }
 
-func captureMainFailureWrites(t *testing.T, r *stagingRig) *[]writtenMainFailures {
+func captureMainFailureWrites(t *testing.T, r *stagingRig, next func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error) *[]writtenMainFailures {
 	t.Helper()
 	records, ok := r.b.Stagings.(*testerMainFailureStore)
 	if !ok {
 		t.Fatalf("the rig's bot holds %T, not the main failure store of testerBuildStaging", r.b.Stagings)
 	}
 	var written []writtenMainFailures
-	records.Store = r.s.WithMainFailureWriter(func(_ context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
+	records.Store = r.s.WithMainFailureWriter(func(ctx context.Context, repo string, batch mergebot.MainFailureBatch, failures map[string]string) error {
 		written = append(written, writtenMainFailures{repo: repo, batch: batch, failures: maps.Clone(failures)})
-		return nil
+		return next(ctx, repo, batch, failures)
 	})
 	records.realWriter = true
 	return &written

@@ -797,3 +797,55 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 		})
 	}
 }
+
+type mainFailureDocument struct {
+	documents *docs.Service
+	id        string
+}
+
+func (d mainFailureDocument) text(t *testing.T) string {
+	t.Helper()
+	text, err := d.documents.Text(t.Context(), d.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+func newMainFailureDocument(t *testing.T, r *stagingRig, owner string, lastPackageCommit func(context.Context, string, string, string) (string, error)) (mainFailureDocument, func(context.Context, string, mergebot.MainFailureBatch, map[string]string) error) {
+	t.Helper()
+	ctx := t.Context()
+	const issue = "TEST-90"
+	if _, err := r.p.Exec(ctx, `insert into projects (key,name,default_assignee,visibility,owner) values('TEST','Test','alice','public','alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.Exec(ctx, `insert into issues (key,project_key,number,title,status,repo,created_by,rank,assignee)
+		values ('TEST-90','TEST',90,'Failures of main','todo','acme/widgets','{"kind":"user","id":"alice"}','U',$1)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	database := &store.Store{Pool: r.p}
+	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	tx, err := r.p.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documents.Join(ctx, tx)
+	defer ledger.Discard()
+	created, _, err := docs.CreateDocument(joined, documents, docs.NewArtifact{
+		Project: new("TEST"), IssueKey: new(issue), RefPrefix: issue, Slug: "main-failures-md", Name: "main-failures.md",
+		CreatedBy: model.Actor{Kind: "user", ID: "alice"},
+	}, "# Failures of main\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
+		t.Fatal(err)
+	}
+	teller := apidelivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: events.NewBroker()})
+	return mainFailureDocument{documents: documents, id: created.ID}, teller.MainFailureWriter(created.ID, lastPackageCommit)
+}
