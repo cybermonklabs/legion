@@ -221,7 +221,7 @@ Dispatch's own hold check answers `401 MEMBERSHIP_HELD` for a hold or `503 IDENT
 Revoked personal tokens, inactive broker tokens and invalid proofs get their own refusals before the hold check.
 If the broker cannot be reached for token introspection or answers introspection with `HOLD_UNCHECKABLE`, Dispatch instead returns `503 BROKER_UNAVAILABLE`.
 A decision Dispatch relays to the broker is a different call: a `503 HOLD_UNCHECKABLE` decision response becomes `503 IDENTITY_UNAVAILABLE` at Dispatch.
-See [`BrokerTokenRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/core/broker_token.go), [`HeldRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/core/held_credentials.go) and [`refuseDecisionRelay`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/credential_requests.go).
+See [`BrokerTokenRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/core/broker_token.go), [`HeldRefusal`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/core/held_credentials.go) and [`refuseDecisionRelay`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/access/credential_requests.go).
 
 An otherwise valid personal token can wait up to two seconds for a refresh after an hour.
 If Google cannot be reached, Dispatch holds the person's credentials from 24 hours after the last confirmation until a refresh confirms them.
@@ -255,7 +255,7 @@ Under the lock, Dispatch rereads the hold and the presenting credential's state.
 For a browser cookie it checks the session generation.
 For a personal token it checks revocation, expiry, and every scope the route and requested state require.
 Dispatch holds the lock through a token write, but commits the local check before it relays a decision to the broker.
-See [`beginPersonCredentialWrite`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/person_credential_write.go).
+See [`beginPersonCredentialWrite`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/access/person_credential_write.go).
 
 For a broker token, each check has five seconds from before the fresh introspection through the transaction or the relayed decision.
 Admission does not let broker tokens mint personal tokens or change their scopes, so the limit affects relayed decisions.
@@ -263,7 +263,7 @@ A deadline returns `500 INTERNAL`; if Dispatch already sent the decision, the br
 A broker token revoked after introspection read it as live can still take that one action within the same budget.
 If a personal token or broker token is revoked, or a browser session ends, after the local check commits, that does not stop a decision Dispatch has already sent.
 The broker rechecks the approver's hold, not the presenting credential; a hold recorded before a live recheck stops the decision, but a cached or saved answer only stops a hold it already records.
-See [`checkCredentialDecision`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/credential_requests.go) and [how the broker checks a relayed decision](/legion/broker/operate/#how-the-broker-reads-whether-dispatch-holds-a-persons-credentials).
+See [`checkCredentialDecision`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/access/credential_requests.go) and [how the broker checks a relayed decision](/legion/broker/operate/#how-the-broker-reads-whether-dispatch-holds-a-persons-credentials).
 
 ### Checking the domain at deploy time
 
