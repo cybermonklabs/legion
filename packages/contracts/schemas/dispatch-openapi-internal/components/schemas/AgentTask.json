@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "description": "The run of the task, a UUID. It is the run in the path of the report.",
+      "type": "string"
+    },
+    "binding_id": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "launch": {
+      "description": "The number of this start of the worker in the attempt.",
+      "minimum": 1,
+      "type": "integer"
+    },
+    "read_at": {
+      "description": "When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    },
+    "team_run": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "task_key",
+    "attempt",
+    "launch",
+    "binding_id",
+    "text",
+    "read_at"
+  ],
+  "type": "object"
+}
