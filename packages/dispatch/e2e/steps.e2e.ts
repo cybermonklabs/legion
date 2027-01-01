@@ -303,7 +303,6 @@ test("a child whose work finished and whose production check has no pass reads u
       commit: "a".repeat(40),
       negative_control: "Drew the asks unsorted and the run failed.",
       observed: "The open asks are drawn most urgent first.",
-      role: "tester",
       verdict: "pass",
     },
     { actor: recorderActor, as: "agent" }

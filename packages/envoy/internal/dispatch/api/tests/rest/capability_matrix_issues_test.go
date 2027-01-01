@@ -280,7 +280,7 @@ func TestCapabilityCloseChecksReadStoredPlanRefusalsBeforeOutsideState(t *testin
 				}
 				testserver.PublishRoleHolders(t, twin.Handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
 				result := apitest.RecordResultAsSession(t, twin.Handler, issue, apitest.BrokerTestSession,
-					apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), map[string]any{"role": "reviewer"}))
+					apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), nil))
 				if result.Role != "reviewer" || result.CheckArtifactID != verification {
 					t.Fatalf("the reviewer fixture recorded %+v, want the reviewer's result on Verification %s", result, verification)
 				}

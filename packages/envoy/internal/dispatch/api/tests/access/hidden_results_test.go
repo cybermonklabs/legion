@@ -69,7 +69,7 @@ func (results *hiddenResults) record(t *testing.T, issue, check, run string) dis
 func (results *hiddenResults) recordAt(t *testing.T, issue, check, run, commit, verdict string) displaymodel.CheckResult {
 	t.Helper()
 	return apitest.RecordBranchResultAsPerson(t, results.Rig.Handler, issue, "alice", apitest.ResultBody(
-		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, verdict, commit, map[string]any{"role": "", "run": run, "run_branch": "main", "surface": "cli"}))
+		"dispatch://"+results.parent+"/artifact/verification-md#b-"+check, verdict, commit, map[string]any{"run": run, "run_branch": "main", "surface": "cli"}))
 }
 
 const agentNamingSeen = "a member's agent whose token names SEEN alone"
