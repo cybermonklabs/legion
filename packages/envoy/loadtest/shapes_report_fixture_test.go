@@ -275,12 +275,16 @@ func withJudgeTimes(t *testing.T, r testRun) []measure {
 	out := slices.Clone(r.measures)
 	has := func(id string) bool { return slices.ContainsFunc(out, func(m measure) bool { return m.ID == id }) }
 	if !has(measureCopySnapshotToBuild) && given["copy_build_started_at"] {
-		out = append(out, lineAt(measureCopySnapshotToBuild, build.Sub(snapshot).Hours(), tenfoldBoundHours))
+		out = append(out, diagnostic(measureCopySnapshotToBuild, build.Sub(snapshot).Hours(), unitHours))
 	}
 	if !has(measureRunReadyToStart) && given["copy_ready_at"] && given["run_started_at"] {
-		out = append(out, lineAt(measureRunReadyToStart, start.Sub(ready).Hours(), tenfoldBoundHours))
+		out = append(out, diagnostic(measureRunReadyToStart, start.Sub(ready).Hours(), unitHours))
 	}
 	return out
+}
+
+func unmeasuredAges() []measure {
+	return []measure{unmeasuredDiagnostic(measureCopySnapshotToBuild, unitHours, "no time"), unmeasuredDiagnostic(measureRunReadyToStart, unitHours, "no time")}
 }
 
 const testAloneExtraRegional = 1000.0

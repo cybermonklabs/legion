@@ -24,7 +24,6 @@ const (
 	measureLoadRegistered        = "load.registered_sessions"
 	measureLoadRegisteredOff     = "load.registered_sessions_off_schedule"
 	floorsTenfold                = "tenfold"
-	tenfoldBoundHours            = 24
 	tenfoldSentOverOffered       = 0.95
 	tenfoldWebhooksSent          = 0.95
 	tenfoldLiveSessions          = 22890
@@ -207,9 +206,10 @@ func loadMeasures(in judgeInput) []measure {
 	f := in.Load
 	var out []measure
 	built, builtReason := snapshotToBuildHours(in.Copy)
-	out = append(out, acceptDumpAge(line(measureCopySnapshotToBuild, unitHours, compareAtMost, tenfoldBoundHours, built, builtReason), in.Copy))
 	ready, readyReason := readyToStartHours(in.Copy, f.RunStart)
-	out = append(out, acceptCopyAge(line(measureRunReadyToStart, unitHours, compareAtMost, tenfoldBoundHours, ready, readyReason), in.Copy, in.AcceptCopyAge))
+	out = append(out,
+		ageMeasure(measureCopySnapshotToBuild, built, joinReasons(builtReason, in.Copy.acceptedDumpReason())),
+		ageMeasure(measureRunReadyToStart, ready, readyReason))
 	warm := f.WarmupS / 60
 	out = append(out, line(measureRunWarmup, unitMinutes, compareAtLeast, tenfoldWarmupMinutes, &warm, "the same load before the window"))
 	out = append(out, in.shareMeasures(line)...)
@@ -287,7 +287,16 @@ func loadMeasures(in judgeInput) []measure {
 	return out
 }
 
-const seedHoldsNoDump = "the copy is of a seed, which holds no dump of production, so the copy's freshness bounds do not apply"
+func ageMeasure(id string, hours *float64, reason string) measure {
+	if hours == nil {
+		return unmeasuredDiagnostic(id, unitHours, reason)
+	}
+	m := diagnostic(id, *hours, unitHours)
+	m.Reason = reason
+	return m
+}
+
+const seedHoldsNoDump = "the copy is of a seed, which holds no dump of production, so no dump's snapshot precedes its build"
 
 func snapshotToBuildHours(c *copyFacts) (*float64, string) {
 	switch {
@@ -309,8 +318,6 @@ func readyToStartHours(c *copyFacts, start time.Time) (*float64, string) {
 	switch {
 	case c == nil:
 		return nil, "the step holds no copy.json, so the time the copy was ready is unknown"
-	case c.SourceKind == copySourceSeed:
-		return nil, seedHoldsNoDump
 	case c.ReadyAt == nil:
 		return nil, "copy.json names no time the copy was ready"
 	case start.IsZero():

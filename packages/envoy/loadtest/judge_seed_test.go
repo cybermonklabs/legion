@@ -8,10 +8,10 @@ import (
 	"time"
 )
 
-// The judge leaves both of its bounds, the copy's build from its source's snapshot and the run's
-// start from the copy's ready time, unmeasured on the copy.json of a copy of a restored seed, as on
-// any seed's. The same source recorded as a dump has both measured.
-func TestTheJudgeLeavesBothBoundsUnmeasuredOnACopyOfARestoredSeed(t *testing.T) {
+// The judge gives no dump's age on the copy.json of a copy of a restored seed, as on any seed's, and
+// gives the hours from the copy's ready time to the run's start. The same source recorded as a dump
+// has both.
+func TestTheJudgeGivesNoDumpsAgeOnACopyOfARestoredSeed(t *testing.T) {
 	t.Parallel()
 	judged := func(src copySource) []measure {
 		t.Helper()
@@ -34,10 +34,9 @@ func TestTheJudgeLeavesBothBoundsUnmeasuredOnACopyOfARestoredSeed(t *testing.T) 
 	}
 	src := testRestoredSeedSource(t)
 	seed := judged(src)
-	for _, id := range []string{measureCopySnapshotToBuild, measureRunReadyToStart} {
-		if m := measureByID(t, seed, id); m.State != measureUnmeasured || m.Value != nil || m.Reason != seedHoldsNoDump {
-			t.Errorf("a copy of a restored seed: %s is %+v, want unmeasured because a seed holds no dump", id, m)
-		}
+	ungatedUnmeasured(t, seed, measureCopySnapshotToBuild, seedHoldsNoDump)
+	if m := measureByID(t, seed, measureRunReadyToStart); m.Value == nil {
+		t.Errorf("a copy of a restored seed: %s is %+v, want it measured from the copy's ready time", measureRunReadyToStart, m)
 	}
 	src.Kind = copySourceDump
 	dump := judged(src)

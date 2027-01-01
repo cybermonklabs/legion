@@ -1800,13 +1800,16 @@ func TestShapesReportJudgesTheSpecsSevenShapesEndToEnd(t *testing.T) {
 	for name, c := range map[string]struct {
 		run   int
 		class string
-	}{"large-48": {1, voidNeighbourShort}, "n4-48": {0, voidInstanceDiffers}, "n4-48-inrow": {0, voidRunStart}} {
+	}{"large-48": {1, voidNeighbourShort}, "n4-48": {0, voidInstanceDiffers}} {
 		if r := shapeNamed(t, sum, name).Runs[c.run]; !r.Void || r.VoidClass != c.class || len(r.VoidReasons) != 1 {
 			t.Fatalf("%s's run %d: void=%v class=%q reasons=%q, want void for %s alone", name, c.run, r.Void, r.VoidClass, r.VoidReasons, c.class)
 		}
 	}
-	if !slices.Equal(sum.Rerun, []string{"n4-48", "n4-48-inrow"}) || len(sum.SecondRuns) != 0 {
-		t.Fatalf("rerun=%v second_runs=%v, want the two void alone shapes to run again and no second run: shared-64 and ep-32-cache cost more than their cases' named shapes", sum.Rerun, sum.SecondRuns)
+	if r := shapeNamed(t, sum, "n4-48-inrow").Runs[0]; r.Void || !r.Counted || !r.Passes {
+		t.Fatalf("n4-48-inrow: void=%v %q counted=%v passes=%v, want its pass counted though it started 25 h after its copy was ready", r.Void, r.VoidReasons, r.Counted, r.Passes)
+	}
+	if !slices.Equal(sum.Rerun, []string{"n4-48"}) || len(sum.SecondRuns) != 0 {
+		t.Fatalf("rerun=%v second_runs=%v, want the void alone shape to run again and no second run: shared-64, ep-32-cache and n4-48-inrow cost more than their cases' named shapes", sum.Rerun, sum.SecondRuns)
 	}
 	if len(sum.NearMisses) != 1 || sum.NearMisses[0].Shape != "prod-32" || sum.NearMisses[0].Line != measureDBCPUP95 {
 		t.Fatalf("near_misses = %+v, want prod-32's CPU p95 alone: 0.70 is within 10%% of 0.65", sum.NearMisses)
@@ -1920,7 +1923,7 @@ func TestShapesReportNamesTheLayoutTheNamedShapesRunsRan(t *testing.T) {
 	}
 }
 
-func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *testing.T) {
+func TestShapesReportCountsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *testing.T) {
 	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
 	startedAfter := func(name string, ready time.Duration) testRun {
 		r := shared(name, 3000, cpuFails)
@@ -1933,8 +1936,9 @@ func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *tes
 		on(startedAfter("second-in-time", 23*time.Hour), testDump1, testCopy, "second", 2),
 		on(startedAfter("base-in-time", 23*time.Hour), testDump1, testCopy, "control", 2),
 		on(startedAfter("delay-in-time", 23*time.Hour), testDump1, testCopy, "control-delay", 2))
-	if r := shapeNamed(t, sum, "late-start").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
-		t.Fatalf("late-start: void=%v class=%q, want void: it started 25 h after its copy was ready", r.Void, r.VoidClass)
+	if s := shapeNamed(t, sum, "late-start"); s.Runs[0].Void || s.Runs[0].NextDump || s.CountedFails != 1 {
+		t.Fatalf("late-start: void=%v %q next_dump=%v counted_fails=%d, want its CPU miss counted: it started 25 h after its copy was ready, which voids nothing",
+			s.Runs[0].Void, s.Runs[0].VoidReasons, s.Runs[0].NextDump, s.CountedFails)
 	}
 	if s := shapeNamed(t, sum, "in-time"); s.Runs[0].Void || s.CountedFails != 1 {
 		t.Fatalf("in-time: void=%v counted_fails=%d, want its CPU miss counted: it started 23 h after its copy was ready", s.Runs[0].Void, s.CountedFails)
@@ -1955,7 +1959,7 @@ func TestShapesReportVoidsARunThatStartedMoreThanADayAfterItsCopyWasReady(t *tes
 
 func TestShapesReportCountsARunOfACopyBuiltInTimeButReadyAfterTwentyFourHours(t *testing.T) {
 	r := shared("slow-copy", 3000, withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail)))
-	r.measures = append(r.measures, gatedLine(measureCopySnapshotToBuild, measureUnmeasured), gatedLine(measureRunReadyToStart, measureUnmeasured))
+	r.measures = append(r.measures, unmeasuredAges()...)
 	snapshot := at(t, testDump1)
 	r.files = map[string]any{shapeRecordFile: map[string]any{
 		"copy_build_started_at": stampUTC(snapshot.Add(23 * time.Hour)),
@@ -1970,10 +1974,9 @@ func TestShapesReportCountsARunOfACopyBuiltInTimeButReadyAfterTwentyFourHours(t 
 	}
 }
 
-func TestShapesReportJudgesTheWindowOnTheJudgesLinesWhereShapeJsonAgrees(t *testing.T) {
-	cpuFails := withLine(passingLines(), gatedLine(measureDBCPUP95, measureFail))
+func TestShapesReportVoidsNothingByTheJudgesAgesAndHoldsItsStartToShapeJsons(t *testing.T) {
 	run := func(name string, start time.Duration, judge ...measure) testRun {
-		r := shared(name, 3000, cpuFails)
+		r := shared(name, 3000, passingLines())
 		for _, m := range judge {
 			r.measures = withLine(r.measures, m)
 		}
@@ -1985,38 +1988,34 @@ func TestShapesReportJudgesTheWindowOnTheJudgesLinesWhereShapeJsonAgrees(t *test
 		r.files = map[string]any{shapeRecordFile: rec}
 		return r
 	}
-	unmeasured := []measure{gatedLine(measureRunReadyToStart, measureUnmeasured), gatedLine(measureCopySnapshotToBuild, measureUnmeasured)}
+	const earlierLimit = 24
 	sum, _ := runShapesReportOn(t,
-		run("judge-in-time", 24*time.Hour+30*time.Second, lineAt(measureRunReadyToStart, (24*time.Hour-18*time.Second).Hours(), tenfoldBoundHours)),
-		run("judge-late", 0, lineAt(measureRunReadyToStart, 25, tenfoldBoundHours)),
-		run("apart", 10*time.Hour, lineAt(measureRunReadyToStart, 12, tenfoldBoundHours)),
-		run("seed", 25*time.Hour, unmeasured...),
-		run("judge-built-late", 3*time.Hour, lineAt(measureCopySnapshotToBuild, 25, tenfoldBoundHours)),
+		run("agrees", 24*time.Hour+30*time.Second, diagnostic(measureRunReadyToStart, (24*time.Hour-18*time.Second).Hours(), unitHours)),
+		run("started-late", 0, diagnostic(measureRunReadyToStart, 25, unitHours)),
+		run("apart", 10*time.Hour, diagnostic(measureRunReadyToStart, 12, unitHours)),
+		run("unmeasured", 25*time.Hour, unmeasuredAges()...),
+		run("built-late", 3*time.Hour, diagnostic(measureCopySnapshotToBuild, 25, unitHours)),
+		run("gated-report", 0, lineAt(measureRunReadyToStart, 25, earlierLimit), lineAt(measureCopySnapshotToBuild, 25, earlierLimit)),
 	)
-	if s := shapeNamed(t, sum, "judge-in-time"); s.Runs[0].Void || s.CountedFails != 1 {
-		t.Errorf("judge-in-time: void=%v %q counted_fails=%d, want its CPU miss counted: the judge's start, within 60 s of shape.json's, is inside 24 hours", s.Runs[0].Void, s.Runs[0].VoidReasons, s.CountedFails)
-	}
-	if r := shapeNamed(t, sum, "judge-late").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
-		t.Errorf("judge-late: void=%v class=%q, want void: the judge's run.ready_to_start_hours is 25 h", r.Void, r.VoidClass)
+	for name, from := range map[string]string{"agrees": shapeWindowFromJudge, "started-late": shapeWindowFromJudge, "unmeasured": shapeWindowFromRecord,
+		"built-late": shapeWindowFromJudge, "gated-report": shapeWindowFromJudge} {
+		if s := shapeNamed(t, sum, name); s.Runs[0].Void || s.Runs[0].NextDump || s.Runs[0].Pending != "" || s.CountedPasses != 1 || s.Held || s.Runs[0].WindowFrom != from {
+			t.Errorf("%s: void=%v %q next_dump=%v pending=%q counted_passes=%d held=%v window_from=%q, want its pass counted whatever its ages, its times from %q",
+				name, s.Runs[0].Void, s.Runs[0].VoidReasons, s.Runs[0].NextDump, s.Runs[0].Pending, s.CountedPasses, s.Held, s.Runs[0].WindowFrom, from)
+		}
 	}
 	if r := shapeNamed(t, sum, "apart").Runs[0]; r.HarnessFault == "" || r.Pending == "" || r.Counted || r.Void ||
 		!slices.Contains(sum.Pending, "apart") || len(sum.HarnessFaults) != 1 || !strings.Contains(sum.HarnessFaults[0], r.Dir) {
 		t.Errorf("apart: harness_fault=%q pending=%q counted=%v void=%v, summary pending=%v harness_faults=%q, want a harness fault posted with the run, which stays pending: the judge's start and shape.json's are 2 h apart",
 			r.HarnessFault, r.Pending, r.Counted, r.Void, sum.Pending, sum.HarnessFaults)
 	}
-	if r := shapeNamed(t, sum, "seed").Runs[0]; !r.Void || r.VoidClass != voidRunStart || r.WindowFrom != shapeWindowFromRecord {
-		t.Errorf("seed: void=%v class=%q window_from=%q, want void from shape.json's start 25 h after its copy was ready, posted as judged from shape.json: the judge left both lines unmeasured", r.Void, r.VoidClass, r.WindowFrom)
-	}
-	if r := shapeNamed(t, sum, "judge-built-late").Runs[0]; !r.NextDump || r.Counted || shapeNamed(t, sum, "judge-built-late").Held {
-		t.Errorf("judge-built-late: next_dump=%v counted=%v, want it moved with its copy void, no hold: the judge's copy.snapshot_to_build_hours is 25 h", r.NextDump, r.Counted)
-	}
 }
 
-func TestShapesReportHoldsASeedRunToItsOwnWindowAlone(t *testing.T) {
+func TestShapesReportCountsASeedRunAndNamesWhatGaveItsTimes(t *testing.T) {
 	const manifestEnd = "2026-10-01T00:00:00Z"
 	seed := func(name string, start time.Duration) testRun {
 		r := on(shared(name, 3000, passingLines()), manifestEnd, testCopy, "first", 1)
-		r.measures = append(r.measures, gatedLine(measureRunReadyToStart, measureUnmeasured), gatedLine(measureCopySnapshotToBuild, measureUnmeasured))
+		r.measures = append(r.measures, unmeasuredAges()...)
 		built := at(t, "2026-12-01T06:00:00Z")
 		r.files = map[string]any{shapeRecordFile: map[string]any{"copy_source_kind": copySourceSeed, "copy_build_started_at": built.Format(time.RFC3339),
 			"copy_ready_at": built.Add(4 * time.Hour).Format(time.RFC3339), "run_started_at": built.Add(4*time.Hour + start).Format(time.RFC3339)}}
@@ -2033,31 +2032,36 @@ func TestShapesReportHoldsASeedRunToItsOwnWindowAlone(t *testing.T) {
 		return r
 	}
 	copied := map[string]any{"ready_at": "2026-12-01T10:00:00Z", "source": map[string]any{"kind": copySourceSeed}}
+	measured := noShapeJSON("measured", 3*time.Hour, copied)
+	measured.measures = withLine(measured.measures, diagnostic(measureRunReadyToStart, 3, unitHours))
 	root := t.TempDir()
 	sum, _ := runShapesReportIn(t, root, []string{"-running", filepath.Join(root, "not-whole-4")}, seed("in-time", 3*time.Hour), seed("started-late", 25*time.Hour),
 		noShapeJSON("no-record-in-time", 3*time.Hour, copied), noShapeJSON("no-record-late", 25*time.Hour, copied), noShapeJSON("not-whole", 3*time.Hour, nil), noShapeJSON("ended", 3*time.Hour, nil),
-		noShapeJSON("no-ready-time", 3*time.Hour, map[string]any{"source": map[string]any{"kind": copySourceSeed}}))
+		noShapeJSON("no-ready-time", 3*time.Hour, map[string]any{"source": map[string]any{"kind": copySourceSeed}}), measured)
+	if r := shapeNamed(t, sum, "measured").Runs[0]; !r.Counted || r.CopySourceKind != copySourceSeed || !strings.Contains(r.WindowFrom, shapeSeedCopyBound) {
+		t.Errorf("measured: counted=%v void %q copy_source_kind=%q window_from=%q, want a run whose start the judge measured known as the seed's by its copy.json, with no shape.json yet", r.Counted, r.VoidReasons, r.CopySourceKind, r.WindowFrom)
+	}
 	if r := shapeNamed(t, sum, "no-record-in-time").Runs[0]; !r.Counted || !strings.Contains(r.WindowFrom, "copy.json's ready_at") || !strings.Contains(r.WindowFrom, "run.json's replay_start") ||
 		strings.Contains(r.WindowFrom, "shape.json's times") || !strings.Contains(r.WindowFrom, shapeSeedCopyBound) {
 		t.Errorf("no-record-in-time: counted=%v void %q window_from=%q, want a run with no shape.json yet counted by its copy.json's and its run.json's times, both named", r.Counted, r.VoidReasons, r.WindowFrom)
 	}
-	if r := shapeNamed(t, sum, "no-record-late").Runs[0]; !r.Void || r.VoidClass != voidRunStart {
-		t.Errorf("no-record-late: void=%v class=%q window_from=%q, want void for its start 25 h after its copy was ready, though it holds no shape.json", r.Void, r.VoidClass, r.WindowFrom)
+	for _, name := range []string{"no-record-late", "started-late"} {
+		if s := shapeNamed(t, sum, name); s.Runs[0].Void || s.Runs[0].NextDump || s.CountedPasses != 1 {
+			t.Errorf("%s: void=%v %q next_dump=%v counted_passes=%d, want a counted pass though it started 25 h after its copy was ready",
+				name, s.Runs[0].Void, s.Runs[0].VoidReasons, s.Runs[0].NextDump, s.CountedPasses)
+		}
 	}
 	if r := shapeNamed(t, sum, "not-whole").Runs[0]; r.Void || r.Counted || !strings.Contains(r.Pending, "copy.json") || strings.Contains(r.WindowFrom, "shape.json's times") {
 		t.Errorf("not-whole: void=%v counted=%v pending=%q window_from=%q, want a run whose copy.json has not come pending, not void", r.Void, r.Counted, r.Pending, r.WindowFrom)
 	}
 	for _, name := range []string{"ended", "no-ready-time"} {
-		if r := shapeNamed(t, sum, name).Runs[0]; !r.Void || r.Pending != "" || r.VoidClass != voidNoReading || !strings.Contains(strings.Join(r.VoidReasons, "; "), "ready_at") {
-			t.Errorf("%s: void=%v pending=%q class=%q reasons %q, want void: its record is whole and gives no ready time", name, r.Void, r.Pending, r.VoidClass, r.VoidReasons)
+		if r := shapeNamed(t, sum, name).Runs[0]; r.Void || r.Pending != "" || !r.Counted || !strings.Contains(r.WindowFrom, "no file gives its copy's ready time") {
+			t.Errorf("%s: void=%v %q pending=%q counted=%v window_from=%q, want it counted and its missing ready time named: its record is whole", name, r.Void, r.VoidReasons, r.Pending, r.Counted, r.WindowFrom)
 		}
 	}
 	if s := shapeNamed(t, sum, "in-time"); s.Runs[0].Void || s.Runs[0].NextDump || s.CountedPasses != 1 || !strings.Contains(s.Runs[0].WindowFrom, shapeSeedCopyBound) {
-		t.Errorf("in-time: void=%v %q next_dump=%v %q counted_passes=%d window_from=%q, want a counted pass, posted as a seed's run with no copy-build bound: its copy was built two months after the manifest's window end, which bounds no seed",
+		t.Errorf("in-time: void=%v %q next_dump=%v %q counted_passes=%d window_from=%q, want a counted pass, posted as a seed's run with no hours from a dump's snapshot to its copy's build",
 			s.Runs[0].Void, s.Runs[0].VoidReasons, s.Runs[0].NextDump, s.Runs[0].LateRule, s.CountedPasses, s.Runs[0].WindowFrom)
-	}
-	if r := shapeNamed(t, sum, "started-late").Runs[0]; !r.Void || r.VoidClass != voidRunStart || r.NextDump {
-		t.Errorf("started-late: void=%v class=%q next_dump=%v, want void for its start 25 h after its copy was ready, its own window holding on a seed", r.Void, r.VoidClass, r.NextDump)
 	}
 }
 
@@ -2073,7 +2077,7 @@ func TestShapesReportPostsEachRunsStartAndStartByBesideTheJudgesLines(t *testing
 	}
 	root := t.TempDir()
 	sum, _ := runShapesReportIn(t, root, nil, run("measured"),
-		run("unmeasured", gatedLine(measureRunReadyToStart, measureUnmeasured), gatedLine(measureCopySnapshotToBuild, measureUnmeasured)))
+		run("unmeasured", unmeasuredAges()...))
 	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
 	if err != nil {
 		t.Fatal(err)
@@ -2090,7 +2094,7 @@ func TestShapesReportPostsEachRunsStartAndStartByBesideTheJudgesLines(t *testing
 		}
 		if !slices.ContainsFunc(strings.Split(string(md), "\n"), func(l string) bool {
 			return strings.Contains(l, r.Dir) && strings.Contains(l, start.Format(time.RFC3339)) && strings.Contains(l, startBy.Format(time.RFC3339)) &&
-				strings.Contains(l, string(measureUnmeasured)) != c.measured
+				strings.Contains(l, string(measureUnmeasured)) != c.measured && strings.Contains(l, "| 0.00 h | 3.00 h |") == c.measured
 		}) {
 			t.Errorf("%s: %s has no row of run %s with its start %s and start-by %s beside the judge's lines (unmeasured: %v):\n%s", c.name, shapesReportMarkdownFile, r.Dir, start, startBy, !c.measured, md)
 		}

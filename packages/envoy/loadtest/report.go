@@ -210,10 +210,9 @@ type reportWindow struct {
 type measureState string
 
 const (
-	measurePass              measureState = "pass"
-	measureFail              measureState = "fail"
-	measureUnmeasured        measureState = "unmeasured"
-	measureAcceptedException measureState = "accepted_exception"
+	measurePass       measureState = "pass"
+	measureFail       measureState = "fail"
+	measureUnmeasured measureState = "unmeasured"
 )
 
 type measureComparison string
@@ -297,7 +296,7 @@ func reportExit(measures []measure) (int, []string) {
 			continue
 		}
 		switch m.State {
-		case measurePass, measureAcceptedException:
+		case measurePass:
 		case measureFail:
 			failed = append(failed, m.ID)
 		default:

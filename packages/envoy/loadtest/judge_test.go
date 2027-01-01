@@ -2264,7 +2264,7 @@ func tenfoldLoad() judgeInput {
 	})
 }
 
-var loadLines = []string{measureCopySnapshotToBuild, measureRunReadyToStart, measureRunWarmup, measureLoadPlan, measureLoadRateMultiple, measureLoadShare, measureLoadPeakHour, busyLine, liveLine, docLine, measureLoadSentOverOffered, measureLoadLiveSessions, measureLoadSessionsScheduled}
+var loadLines = []string{measureRunWarmup, measureLoadPlan, measureLoadRateMultiple, measureLoadShare, measureLoadPeakHour, busyLine, liveLine, docLine, measureLoadSentOverOffered, measureLoadLiveSessions, measureLoadSessionsScheduled}
 
 // -floors tenfold holds the load lines to the root's ten-times load: a run at it passes each; the
 // same run at about a twelfth of the rates and sessions fails the floors; 94% sent fails the sent
@@ -2316,72 +2316,66 @@ func TestTheTenfoldFloorsGateTheLoadLines(t *testing.T) {
 	}
 }
 
-// -floors tenfold holds the copy's build to 24 hours after its source's snapshot and the run's
-// start to 24 hours after its copy was ready, each read from copy.json in C2's shape: at 24 hours
-// each passes, though the run starts 54 hours after the snapshot; a build 25 hours after the
-// snapshot fails its line, and so does a run 25 hours after the copy was ready. A copy.json that
-// names no build start or no ready time leaves that line gated and unmeasured, and so does a copy
-// of a seed, which no dump of production is under, though its times are in the bounds.
-func TestTheTenfoldFloorsHoldTheBuildAndTheRunTo24HoursEach(t *testing.T) {
+// The copy's age at its build and at the run's start, each read from copy.json, are plain numbers
+// under each -floors: 100 and 60 hours stand with no limit, and the exit is that of the same run on
+// a copy an hour old. A missing time leaves its line unmeasured, names that time and changes no exit
+// either. A copy of a seed has no dump's age, and its ready time still gives the other line.
+func TestTheReportGivesBothAgesAsPlainNumbers(t *testing.T) {
 	t.Parallel()
-	judgedAs := func(kind, snapshot, built, ready string) []measure {
-		t.Helper()
-		step := t.TempDir()
-		record := fmt.Sprintf(`{"schema": 1, "multiple": 10, "source": {"kind": %q, "snapshot_time": %q%s}%s}`, kind, snapshot, built, ready)
-		if err := os.WriteFile(filepath.Join(step, copyRecordFile), []byte(record), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		facts, err := readStepCopyFacts(step)
-		if err != nil {
-			t.Fatal(err)
-		}
-		in := tenfoldLoad()
-		in.Copy = facts
-		return runJudgeMeasures(in)
-	}
-	judged := func(snapshot, built, ready string) []measure {
-		t.Helper()
-		return judgedAs(copySourceDump, snapshot, built, ready)
-	}
 	at := func(hours int) string { return winStart.Add(time.Duration(hours) * time.Hour).Format(time.RFC3339Nano) }
 	builtAt := func(hours int) string { return fmt.Sprintf(`, "build_started_at": %q`, at(hours)) }
 	readyAt := func(hours int) string { return fmt.Sprintf(`, "ready_at": %q`, at(hours)) }
-	want := func(ms []measure, id string, state measureState, hours float64) {
-		t.Helper()
-		if m := measureByID(t, ms, id); m.State != state || !m.Gated || m.Value == nil || *m.Value != hours || m.Limit == nil || *m.Limit != 24 {
-			t.Errorf("%s is %+v, want a gated %s of %g h at the limit of 24 h", id, m, state, hours)
+	for _, floors := range []string{"", floorsTenfold} {
+		judgedOn := func(facts *copyFacts) []measure {
+			in := tenfoldLoad()
+			in.Floors, in.Copy = floors, facts
+			return runJudgeMeasures(in)
 		}
-	}
-
-	inTime := judged(at(-54), builtAt(-30), readyAt(-24))
-	want(inTime, measureCopySnapshotToBuild, measurePass, 24)
-	want(inTime, measureRunReadyToStart, measurePass, 24)
-
-	lateBuild := judged(at(-55), builtAt(-30), readyAt(-24))
-	want(lateBuild, measureCopySnapshotToBuild, measureFail, 25)
-	want(lateBuild, measureRunReadyToStart, measurePass, 24)
-	if code, named := reportExit(lateBuild); code != exitFailed || !slices.Contains(named, measureCopySnapshotToBuild) {
-		t.Errorf("a build 25 hours after the snapshot exits %d naming %v, want 1 naming %s", code, named, measureCopySnapshotToBuild)
-	}
-
-	lateRun := judged(at(-55), builtAt(-31), readyAt(-25))
-	want(lateRun, measureCopySnapshotToBuild, measurePass, 24)
-	want(lateRun, measureRunReadyToStart, measureFail, 25)
-	if code, named := reportExit(lateRun); code != exitFailed || !slices.Contains(named, measureRunReadyToStart) {
-		t.Errorf("a run 25 hours after its copy was ready exits %d naming %v, want 1 naming %s", code, named, measureRunReadyToStart)
-	}
-
-	unknown := judged(at(-54), "", "")
-	for _, id := range []string{measureCopySnapshotToBuild, measureRunReadyToStart} {
-		if m := measureByID(t, unknown, id); m.State != measureUnmeasured || !m.Gated || m.Value != nil || m.Reason == "" {
-			t.Errorf("a copy.json with no build start or ready time: %s is %+v, want gated unmeasured with its reason", id, m)
+		judged := func(kind, snapshot, built, ready string) []measure {
+			t.Helper()
+			step := t.TempDir()
+			record := fmt.Sprintf(`{"schema": 1, "multiple": 10, "source": {"kind": %q, "snapshot_time": %q%s}%s}`, kind, snapshot, built, ready)
+			if err := os.WriteFile(filepath.Join(step, copyRecordFile), []byte(record), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			facts, err := readStepCopyFacts(step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return judgedOn(facts)
 		}
-	}
-	seed := judgedAs(copySourceSeed, at(-2), builtAt(-2), readyAt(-1))
-	for _, id := range []string{measureCopySnapshotToBuild, measureRunReadyToStart} {
-		if m := measureByID(t, seed, id); m.State != measureUnmeasured || !m.Gated || m.Value != nil || m.Reason != seedHoldsNoDump {
-			t.Errorf("a copy of a seed: %s is %+v, want gated unmeasured because a seed holds no dump", id, m)
+		fresh := judged(copySourceDump, at(-3), builtAt(-2), readyAt(-1))
+		wantCode, wantNamed := reportExit(fresh)
+		sameExit := func(what string, ms []measure) {
+			t.Helper()
+			if code, named := reportExit(ms); code != wantCode || !slices.Equal(named, wantNamed) {
+				t.Errorf("-floors %q, %s: the run exits %d naming %v, want %d naming %v as on a copy an hour old", floors, what, code, named, wantCode, wantNamed)
+			}
 		}
+
+		old := judged(copySourceDump, at(-170), builtAt(-70), readyAt(-60))
+		ungatedValue(t, old, measureCopySnapshotToBuild, 100)
+		ungatedValue(t, old, measureRunReadyToStart, 60)
+		for _, id := range []string{measureCopySnapshotToBuild, measureRunReadyToStart} {
+			if m := measureByID(t, old, id); m.Limit != nil || m.Comparison != "" || strings.Contains(m.Reason, "-floors") {
+				t.Errorf("-floors %q: %s is %+v, want a number with no limit and no word of one", floors, id, m)
+			}
+		}
+		sameExit("a dump of 100 hours and a copy of 60", old)
+
+		unknown := judged(copySourceDump, at(-54), "", "")
+		ungatedUnmeasured(t, unknown, measureCopySnapshotToBuild, "no start of the copy's build")
+		ungatedUnmeasured(t, unknown, measureRunReadyToStart, "no time the copy was ready")
+		sameExit("a copy.json with no build start and no ready time", unknown)
+
+		seed := judged(copySourceSeed, at(-200), builtAt(-70), readyAt(-60))
+		ungatedUnmeasured(t, seed, measureCopySnapshotToBuild, seedHoldsNoDump)
+		ungatedValue(t, seed, measureRunReadyToStart, 60)
+		sameExit("a copy of a seed", seed)
+
+		none := judgedOn(nil)
+		ungatedUnmeasured(t, none, measureCopySnapshotToBuild, "no copy.json")
+		ungatedUnmeasured(t, none, measureRunReadyToStart, "no copy.json")
 	}
 }
 

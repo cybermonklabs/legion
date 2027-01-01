@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -26,14 +25,6 @@ func TestAnExceptionNeedsItsSubjectAndItsReason(t *testing.T) {
 		_, _, err := parseCopyCLI(append([]string{"-dsn-file", dsnFile, "-target", "incluster", "-namespace", "ns", "-private-projects", "none", "-out", absent, "-multiple", "1"}, args...))
 		return err
 	}
-	judge := func(args ...string) error {
-		err := judgeCommand(context.Background(), append([]string{"-step", absent}, args...), nil, loggingPacing{})
-		var exit exitStatusError
-		if !errors.As(err, &exit) || exit.status != exitJudgeUsage {
-			t.Errorf("judge %v ends with %v, want exit %d for a flag it refused", args, err, exitJudgeUsage)
-		}
-		return err
-	}
 	for _, c := range []struct {
 		command       string
 		run           func(...string) error
@@ -41,7 +32,6 @@ func TestAnExceptionNeedsItsSubjectAndItsReason(t *testing.T) {
 	}{
 		{"restore", restore, "-accept-dump", "2026-12-19T03:00:00Z"},
 		{"copy", copyDump, "-accept-dump", "2026-12-19T03:00:00Z"},
-		{"judge", judge, "-accept-copy-age", "copy-1"},
 	} {
 		for _, bad := range []struct {
 			args  []string
@@ -66,88 +56,50 @@ func TestAnExceptionNeedsItsSubjectAndItsReason(t *testing.T) {
 	}
 }
 
-// TestAnAcceptedExceptionIsNeitherAPassNorTheRunsFailure holds a run whose dump was 61.5 hours old
-// at the build's start and whose copy was ready 30 hours before the run, and which meets every other
-// line, to the ten-times floors. Each exception takes its own line alone out of the run's fails, for
-// the snapshot or the copy id it names and no other, and marks it as an exception at its true value;
-// a line that fails with no exception still fails the run.
-func TestAnAcceptedExceptionIsNeitherAPassNorTheRunsFailure(t *testing.T) {
+// TestNoAgeOfADumpOrACopyChangesTheJudgesExit judges one load at ages of an hour and at ages of 61.5
+// and 30 hours, with and without the ten-times floors: each age is a plain number, and the exit and
+// the lines it names are the same. An accepted dump's reason stands beside the dump's age alone, and
+// only where it was given for the copy's own snapshot.
+func TestNoAgeOfADumpOrACopyChangesTheJudgesExit(t *testing.T) {
 	t.Parallel()
-	const dumpReason, copyReason = "no newer dump exists", "the copy took two days to prove"
-	aged := func() judgeInput {
+	const reason = "no newer dump exists"
+	aged := func(floors string, dump, copied time.Duration, accepted *time.Duration) []measure {
 		in := tenfoldLoad()
-		ready := winStart.Add(-30 * time.Hour)
+		ready := winStart.Add(-copied)
 		built := ready.Add(-6 * time.Hour)
-		snapshot := built.Add(-61*time.Hour - 30*time.Minute)
+		snapshot := built.Add(-dump)
+		in.Floors = floors
 		in.Copy = &copyFacts{CopyID: "copy-1", Multiple: 10, SourceKind: copySourceDump, SnapshotTime: &snapshot, BuildStartedAt: &built, ReadyAt: &ready}
-		return in
-	}
-	acceptDump := func(in *judgeInput, off time.Duration) {
-		in.Copy.AcceptedDump = &acceptedDump{SnapshotTime: in.Copy.SnapshotTime.Add(off), AgeHours: 61.5, Reason: dumpReason}
-	}
-	dumpLine, copyLine := measureCopySnapshotToBuild, measureRunReadyToStart
-	for _, c := range []struct {
-		name     string
-		change   func(*judgeInput)
-		accepted []string
-		failed   []string
-	}{
-		{"no exception", func(*judgeInput) {}, nil, []string{dumpLine, copyLine}},
-		{"the dump's", func(in *judgeInput) { acceptDump(in, 0) }, []string{dumpLine}, []string{copyLine}},
-		{"another snapshot's", func(in *judgeInput) { acceptDump(in, time.Second) }, nil, []string{dumpLine, copyLine}},
-		{"the copy's", func(in *judgeInput) { in.AcceptCopyAge = &acceptedCopyAge{"copy-1", copyReason} }, []string{copyLine}, []string{dumpLine}},
-		{"another copy's", func(in *judgeInput) { in.AcceptCopyAge = &acceptedCopyAge{"copy-2", copyReason} }, nil, []string{dumpLine, copyLine}},
-		{"both", func(in *judgeInput) {
-			acceptDump(in, 0)
-			in.AcceptCopyAge = &acceptedCopyAge{"copy-1", copyReason}
-		}, []string{dumpLine, copyLine}, nil},
-		{"both, and a short send", func(in *judgeInput) {
-			acceptDump(in, 0)
-			in.AcceptCopyAge = &acceptedCopyAge{"copy-1", copyReason}
-			in.Load.Sent = in.Load.Offered * 94 / 100
-		}, []string{dumpLine, copyLine}, []string{measureLoadSentOverOffered}},
-	} {
-		in := aged()
-		c.change(&in)
-		ms := loadMeasures(in)
-		wantCode := exitAllPass
-		if len(c.failed) > 0 {
-			wantCode = exitFailed
+		if accepted != nil {
+			in.Copy.AcceptedDump = &acceptedDump{SnapshotTime: snapshot.Add(*accepted), AgeHours: dump.Hours(), Reason: reason}
 		}
-		if code, named := reportExit(ms); code != wantCode || !slices.Equal(named, c.failed) {
-			t.Errorf("%s: the run exits %d naming %v, want %d naming %v", c.name, code, named, wantCode, c.failed)
-		}
-		for id, want := range map[string]struct {
-			hours  float64
-			reason string
-		}{dumpLine: {61.5, dumpReason}, copyLine: {30, copyReason}} {
-			m := measureByID(t, ms, id)
-			state := measureFail
-			if slices.Contains(c.accepted, id) {
-				state = measureAcceptedException
+		return runJudgeMeasures(in)
+	}
+	for _, floors := range []string{"", floorsTenfold} {
+		wantCode, wantNamed := reportExit(aged(floors, time.Hour, time.Hour, nil))
+		for _, c := range []struct {
+			name     string
+			accepted *time.Duration
+			reasoned bool
+		}{{"no accepted dump", nil, false}, {"the copy's own snapshot accepted", new(time.Duration(0)), true}, {"another snapshot accepted", new(time.Second), false}} {
+			ms := aged(floors, 61*time.Hour+30*time.Minute, 30*time.Hour, c.accepted)
+			if code, named := reportExit(ms); code != wantCode || !slices.Equal(named, wantNamed) {
+				t.Errorf("-floors %q, %s: the run exits %d naming %v, want %d naming %v as at ages of an hour", floors, c.name, code, named, wantCode, wantNamed)
 			}
-			if m.State != state || !m.Gated || m.Value == nil || *m.Value != want.hours || strings.Contains(m.Reason, want.reason) != (state == measureAcceptedException) {
-				t.Errorf("%s: %s is %+v, want a gated %s at %g h, giving the exception's reason only where it is taken", c.name, id, m, state, want.hours)
+			ungatedValue(t, ms, measureCopySnapshotToBuild, 61.5)
+			ungatedValue(t, ms, measureRunReadyToStart, 30)
+			dump, copied := measureByID(t, ms, measureCopySnapshotToBuild), measureByID(t, ms, measureRunReadyToStart)
+			if dump.Limit != nil || copied.Limit != nil || strings.Contains(dump.Reason, reason) != c.reasoned || strings.Contains(copied.Reason, reason) {
+				t.Errorf("-floors %q, %s: the ages are %+v and %+v, want no limit, and the dump's reason beside its age alone: %t", floors, c.name, dump, copied, c.reasoned)
 			}
-		}
-	}
-
-	in := tenfoldLoad()
-	in.Copy.CopyID = "copy-1"
-	acceptDump(&in, 0)
-	in.AcceptCopyAge = &acceptedCopyAge{"copy-1", copyReason}
-	for _, id := range []string{dumpLine, copyLine} {
-		if m := measureByID(t, loadMeasures(in), id); m.State != measurePass {
-			t.Errorf("within its limit %s is %+v, want the pass it is without the exception", id, m)
 		}
 	}
 }
 
-// TestTheJudgeWritesAnAcceptedExceptionIntoItsReport assembles and judges a step whose copy.json
-// records an accepted dump, naming that copy's id for its age. REPORT.md and report.json give both
-// lines as accepted exceptions with their true hours and reasons, and the judge's refusal names
-// neither line. Judged with another copy's id, the copy's age fails and is named.
-func TestTheJudgeWritesAnAcceptedExceptionIntoItsReport(t *testing.T) {
+// TestTheReportGivesBothAgesAndTheAcceptedDumpsReason assembles and judges a step whose copy.json
+// records an accepted dump: REPORT.md and report.json give both ages with no limit, the dump's with
+// its reason, and the judge's refusal names neither.
+func TestTheReportGivesBothAgesAndTheAcceptedDumpsReason(t *testing.T) {
 	t.Parallel()
 	dir := judgeInputFixture(t)
 	writeJudgeStepJSON(t, dir, "meta.json", metaFile{Step: "tenfold", Start: winStart, WindowStart: winStart, WindowEnd: winStart.Add(30 * time.Minute)})
@@ -161,48 +113,36 @@ func TestTheJudgeWritesAnAcceptedExceptionIntoItsReport(t *testing.T) {
 	if err := runJudgeInput([]string{"-step", dir}); err != nil {
 		t.Fatalf("judge-input: %v", err)
 	}
-	judge := func(copyID string) (string, report, string) {
-		t.Helper()
-		out := t.TempDir()
-		err := runJudge([]string{"-step", dir, "-out", out, "-floors", floorsTenfold, "-accept-copy-age", copyID, "-accept-copy-age-reason", "the copy took two days to prove"})
-		var exit exitStatusError
-		if !errors.As(err, &exit) || exit.status != exitFailed {
-			t.Fatalf("judge answered %v, want exit 1 for the fixture's load below the floors", err)
-		}
-		md, merr := os.ReadFile(filepath.Join(out, reportMarkdownFile))
-		raw, rerr := os.ReadFile(filepath.Join(out, reportFile))
-		if err := errors.Join(merr, rerr); err != nil {
-			t.Fatal(err)
-		}
-		var rep report
-		if err := json.Unmarshal(raw, &rep); err != nil {
-			t.Fatal(err)
-		}
-		return string(md), rep, err.Error()
+	out := t.TempDir()
+	refusal := runJudge([]string{"-step", dir, "-out", out, "-floors", floorsTenfold})
+	var exit exitStatusError
+	if !errors.As(refusal, &exit) || exit.status != exitFailed {
+		t.Fatalf("judge answered %v, want exit 1 for the fixture's load below the floors", refusal)
 	}
-	md, rep, refusal := judge("copy-1")
+	md, merr := os.ReadFile(filepath.Join(out, reportMarkdownFile))
+	raw, rerr := os.ReadFile(filepath.Join(out, reportFile))
+	if err := errors.Join(merr, rerr); err != nil {
+		t.Fatal(err)
+	}
+	var rep report
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []struct {
 		id, row, reason string
 		hours           float64
 	}{
-		{measureCopySnapshotToBuild, "| copy.snapshot_to_build_hours | accepted_exception | 61.5 h | <= 24 |", "no newer dump exists", 61.5},
-		{measureRunReadyToStart, "| run.ready_to_start_hours | accepted_exception | 30 h | <= 24 |", "the copy took two days to prove", 30},
+		{measureCopySnapshotToBuild, "| copy.snapshot_to_build_hours | pass (reported) | 61.5 h | — |", "no newer dump exists", 61.5},
+		{measureRunReadyToStart, "| run.ready_to_start_hours | pass (reported) | 30 h | — |", "the copy ready at", 30},
 	} {
-		at := strings.Index(md, want.row)
-		if at < 0 {
+		if _, rest, ok := strings.Cut(string(md), want.row); !ok {
 			t.Errorf("REPORT.md holds no row %q", want.row)
-		} else if row, _, _ := strings.Cut(md[at:], "\n"); !strings.Contains(row, want.reason) {
-			t.Errorf("REPORT.md's row %q does not give the reason %q", row, want.reason)
+		} else if row, _, _ := strings.Cut(rest, "\n"); !strings.Contains(row, want.reason) {
+			t.Errorf("REPORT.md's row of %s ends %q, want it to say %q", want.id, row, want.reason)
 		}
-		if m := measureByID(t, rep.Measures, want.id); m.State != measureAcceptedException || *m.Value != want.hours {
-			t.Errorf("report.json gives %s as %+v, want an accepted exception at %g h", want.id, m, want.hours)
+		ungatedValue(t, rep.Measures, want.id, want.hours)
+		if strings.Contains(refusal.Error(), want.id) {
+			t.Errorf("the judge's refusal %q names %s, which fails nothing", refusal, want.id)
 		}
-		if strings.Contains(refusal, want.id) {
-			t.Errorf("the judge's refusal %q names %s, which an exception accepts", refusal, want.id)
-		}
-	}
-	md, _, refusal = judge("copy-2")
-	if !strings.Contains(md, "| run.ready_to_start_hours | fail | 30 h |") || !strings.Contains(refusal, measureRunReadyToStart) {
-		t.Errorf("with another copy's id the judge's refusal is %q, want %s failed and named", refusal, measureRunReadyToStart)
 	}
 }

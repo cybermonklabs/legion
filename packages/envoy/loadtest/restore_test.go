@@ -496,9 +496,9 @@ func TestTheRestoreRefusesASnapshot25HoursBeforeItsStart(t *testing.T) {
 // with one that names another snapshot, and takes it with one that names its own. Its record then
 // carries the exception into each later copy, which names nothing, and a copy that names another
 // snapshot is refused; without that record the copy needs the exception itself. copy.json holds the
-// true age, the snapshot and the reason, and the judge reads that age as an accepted exception,
-// where the same copy with no exception fails. The copy shifts the times in projects, and the projects
-// that the restore kept stand with the source's times.
+// true age, the snapshot and the reason, and the judge gives that age as a plain number with the
+// reason beside it, and the same copy with no exception the number alone. The copy shifts the times in
+// projects, and the projects that the restore kept stand with the source's times.
 func TestAnOldDumpIsTakenByItsNamedSnapshotAloneThroughToTheReport(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -585,11 +585,11 @@ func TestAnOldDumpIsTakenByItsNamedSnapshotAloneThroughToTheReport(t *testing.T)
 		lines := loadMeasures(judgeInput{Copy: facts, Load: &loadFacts{RunStart: start}, Floors: floorsTenfold})
 		return lines[slices.IndexFunc(lines, func(m measure) bool { return m.ID == measureCopySnapshotToBuild })]
 	}
-	if m := line(); m.State != measureAcceptedException || m.Value == nil || *m.Value != 61.5 || !strings.Contains(m.Reason, reason) {
-		t.Errorf("the judge reads the copy's dump as %+v, want an accepted exception of 61.5 h with its reason", m)
+	if m := line(); m.Gated || m.Limit != nil || m.Value == nil || *m.Value != 61.5 || !strings.Contains(m.Reason, reason) {
+		t.Errorf("the judge reads the copy's dump as %+v, want 61.5 h with no limit, and its reason", m)
 	}
 	facts.AcceptedDump = nil
-	if m := line(); m.State != measureFail || m.Value == nil || *m.Value != 61.5 {
-		t.Errorf("with no exception the judge reads the copy's dump as %+v, want a fail at 61.5 h", m)
+	if m := line(); m.Gated || m.Limit != nil || m.Value == nil || *m.Value != 61.5 || strings.Contains(m.Reason, reason) {
+		t.Errorf("with no exception the judge reads the copy's dump as %+v, want 61.5 h with no limit, and no reason of an exception", m)
 	}
 }

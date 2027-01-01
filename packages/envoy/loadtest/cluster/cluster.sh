@@ -454,8 +454,8 @@
 #       copy refuses; one that succeeds leaves the dump's snapshot, which copy reads in place of
 #       --recovery-point. --accept-dump SNAPSHOT --accept-dump-reason TEXT takes the dump whose
 #       manifest gives that snapshot_time, and no other, however old it is; state.json keeps both, the
-#       copy after it takes the same source by them, and the report prints the age and the reason as an
-#       accepted exception. --accept-private-projects FILE and --accept-private-reason TEXT are copy's
+#       copy after it takes the same source by them, and the report prints the age with the reason
+#       beside it. --accept-private-projects FILE and --accept-private-reason TEXT are copy's
 #       (below): restore refuses a bad one before it changes anything and, once the dump is loaded, a
 #       key that the database does not hold, and records how many projects FILE lists and TEXT.
 #   cluster.sh copy --namespace NS --private-projects none --public-projects FILE
@@ -763,8 +763,8 @@
 #       version of the build that started last done, through the copy's DSN) and the Dispatch pods'
 #       logs (the fill's finished line, else its rows_left and rows_per_second, which it logs). A
 #       copy whose fill finished returns at once. --tree-fill-wait D, a Go duration, bounds the
-#       wait; by default it is the copy's ready time (copy.json's ready_at) + 24 h, the most a run
-#       may start after it, less --duration, what --warmup adds to its default and a slack of 1 h (the
+#       wait; by default it is the copy's ready time (copy.json's ready_at) + 24 h, the latest
+#       start the campaign gives a run, less --duration, what --warmup adds to its default and a slack of 1 h (the
 #       bound of loadgen background's count at the window's start, the longest step after the wait)
 #       plus --phase-duration with --background-multiple. At the bound the run starts anyway. The wait writes
 #       <step>/tree-fill-wait.json ({ended: finished|bound|none, waited_seconds, bound_seconds,
@@ -1142,8 +1142,8 @@
 #       than 24 hours before its own start, the start of the copy's build. tenfold makes the copy's
 #       probe projects private before a window with --probe and public before any other. copy.json, which
 #       --reuse-copy carries, records that start and the time the copy was ready, and loadgen judge
-#       -floors tenfold holds the build to 24 hours after the snapshot and the replay's start to 24
-#       hours after the copy was ready. The copy census uses the
+#       reports the hours from the snapshot to the build and from the ready time to the replay's
+#       start, and holds neither to a limit. The copy census uses the
 #       mix's source.from / source.to for write targets, or the last full UTC day before the snapshot
 #       when that day ends after it. It leaves the judge's input, the run's mix,
 #       copy.json, db-cpu.json and the final metrics lines in the Job's log and runs no judge: loadgen judge
@@ -1442,8 +1442,8 @@
 #       and the end of the search upkeep's first count (search_upkeep_count), and the records above) and
 #       neighbour-seed.json to the Job's log; and down, which keeps the instance
 #       until --delete-after, when the sweeper deletes it: shape and derive clone it before then, and
-#       every shape run starts within 24 hours of the copy's ready time, which the judge holds it to
-#       (run.ready_to_start_hours). Any failure after the create runs down and leaves the instance for a
+#       the campaign starts every shape run within 24 hours of the copy's ready time; the judge reports
+#       the hours (run.ready_to_start_hours). Any failure after the create runs down and leaves the instance for a
 #       person to read, naming it and its delete command. prepare refuses a --flag of
 #       shared_buffers or effective_cache_size: every shape keeps Cloud SQL's default of each. Each
 #       --dispatch-env and --production-env NAME=VALUE is up's (above): set on every Dispatch
@@ -1649,8 +1649,8 @@
 #       least; graph-walkable refuses a catalog holding copies of a kind no bound names (exit 4,
 #       below). T, given to the measured step's wait
 #       alone, is --start-by where given, else the dump's snapshot (--reuse-copy's
-#       source.snapshot_time) plus 24 hours, after which its replay may not start, since the judge
-#       holds the measured replay's start to 24 hours of it (run.dump_age_hours); a headroom step may
+#       source.snapshot_time) plus 24 hours, after which the measured replay does not start and the
+#       run ends as late; a headroom step may
 #       start after it, so its wait has no
 #       deadline. The stream stops when it returns, and loadgen prewarm-rate -log <that
 #       file> -out prewarm-rate.json (prewarm-rate-<step>.json after the measured step) reads the

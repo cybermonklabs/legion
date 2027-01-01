@@ -884,7 +884,6 @@ const (
 	voidShort           = "short_of_ten_times"
 	voidNoReading       = "deciding_reading_missing"
 	voidNeighbourShort  = "neighbour_short"
-	voidRunStart        = "run_start"
 	voidInstanceDiffers = "instance_differs"
 	voidRecall          = "recall"
 	voidSQLProxy        = "sql_proxy"
@@ -971,9 +970,7 @@ type shapeCopyStop struct {
 	Reason        string      `json:"reason"`
 }
 
-const shapesRule = "a run is void when it started more than 24 hours after its copy was ready (the judge's run.ready_to_start_hours, where shape.json's " +
-	"start lies within 60 s of it, a wider gap being a harness fault for the architect that leaves the run pending, and shape.json's times where the judge " +
-	"left the line unmeasured, as on a seed's dry run), when a void.* line does not " +
+const shapesRule = "a run is void when a void.* line does not " +
 	"pass or the report holds none, when its instance differs from its shape in the shape table, when Dispatch's servers or its neighbour load " +
 	"did not connect through the Cloud SQL Auth Proxy in production's version, when its replay was not spread over the minutes of the hour as the " +
 	"campaign's schedule is (none recorded, another one, or a minute that planned over 5% more or fewer requests than its factor gives; a rehearsal " +
@@ -982,7 +979,9 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"or when it is short (a gated run.* " +
 	"or load.* line does not pass, a shared run's neighbour load sent under 0.95 of its calibrated schedule in any measured minute, or " +
 	"any minute of its replay's schedule sent under 0.95 of what that minute offered) and no CPU or search " +
-	"line fails, a short run that already misses a limit failing; a counted run passes when both database CPU lines pass " +
+	"line fails, a short run that already misses a limit failing; the hours from a dump's snapshot to its copy's build and from a " +
+	"copy's ready time to its run's start (the judge's copy.snapshot_to_build_hours and run.ready_to_start_hours) are posted and void no run " +
+	"and no copy, but a run whose start in shape.json lies more than 60 s from the judge's is pending for a harness fault; a counted run passes when both database CPU lines pass " +
 	"(db.cpu.p95_1m at most 0.65, db.cpu.max_1m at most 0.85), every gated search line passes (the search family's lines and the " +
 	"route lines of search routes) and its case holds (a shared shape's run recorded its neighbour load, a shape alone's recorded " +
 	"none); a shape's runs count together only on the campaign's server commit; a run of the head's build stands only once its " +
@@ -999,9 +998,7 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"and dump replaces it; a control counts in no shape; a late run (one that could not start within 24 hours of its copy's ready time), of any kind and for any " +
 	"cause, counts for nothing and runs on the next dump, longest waiting first, and no rule blames a shape for it; a second run " +
 	"and its two controls, which start in one wave of their case on clones of one copy, go to the next dump together where any " +
-	"of the three is late; a run whose copy's build started more than 24 hours after its dump's snapshot (the judge's copy.snapshot_to_build_hours, " +
-	"else shape.json's copy_build_started_at; none on a copy of the replay seed, which its own window alone bounds) goes to the next dump " +
-	"with its copy void, and so do the planned runs of a copy that died, neither counting toward a stop or a hold, but n4-48's Hyperdisk copy's " +
+	"of the three is late; the planned runs of a copy that died go to the next dump, counting toward no stop and no hold, but n4-48's Hyperdisk copy's " +
 	"death makes its runs late from their own steps; a planned run " +
 	"whose clone could not be made and patched in time, with no run, goes to the next dump, late for want of a place only where every place it could take " +
 	"was held by runs ahead of it in the order until too late for its clone and patch while its own steps would have fitted, else late from its own " +
@@ -1510,7 +1507,7 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		}
 		run.Lines = append(run.Lines, shapeLine{ID: m.ID, Value: m.Value, Limit: m.Limit, State: m.State})
 	}
-	if err := judgeWindow(&run, arg.Dir, rep.Measures, void); err != nil {
+	if err := judgeWindow(&run, arg.Dir, rep.Measures); err != nil {
 		return run, price, where(err)
 	}
 	if arg.Case == shapeShared && neighbours && load.ScheduleLowestMinuteShare < neighbourMinuteSentFloor {
@@ -1587,30 +1584,16 @@ const (
 	shapeTimes            = "shape.json's times"
 )
 
-const shapeSeedCopyBound = "no copy-build bound from a dump's snapshot: its copy is of the replay seed (copy_source_kind seed), which only its own window from its copy's ready time bounds"
+const shapeSeedCopyBound = "no hours from a dump's snapshot to its copy's build: its copy is of the replay seed (copy_source_kind seed)"
 
-// startTimes fills the copy's ready time and the replay's start where shape.json does not give them, and
-// says what gave them. A run writes shape.json at its very end, and a campaign judges it once its measured
-// step has ended. A run that lacks a time is void only where its record is whole: until then its log may
-// still give it, so the run is pending.
-func (run *shapeRun) startTimes(dir string, void func(class, reason string)) (string, error) {
+func (run *shapeRun) startTimes(copyReadyAt *time.Time, copyRead bool) string {
 	if run.CopyReadyAt != nil && run.RunStartedAt != nil {
-		return shapeTimes, nil
+		return shapeTimes
 	}
-	copied, found, err := readStepFile[struct {
-		ReadyAt *time.Time `json:"ready_at"`
-		Source  struct {
-			Kind string `json:"kind"`
-		} `json:"source"`
-	}](filepath.Join(dir, copyRecordFile), "copy", "a copy's "+copyRecordFile, true)
-	if err != nil {
-		return "", err
-	}
-	run.CopySourceKind = cmp.Or(run.CopySourceKind, copied.Source.Kind)
 	ready, start := shapeRecordFile+"'s copy_ready_at", shapeRecordFile+"'s run_started_at"
 	var lacks []string
 	if run.CopyReadyAt == nil {
-		if run.CopyReadyAt, ready = copied.ReadyAt, copyRecordFile+"'s ready_at"; run.CopyReadyAt == nil {
+		if run.CopyReadyAt, ready = copyReadyAt, copyRecordFile+"'s ready_at"; run.CopyReadyAt == nil {
 			lacks = append(lacks, "its copy's ready time (shape.json's copy_ready_at, copy.json's ready_at)")
 		}
 	}
@@ -1620,18 +1603,16 @@ func (run *shapeRun) startTimes(dir string, void func(class, reason string)) (st
 		}
 	}
 	if len(lacks) == 0 {
-		return ready + " and " + start, nil
+		return ready + " and " + start
 	}
-	why := "no file gives " + strings.Join(lacks, " or ") + ", so nothing shows that it started within 24 hours of its copy's ready time"
-	if run.JobRunning && !found {
+	why := "no file gives " + strings.Join(lacks, " or ")
+	if run.JobRunning && !copyRead {
 		run.Pending = "pending: its Job had not ended when its files were last read, copy.json is not among them, and " + why
-	} else {
-		void(voidNoReading, why)
 	}
-	return "nothing, as " + why, nil
+	return "nothing, as " + why
 }
 
-func judgeWindow(run *shapeRun, dir string, measures []measure, void func(class, reason string)) error {
+func judgeWindow(run *shapeRun, dir string, measures []measure) error {
 	line := func(id string) *shapeLine {
 		i := slices.IndexFunc(measures, func(m measure) bool { return m.ID == id })
 		if i < 0 {
@@ -1641,28 +1622,26 @@ func judgeWindow(run *shapeRun, dir string, measures []measure, void func(class,
 		return &shapeLine{ID: m.ID, Value: m.Value, Limit: m.Limit, State: m.State}
 	}
 	run.JudgeCopyBuild, run.JudgeRunStart = line(measureCopySnapshotToBuild), line(measureRunReadyToStart)
+	copied, found, err := readStepFile[struct {
+		ReadyAt *time.Time `json:"ready_at"`
+		Source  struct {
+			Kind string `json:"kind"`
+		} `json:"source"`
+	}](filepath.Join(dir, copyRecordFile), "copy", "a copy's "+copyRecordFile, true)
+	if err != nil {
+		return err
+	}
+	run.CopySourceKind = cmp.Or(run.CopySourceKind, copied.Source.Kind)
 	times := shapeTimes
 	if !run.JudgeRunStart.measured() {
-		var err error
-		if times, err = run.startTimes(dir, void); err != nil {
-			return err
-		}
+		times = run.startTimes(copied.ReadyAt, found)
 	}
 	start, ready := run.RunStartedAt, run.CopyReadyAt
-	switch j := run.JudgeRunStart; {
-	case !j.measured():
-		if start != nil && ready != nil {
-			if _, end := runWindow(*ready); start.After(end) {
-				void(voidRunStart, fmt.Sprintf("it started at %s, %s after its copy was ready at %s, past 24 hours (%s: the judge left %s unmeasured)",
-					start.UTC().Format(time.RFC3339), start.Sub(*ready), ready.UTC().Format(time.RFC3339), times, measureRunReadyToStart))
-			}
-		}
-	case start != nil && ready != nil && (time.Duration(*j.Value*float64(time.Hour))-start.Sub(*ready)).Abs() > shapeJudgeStartTolerance:
+	if j := run.JudgeRunStart; j.measured() && start != nil && ready != nil &&
+		(time.Duration(*j.Value*float64(time.Hour))-start.Sub(*ready)).Abs() > shapeJudgeStartTolerance {
 		run.HarnessFault = fmt.Sprintf("the judge's %s is %.4f h, but shape.json's run_started_at %s is %.4f h after its copy_ready_at %s, more than %s apart: the run's start is recorded twice and the records disagree",
 			measureRunReadyToStart, *j.Value, start.UTC().Format(time.RFC3339), start.Sub(*ready).Hours(), ready.UTC().Format(time.RFC3339), shapeJudgeStartTolerance)
-		run.Pending = "pending: a harness fault posted for the architect: " + run.HarnessFault
-	case j.State == measureFail:
-		void(voidRunStart, fmt.Sprintf("the judge's %s is %.2f h, past 24 hours", measureRunReadyToStart, *j.Value))
+		run.Pending = "pending: a harness fault: " + run.HarnessFault
 	}
 	switch build, begin := run.JudgeCopyBuild.measured(), run.JudgeRunStart.measured(); {
 	case build && begin:
@@ -1674,7 +1653,7 @@ func judgeWindow(run *shapeRun, dir string, measures []measure, void func(class,
 	case build:
 		run.WindowFrom = "the judge's " + measureCopySnapshotToBuild + " for its copy's build, " + times + " for its start: the judge left " + measureRunReadyToStart + " unmeasured"
 	default:
-		run.WindowFrom = "shape.json's times for its copy's build, the judge's " + measureRunReadyToStart + " for its start: the judge left " + measureCopySnapshotToBuild + " unmeasured"
+		run.WindowFrom = "the judge's " + measureRunReadyToStart + " for its start: the judge left " + measureCopySnapshotToBuild + " unmeasured"
 	}
 	if run.CopySourceKind == copySourceSeed {
 		run.WindowFrom += "; " + shapeSeedCopyBound
@@ -1683,24 +1662,6 @@ func judgeWindow(run *shapeRun, dir string, measures []measure, void func(class,
 }
 
 func (l *shapeLine) measured() bool { return l != nil && l.Value != nil }
-
-func (r shapeRun) copyVoid() string {
-	if r.CopySourceKind == copySourceSeed {
-		return ""
-	}
-	if j := r.JudgeCopyBuild; j.measured() {
-		if j.State == measureFail {
-			return fmt.Sprintf("the judge's %s is %.2f h, past 24 hours", measureCopySnapshotToBuild, *j.Value)
-		}
-		return ""
-	}
-	if b := r.CopyBuildStartedAt; b != nil {
-		if _, end := copyWindow(r.Record.DumpSnapshot); b.After(end) {
-			return fmt.Sprintf("its build started at %s, past its dump's snapshot plus 24 hours", b.UTC().Format(time.RFC3339))
-		}
-	}
-	return ""
-}
 
 func readWrittenFile[T any](path, parseNoun string) (v T, found bool, err error) {
 	b, err := os.ReadFile(path)
@@ -2819,12 +2780,6 @@ func ruleLateRuns(runs []judgedRun, unplaced []owedRun, derives []shapeDerive, p
 	for i := range runs {
 		j := &runs[i]
 		rec := j.run.Record
-		if why := j.run.copyVoid(); why != "" {
-			j.run.NextDump = true
-			j.run.LateRule = fmt.Sprintf("goes to the next dump: its copy %s is void, %s; it counts toward no stop and no hold", rec.Copy, why)
-			rule.moved = append(rule.moved, i)
-			continue
-		}
 		if !j.run.Late {
 			continue
 		}
@@ -3282,26 +3237,26 @@ func renderShapesMarkdown(sum shapesSummary) string {
 			}
 		}
 	}
-	b.WriteString("\n## Each run's window\n\nEach run's own start and start-by (shape.json's run_started_at and start_by; run.json's replay_start where shape.json gives no start) beside the judge's two lines, measured or not, and what judged each bound.\n\n")
-	b.WriteString("| Shape | Run | Copy ready | Run start | Start by | copy.snapshot_to_build_hours | run.ready_to_start_hours | Judged from |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n## Each run's window\n\nEach run's own start and start-by (shape.json's run_started_at and start_by; run.json's replay_start where shape.json gives no start) beside the judge's two lines, measured or not, and what gave each time.\n\n")
+	b.WriteString("| Shape | Run | Copy ready | Run start | Start by | copy.snapshot_to_build_hours | run.ready_to_start_hours | Times from |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	when := func(t *time.Time) string {
 		if t == nil {
 			return "-"
 		}
 		return stamp(*t)
 	}
-	judged := func(l *shapeLine) string {
+	hours := func(l *shapeLine) string {
 		switch {
 		case l == nil:
 			return "-"
 		case l.Value == nil:
 			return string(l.State)
 		}
-		return fmt.Sprintf("%.2f h, %s", *l.Value, l.State)
+		return fmt.Sprintf("%.2f h", *l.Value)
 	}
 	windowRow := func(name string, r shapeRun) {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", name, r.Dir, when(r.CopyReadyAt), when(r.RunStartedAt), when(r.StartBy),
-			judged(r.JudgeCopyBuild), judged(r.JudgeRunStart), cmp.Or(r.WindowFrom, "-"))
+			hours(r.JudgeCopyBuild), hours(r.JudgeRunStart), cmp.Or(r.WindowFrom, "-"))
 	}
 	for _, s := range sum.Shapes {
 		for _, r := range s.Runs {
@@ -3453,20 +3408,17 @@ it. Its connection-memory.json (connection-memory's), where it holds one, gates 
 does not read is posted with why.
 A shape's case is its -run's: shared, beside the other databases under their neighbour load,
 or alone. A ladder run's NAME is its case and its tier's vCPUs (shared-96, alone-64).
+The judge's copy.snapshot_to_build_hours and run.ready_to_start_hours void no run and no copy.
+judge_copy_build and judge_run_start post them, measured or unmeasured, beside the run's own
+run_started_at and start_by from shape.json, and SHAPES.md's window table posts all four. Where
+shape.json's run_started_at less copy_ready_at lies more than 60 s from the second, the 60 s
+holding the run's start alone as shape.json copies its ready time from copy.json, that is a
+harness fault (harness_fault, and harness_faults) and the run stays pending (its shape in
+pending) until the records, judged again after the fix, agree. Where the judge left the second
+unmeasured, window_from names the file that gives each time, shape.json or, for a run that has
+not written it yet, copy.json's ready_at and run.json's replay_start, or the time that no file
+gives; such a run is pending while its Job still runs (-running) and it holds no copy.json yet.
 A run is void, and counts for nothing, when:
-  - it started (its replay's warm-up) more than 24 hours after its copy was ready: by the judge's
-    run.ready_to_start_hours (its copy.json's ready time to the run's start) where shape.json's
-    run_started_at less copy_ready_at lies within 60 s of it, the 60 s holding the run's start
-    alone as shape.json copies its ready time from copy.json; further apart is a harness fault
-    (harness_fault, and harness_faults posted for the architect) and the run stays pending (its
-    shape in pending) with no verdict on its start until the records, judged again after the
-    fix, agree; where the judge left the line unmeasured (a seed's dry run), by shape.json's
-    times alone, or, for a run that has not written it yet, by copy.json's ready_at and run.json's
-    replay_start. A run whose record is whole and gives no such time is void; one whose Job still
-    runs (-running) and that holds no copy.json yet is pending
-    (window_from says which judged each bound; judge_copy_build and judge_run_start
-    post the judge's lines, measured or unmeasured, beside the run's own run_started_at and
-    start_by from shape.json, all of which SHAPES.md's window table posts too);
   - its graphs-warm.json says the wait gave up (a graph above the bound not walkable, so nothing
     was replayed and it holds no report.json);
   - a void.* line does not pass or the report holds none; the base's build (kind control) is held
@@ -3559,11 +3511,6 @@ own_steps unless the campaign recorded for_place or for_load_ruling: it could no
 24 hours of its copy's ready time) replayed nothing and counts for nothing; no rule blames its
 shape for it. The late-run rule orders the dumps by snapshot, the campaign's first the earliest
 that a run, a -derived move or a -plan names:
-  - a run whose copy's build started more than 24 hours after its dump's snapshot (the judge's
-    copy.snapshot_to_build_hours where it measured it, else shape.json's copy_build_started_at)
-    goes to the next dump with its copy void, counting toward no stop and no hold; a copy of the
-    replay seed (shape.json's copy_source_kind seed) takes no such bound, only its runs' own
-    windows from its ready time, and window_from says so;
   - a planned run (-plan, campaign-plan's output for a dump) whose clone_fits is false and that has
     no run directory of its shape, dump and wave goes to the next dump: late from its own steps
     where its copy_fits is false (its copy, n4-48's move, its verdicts' wait, or a place a run
@@ -3703,7 +3650,7 @@ none is.`)
 	planned := shapeTexts{flag: "planned-records", key: "DIR", text: "FILE,FILE", by: map[string]string{}}
 	fs.Var(&planned, "planned-records", "the files that the planned steps of a -run leave in its directory, as DIR=FILE,FILE: a dry run's report (-recall-not-gating) names those that the run does not hold (planned_records_lacking) and says that the dry run is not complete without them (default: shape.json and the restarts that -table gives the shape)")
 	var running repeatedValues
-	fs.Var(&running, "running", "a -run's directory whose Job's files are not all read, since it still runs: a run whose start no file gives yet is pending, not void, and a dry run's report (-recall-not-gating) says that the steps with no record have not run yet; repeated for each (default: every run's record is whole)")
+	fs.Var(&running, "running", "a -run's directory whose Job's files are not all read, since it still runs: a run whose copy's ready time or start no file gives is pending until its copy.json is read, and a dry run's report (-recall-not-gating) says that the steps with no record have not run yet; repeated for each (default: every run's record is whole)")
 	var rehearsal string
 	fs.Func("rehearsal", "why the report is of a rehearsal (`WHY`), which writes no counted run and whose records are not the dry run's record: shapes.json carries it as rehearsal and SHAPES.md opens with a line saying so (default: none, a report of counted runs)", func(v string) error {
 		if strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\r\n") {

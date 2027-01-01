@@ -8,20 +8,14 @@ import (
 )
 
 const (
-	acceptDumpFlag    = "accept-dump"
-	acceptCopyAgeFlag = "accept-copy-age"
-	acceptReason      = "-reason"
+	acceptDumpFlag = "accept-dump"
+	acceptReason   = "-reason"
 )
 
 type acceptedDump struct {
 	SnapshotTime time.Time `json:"snapshot_time"`
 	AgeHours     float64   `json:"age_hours"`
 	Reason       string    `json:"reason"`
-}
-
-type acceptedCopyAge struct {
-	CopyID string
-	Reason string
 }
 
 func acceptDumpFlags(fs *flag.FlagSet) {
@@ -39,19 +33,6 @@ func acceptedDumpOf(fs *flag.FlagSet) (*acceptedDump, error) {
 		return nil, fmt.Errorf("-%s %q: %w", acceptDumpFlag, snapshot, err)
 	}
 	return &acceptedDump{SnapshotTime: at.UTC(), Reason: reason}, nil
-}
-
-func acceptCopyAgeFlags(fs *flag.FlagSet) {
-	fs.String(acceptCopyAgeFlag, "", "the copy_id of the copy.json whose run may start more than 24 hours after the copy was ready; "+measureRunReadyToStart+" of that copy, and of no other, is then an accepted exception and not a fail (default: a fail)")
-	fs.String(acceptCopyAgeFlag+acceptReason, "", "why -accept-copy-age accepts that copy's age, one line of text, which the report prints (required with -accept-copy-age)")
-}
-
-func acceptedCopyAgeOf(fs *flag.FlagSet) (*acceptedCopyAge, error) {
-	id, reason, err := acceptedOf(fs, acceptCopyAgeFlag)
-	if err != nil || id == "" {
-		return nil, err
-	}
-	return &acceptedCopyAge{CopyID: id, Reason: reason}, nil
 }
 
 func acceptedOf(fs *flag.FlagSet, name string) (subject, reason string, err error) {
@@ -92,26 +73,9 @@ func (s *copySource) checkFresh(accept *acceptedDump) error {
 	return nil
 }
 
-func acceptDumpAge(m measure, c *copyFacts) measure {
-	if m.State != measureFail || c.AcceptedDump == nil || !c.AcceptedDump.SnapshotTime.Equal(*c.SnapshotTime) {
-		return m
+func (c *copyFacts) acceptedDumpReason() string {
+	if c == nil || c.AcceptedDump == nil || c.SnapshotTime == nil || !c.AcceptedDump.SnapshotTime.Equal(*c.SnapshotTime) {
+		return ""
 	}
-	return acceptException(m, acceptDumpFlag, c.AcceptedDump.Reason)
-}
-
-func acceptCopyAge(m measure, c *copyFacts, accept *acceptedCopyAge) measure {
-	switch {
-	case m.State != measureFail || accept == nil:
-		return m
-	case accept.CopyID != c.CopyID:
-		m.Reason = joinReasons(m.Reason, fmt.Sprintf("-%s accepts copy %q alone, and this run's copy is %q", acceptCopyAgeFlag, accept.CopyID, c.CopyID))
-		return m
-	}
-	return acceptException(m, acceptCopyAgeFlag, accept.Reason)
-}
-
-func acceptException(m measure, flag, reason string) measure {
-	m.State = measureAcceptedException
-	m.Reason = joinReasons(fmt.Sprintf("over its limit, an accepted exception (-%s): %s", flag, reason), m.Reason)
-	return m
+	return fmt.Sprintf("the dump was taken with -%s: %s", acceptDumpFlag, c.AcceptedDump.Reason)
 }

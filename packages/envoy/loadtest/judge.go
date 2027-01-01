@@ -97,7 +97,6 @@ type judgeInput struct {
 	DeployMix               bool
 	DeployLock              *deployLockReading
 	Copy                    *copyFacts
-	AcceptCopyAge           *acceptedCopyAge
 	Merges                  *mergesRecord
 	Load                    *loadFacts
 	Plan                    *mixPlanFile
