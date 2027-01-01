@@ -944,6 +944,8 @@ type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
 	nodes               int
+	leftOut             int
+	untitled            bool
 }
 
 func (e searchEngine) parts() core.SearchQueryParts {
@@ -967,7 +969,7 @@ func ReadSearchEngine(ctx context.Context, querier searchQuerier, q string) (sea
 	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes); err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
-	return engine, nil
+	return engine.withinRankedWords(ctx, querier, q)
 }
 
 func (e searchEngine) Operators() []string {
@@ -1019,19 +1021,24 @@ func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine, n
 	arguments := append(append([]any{pgx.QueryExecModeExec}, searchBM25FilterArguments(parameters, engine)...),
 		credential, string(access.VisibilityArgument(parameters.Viewer)))
 	if names {
-		arguments = append(arguments, store.SearchNameWords(engine.ranked))
+		name, documentName := engine.nameWords(parameters.Text)
+		arguments = append(arguments, name)
 		if !parameters.builtin {
-			arguments = append(arguments, store.SearchDocumentNameWords(searchDocumentNameText(parameters, engine)))
+			arguments = append(arguments, documentName)
 		}
 	}
 	return arguments
 }
 
-func searchDocumentNameText(parameters SearchParameters, engine searchEngine) string {
-	if strings.Contains(parameters.Text, `"`) && !engine.or && !engine.exclude {
-		return parameters.Text
+func (e searchEngine) nameWords(q string) (name, documentName string) {
+	if e.untitled {
+		return "", ""
 	}
-	return engine.ranked
+	document := e.ranked
+	if strings.Contains(q, `"`) && !e.or && !e.exclude {
+		document = q
+	}
+	return store.SearchNameWords(e.ranked), store.SearchDocumentNameWords(document)
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound time.Duration) (searchBM25Read, error) {
