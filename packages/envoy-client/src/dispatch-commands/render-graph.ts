@@ -27,10 +27,7 @@ import { attributeValueText } from "./one-line-json";
 
 export type EdgeDirection = "in" | "out";
 
-export function referenceLines(
-  read: GraphReferences | string,
-  direction: EdgeDirection
-): string[] {
+export function referenceLines(read: GraphReferences | string, direction: EdgeDirection): string[] {
   if (typeof read === "string") return [`- ${read}`];
   const edges = read.edges ?? [];
   if (edges.length === 0) return ["- none"];

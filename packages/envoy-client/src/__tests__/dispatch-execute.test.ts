@@ -22386,8 +22386,7 @@ describe("executeDispatchTool", () => {
         { [summaryPath]: failed(refusal), [`${summaryPath}?mentions=false`]: failed(refusal) },
         failed("the links to it took too long"),
         {},
-        () =>
-          response({ node: issueNode, items: [{ ...partOfIn, at: nodes.spec }], total: 1 })
+        () => response({ node: issueNode, items: [{ ...partOfIn, at: nodes.spec }], total: 1 })
       );
 
       expect(sections).toContain(
