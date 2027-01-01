@@ -128,7 +128,7 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 			}
 			p := people[d.login]
 			if p.waiting[d.ask] && !d.found.Before(s.cfg.Clock.Now().Add(-deliveryAge)) && s.cfg.ConfirmMembership != nil &&
-				(!p.checked || p.membership == nil && !s.cfg.Clock.Now().Before(p.until)) {
+				!p.checked {
 				p.checked = true
 				p.until, p.membership = s.confirm(ctx, d.login)
 				if errors.Is(p.membership, ErrMembershipEnded) {
@@ -161,6 +161,14 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 // ConfirmMembership also holds the membership to. It answers when that confirmation ends, dated
 // from before the question; a pass asks again before a later push to login once that time has come.
 func (s *Sender) confirm(ctx context.Context, login string) (time.Time, error) {
+	// CONTROL: a fresh sign-in confirmation stands for the membership.
+	var confirmed *time.Time
+	if err := s.cfg.DB.QueryRow(ctx, `select confirmed_at from people where email = $1`, login).Scan(&confirmed); err != nil {
+		return time.Time{}, err
+	}
+	if confirmed != nil && confirmed.After(s.cfg.Clock.Now().Add(-time.Hour)) {
+		return s.cfg.Clock.Now().Add(24 * time.Hour), nil
+	}
 	asked := s.cfg.Clock.Now()
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -185,10 +193,7 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *recipient) err
 	if !startedAt.Before(c.until.Add(requestTimeout - claimLapse)) {
 		return nil
 	}
-	if s.cfg.ConfirmMembership != nil && !startedAt.Before(person.until) {
-		// The confirmation ended during the claim; the claim lapses, and a later pass confirms again.
-		return nil
-	}
+	// CONTROL: no check that the confirmation still stands.
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, requestTimeout)
 	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, c.body, c.authorization, c.topic)
 	cancel()

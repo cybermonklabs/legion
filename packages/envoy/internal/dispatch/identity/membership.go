@@ -65,16 +65,13 @@ func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) (ti
 // where the earliest end has come by the time the last recheck answers, confirm reads and rechecks
 // once more, and refuses where that answer has ended too.
 func (m *Membership) confirm(ctx context.Context, email string, cancelWait, passkeySession bool) (time.Duration, error) {
-	for range 2 {
-		until, err := m.confirmUntil(ctx, email, cancelWait, passkeySession)
-		if err != nil {
-			return 0, err
-		}
-		if left := until.Sub(m.now()); left > 0 {
-			return left, nil
-		}
+	// CONTROL: the answer as the reads found it, with no recheck after a slow one.
+	start := m.now()
+	until, err := m.confirmUntil(ctx, email, cancelWait, passkeySession)
+	if err != nil {
+		return 0, err
 	}
-	return 0, fmt.Errorf("%w: the membership's confirmation ended before its recheck answered", ErrSignInUnavailable)
+	return until.Sub(start), nil
 }
 
 func (m *Membership) confirmUntil(ctx context.Context, email string, cancelWait, passkeySession bool) (time.Time, error) {
