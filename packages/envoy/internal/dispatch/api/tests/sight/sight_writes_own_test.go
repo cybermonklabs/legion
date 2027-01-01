@@ -65,6 +65,8 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	} {
 		send(writer, "a text that names hidden addresses", post, route, route, body, body["file"] == nil, append(named, text)...)
 	}
+	const roundTrips = "/api/v2/markdown-round-trips"
+	send(writer, "a file that names hidden addresses", post, roundTrips, roundTrips, map[string]any{"file": []byte(text)}, false, append(named, text)...)
 
 	const requests, runs = "/api/v2/going-requests", "/api/v2/going-runs"
 	about := func(issue, project string) map[string]any {
