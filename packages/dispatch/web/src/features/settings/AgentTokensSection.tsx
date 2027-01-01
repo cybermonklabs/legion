@@ -124,6 +124,7 @@ export function AgentTokensSection(): ReactNode {
     lost: LostMint;
     candidates: readonly AgentToken[];
   } | null>(null);
+  const [replaced, setReplaced] = useState<string>();
   const drawn = useDrawn(true);
   const { copy, reset: resetCopyStatus, status: copyStatus } = useCopyFeedback();
   // A token passes its expiry while the page is open: the list reads the clock on the tick every
@@ -319,6 +320,11 @@ export function AgentTokensSection(): ReactNode {
     me.isPending ||
     (needsProjectRead && readOut(projects));
   const replaceRefused = rights.replaced ? CALLER_UNREAD : undefined;
+  const pressReplace = (token: AgentToken) => {
+    setReplaced(token.id);
+    void replaceLost(token).finally(() => setReplaced(undefined));
+  };
+  const beingReplaced = replacing ? replaced : undefined;
   const copyToken = () => {
     if (shownToken === undefined) {
       return;
@@ -342,7 +348,8 @@ export function AgentTokensSection(): ReactNode {
         revokeToken.mutate(token.id);
       }
     },
-    revoking: revokeToken.isPending,
+    held: revokeToken.isPending,
+    revoking: revokeToken.isPending && replacement === null ? revokeToken.variables : undefined,
   };
   if (tokensRead.replaced && editing !== undefined) setEditing(undefined);
   const edited = tokens.data?.find((token) => token.id === editing);
@@ -561,14 +568,16 @@ export function AgentTokensSection(): ReactNode {
             <Button
               onClick={
                 heldPress(replacing, () => {
-                  if (replaceable[0] !== undefined) void replaceLost(replaceable[0]);
+                  if (replaceable[0] !== undefined) pressReplace(replaceable[0]);
                 }).onClick
               }
               pending={replacing}
               refused={replaceRefused}
               variant="primary"
             >
-              Revoke it and mint another
+              {beingReplaced === undefined
+                ? "Revoke it and mint another"
+                : "Revoking it and minting another…"}
             </Button>
           ) : (
             <>
@@ -592,13 +601,15 @@ export function AgentTokensSection(): ReactNode {
                       key={token.id}
                     >
                       <Button
-                        aria-label={`Revoke the one created ${made}`}
-                        onClick={heldPress(replacing, () => void replaceLost(token)).onClick}
+                        aria-label={`${beingReplaced === token.id ? "Revoking" : "Revoke"} the one created ${made}`}
+                        onClick={heldPress(replacing, () => pressReplace(token)).onClick}
                         pending={replacing}
                         refused={replaceRefused}
                         variant="primary"
                       >
-                        Revoke the one created
+                        {beingReplaced === token.id
+                          ? "Revoking the one created…"
+                          : "Revoke the one created"}
                       </Button>
                       <span aria-hidden="true" className={`text-sm ${textPrimaryOnCanvas}`}>
                         {made}

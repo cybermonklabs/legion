@@ -29,7 +29,7 @@ import { CardPlacesHeld } from "./card-stack";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import type { CommentAction, CommentActionFailure } from "./useCommentActionQueue";
 import type {
   DecisionMarginItem,
   MarginItemAction,
@@ -76,7 +76,7 @@ interface CommentsTabProps {
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
   onToggleResolved: () => void;
-  pendingActionIds: ReadonlySet<string>;
+  pendingActions: ReadonlyMap<string, CommentAction>;
   resolvedThreads: Thread[];
   foldedAskCount: number;
   selectedItemId: string | undefined;
@@ -254,7 +254,7 @@ export function CommentsTab({
   onSelectCard,
   onToggleResolved,
   onToggleThread,
-  pendingActionIds,
+  pendingActions,
   selectedItemId,
   showResolved,
   viewerLogin,
@@ -338,7 +338,7 @@ export function CommentsTab({
               onSelect={onSelectCard}
               onToggle={onToggleThread}
               onToggleResolved={onToggleResolved}
-              pendingActionIds={pendingActionIds}
+              pendingActions={pendingActions}
               resolvedThreads={resolvedThreads}
               selectedItemId={selectedItemId}
               foldedAskCount={foldedAskCount}

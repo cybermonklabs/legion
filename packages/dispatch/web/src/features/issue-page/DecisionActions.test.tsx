@@ -17,7 +17,7 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName } from "../../__tests__/held-press";
+import { expectWords, focusedName } from "../../__tests__/held-press";
 import { lateEndings } from "../../__tests__/late-endings";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -367,10 +367,9 @@ test.each(lateEndings)(
   }
 );
 
-test("Keep keeps the focus while its Keep is out, held rather than disabled, and a second press keeps nothing", async () => {
-  const keepDecision = spyOn(api, "keepDecision").mockImplementation(
-    () => new Promise<never>(() => {})
-  );
+test("Keep says that it keeps the decision and keeps the focus while its Keep is out, held rather than disabled, a second press keeps nothing, and it says Keep again once Dispatch refuses it", async () => {
+  const answer = Promise.withResolvers<DecisionKeep>();
+  const keepDecision = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
   const user = userEvent.setup();
   const { unmount } = renderActions();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -382,9 +381,16 @@ test("Keep keeps the focus while its Keep is out, held rather than disabled, and
     await waitFor(() => expect(keep).toHaveAttribute("aria-disabled", "true"));
     expect(keep).toBeEnabled();
     expect(keep, "Keep dropped the focus while its Keep was out").toHaveFocus();
+    expectWords(keep, { words: "Keeping…" });
     await user.keyboard("{Enter}");
     await user.click(keep);
     expect(keepDecision, "a second press of Keep kept the decision again").toHaveBeenCalledTimes(1);
+
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "DECISION_CHANGED", error: "the decision changed" }))
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("the decision changed");
+    expectWords(keep, { words: "Keep" });
   } finally {
     stopFocusFixup();
     unmount();
@@ -481,10 +487,9 @@ test("Send change hands the focus, which it gave to the decision's row, to an er
   }
 });
 
-test("Send change keeps the focus while its change is out, held rather than disabled, and a second press sends nothing", async () => {
-  const createComment = answerIssueComments().mockImplementation(
-    () => new Promise<never>(() => {})
-  );
+test("Send change says that it sends and keeps the focus while its change is out, held rather than disabled, a second press sends nothing, and it says Send change again once Dispatch refuses it", async () => {
+  const answer = Promise.withResolvers<Comment>();
+  const createComment = answerIssueComments().mockReturnValue(answer.promise);
   const user = userEvent.setup();
   const { text, unmount } = renderActions();
   const stopFocusFixup = emulateChromiumFocusFixup();
@@ -498,10 +503,17 @@ test("Send change keeps the focus while its change is out, held rather than disa
     await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
     expect(send).toBeEnabled();
     expect(send, "Send change dropped the focus while its change was out").toHaveFocus();
+    expectWords(send, { words: "Sending…" });
     await user.keyboard("{Enter}");
     await user.click(send);
     expect(text, "a second press read the document again").toHaveBeenCalledTimes(1);
     expect(createComment, "a second press sent the change again").toHaveBeenCalledTimes(1);
+
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is gone" }))
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(ANSWER_LINES.change_not_sent);
+    expectWords(send, { words: "Send change" });
   } finally {
     stopFocusFixup();
     unmount();
@@ -532,7 +544,7 @@ test("unknown outcome: a kept Change's Send keeps the focus while its read is ou
       await waitFor(() => expect(documentText.mock.calls.length).toBe(reads + 1));
       await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
       expect(send).toBeEnabled();
-      expect(send).toHaveAccessibleName(/Sending/);
+      expectWords(send, { words: "Sending…" });
       expect(send, "the kept Change's Send dropped the focus while its read was out").toHaveFocus();
       await user.keyboard("{Enter}");
       await user.click(send);
@@ -1323,6 +1335,9 @@ test("unknown outcome: a kept Change retried from Pending changes and refused wh
         "the kept Change's Send dropped the refusal of the reader's Retry unread"
       ).toBeInTheDocument();
       expect(within(shown).queryByRole("alert")).toBeNull();
+      expectWords(screen.getByRole("button", { name: CONTROL_LABELS.send_change }), {
+        words: "Send change",
+      });
     } finally {
       second.unmount();
       writes.clear();
@@ -1368,8 +1383,11 @@ test("unknown outcome: the form's Send reading its anchor holds a kept Change's 
       const reread = Promise.withResolvers<ArtifactText>();
       documentText.mockImplementation(() => reread.promise);
       const form = screen.getByRole("form");
-      await user.click(within(form).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      const formSend = within(form).getByRole("button", { name: CONTROL_LABELS.send_change });
+      await user.click(formSend);
       await waitFor(() => expect(keptSend).toHaveAttribute("aria-disabled", "true"));
+      expectWords(formSend, { words: "Sending…" });
+      expectWords(keptSend, { words: "Send change" });
       expect(
         posted.mock.calls[1]?.[1],
         "the form's Send posted before it read the document"
@@ -1520,6 +1538,7 @@ test("a kept Change's Retry holds the form's Send while it is out", async () => 
       expect(posted.mock.calls[0]?.[2].key).toBe(key);
       await waitFor(() => expect(send).toHaveAttribute("aria-disabled", "true"));
       expect(send).toBeEnabled();
+      expectWords(send, { words: "Send change" });
       await user.click(send);
       expect(posted).toHaveBeenCalledTimes(1);
 
@@ -1649,8 +1668,19 @@ test("unknown outcome: a kept Change's Send that Dispatch refuses keeps its word
       posted.mockRejectedValue(
         new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
       );
-      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const formSend = within(screen.getByRole("form")).getByRole("button", {
+        name: CONTROL_LABELS.send_change,
+      });
+      const keptSend = within(line).getByRole("button", { name: CONTROL_LABELS.send_change });
+      await user.click(keptSend);
+      await waitFor(() => expect(formSend).toHaveAttribute("aria-disabled", "true"));
+      expectWords(keptSend, { words: "Sending…" });
+      expectWords(formSend, { words: "Send change" });
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
       const alert = await screen.findByRole("alert");
+      expectWords(formSend, { words: "Send change" });
       expect(alert.textContent).toBe(ANSWER_LINES.change_not_sent);
       expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue(CHANGE_INPUT.body);
     } finally {
@@ -1719,7 +1749,10 @@ test("nothing went out: a kept Change's Retry holds while the form's Send reads 
       const form = screen.getByRole("form");
       await user.click(within(form).getByRole("button", { name: CONTROL_LABELS.send_change }));
       await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
-      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.retry }));
+      const retry = within(line).getByRole("button", { name: CONTROL_LABELS.retry });
+      await user.click(retry);
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expectWords(retry, { words: "Retry" });
 
       await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
       await waitFor(() => expect(posted).toHaveBeenCalled());
@@ -1819,6 +1852,9 @@ test("nothing went out: a kept Change's refused own Retry is the controls' one a
         within(corner).getByText(`Not saved: Change One tree, five presets — ${words}`)
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
+      expectWords(within(controls).getByRole("button", { name: CONTROL_LABELS.send_change }), {
+        words: "Send change",
+      });
     } finally {
       second.unmount();
       writes.clear();

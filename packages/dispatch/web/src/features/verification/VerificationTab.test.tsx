@@ -6,8 +6,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { inABrowser } from "../../__tests__/app-query-client";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
+import { checkHistoryQuery } from "../../api/queries";
 import type {
   Artifact,
   CheckBasis,
@@ -133,7 +135,7 @@ function renderTab(
     </MemoryRouter>
   );
   const view = render(tab(true));
-  return { getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
+  return { client, getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
 }
 
 let restore: (() => void) | undefined;
@@ -185,6 +187,53 @@ test("the check reads only its own history when an older server returns all chec
   expect(getIssueResults).toHaveBeenCalledTimes(2);
   expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { check: "c1" });
 });
+
+test.each([
+  ["a list that had loaded", 2],
+  ["a list whose first read got no answer", 1],
+] as const)(
+  "Retry earlier results of %s says that it loads them, held, while the one read it sends is out, and says Retry again once that read gets no answer",
+  async (_list, rows) => {
+    const newest = result();
+    const older = result({ created_at: "2026-10-19T10:00:00Z", id: "older-result" });
+    const { client, getIssueResults, view } = renderTab(
+      verification,
+      [{ ...check("c1", [newest]), result_count: 2 }],
+      [check("c1", [newest, older])]
+    );
+    restore = () => {
+      getIssueResults.mockRestore();
+      view.unmount();
+    };
+    const unread = () => new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
+    const user = userEvent.setup();
+    const show = await screen.findByRole("button", { name: "Show 1 earlier result" });
+    if (rows === 1) getIssueResults.mockRejectedValue(unread());
+    await user.click(show);
+    if (rows === 2) {
+      await screen.findByRole("button", { name: "Hide earlier results" });
+      getIssueResults.mockRejectedValue(unread());
+      await act(() =>
+        client.invalidateQueries({ queryKey: checkHistoryQuery("CORE-1", "c1").queryKey })
+      );
+    }
+    const control = await screen.findByRole("button", { name: "Retry earlier results" });
+
+    const answer = Promise.withResolvers<never>();
+    getIssueResults.mockReturnValue(answer.promise);
+    const sent = getIssueResults.mock.calls.length;
+    await pressHeld(user, control, {
+      busy: { words: "Loading earlier results…" },
+      name: "Retry earlier results",
+      sent: () => getIssueResults.mock.calls.length - sent,
+    });
+    expect(screen.getAllByTestId("verification-result")).toHaveLength(rows);
+
+    await act(async () => answer.reject(unread()));
+    expect(control).not.toHaveAttribute("aria-disabled");
+    expectWords(control, { words: "Retry earlier results" });
+  }
+);
 
 test("an opened list of earlier results shows that CI can be read again, without an event", () =>
   inABrowser(() =>

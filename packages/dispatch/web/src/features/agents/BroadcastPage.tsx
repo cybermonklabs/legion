@@ -20,6 +20,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
+import { RETRYING } from "../../components/QueryError";
 import { SectionError } from "../../components/SectionError";
 import { useHoldUntilDrawn } from "../../components/useHoldUntilDrawn";
 import { useNavigationState } from "../../lib/page-address";
@@ -163,7 +164,7 @@ function BroadcastRecipientRow({
               }}
               pending={retrying}
             >
-              Retry
+              {retrying ? RETRYING : "Retry"}
             </Button>
           </div>
           <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>

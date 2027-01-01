@@ -208,7 +208,7 @@ export function AccountMenu({
         <div className="text-sm text-danger" role="alert">
           {refusal}{" "}
           <Button {...heldPress(pending, onSignOut)} pending={pending} ref={handOn} variant="plain">
-            Retry
+            {pending ? "Signing out…" : "Retry"}
           </Button>
         </div>
       ) : null}

@@ -96,7 +96,7 @@ function list(
           onSelect={() => {}}
           onToggle={() => {}}
           onToggleResolved={() => {}}
-          pendingActionIds={new Set()}
+          pendingActions={new Map()}
           resolvedThreads={[resolved]}
           foldedAskCount={0}
           showResolved={false}
@@ -349,7 +349,7 @@ test("a saving card is busy but every card's actions stay clickable", async () =
     onAction: (id, action) => {
       actions.push([id, action]);
     },
-    pendingActionIds: new Set([first.key]),
+    pendingActions: new Map([[first.key, "accept"]]),
     threads: [first, second],
   });
   try {
@@ -358,8 +358,11 @@ test("a saving card is busy but every card's actions stay clickable", async () =
     expect(firstCard).toHaveAttribute("aria-busy", "true");
     expect(secondCard.getAttribute("aria-busy")).toBeNull();
     expect(within(firstCard).queryByRole("status")).not.toBeNull();
-    for (const card of [firstCard, secondCard]) {
-      for (const name of ["Accept suggestion", "Reject suggestion"]) {
+    for (const [card, accept] of [
+      [firstCard, "Accepting suggestion…"],
+      [secondCard, "Accept suggestion"],
+    ] as const) {
+      for (const name of [accept, "Reject suggestion"]) {
         expect((within(card).getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(
           false
         );

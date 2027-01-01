@@ -187,7 +187,9 @@ export function IssueHeader({
             onClose={() => writes.requestStatus("done")}
             onPin={writes.togglePin}
             pinned={state.pinned}
-            pinning={writes.pin.isPending}
+            pinning={
+              !writes.pin.isPending ? undefined : writes.pin.variables.pinned ? "pin" : "unpin"
+            }
           />
         </IssueIdentityRow>
       </div>

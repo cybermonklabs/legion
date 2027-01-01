@@ -7,7 +7,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import {
   expectNothingActsAtOnce,
   expectReplaced,
@@ -182,16 +182,18 @@ async function renderSection(section: Section): Promise<HTMLElement> {
   return region.findByRole("button", { name: "Revoke" });
 }
 
+const signIn = {
+  created_at: "2026-10-03T12:00:00Z",
+  last_used_at: "2026-10-03T12:30:00Z",
+  thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
+};
+const twoSignIns = [
+  { ...signIn, approve: true, machine: "first.example.com", signin_id: "signin-1" },
+  { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
+];
+
 test("a sign-in holding approve is marked, and one without is not", async () => {
-  const signIn = {
-    created_at: "2026-10-03T12:00:00Z",
-    last_used_at: "2026-10-03T12:30:00Z",
-    thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs",
-  };
-  const list = spyOn(api, "getSignIns").mockResolvedValue([
-    { ...signIn, approve: true, machine: "first.example.com", signin_id: "signin-1" },
-    { ...signIn, approve: false, machine: "second.example.com", signin_id: "signin-2" },
-  ]);
+  const list = spyOn(api, "getSignIns").mockResolvedValue(twoSignIns);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
@@ -205,6 +207,38 @@ test("a sign-in holding approve is marked, and one without is not", async () => 
     expect(ordinary.queryByRole("cell", { name: "approve" })).not.toBeInTheDocument();
   } finally {
     cleanup();
+    list.mockRestore();
+  }
+});
+
+test("while one sign-in is revoked only its Revoke says so, and Revoke of the other is held with its own words", async () => {
+  const user = userEvent.setup();
+  const list = spyOn(api, "getSignIns").mockResolvedValue(twoSignIns);
+  const out = Promise.withResolvers<void>();
+  const revoke = spyOn(api, "revokeSignIn").mockReturnValue(out.promise);
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <SignInsSection />
+      </QueryClientProvider>
+    );
+    const first = within(await screen.findByRole("row", { name: /first\.example\.com/ }));
+    const second = within(screen.getByRole("row", { name: /second\.example\.com/ }));
+    const pressed = first.getByRole("button", { name: "Revoke" });
+    const other = second.getByRole<HTMLButtonElement>("button", { name: "Revoke" });
+    await user.click(pressed);
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("signin-1", keyedAttempt));
+    expectWords(pressed, { words: "Revoking…" });
+    expect(heldNotDisabled(other, "Revoke of second.example.com")).toBe(true);
+    expectWords(other, { words: "Revoke" });
+  } finally {
+    await act(async () => out.resolve());
+    cleanup();
+    queryClient.clear();
+    confirm.mockRestore();
+    revoke.mockRestore();
     list.mockRestore();
   }
 });
@@ -245,14 +279,18 @@ test("Sign-ins: declining confirmation keeps the sign-in, and accepting a later 
 });
 
 for (const section of sections) {
-  test(`${section.heading}: Revoke, held while its revoke is out, keeps the focus, and a second press sends nothing`, async () => {
+  test(`${section.heading}: Revoke, held while its revoke is out, says so, keeps the focus, and a second press sends nothing`, async () => {
     const user = userEvent.setup();
     const out = Promise.withResolvers<void>();
     const stubs = section.stub(() => out.promise);
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
     try {
       const button = await renderSection(section);
-      await pressHeld(user, button, { name: "Revoke", sent: () => stubs.revokeCalls().length });
+      await pressHeld(user, button, {
+        busy: { words: "Revoking…" },
+        name: "Revoke",
+        sent: () => stubs.revokeCalls().length,
+      });
       expect(button).toHaveAttribute("aria-busy", "true");
       expect(stubs.revokeCalls()).toEqual([[section.rowId, keyedAttempt]]);
 
@@ -383,17 +421,19 @@ for (const section of sections) {
     }
   });
 
-  test(`${section.heading}: a refused revoke shows the broker's refusal`, async () => {
+  test(`${section.heading}: a refused revoke shows the broker's refusal, and its button says Revoke again`, async () => {
     const user = userEvent.setup();
     const stubs = section.stub(async () => {
       throw new ApiError(403, { code: "NOT_APPROVER", error: section.refusal });
     });
     const confirm = spyOn(window, "confirm").mockReturnValue(true);
     try {
-      await user.click(await renderSection(section));
+      const button = await renderSection(section);
+      await user.click(button);
       expect(
         await screen.findByText(`Couldn't revoke ${section.name} — ${section.refusal}`)
       ).toBeDefined();
+      expectWords(button, { words: "Revoke" });
     } finally {
       cleanup();
       confirm.mockRestore();

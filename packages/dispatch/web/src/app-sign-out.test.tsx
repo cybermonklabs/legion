@@ -25,7 +25,7 @@ import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onFakeClock, onRealTurns, realClock, settle, tick } from "./__tests__/fake-clock";
 import { afterFrameAndTasks } from "./__tests__/frames";
 import { graphNode, referencedByPageAt } from "./__tests__/graph-fixture";
-import { pressHeld } from "./__tests__/held-press";
+import { expectWords, pressHeld } from "./__tests__/held-press";
 import { answerIssuePageReads } from "./__tests__/issue-page-reads";
 import { noAnswer } from "./__tests__/kept-page";
 import { keptWrites } from "./__tests__/kept-sends-harness";
@@ -165,6 +165,44 @@ test("Retry hands the focus on at its press", async () => {
   } finally {
     await act(async () => answer.resolve({ ok: true }));
     stopFixup();
+    app.teardown();
+  }
+});
+
+test("Retry of a refused sign-out says Signing out… while another tab is asked for its changes, and Retry again after the next refusal", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const app = renderApp({
+    logout: () => Promise.reject(new ApiError(403, { error: "Not now." })),
+    whoAmI: async () => ({ event_head: "0", kind: "user", login: "alice" }),
+  });
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    await user.click(await signOutItem(user));
+    await screen.findByRole("alert");
+    const silent = otherTab("tab-2", "silent");
+    const told = (field: string) =>
+      silent.told.some((message) => Reflect.has(Object(message), field));
+    try {
+      await onRealTurns(() => told("here"), "the page to know of the other tab");
+      const retry = within(screen.getByRole("alert")).getByRole("button");
+      expectWords(retry, { words: "Retry" });
+      await user.click(retry);
+      await onRealTurns(() => told("unsentOf"), "the page to ask what the other tab holds");
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expectWords(retry, { words: "Signing out…" });
+      expect(app.logout).toHaveBeenCalledTimes(1);
+
+      await tick(OTHER_TABS_ANSWER_MS);
+      await onRealTurns(() => app.logout.mock.calls.length === 2, "the second sign-out to be sent");
+      const again = within(await screen.findByRole("alert")).getByRole("button");
+      await waitFor(() => expect(again).not.toHaveAttribute("aria-disabled"));
+      expectWords(again, { words: "Retry" });
+    } finally {
+      silent.close();
+    }
+  } finally {
+    realClock();
     app.teardown();
   }
 });

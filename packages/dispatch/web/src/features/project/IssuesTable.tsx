@@ -664,6 +664,7 @@ export function IssuesTable({
     notice,
     moved,
     leaving,
+    starting,
     startNext,
     confirming,
     cancelConfirming,
@@ -917,8 +918,9 @@ export function IssuesTable({
                       index={index}
                       measure={measure}
                       moved={moved}
-                      onStartNext={rowActions ? (key) => startNext([key]) : undefined}
+                      onStartNext={rowActions ? (key) => startNext([key], false, key) : undefined}
                       row={row}
+                      starting={starting}
                     />
                   )
                 }
@@ -942,6 +944,7 @@ export function IssuesTable({
               returnFocus={returnFocus}
               table={table}
               busy={busy}
+              starting={starting}
               unread={unread}
               startNext={startNext}
             />

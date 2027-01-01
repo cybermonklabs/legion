@@ -96,6 +96,7 @@ import {
   walkKeptRefusals,
 } from "../../__tests__/walk-kept-refusals";
 import { wholeText } from "../../__tests__/whole-text";
+import { checkInThreadsKey } from "../../api/check-ins";
 import {
   ApiError,
   answerAskRequest,
@@ -3062,8 +3063,7 @@ async function fieldOptionNames(user: UserEvent, label: string): Promise<string[
   return names;
 }
 
-test("the Type filter counts Check-ins after their rows have been read", async () => {
-  const user = userEvent.setup();
+function answerCheckIns(answers: () => Promise<void> = async () => undefined) {
   const quiet = replyRow("quiet", {
     check_in: {
       id: "check-in-1",
@@ -3072,9 +3072,10 @@ test("the Type filter counts Check-ins after their rows have been read", async (
       state: "paused",
     },
   });
-  const getMyInbox = spyOn(api, "getMyInbox").mockImplementation(async (query) => {
+  return spyOn(api, "getMyInbox").mockImplementation(async (query) => {
     const read = await answerMyInbox(query);
     if (!query?.check_ins) return read;
+    await answers();
     return {
       ...read,
       answer: {
@@ -3091,6 +3092,11 @@ test("the Type filter counts Check-ins after their rows have been read", async (
       },
     };
   });
+}
+
+test("the Type filter counts Check-ins after their rows have been read", async () => {
+  const user = userEvent.setup();
+  const getMyInbox = answerCheckIns();
   const { queryClient, unmount } = renderInbox("/");
   try {
     await waitFor(() =>
@@ -3111,6 +3117,32 @@ test("the Type filter counts Check-ins after their rows have been read", async (
     expect(getMyInbox.mock.calls.some(([query]) => query?.check_ins)).toBe(true);
     if (screen.queryByRole("listbox", { name: "Type options" })) await user.keyboard("{Escape}");
     expect(await fieldOptionNames(user, "Type")).toContain("Check-ins, 1 rows");
+  } finally {
+    unmount();
+    getMyInbox.mockRestore();
+  }
+});
+
+test("the check-ins of the Inbox stay where a later read of them gets no answer, with one line whose Retry reads them again", async () => {
+  const user = userEvent.setup();
+  let down = false;
+  const getMyInbox = answerCheckIns(async () => {
+    if (down) throw new ApiError(503, { code: "TEST_DOWN", error: "down" });
+  });
+  const { queryClient, unmount } = renderInbox("/?type=check-in");
+  const readAgain = () =>
+    act(() => queryClient.refetchQueries({ exact: true, queryKey: checkInThreadsKey }));
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["reply:quiet"]));
+    down = true;
+    await readAgain();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(rowIds()).toEqual(["reply:quiet"]);
+
+    down = false;
+    await user.click(retry);
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(rowIds()).toEqual(["reply:quiet"]);
   } finally {
     unmount();
     getMyInbox.mockRestore();

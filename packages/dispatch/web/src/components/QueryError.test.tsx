@@ -7,7 +7,7 @@ import { type ReactNode, useState } from "react";
 import { disarm } from "../__tests__/armed-press";
 import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
-import { pressHeld, pressWithoutConnection } from "../__tests__/held-press";
+import { expectWords, pressHeld, pressWithoutConnection } from "../__tests__/held-press";
 import { userOnFakeClock } from "../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, NetworkError, notOfferedYetError } from "../api/client";
 import { readFailed } from "../api/page-error";
@@ -242,24 +242,30 @@ test.each([
 function RetryPage({
   answer,
   final = false,
+  onSend,
 }: {
   answer?: Promise<void> | undefined;
   final?: boolean;
+  onSend?: () => void;
 }): ReactNode {
   const [retrying, setRetrying] = useState(false);
   const [failed, setFailed] = useState(true);
   const [ended, setEnded] = useState(false);
   const again = () => {
+    onSend?.();
     if (answer === undefined) {
       setFailed(false);
       return;
     }
     setRetrying(true);
-    void answer.then(() => {
-      setRetrying(false);
-      if (final) setEnded(true);
-      else setFailed(false);
-    });
+    void answer.then(
+      () => {
+        setRetrying(false);
+        if (final) setEnded(true);
+        else setFailed(false);
+      },
+      () => setRetrying(false)
+    );
   };
   return (
     <main>
@@ -303,6 +309,67 @@ test.each([
     disarm();
     view.unmount();
     stopFocusFixup();
+  }
+});
+
+test("Retry of a write says that it retries while the write is out, and says Retry again once it is refused", async () => {
+  const answer = Promise.withResolvers<void>();
+  let writes = 0;
+  const view = render(
+    <RetryPage
+      answer={answer.promise}
+      onSend={() => {
+        writes += 1;
+      }}
+    />
+  );
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await pressHeld(userEvent.setup(), retry, {
+      busy: { words: "Retrying…" },
+      name: "Retry",
+      sent: () => writes,
+    });
+    await act(async () => answer.reject(new Error("refused")));
+    expect(retry).not.toHaveAttribute("aria-disabled");
+    expectWords(retry, { words: "Retry" });
+  } finally {
+    disarm();
+    view.unmount();
+  }
+});
+
+function RetryBesideSave({ onSave }: { onSave: () => Promise<void> }): ReactNode {
+  const [saving, setSaving] = useState(false);
+  return (
+    <main>
+      <button
+        onClick={() => {
+          setSaving(true);
+          void onSave().then(() => setSaving(false));
+        }}
+        type="button"
+      >
+        Save
+      </button>
+      <QueryError message="References unavailable" onRetry={() => undefined} retrying={saving} />
+    </main>
+  );
+}
+
+test("Retry of a write keeps its own words while a write that another button sent holds it", async () => {
+  const answer = Promise.withResolvers<void>();
+  const view = render(<RetryBesideSave onSave={() => answer.promise} />);
+  try {
+    const retry = screen.getByRole("button", { name: "Retry" });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Save" }));
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+    expectWords(retry, { words: "Retry" });
+    await act(async () => answer.resolve());
+    expect(retry).not.toHaveAttribute("aria-disabled");
+  } finally {
+    disarm();
+    view.unmount();
   }
 });
 

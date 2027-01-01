@@ -28,6 +28,7 @@ import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { answerIssueComments, answerThreadReads } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
+import { issueCheckInQuery } from "../../api/check-ins";
 import { ApiError, api, type MyInboxRead } from "../../api/client";
 import {
   agentMessagesQuery,
@@ -2833,5 +2834,54 @@ test.each(REPLY_BOXES)(
     expect(box).not.toBeInTheDocument();
     const card = screen.getByText(error).closest("[data-inbox-thread-card]");
     expect(card?.contains(document.activeElement), document.activeElement?.tagName).toBe(true);
+  }
+);
+
+const CHECK_IN = {
+  id: "check-in-1",
+  interval_hours: 4,
+  mark: { kind: "", since: null },
+  next_due_at: "2026-10-12T16:00:00Z",
+  now: "2026-10-12T12:00:00Z",
+  owner: "alice",
+  prompt: "What is ready to ship?",
+  session_id: "planner",
+  session_title: "Planner",
+  state: "active",
+  thread_id: "comment-1",
+} as const;
+
+test.each([
+  ["stays with the focus", "thread", "gets no answer"],
+  ["stays with the focus", "check-in", "gets no answer"],
+  ["goes and hands the focus to the thread", "thread", "is refused"],
+  ["goes and hands the focus to the thread", "check-in", "is refused"],
+] as const)(
+  "the check-in's line of an open thread %s where a later read of the %s %s",
+  async (_outcome, reread, ending) => {
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueCheckInReminders", { reminders: [] });
+    const thread = serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
+    const checkIn = spyOn(api, "getIssueCheckIn").mockResolvedValue({ check_in: CHECK_IN });
+    restores.push(checkIn);
+    const client = renderCard(commentRow({ check_in: CHECK_IN } as Partial<MyReplyThreadRow>));
+    const line = await screen.findByRole("button", { name: /^(Next check-in|Check-in due)/ });
+    act(() => line.focus());
+
+    const stays = ending === "gets no answer";
+    (reread === "thread" ? thread : checkIn).mockRejectedValue(stays ? noAnswer() : refusal());
+    const key =
+      reread === "thread"
+        ? commentQuery("comment-1").queryKey
+        : issueCheckInQuery("CORE-1").queryKey;
+    await act(() => client.refetchQueries({ exact: true, queryKey: key }));
+    await waitFor(() => expect(client.getQueryState(key)?.status).toBe("error"));
+
+    if (stays) {
+      expect(line).toHaveFocus();
+    } else {
+      expect(line).not.toBeInTheDocument();
+      expect(document.activeElement?.matches("[data-inbox-thread-card]")).toBe(true);
+    }
   }
 );

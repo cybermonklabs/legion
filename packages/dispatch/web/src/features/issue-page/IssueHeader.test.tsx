@@ -21,6 +21,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, nextFrame } from "../../__tests__/frames";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -735,6 +736,40 @@ test("the header's pin says what its press does once the issue is pinned", async
   }
 });
 
+test.each([
+  ["Pin issue", "Pin", { name: "Pinning issue…", words: "Pinning…" }, false],
+  ["Unpin issue", "Unpin", { name: "Unpinning issue…", words: "Unpinning…" }, true],
+] as const)(
+  "the header's %s says what was pressed while its write is out, though the pin is drawn at once, and has its own words back once Dispatch refuses it",
+  async (name, words, busy, pinned) => {
+    const restore = stubHeader(issue, { dismissed: [], last_read_seq: 0, pinned, seq: 0 });
+    const answer = Promise.withResolvers<UserIssueState>();
+    const putIssueState = spyOn(api, "putIssueState").mockReturnValue(answer.promise);
+    const view = renderHeader();
+
+    try {
+      await screen.findByRole("heading", { level: 1, name: issue.title });
+      const pin = await screen.findByRole("button", { name });
+      await pressHeld(userEvent.setup(), pin, {
+        busy,
+        name,
+        sent: () => putIssueState.mock.calls.length,
+      });
+      expect(putIssueState).toHaveBeenCalledWith("CORE-1", { pinned: !pinned }, keyedAttempt);
+
+      await act(async () =>
+        answer.reject(new ApiError(400, { code: "INVALID_INPUT", error: "refused" }))
+      );
+      await screen.findByRole("button", { name: "Retry" });
+      expectWords(pin, { name, words });
+    } finally {
+      view.unmount();
+      putIssueState.mockRestore();
+      restore();
+    }
+  }
+);
+
 test.each(lateEndings)(
   "a title save %s says it may have been saved, not that it failed",
   async (_ending, { end, stopped }) => {
@@ -870,7 +905,7 @@ async function retryLandsOnPin(
   await user.keyboard("{Enter}");
   await afterFrameAndTasks();
   expect(sent(), `${line} Retry, pressed again while its write was out`).toBe(2);
-  expect(whereFocusIs(), `${line} Retry, while its write was out again`).toBe("button Retry");
+  expect(whereFocusIs(), `${line} Retry, while its write was out again`).toBe("button Retrying…");
   await act(async () => land());
   await waitFor(() => expect(retry).not.toBeInTheDocument());
   await afterFrameAndTasks();
@@ -1363,7 +1398,7 @@ test("Shift+P is off while the pin's write is out", async () => {
     await user.click(pin);
     await waitFor(() => expect(putIssueState).toHaveBeenCalledTimes(1));
     expect(keyApplies("pin"), "Shift+P is offered while the pin's write is out").toBe(false);
-    expect(pin).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
+    expect(pin).toHaveAccessibleName("Pinning issue…");
     expect(pin, "the pin can be pressed while its write is out").toHaveAttribute(
       "aria-disabled",
       "true"

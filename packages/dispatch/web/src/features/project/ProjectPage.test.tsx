@@ -19,7 +19,7 @@ import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
@@ -204,6 +204,16 @@ const coreAccess = {
   not_signed_in: [],
 };
 
+const sectionsSaving = () =>
+  screen
+    .getAllByRole("region")
+    .filter((section) =>
+      within(section)
+        .queryAllByRole("status")
+        .some(({ textContent }) => textContent === "Saving…")
+    )
+    .map((section) => section.querySelector("h2")?.textContent);
+
 test.each([
   { login: "owner@example.com", seesSwitch: true },
   { login: "admin@example.com", seesSwitch: true },
@@ -263,13 +273,14 @@ test("Access reports the private switch refusal without changing the displayed v
       /this project cannot be made private yet/i
     );
     expect(visibility).not.toBeChecked();
+    expect(sectionsSaving()).toEqual([]);
     expect(attempted).toEqual([{ visibility: "private" }]);
   } finally {
     page.restore();
   }
 });
 
-test("the private switch is held while its write is out, and a second press sends nothing", async () => {
+test("the private switch is held while its write is out, its row says Saving… until the answer, and a second press sends nothing", async () => {
   const saved = Promise.withResolvers<void>();
   const sent: unknown[] = [];
   let record = coreAccess;
@@ -287,14 +298,17 @@ test("the private switch is held while its write is out, and a second press send
     const visibility = await screen.findByRole("switch", { name: "Private project" });
     expect(screen.getByText("Visibility: Public")).toBeInTheDocument();
     expect(visibility.getAttribute("aria-disabled")).toBeNull();
+    expect(sectionsSaving()).toEqual([]);
     await pressHeld(userEvent.setup(), visibility, {
       name: "the private switch",
       sent: () => sent.length,
     });
+    expect(sectionsSaving()).toEqual(["Project access"]);
     saved.resolve();
     expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
     expect(visibility).toBeChecked();
     expect(visibility.getAttribute("aria-disabled")).toBeNull();
+    await waitFor(() => expect(sectionsSaving()).toEqual([]));
     expect(sent).toEqual([{ visibility: "private" }]);
   } finally {
     saved.resolve();
@@ -875,17 +889,17 @@ test.each([
   }
 );
 
-test("while an access change is out, the Remove that sent it keeps the focus and no button of the panel sends another", async () => {
+test("while an access change is out, the Remove that sent it keeps the focus and alone says so, and no button of the panel sends another", async () => {
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const sent: string[] = [];
-  let record = coreAccess;
+  let record = { ...coreAccess, people: ["guest@example.com", "other@example.com"] };
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.delete("/api/v2/projects/CORE/access/persons/:email", async ({ request }) => {
       sent.push(`${request.method} ${new URL(request.url).pathname}`);
       await saved.promise;
-      record = { ...coreAccess, people: [] };
+      record = { ...coreAccess, people: ["other@example.com"] };
       return Response.json(record);
     })
   );
@@ -893,15 +907,22 @@ test("while an access change is out, the Remove that sent it keeps the focus and
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
   try {
     const remove = await screen.findByRole("button", { name: "Remove guest@example.com" });
-    await pressHeld(user, remove, { name: "Remove", sent: () => sent.length });
+    await pressHeld(user, remove, {
+      busy: { name: "Removing guest@example.com", words: "Removing…" },
+      name: "Remove",
+      sent: () => sent.length,
+    });
     expect(remove).toHaveAttribute("aria-busy", "true");
+    const other = { name: "Remove other@example.com", words: "Remove" };
+    expectWords(screen.getByRole("button", { name: other.name }), other);
+    expect(sectionsSaving()).toEqual([]);
     const transfer = screen.getByRole<HTMLButtonElement>("button", { name: "Choose new owner" });
     expect(heldNotDisabled(transfer, "Choose new owner")).toBe(true);
     await user.click(transfer);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(sent).toHaveLength(1);
     saved.resolve();
-    await screen.findByText("No people on the access list.");
+    await waitFor(() => expect(onTheList()).toEqual(["other@example.com"]));
   } finally {
     saved.resolve();
     page.restore();
@@ -1399,7 +1420,7 @@ test("a direct Remove answered with no record while Access is closed reads again
   }
 });
 
-test("a tick that Dispatch refuses goes back and says why, while the tick after it lands", async () => {
+test("a tick that Dispatch refuses goes back and says why, while the tick after it lands, and the list says Saving… until both are answered", async () => {
   const user = userEvent.setup();
   const access = heldAccess();
   const listUsers = signedIn("alan@example.com", "barbara@example.com");
@@ -1408,11 +1429,14 @@ test("a tick that Dispatch refuses goes back and says why, while the tick after 
     const { row, ticked } = await openAddPeople(user);
     await user.click(row("alan@example.com"));
     await user.click(row("barbara@example.com"));
+    expect(sectionsSaving()).toEqual(["People on the access list"]);
     await access.answer(0, { code: "ACCESS_LIST_FULL", error: "the list holds 500 people" });
     await waitFor(() => expect(ticked()).toEqual(["barbara@example.com", "guest@example.com"]));
+    expect(sectionsSaving()).toEqual(["People on the access list"]);
     await access.answer(1);
     await waitFor(() => expect(onTheList()).toEqual(["barbara@example.com", "guest@example.com"]));
     expect(ticked()).toEqual(["barbara@example.com", "guest@example.com"]);
+    await waitFor(() => expect(sectionsSaving()).toEqual([]));
     expect(screen.getByRole("alert")).toHaveTextContent("Add alan@example.com to CORE access");
     expect(screen.getByRole("alert")).toHaveTextContent("the list holds 500 people");
 
@@ -1533,7 +1557,7 @@ test("an owner who is on the access list, as after a transfer, is a row that can
   }
 });
 
-test("the new owner is chosen from the people who have signed in, and the transfer moves focus back to the Access heading", async () => {
+test("the new owner is chosen from the people who have signed in, Transfer ownership says Saving… until the answer, and the transfer moves focus back to the Access heading", async () => {
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const attempted: unknown[] = [];
@@ -1561,9 +1585,12 @@ test("the new owner is chosen from the people who have signed in, and the transf
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("Give ownership of CORE to new@example.com?");
     await user.click(within(dialog).getByRole("button", { name: "Transfer ownership" }));
+    await waitFor(() => expect(attempted).toHaveLength(1));
+    expect(sectionsSaving()).toEqual(["Transfer ownership"]);
     saved.resolve();
     await screen.findByText("new@example.com");
     expect(screen.getByRole("heading", { name: "Project access" })).toHaveFocus();
+    expect(sectionsSaving()).toEqual([]);
     expect(attempted).toEqual([{ owner: "new@example.com" }]);
   } finally {
     saved.resolve();
@@ -1572,7 +1599,7 @@ test("the new owner is chosen from the people who have signed in, and the transf
   }
 });
 
-test("a person is not removed while Dispatch is sending their machine-login approval", async () => {
+test("a person is not removed while Dispatch is sending their machine-login approval, and their button says Remove again", async () => {
   answerRequests(
     http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
     http.delete("/api/v2/projects/CORE/access/persons/:email", () =>
@@ -1592,7 +1619,7 @@ test("a person is not removed while Dispatch is sending their machine-login appr
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Dispatch is still sending an approval for this person. Try again in a moment."
     );
-    expect(remove).toBeInTheDocument();
+    expectWords(remove, { name: "Remove guest@example.com", words: "Remove" });
   } finally {
     page.restore();
   }

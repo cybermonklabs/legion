@@ -17,7 +17,7 @@ import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
-import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
+import { expectWords, focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -695,6 +695,8 @@ function renderHeader(client: QueryClient, ui: ReactNode, initialSubscribers: Su
   };
 }
 
+const refusedWrite = () => new ApiError(400, { code: "INVALID_INPUT", error: "refused" });
+
 function renderHeldPatch(shown = issue) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -705,6 +707,10 @@ function renderHeldPatch(shown = issue) {
   return {
     ...view,
     patch,
+    refuse: async () => {
+      await act(async () => save.reject(refusedWrite()));
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    },
     finish: async () => {
       try {
         await act(async () => {
@@ -722,18 +728,28 @@ function renderHeldPatch(shown = issue) {
 
 test.each([
   [
-    "Reopen keeps the focus while the status write runs",
-    "Reopen issue",
+    "Reopen says that it reopens the issue and keeps the focus while the status write runs, and says Reopen again once it is refused",
+    { name: "Reopen issue", words: "Reopen" },
+    { name: "Reopening issue…", words: "Reopening…" },
     "backlog",
     { ...issue, closed_at: issue.updated_at, status: "done" },
   ],
-  ["Close issue keeps the focus while the status write runs", "Close issue", "done", issue],
-] as const)("%s", async (_title, name, status, shown) => {
+  [
+    "Close issue says that it closes the issue and keeps the focus while the status write runs, and says Close issue again once it is refused",
+    { name: "Close issue", words: "Close issue" },
+    { name: "Closing issue…", words: "Closing…" },
+    "done",
+    issue,
+  ],
+] as const)("%s", async (_title, idle, busy, status, shown) => {
   const view = renderHeldPatch(shown);
   try {
+    const { name } = idle;
     const button = view.q.getByRole("button", { name });
-    await pressHeld(view.user, button, { name, sent: () => view.patch.mock.calls.length });
+    await pressHeld(view.user, button, { busy, name, sent: () => view.patch.mock.calls.length });
     expect(view.patch).toHaveBeenCalledWith(issue.key, { status }, keyedAttempt);
+    await view.refuse();
+    expectWords(button, idle);
   } finally {
     await view.finish();
   }
@@ -1348,7 +1364,7 @@ test("Approve in the header's steps, landed past the write deadline, hands the f
   }
 });
 
-test("the Status select keeps the focus while the status write runs", async () => {
+test("the Status select keeps the focus while the status write runs, and Close issue, held by it, keeps its words", async () => {
   const view = renderHeldPatch();
   const stopFocusFixup = emulateChromiumFocusFixup();
   try {
@@ -1360,6 +1376,9 @@ test("the Status select keeps the focus while the status write runs", async () =
     );
     expect(focusedName(trigger, "Status")).toBe("Status");
     expect(trigger).toHaveAttribute("aria-disabled", "true");
+    const close = view.q.getByRole("button", { name: "Close issue" });
+    expect(close).toHaveAttribute("aria-disabled", "true");
+    expectWords(close, { words: "Close issue" });
 
     await view.user.click(trigger);
     expect(screen.queryByRole("listbox", { name: "Status options" })).toBeNull();
@@ -1372,7 +1391,7 @@ test("the Status select keeps the focus while the status write runs", async () =
   }
 });
 
-test("Release keeps the focus while the claim is released", async () => {
+test("Release says that it releases the claim and keeps the focus while the claim is released, and says Release again once it is refused", async () => {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -1385,11 +1404,16 @@ test("Release keeps the focus while the claim is released", async () => {
   );
   try {
     const name = `Release the claim on ${issue.key}`;
-    await pressHeld(view.user, view.q.getByRole("button", { name }), {
+    const button = view.q.getByRole("button", { name });
+    await pressHeld(view.user, button, {
+      busy: { name: `Releasing the claim on ${issue.key}`, words: "Releasing…" },
       name,
       sent: () => release.mock.calls.length,
     });
     expect(release).toHaveBeenCalledWith(issue.key, keyedAttempt);
+    await act(async () => save.reject(refusedWrite()));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expectWords(button, { name, words: "Release" });
   } finally {
     try {
       await act(async () => {
@@ -1655,12 +1679,29 @@ test.each([
 );
 
 test.each([
-  ["Save route", "Messages default to no route", "Message route", "role:a", /^Messages default to/],
-  ["Save parent", "None, set parent issue", "Parent", "CORE-2", /parent issue$/],
+  [
+    "Save route",
+    "Messages default to no route",
+    "Message route",
+    "role:a",
+    /^Messages default to/,
+    "Saving route…",
+    { opener: "None, set parent issue", save: "Save parent" },
+  ],
+  [
+    "Save parent",
+    "None, set parent issue",
+    "Parent",
+    "CORE-2",
+    /parent issue$/,
+    "Saving parent…",
+    { opener: "Messages default to no route", save: "Save route" },
+  ],
 ])(
-  "%s is busy and held in an editor opened again while its write runs",
-  async (name, opener, field, value, again) => {
-    const view = renderHeldPatch();
+  "%s, in an editor opened again while its write runs, is held and alone in the header says that it saves, and has its own words back once the write is refused",
+  async (name, opener, field, value, again, busy, other) => {
+    const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const view = renderHeldPatch({ ...issue, claim: sessionClaim });
     try {
       await openIssueDetails(view.user);
       await view.user.click(view.q.getByRole("button", { name: opener }));
@@ -1669,17 +1710,35 @@ test.each([
       await view.user.click(
         within(view.q.getByTestId("issue-details")).getByRole("button", { name: again })
       );
-      const save = view.q.getByRole("button", { name });
+      const save = view.q.getByRole("button", { name: busy });
       expect(save).toHaveAttribute("aria-disabled", "true");
       expect(save).toHaveAttribute("aria-busy", "true");
+      expectWords(save, { words: busy });
+      await view.user.click(view.q.getByRole("button", { name: other.opener }));
+      const held = [other.save, "Close issue"].map((words) => ({
+        button: view.q.getByRole("button", { name: words }),
+        words,
+      }));
+      for (const { button, words } of held) {
+        expect(button).toHaveAttribute("aria-disabled", "true");
+        expectWords(button, { words });
+      }
+      const release = `Release the claim on ${issue.key}`;
+      expectWords(view.q.getByRole("button", { name: release }), {
+        name: release,
+        words: "Release",
+      });
       expect(await tabComesBackTo(view.user, save)).toBe(true);
       await view.user.click(save);
       expect(save).toBeInTheDocument();
       await view.user.type(view.q.getByRole("textbox", { name: field }), "1{Enter}");
       expect(save).toBeInTheDocument();
       expect(view.patch).toHaveBeenCalledTimes(1);
+      await view.refuse();
+      expectWords(save, { words: name });
     } finally {
       await view.finish();
+      agents.mockRestore();
     }
   }
 );
@@ -1847,9 +1906,10 @@ test.each(["click", "Enter"] as const)(
     const release = spyOn(api, "releaseIssueClaim").mockReturnValue(released.promise);
     const { unmount, user } = header(claimedDetails);
     const stopFocusFixup = emulateChromiumFocusFixup();
-    const name = "Release the claim on CORE-1";
     try {
-      const button = await screen.findByRole<HTMLButtonElement>("button", { name });
+      const button = await screen.findByRole<HTMLButtonElement>("button", {
+        name: "Release the claim on CORE-1",
+      });
       if (press === "click") await user.click(button);
       else {
         act(() => button.focus());
@@ -1861,10 +1921,14 @@ test.each(["click", "Enter"] as const)(
         ariaDisabled: button.getAttribute("aria-disabled"),
         disabled: button.disabled,
         focus: focusedControl(),
-      }).toEqual({ ariaDisabled: "true", disabled: false, focus: `button ${name}` });
+      }).toEqual({
+        ariaDisabled: "true",
+        disabled: false,
+        focus: "button Releasing the claim on CORE-1",
+      });
 
       await act(async () => released.resolve({ ...base, claim: null }));
-      await waitFor(() => expect(screen.queryByRole("button", { name })).toBeNull());
+      await waitFor(() => expect(button).not.toBeInTheDocument());
       await afterFrameAndTasks();
       expect(focusedControl()).toBe("button Edit labels");
     } finally {

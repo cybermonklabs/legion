@@ -280,7 +280,7 @@ function detailsModel(): MarginSheetModel {
       openAskCount: 1,
       owner: { key: KEY, kind: "issue" },
       ownerRefused: false,
-      pendingActionIds: new Set<string>(),
+      pendingActions: new Map(),
       pinned: [],
       pinnedConversations: [],
       pinnedAsks: undefined,

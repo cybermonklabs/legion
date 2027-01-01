@@ -19,7 +19,7 @@ import { useCardStack } from "./card-stack";
 import { useMarginHeldReplyIds } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import { cardInMargin } from "./useCardHold";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import type { CommentAction, CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
   type MarginOwner,
@@ -48,7 +48,7 @@ interface ThreadListProps {
   onSelect(id: string, blockID: string | undefined): void;
   onToggle(key: string): void;
   onToggleResolved(): void;
-  pendingActionIds: ReadonlySet<string>;
+  pendingActions: ReadonlyMap<string, CommentAction>;
   resolvedThreads: Thread[];
   foldedAskCount: number;
   selectedItemId?: string;
@@ -145,7 +145,7 @@ export function ThreadList({
   onToggle,
   onToggleResolved,
   owner,
-  pendingActionIds,
+  pendingActions,
   resolvedThreads,
   foldedAskCount,
   selectedItemId,
@@ -216,7 +216,7 @@ export function ThreadList({
         }}
         owner={owner}
         selected={selectedItemId === thread.key}
-        pendingAction={pendingActionIds.has(thread.key)}
+        pendingAction={pendingActions.get(thread.key)}
         reply={reply}
         replyBoxRef={replyBoxMoved}
         thread={thread}

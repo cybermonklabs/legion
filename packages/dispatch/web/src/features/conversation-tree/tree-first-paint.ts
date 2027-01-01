@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useState } from "react";
 
 import { issueAsksQuery } from "../../api/queries";
+import { waitsForOwnPress } from "../../components/focus-place";
 import { READER_ACTS } from "../../components/reader-acts";
 import { movesTheReader, thePageMovedIt } from "../doc/readers-scroll";
 import type { ConversationNode } from "./conversation-wire";
@@ -74,19 +75,18 @@ interface Seen {
 
 export function useReaderFirst(
   drawn: boolean,
-  boxOf: (element: HTMLElement) => Element | null
+  boxOf: (element: HTMLElement) => Element | null,
+  openedOn?: Element | null
 ): ReaderFirst {
   const [first] = useState(() => {
-    const open = document.activeElement;
+    const open = openedOn === undefined ? document.activeElement : openedOn;
+    const pressed = open !== null && waitsForOwnPress(open);
     const seen: Seen = { actedIn: new Set(), over: false, scrolled: new Set() };
     const chose = (): boolean => {
       const now = document.activeElement;
-      return (
-        !seen.over &&
-        now !== null &&
-        now !== open &&
-        (now.matches(READERS_CONTROL) || now.closest(OPEN_LAYER) !== null)
-      );
+      if (now === null) return false;
+      if (!now.matches(READERS_CONTROL) && now.closest(OPEN_LAYER) === null) return false;
+      return waitsForOwnPress(now) || (!seen.over && (now !== open || pressed));
     };
     const scrolled = (row: HTMLElement | null): boolean => {
       const box = row === null ? null : boxOf(row);

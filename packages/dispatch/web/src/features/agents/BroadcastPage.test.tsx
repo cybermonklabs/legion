@@ -7,14 +7,14 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { wholeText } from "../../__tests__/whole-text";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -279,20 +279,32 @@ test("a pending attempt nobody is carrying offers a same-mode retry and no mode 
   }
 });
 
-test("a stranded recipient's Retry keeps the keyboard focus while its retry is out, and a second press sends nothing", async () => {
+test("a stranded recipient's Retry says so and keeps the keyboard focus while its retry is out, a second press sends nothing, and a refusal gives its words back", async () => {
+  const user = userEvent.setup();
   const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
   const page = renderBroadcast(broadcast([stranded]));
+  const refused = Promise.withResolvers<MessageDelivery>();
   const delivered = Promise.withResolvers<MessageDelivery>();
-  page.createMessageDelivery.mockImplementation(() => delivered.promise);
+  page.createMessageDelivery
+    .mockImplementationOnce(() => refused.promise)
+    .mockImplementation(() => delivered.promise);
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     const retry = within(row).getByRole("button", { name: "Retry" });
-    await pressHeld(userEvent.setup(), retry, {
+    await pressHeld(user, retry, {
+      busy: { words: "Retrying…" },
       name: "Retry",
       sent: () => page.createMessageDelivery.mock.calls.length,
     });
     expect(retry).toBeEnabled();
     expect(retry).toHaveAttribute("aria-busy", "true");
+    await act(async () => refused.reject(new ApiError(409, { error: "Planner is gone." })));
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+    expectWords(retry, { words: "Retry" });
+
+    await user.click(retry);
+    await waitFor(() => expect(page.createMessageDelivery).toHaveBeenCalledTimes(2));
+    expect(retry).toHaveAttribute("aria-disabled", "true");
     await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
     await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
   } finally {

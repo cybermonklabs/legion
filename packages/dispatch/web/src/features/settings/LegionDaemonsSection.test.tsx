@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectWords, focusedName, pressHeld } from "../../__tests__/held-press";
 import {
   expectKept,
   expectNothingActsAtOnce,
@@ -381,17 +381,29 @@ test("removing a project's daemon sends the DELETE and drops its row", async () 
 });
 
 test.each([
-  { label: "Save Legion daemon", role: "button", start: undefined },
-  { label: "Legion daemon state URL", role: "textbox", start: undefined },
+  {
+    label: "Save Legion daemon",
+    role: "button",
+    saveWords: "Saving Legion daemon…",
+    start: undefined,
+  },
+  {
+    label: "Legion daemon state URL",
+    role: "textbox",
+    saveWords: "Saving Legion daemon…",
+    start: undefined,
+  },
   {
     label: "Remove the Legion daemon of CORE",
     role: "button",
+    saveWords: "Save Legion daemon",
     start: "Remove the Legion daemon of ACME",
   },
 ] as const)(
-  "$label, held while a write of the section is out, keeps the focus, and a second press sends nothing",
-  async ({ label, role, start }) => {
+  "$label, held while a write of the section is out, keeps the focus, a second press sends nothing, and only a save changes the words of Save until the refusal",
+  async ({ label, role, saveWords, start }) => {
     const user = userEvent.setup();
+    const refused = new ApiError(403, { code: "FORBIDDEN", error: "no" });
     const answer = Promise.withResolvers<never>();
     const writes = [
       spyOn(api, "putLegionDaemon").mockReturnValue(answer.promise),
@@ -401,20 +413,72 @@ test.each([
     const section = await renderSection(
       legionServer([setting, { ...setting, project: "CORE", state_url: "https://daemon.example" }])
     );
+    const expectRemoveOf = (project: string) => {
+      const name = `Remove the Legion daemon of ${project}`;
+      expectWords(section.getByRole("button", { name }), { name, words: "Remove" });
+    };
     try {
       await section.findByRole("cell", { name: "CORE" });
       await pickFromLabelled(user, "Legion project", "ACME · ACME");
       await user.click(section.getByLabelText("Legion daemon state URL"));
       await user.paste("http://127.0.0.1:9731");
-      await pressHeld(user, section.getByRole(role, { name: label }), {
+      const save = section.getByRole("button", { name: "Save Legion daemon" });
+      const pressed = section.getByRole(role, { name: label });
+      await pressHeld(user, pressed, {
         name: label,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
         start: start === undefined ? undefined : section.getByRole("button", { name: start }),
       });
-      const writer = role === "button" ? label : "Save Legion daemon";
-      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
+      expect(role === "button" ? pressed : save).toHaveAttribute("aria-busy", "true");
+      expectWords(save, { words: saveWords });
+      expectRemoveOf("CORE");
+
+      await act(async () => answer.reject(refused));
+      await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"));
+      expectWords(save, { words: "Save Legion daemon" });
+      expectRemoveOf("ACME");
     } finally {
-      await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+      await act(async () => answer.reject(refused));
+    }
+  }
+);
+
+test.each([
+  {
+    name: "Remove the Legion daemon of CORE",
+    retryWords: "Retry",
+    saveWords: "Save Legion daemon",
+  },
+  { name: "Save Legion daemon", retryWords: "Retry", saveWords: "Saving Legion daemon…" },
+  { name: "Retry", retryWords: "Retrying…", saveWords: "Saving Legion daemon…" },
+])(
+  "after a refused save, while the write of a press of $name is out, Retry is held and says $retryWords, and Save says $saveWords",
+  async ({ name, retryWords, saveWords }) => {
+    const user = userEvent.setup();
+    const refused = new ApiError(403, { code: "FORBIDDEN", error: "no" });
+    const answer = Promise.withResolvers<never>();
+    const put = spyOn(api, "putLegionDaemon")
+      .mockRejectedValueOnce(refused)
+      .mockReturnValue(answer.promise);
+    const remove = spyOn(api, "deleteLegionDaemon").mockReturnValue(answer.promise);
+    spies.push(put, remove);
+    const section = await renderSection(legionServer([setting, { ...setting, project: "CORE" }]));
+    try {
+      const save = await fillDaemon(user);
+      await user.click(save);
+      const retry = await section.findByRole("button", { name: "Retry" });
+      await user.click(section.getByRole("button", { name }));
+      await waitFor(() => expect(put.mock.calls.length + remove.mock.calls.length).toBe(2));
+      expect(retry).toHaveAttribute("aria-disabled", "true");
+      expectWords(retry, { words: retryWords });
+      expectWords(save, { words: saveWords });
+
+      await act(async () => answer.reject(refused));
+      await waitFor(() => expect(save).not.toHaveAttribute("aria-disabled"));
+      expectWords(section.getByRole("button", { name: /^Retr/ }), { words: "Retry" });
+      expectWords(save, { words: "Save Legion daemon" });
+    } finally {
+      await act(async () => answer.reject(refused));
     }
   }
 );
@@ -740,6 +804,8 @@ test("another browser's daemon of the project shows while this page's removal is
   expect(held.reads.slice(asked)).toContain("ACME");
   await waitFor(() => expect(shownUrls()).toEqual(["https://elsewhere.example"]));
   expect(queryClient.isMutating()).toBe(1);
+  const remove = section.getByRole("button", { name: /the Legion daemon of ACME$/ });
+  expectWords(remove, { name: "Removing the Legion daemon of ACME", words: "Removing…" });
 
   await act(async () => {
     held.answer();
@@ -747,6 +813,7 @@ test("another browser's daemon of the project shows while this page's removal is
   await waitFor(() => expect(queryClient.isMutating()).toBe(0));
   await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   expect(shownUrls()).toEqual(["https://elsewhere.example"]);
+  expectWords(remove, { name: "Remove the Legion daemon of ACME", words: "Remove" });
 });
 
 test("a daemon's save is in the project's query in the step of the press", async () => {

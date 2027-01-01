@@ -21,7 +21,7 @@ import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { expectWords, focusedName, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
@@ -733,7 +733,12 @@ test("each card writes the days left in full where its own line holds them, else
   const long = { created_at: yearAgo, last_used_at: yearAgo };
   const listed = (first: AgentToken) => (
     <TokenList
-      actions={{ edit: () => undefined, revoke: () => undefined, revoking: false }}
+      actions={{
+        edit: () => undefined,
+        held: false,
+        revoke: () => undefined,
+        revoking: undefined,
+      }}
       now={now}
       person="alice@example.com"
       tokens={[
@@ -3072,6 +3077,10 @@ for (const count of [2, 3]) {
         await waitFor(() => expect(page.createAgentToken).toHaveBeenCalledTimes(2));
         expect(choice).toBeInTheDocument();
         expect(document.activeElement).toBe(choice);
+        expectWords(choice, {
+          name: `Revoking the one created ${revokedChoiceTime}`,
+          words: "Revoking the one created…",
+        });
         await act(async () =>
           mint.resolve({ ...token, id: "replacement", name: "reviewer", token: "dsp_replacement" })
         );
@@ -3093,14 +3102,20 @@ for (const count of [2, 3]) {
 
 test.each([
   {
+    busy: undefined,
     name: "Save",
     open: async (user: UserEvent) => {
       await openEdit(user, "architect");
       await user.click(box("Approve and control credentials", "architect"));
     },
   },
-  { name: "Revoke architect", open: async (_user: UserEvent) => {} },
   {
+    busy: { name: "Revoking architect", words: "Revoking…" },
+    name: "Revoke architect",
+    open: async (_user: UserEvent) => {},
+  },
+  {
+    busy: undefined,
     name: "Create token",
     open: async (user: UserEvent) => {
       await openNewToken(user);
@@ -3109,10 +3124,11 @@ test.each([
   },
 ] as const)(
   "$name, held while its write is out, keeps the focus, and a second press sends nothing",
-  async ({ name, open }) => {
+  async ({ busy, name, open }) => {
     const user = userEvent.setup();
     const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([
       { ...token, scopes: ["person"] },
+      tokenNamed("builder"),
     ]);
     const answer = Promise.withResolvers<never>();
     const writes = [
@@ -3132,7 +3148,9 @@ test.each([
       );
       await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
       await open(user);
-      await pressHeld(user, screen.getByRole("button", { name }), {
+      const pressed = screen.getByRole("button", { name });
+      await pressHeld(user, pressed, {
+        busy,
         name,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
       });
@@ -3143,8 +3161,15 @@ test.each([
         await user.click(approve);
         expect(approve).toBeChecked();
       }
+      if (name === "Revoke architect") {
+        const other = "Revoke builder";
+        expectWords(screen.getByRole("button", { name: other }), { name: other, words: "Revoke" });
+        await act(async () => answer.reject(REFUSED));
+        await waitFor(() => expect(pressed).not.toHaveAttribute("aria-disabled"));
+        expectWords(pressed, { name, words: "Revoke" });
+      }
     } finally {
-      await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+      await act(async () => answer.reject(REFUSED));
       cleanup();
       queryClient.clear();
       window.confirm = originalConfirm;
@@ -3473,27 +3498,55 @@ test("Save in a token's Edit dialog gives the focus back to the token's Edit onc
 });
 
 test.each([
-  { made: ["lost"], name: "Revoke it and mint another" },
-  { made: ["first", "second"], name: "Revoke the one created" },
+  {
+    busy: () => ({ words: "Revoking it and minting another…" }),
+    made: ["lost"],
+    name: "Revoke it and mint another",
+    named: () => "Revoke it and mint another",
+  },
+  {
+    busy: (at: string) => ({
+      name: `Revoking the one created ${at}`,
+      words: "Revoking the one created…",
+    }),
+    made: ["first", "second"],
+    name: "Revoke the one created",
+    named: (at: string) => `Revoke the one created ${at}`,
+  },
 ] as const)(
-  "$name, held while its revoke is out, keeps the focus, and a second press sends nothing",
-  async ({ made, name }) => {
+  "$name, held while its revoke is out, keeps the focus, a second press sends nothing, and it alone says so until the refusal",
+  async ({ busy, made, name, named }) => {
     const listed = made.map((id, index) => madeAt(id, "reviewer", 60_000 * (index + 1)));
     const page = await mintLostWith(userEvent.setup(), [...listed, token], [true]);
-    const revoked = Promise.withResolvers<void>();
+    const revoked = Promise.withResolvers<never>();
     page.revokeAgentToken.mockReturnValue(revoked.promise);
+    const [at = "", ...othersAt] = listed
+      .map(({ created_at }) => new Date(created_at).toLocaleString())
+      .reverse();
 
     try {
-      const [pressed] = await screen.findAllByRole("button", { name: new RegExp(`^${name}`) });
-      if (pressed === undefined) throw new Error(`The section drew no ${name}`);
+      const pressed = await screen.findByRole("button", { name: named(at) });
       await pressHeld(page.user, pressed, {
+        busy: busy(at),
         name,
         sent: () => page.revokeAgentToken.mock.calls.length,
       });
       expect(pressed).toHaveAttribute("aria-busy", "true");
       expect(page.asked).toHaveLength(1);
+      for (const other of othersAt) {
+        expectWords(screen.getByRole("button", { name: named(other) }), {
+          name: named(other),
+          words: name,
+        });
+      }
+      const inTheList = screen.getAllByRole("button", { name: "Revoke reviewer" });
+      expect(inTheList.map(({ textContent }) => textContent)).toEqual(made.map(() => "Revoke"));
+
+      await act(async () => revoked.reject(REFUSED));
+      await waitFor(() => expect(pressed).not.toHaveAttribute("aria-disabled"));
+      expectWords(pressed, { name: named(at), words: name });
     } finally {
-      await act(async () => revoked.resolve());
+      await act(async () => revoked.reject(REFUSED));
       page.restore();
     }
   }

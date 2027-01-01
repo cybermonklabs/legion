@@ -1,6 +1,7 @@
+import type { CheckInInput } from "@legion/contracts/dispatch-api-v2";
 import { MenuGroup, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { issueCheckInQuery } from "../../../api/check-ins";
@@ -91,6 +92,7 @@ export function NewCheckInDialog({
       onChoose={(sessionId) => write.mutate(createAct(threadId, sessionId, NEW_CHECK_IN_HOURS))}
       pending={write.isPending}
       submitLabel="Get a check-in"
+      submitting="Getting a check-in…"
       threadId={threadId}
     />,
     document.body
@@ -114,8 +116,14 @@ export function CheckInMoreSection({
   const agents = useAgentText(thread);
   const write = useCheckInWrite(issueKey, close);
   const pending = write.isPending || write.keptPending;
-  if (read === undefined || viewer?.kind !== "user") return null;
-  const live = read.check_in;
+  const [pressedOn, setPressedOn] = useState(read);
+  const drawn = write.isPending ? pressedOn : read;
+  if (drawn === undefined || viewer?.kind !== "user") return null;
+  const press = (act: CheckInAct) => {
+    setPressedOn(read);
+    write.mutate(act);
+  };
+  const live = drawn.check_in;
   const note = checkInWriteNote(write);
   const failure = note === undefined ? null : <QueryError message={note} onRetry={write.retry} />;
   if (live !== null) {
@@ -129,10 +137,10 @@ export function CheckInMoreSection({
       >
         <SectionHead>The check-in is in another thread</SectionHead>
         <MenuRow
-          onPress={() => write.mutate({ change: { thread_id: threadId }, kind: "move" })}
+          onPress={() => press({ change: { thread_id: threadId }, kind: "move" })}
           pending={pending}
         >
-          Move it here
+          {pending ? "Moving it here…" : "Move it here"}
         </MenuRow>
         {failure}
       </MenuGroup>
@@ -153,6 +161,9 @@ export function CheckInMoreSection({
       </MenuGroup>
     );
   }
+  const sent = (write.variables?.change ?? write.keptPendingRequest?.body) as
+    | CheckInInput
+    | undefined;
   const name = agents.sessionText(newest.id, newest.origin?.session_title || undefined);
   const label = `Get a check-in from ${name}`;
   return (
@@ -166,10 +177,12 @@ export function CheckInMoreSection({
       {MORE_HOURS.map((hours) => (
         <MenuRow
           key={hours}
-          onPress={() => write.mutate(createAct(threadId, newest.id, hours))}
+          onPress={() => press(createAct(threadId, newest.id, hours))}
           pending={pending}
         >
-          {scheduleWords(hours)}
+          {pending && sent?.interval_hours === hours
+            ? `${scheduleWords(hours)}: saving…`
+            : scheduleWords(hours)}
         </MenuRow>
       ))}
       {failure}

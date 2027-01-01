@@ -60,7 +60,7 @@ export function QuestionDialog({
           type="submit"
           variant="primary"
         >
-          Save
+          {pending ? "Saving…" : "Save"}
         </Button>
       </div>
     </ModalForm>

@@ -14,7 +14,7 @@ import { neededIssues } from "./needed-issues";
 import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
-import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
+import { BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
 import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
@@ -122,7 +122,7 @@ export function BlockedByControl({
           <FormActions
             cancel={close}
             closedId={closedId}
-            saveLabel={write.pending ? ANSWER_LINES.saving_field : CONTROL_LABELS.save_blocked_by}
+            saveLabel={CONTROL_LABELS.save_blocked_by}
             saving={write.pending}
             waiting={write.pending}
           />

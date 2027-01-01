@@ -122,6 +122,7 @@ interface TreeTabProps {
   readonly isClosed: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
+  readonly openedOn?: Element | null;
 }
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
@@ -134,10 +135,11 @@ function ReadersTree({
   isClosed,
   visible = true,
   target = null,
+  openedOn,
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useTreeAfterAsks(issueKey, visible);
-  const first = useReaderFirst(read.first !== undefined, scrollerOf);
+  const first = useReaderFirst(read.first !== undefined, scrollerOf, openedOn);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
@@ -421,7 +423,9 @@ function ReadersTree({
     if (opened.current || read.page.kind !== "current" || read.first === undefined) return;
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
-      if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
+      if (!window.matchMedia(TOUCH_FIRST).matches && !first.chose()) {
+        lines.open({ after: null, parent: null });
+      }
       return;
     }
     if (lines.live === null) {

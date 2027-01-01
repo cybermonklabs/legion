@@ -1,9 +1,10 @@
 import { Button } from "@legion/design/ui";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useState } from "react";
 
 import type { Actor, MessageDeliveryMode } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { RETRYING } from "../../components/QueryError";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import { secondaryButtonBorder, textMutedOnSurface } from "../../theme/shell-classes";
 import { type AgentPart, AgentParts, Avatar, useAgentText } from "../refs/AgentName";
@@ -68,6 +69,11 @@ function otherModeLabel(mode: MessageDeliveryMode, again: boolean): string {
   return mode === "steer" ? "Send again" : `Send again as ${MODE_LABELS[mode]}`;
 }
 
+function otherModeSending(mode: MessageDeliveryMode, again: boolean): string {
+  if (!again) return `Sending as ${MODE_LABELS[mode]}…`;
+  return mode === "steer" ? "Sending again…" : `Sending again as ${MODE_LABELS[mode]}…`;
+}
+
 function DeliveryModeRetry({
   children,
   description,
@@ -128,6 +134,12 @@ export function DeliveryRetry({
   targetName: AgentPart;
 }): ReactNode {
   const tabAgents = useTabAgents();
+  const [pressed, setPressed] = useState<MessageDeliveryMode>();
+  const retry = (delivery: MessageDeliveryMode) => {
+    setPressed(delivery);
+    onRetry(delivery);
+  };
+  const sending = retrying ? pressed : undefined;
   const taken =
     "judged" in capabilities
       ? capabilities.judged
@@ -145,29 +157,29 @@ export function DeliveryRetry({
     <div className="mt-3 flex flex-wrap gap-3 xl:any-pointer-coarse:gap-y-4">
       {!sameModeRetry ? null : (
         <DeliveryModeRetry
-          onRetry={() => onRetry(mode)}
+          onRetry={() => retry(mode)}
           refusal={supports[mode] ? undefined : `does not support ${MODE_LABELS[mode]}.`}
           retrying={retrying}
           targetName={targetName}
         >
-          Retry
+          {sending === mode ? RETRYING : "Retry"}
         </DeliveryModeRetry>
       )}
       {mode === "btw" ? null : (
         <DeliveryModeRetry
           description={otherModeDescription}
-          onRetry={() => onRetry("btw")}
+          onRetry={() => retry("btw")}
           refusal={supports.btw ? undefined : `does not support ${MODE_LABELS.btw}.`}
           retrying={retrying}
           targetName={targetName}
         >
-          {otherModeLabel("btw", again)}
+          {sending === "btw" ? otherModeSending("btw", again) : otherModeLabel("btw", again)}
         </DeliveryModeRetry>
       )}
       {mode === "steer" ? null : (
         <DeliveryModeRetry
           description={otherModeDescription}
-          onRetry={() => onRetry("steer")}
+          onRetry={() => retry("steer")}
           refusal={
             supports.steer
               ? undefined
@@ -176,7 +188,7 @@ export function DeliveryRetry({
           retrying={retrying}
           targetName={targetName}
         >
-          {otherModeLabel("steer", again)}
+          {sending === "steer" ? otherModeSending("steer", again) : otherModeLabel("steer", again)}
         </DeliveryModeRetry>
       )}
     </div>

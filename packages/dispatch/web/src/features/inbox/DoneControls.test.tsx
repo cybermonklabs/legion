@@ -5,6 +5,7 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from "@test
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { lateEndings } from "../../__tests__/late-endings";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { seedChunk } from "../../__tests__/registry-states";
@@ -259,7 +260,7 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     const pressed = document.querySelector('[data-done-agree="101"]') as HTMLElement;
     await user.click(pressed);
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
-    expect(pressed.textContent).toBe("Agreed");
+    expect(pressed.textContent).toBe("Agreeing…");
     expect(pressed.querySelector('svg[data-icon="check"]')).not.toBeNull();
     rendered.rerender(line(replaced));
     const replacement = document.querySelector('[data-done-agree="105"]');
@@ -602,6 +603,37 @@ const READ_MARKS = {
   "the marks are not read": { byEvent: new Map(), known: false },
   "there is no mark": { byEvent: new Map(), known: true },
 } as const;
+
+test.each([
+  { busy: "Agreeing…", first: "there is no mark", idle: "Agree" },
+  { busy: "Taking Agree off…", first: "the mark is there", idle: "Agreed" },
+] as const)(
+  "pressed where $first, the Agree button says $busy while its write is out, and $idle again once Dispatch refuses it",
+  async ({ busy, first, idle }) => {
+    const refused = Promise.withResolvers<never>();
+    const agreements = answerAgreements().mockReturnValue(refused.promise);
+    const rendered = renderLine(
+      answeredAsk([answerEntry({ event_id: 101 })]),
+      view(READ_MARKS[first].byEvent).done
+    );
+    try {
+      const agree = screen.getByRole("button", { name: idle });
+      await pressHeld(userEvent.setup(), agree, {
+        busy: { words: busy },
+        name: idle,
+        sent: () => agreements.mock.calls.length,
+      });
+
+      await act(async () =>
+        refused.reject(new ApiError(403, { code: "FORBIDDEN", error: "not your question" }))
+      );
+      await screen.findByRole("alert");
+      expectWords(agree, { words: idle });
+    } finally {
+      rendered.unmount();
+    }
+  }
+);
 
 test.each([
   { first: "the mark is there", later: "the marks are not read", told: true },

@@ -47,6 +47,7 @@ function Selection({
         busy={busy}
         marked={() => []}
         returnFocus={() => null}
+        starting={undefined}
         startNext={onPress}
         table={table}
         unread={unread}

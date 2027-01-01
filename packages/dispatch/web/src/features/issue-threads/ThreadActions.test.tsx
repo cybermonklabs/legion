@@ -15,7 +15,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -53,6 +53,7 @@ const ANCHORED = {
   },
   suggestion: { accepted: null, replace_with: "Mirror 2" },
 } as Comment;
+const RESOLVED: Comment = { ...ROOT, resolved: true };
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -211,17 +212,20 @@ test("Discard puts a failed Resolve's words away, and the next failure shows its
 });
 
 test.each([
-  ["Resolve", ROOT, "resolveComment"],
-  ["Accept suggestion", ANCHORED, "acceptComment"],
-  ["Reject suggestion", ANCHORED, "rejectComment"],
+  ["Resolve", "Resolve", ROOT, "resolveComment"],
+  ["Reopen", "Reopen", RESOLVED, "reopenComment"],
+  ["Accept suggestion", "Accept", ANCHORED, "acceptComment"],
+  ["Reject suggestion", "Reject", ANCHORED, "rejectComment"],
 ] as const)(
-  "Discard by keyboard on a refused %s gives the focus back to it",
-  async (name, root, write) => {
+  "a refused %s has its own words again, and Discard by keyboard gives the focus back to it",
+  async (name, words, root, write) => {
     const user = userEvent.setup();
     spyOn(api, write).mockRejectedValueOnce(new ApiError(409, { error: "The comment changed." }));
     drawActions(seeded(root), turnOf(root));
-    await user.click(screen.getByRole("button", { name }));
+    const pressed = screen.getByRole("button", { name });
+    await user.click(pressed);
     expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+    expectWords(pressed, { name, words });
     const discard = screen.getByRole("button", { name: "Discard" });
     for (let tab = 0; tab < 4 && document.activeElement !== discard; tab += 1) await user.tab();
     expect(discard).toHaveFocus();
@@ -497,7 +501,6 @@ function drawPane(client: DispatchQueryClient, thread?: MyReplyThreadRow) {
   return render(paneOf(client, thread));
 }
 
-const RESOLVED: Comment = { ...ROOT, resolved: true };
 const ACCEPTED = {
   ...ANCHORED,
   resolved: true,
@@ -510,11 +513,29 @@ const REJECTED = {
 } as Comment;
 
 const LANDINGS = [
-  { after: RESOLVED, before: ROOT, name: "Resolve", place: "Reopen", write: "resolveComment" },
-  { after: ROOT, before: RESOLVED, name: "Reopen", place: "Resolve", write: "reopenComment" },
+  {
+    after: RESOLVED,
+    before: ROOT,
+    beside: [],
+    busy: { words: "Resolving…" },
+    name: "Resolve",
+    place: "Reopen",
+    write: "resolveComment",
+  },
+  {
+    after: ROOT,
+    before: RESOLVED,
+    beside: [],
+    busy: { words: "Reopening…" },
+    name: "Reopen",
+    place: "Resolve",
+    write: "reopenComment",
+  },
   {
     after: ACCEPTED,
     before: ANCHORED,
+    beside: [{ name: "Reject suggestion", words: "Reject" }],
+    busy: { name: "Accepting suggestion…", words: "Accepting…" },
     name: "Accept suggestion",
     place: "Pin",
     write: "acceptComment",
@@ -522,15 +543,17 @@ const LANDINGS = [
   {
     after: REJECTED,
     before: ANCHORED,
+    beside: [{ name: "Accept suggestion", words: "Accept" }],
+    busy: { name: "Rejecting suggestion…", words: "Rejecting…" },
     name: "Reject suggestion",
     place: "Pin",
     write: "rejectComment",
   },
 ] as const;
 
-for (const { after, before, name, place, write } of LANDINGS) {
+for (const { after, before, beside, busy, name, place, write } of LANDINGS) {
   for (const first of ["the write's answer", "its live event"] as const) {
-    test(`${name}, pressed from the keyboard in an open thread, keeps the focus while it says "Saving…" and hands it to ${place} when ${first} comes first`, async () => {
+    test(`${name}, pressed from the keyboard in an open thread, keeps the focus while it alone says "${busy.words}" and hands it to ${place} when ${first} comes first`, async () => {
       const user = userEvent.setup();
       const client = seeded(before, { closed_at: null });
       client.setQueryData(commentQuery(ROOT.id).queryKey, threadOf(before));
@@ -540,7 +563,12 @@ for (const { after, before, name, place, write } of LANDINGS) {
       const readAgain = spyOn(api, "getComment").mockReturnValue(read.promise);
       drawPane(client);
       const pressed = await screen.findByRole("button", { name });
-      await pressHeld(user, pressed, { name, sent: () => send.mock.calls.length });
+      await pressHeld(user, pressed, { busy, name, sent: () => send.mock.calls.length });
+      for (const other of beside) {
+        const held = screen.getByRole("button", { name: other.name });
+        expect(held).toHaveAttribute("aria-disabled", "true");
+        expectWords(held, other);
+      }
       const turn = pressed.closest<HTMLElement>("[data-inbox-thread-turn]");
       if (turn === null) throw new Error("the action stands in no turn");
       expect(within(turn).getByRole("status")).toHaveTextContent("Saving…");
@@ -563,6 +591,7 @@ for (const { after, before, name, place, write } of LANDINGS) {
         await land();
       }
       await waitFor(() => expect(within(turn).queryByRole("status")).toBeNull());
+      expect(pressed).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name })).toBeNull();
       expect(screen.getByRole("button", { name: place })).toHaveFocus();
     });
@@ -588,7 +617,7 @@ for (const lands of [true, false]) {
     await user.keyboard("{Enter}");
     await waitFor(() => expect(resolve).toHaveBeenCalledTimes(2));
     expect(retry.isConnected).toBe(false);
-    const held = screen.getByRole("button", { name: "Resolve" });
+    const held = screen.getByRole("button", { name: "Resolving…" });
     expect(held).toHaveFocus();
     expect(held).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");

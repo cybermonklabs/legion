@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { disarm } from "../../__tests__/armed-press";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { expectWords, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer } from "../../__tests__/kept-page";
 import { lateEndings } from "../../__tests__/late-endings";
 import { ApiError, api } from "../../api/client";
@@ -87,7 +87,7 @@ test("Disconnect GitHub hands the focus on once its write lands", async () => {
   }
 });
 
-test("Disconnect GitHub, held while its write is out, keeps the focus, and a second press sends nothing", async () => {
+test("Disconnect GitHub, held while its write is out, keeps the focus, a second press sends nothing, and it says so until the refusal", async () => {
   const answer = Promise.withResolvers<GitHubAccountStatus>();
   const disconnect = spyOn(api, "disconnectGitHubAccount").mockReturnValue(answer.promise);
   const page = renderSection(new Promise(() => {}));
@@ -95,10 +95,15 @@ test("Disconnect GitHub, held while its write is out, keeps the focus, and a sec
     const name = "Disconnect GitHub";
     const pressed = await screen.findByRole("button", { name });
     await pressHeld(userEvent.setup(), pressed, {
+      busy: { words: "Disconnecting GitHub…" },
       name,
       sent: () => disconnect.mock.calls.length,
     });
     expect(pressed).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    await waitFor(() => expect(pressed).not.toHaveAttribute("aria-disabled"));
+    expectWords(pressed, { words: name });
   } finally {
     await act(async () => answer.resolve(unlinked));
     page.done();

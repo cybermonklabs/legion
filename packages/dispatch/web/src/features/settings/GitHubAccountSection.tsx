@@ -88,7 +88,7 @@ export function GitHubAccountSection(): ReactNode {
                 pending={disconnect.isPending}
                 variant="primary"
               >
-                Disconnect GitHub
+                {disconnect.isPending ? "Disconnecting GitHub…" : "Disconnect GitHub"}
               </Button>
             )}
           </div>

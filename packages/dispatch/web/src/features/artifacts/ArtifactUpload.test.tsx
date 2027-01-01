@@ -7,6 +7,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { expectWords } from "../../__tests__/held-press";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { untilAttempted } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -101,7 +102,7 @@ test("confirming the staged file uploads it with the typed summary", async () =>
   }
 });
 
-test("while a staged file's upload is out, its Upload and Cancel are held and a press of either does nothing", async () => {
+test("while a staged file's upload is out, its Upload says so, and it and Cancel are held and a press of either does nothing", async () => {
   const user = userEvent.setup();
   const uploaded = Promise.withResolvers<typeof UPLOADED>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockReturnValue(uploaded.promise);
@@ -113,8 +114,9 @@ test("while a staged file's upload is out, its Upload and Cancel are held and a 
   try {
     await uploadNotes(ownerArtifactText);
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
-    for (const name of ["Upload", "Cancel"]) {
-      const control = screen.getByRole("button", { name });
+    for (const words of ["Uploading…", "Cancel"]) {
+      const control = screen.getByRole("button", { name: words });
+      expectWords(control, { words });
       expect(control).toHaveAttribute("aria-disabled", "true");
       await user.click(control);
       await user.keyboard("{Enter}");
@@ -142,7 +144,7 @@ test("while the document a pressed file would replace is still read, its Upload 
 
   try {
     await uploadNotes(ownerArtifactText);
-    for (const name of ["Upload", "Cancel"]) {
+    for (const name of ["Uploading…", "Cancel"]) {
       const control = screen.getByRole("button", { name });
       expect(control).toHaveAttribute("aria-disabled", "true");
       await user.click(control);
@@ -392,7 +394,7 @@ test("after a delete took the document, the line says to press Upload again, and
   }
 });
 
-test("a summary stays when another file is chosen after a refusal", async () => {
+test("after a refusal Upload has its own words again, and the summary stays when another file is chosen", async () => {
   const user = userEvent.setup();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
     new ApiError(413, { code: "TOO_LARGE", error: "the file is too large" })
@@ -403,8 +405,10 @@ test("a summary stays when another file is chosen after a refusal", async () => 
     const input = screen.getByLabelText("Upload artifact");
     await user.upload(input, [new File(["bytes"], "large.bin")]);
     await user.type(await screen.findByLabelText("Summary (optional)"), "First draft");
-    await user.click(screen.getByRole("button", { name: "Upload" }));
+    const press = screen.getByRole("button", { name: "Upload" });
+    await user.click(press);
     expect((await screen.findByRole("alert")).textContent).toBe("the file is too large");
+    expectWords(press, { words: "Upload" });
 
     await user.upload(input, [new File(["b"], "small.bin")]);
     expect(await screen.findByText("small.bin")).toBeInTheDocument();
