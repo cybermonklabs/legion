@@ -202,6 +202,68 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 	return hints, nil
 }
 
+// ListedTodoPassesParentStop checks that a linked root's earlier reopen was superseded by work
+// after its parent's stop. Other stops and membership changes still require ordered replay.
+func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, after, todo int64) (bool, error) {
+	var reopened, stopped, movedPastStop bool
+	next := after + 1
+	for _, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return false, err
+		}
+		if event.Seq <= after {
+			continue
+		}
+		if event.IssueKey != issue || event.Seq != next {
+			return false, nil
+		}
+		if event.Seq == todo {
+			return movedPastStop, nil
+		}
+		next++
+		switch event.Type {
+		case StopReachedEventType:
+			notice, err := decodeStopReached(event)
+			if err != nil {
+				return false, fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
+			}
+			if notice.By != parent || !reopened || stopped {
+				return false, nil
+			}
+			stopped = true
+		case "issue.closed":
+			return false, nil
+		case "issue.updated":
+			payload, err := taskLifecyclePayloadOf(event)
+			if err != nil {
+				return false, err
+			}
+			if payload.LegionLabelChange != "" || slices.Contains(payload.Changed, "parent") || payload.explicitStop() {
+				return false, nil
+			}
+			if !statusChanged(event.Type, payload.Changed) {
+				continue
+			}
+			switch payload.Status {
+			case "todo":
+				if reopened || personOf(event.Actor.Actor) == "" || !slices.Contains(payload.Changed, "closed_at") {
+					return false, nil
+				}
+				reopened = true
+			case "in_progress":
+				if !stopped {
+					return false, nil
+				}
+				movedPastStop = true
+			default:
+				return false, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // ChildSessionTodo reports a child's own move to todo by a session other than the daemon.
 // A binding in the current workflow or a parent in the event identifies the child.
 func (i DispatchIssue) ChildSessionTodo(bound bool) bool {

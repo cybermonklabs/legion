@@ -118,12 +118,40 @@ func (w *workflowRuntime) listingProof(ctx context.Context, recorded *record.Iss
 	}
 	if replayStatus && !w.taskIssues.statusReplayedThrough(recorded.Key, listed.Seq) {
 		replay, err := intake.ListedTaskStatusReplay(events, recorded.Key, recorded.LastDispatchSeq, listed.Seq, listed.Parent != "")
-		if err != nil || len(replay) > 0 {
-			return nil, todoProof{replay: replay, orderedReplay: true}, err
+		if err != nil {
+			return nil, todoProof{}, err
+		}
+		if len(replay) > 0 {
+			todo, err := w.listedTodoAfterParentStop(ctx, *recorded, listed, change, events)
+			if err != nil || todo.move != 0 {
+				return change, todo, err
+			}
+			return nil, todoProof{replay: replay, orderedReplay: true}, nil
 		}
 	}
 	todo, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
 	return change, todo, err
+}
+
+// Replaying the stop before the final todo can spend that todo while the closed root is held.
+// When the listed todo supersedes that stop, admission must apply the move and its proof together.
+func (w *workflowRuntime) listedTodoAfterParentStop(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue, change *intake.StatusChange, events []json.RawMessage) (todoProof, error) {
+	if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus ||
+		!claim.IsTreeRoot(recorded.Key, recorded.Tree) || !claim.KeyOfProject(recorded.Project, listed.Parent) ||
+		intake.ParentKey(recorded.Parent) != listed.Parent || change == nil || change.Seq != listed.Seq || change.Person() == "" {
+		return todoProof{}, nil
+	}
+	passes, err := intake.ListedTodoPassesParentStop(events, recorded.Key, listed.Parent, recorded.LastDispatchSeq, change.Seq)
+	if err != nil || !passes {
+		return todoProof{}, err
+	}
+	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, listed.Key)
+	if err != nil || snapshot.Issue != listed.Key || snapshot.Project != recorded.Project ||
+		snapshot.Revision != listed.Seq || !snapshot.Open || !snapshot.Labeled ||
+		snapshot.Status != "todo" || snapshot.Parent != nil {
+		return todoProof{}, err
+	}
+	return w.authorizedTodoMove(recorded, events, listed.Seq)
 }
 
 func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (todoProof, error) {
