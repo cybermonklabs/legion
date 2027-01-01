@@ -22,7 +22,6 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
-import { useInHeldFoot } from "../ask-body/held-foot";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
@@ -31,6 +30,7 @@ import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import type { AgentRow } from "../refs/agent-registry";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import { LateStatus } from "../writes/LateStatus";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import {

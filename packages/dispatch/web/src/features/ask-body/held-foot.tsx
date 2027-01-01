@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 
 import { useFootInset } from "../../hooks/useFootInset";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
+import { FootReplySent, InHeldFoot, useInHeldFoot } from "../threads/held-foot-context";
 
 export const HeldFootSlot = createContext<HTMLElement | null>(null);
 
@@ -17,18 +18,7 @@ export function usePaneHoldsFoot(): boolean {
   return useContext(HeldFootSlot) !== null;
 }
 
-const InHeldFoot = createContext(false);
-
-export function useInHeldFoot(): boolean {
-  return useContext(InHeldFoot);
-}
-
-const FootReplySent = createContext(false);
 const NoteReplySent = createContext<(sent: boolean) => void>(() => {});
-
-export function useFootReplySent(): boolean {
-  return useContext(FootReplySent);
-}
 
 export function useReplySent(text: string, landedAt: number, held: boolean): boolean {
   const note = useContext(NoteReplySent);

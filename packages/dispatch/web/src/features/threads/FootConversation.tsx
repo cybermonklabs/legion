@@ -21,12 +21,12 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { useFootReplySent } from "../ask-body/held-foot";
 import { useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { PlainText } from "../refs/plain-text";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { conversationOpens, openRepliesCap, repliesWords } from "./foot-conversation";
+import { useFootReplySent } from "./held-foot-context";
 import { useRepliesPlace } from "./replies-place";
 import type { ThreadOrder } from "./thread-order";
 

@@ -34,7 +34,6 @@ import {
   HeldFoot,
   HeldFootBox,
   ReplySent,
-  useInHeldFoot,
   usePaneHoldsFoot,
   useReplySent,
 } from "../ask-body/held-foot";
@@ -56,6 +55,7 @@ import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
 import { FootConversation } from "../threads/FootConversation";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import {
   type QuoteRef,
   useFieldTextarea,

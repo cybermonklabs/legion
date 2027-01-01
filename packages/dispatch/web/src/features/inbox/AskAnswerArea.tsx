@@ -5,8 +5,8 @@ import { useTooltips } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
-import { useInHeldFoot } from "../ask-body/held-foot";
 import type { MentionField } from "../conversation/MentionField";
+import { useInHeldFoot } from "../threads/held-foot-context";
 
 interface Answered<Name extends string> {
   readonly draft: string;
