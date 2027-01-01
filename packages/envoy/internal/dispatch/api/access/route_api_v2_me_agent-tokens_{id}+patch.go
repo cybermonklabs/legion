@@ -6,14 +6,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: core.CallerRule{Kind: core.CallerPersonApproveForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:             core.SightOwnForAPI,
-		OwnerRules:        []store.OwnerRule{store.OwnerManagesPersonalTokens},
+		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Sight:             routing.SightOwn,
+		OwnerRules:        []ownerrule.Rule{store.OwnerManagesPersonalTokens},
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +
 			"hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any " +
@@ -27,15 +29,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
 		Handler:                (&Server{Server: s}).updateAgentTokenV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredAgentTokenV2,
-		Resource:               "agent-tokens", Kind: core.KindItemForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: updateAgentTokenScopesInput{}},
+		Resource:               "agent-tokens", Kind: routing.KindItem, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: updateAgentTokenScopesInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AgentToken{}},
-		Scope: core.ScopeSessionForAPI,
+		Scope: routing.ScopeSession,
 		IDs:   v2TokenIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, agentTokenMissingRefusal, tokenScopesInvalidRefusal, tokenProjectsMissing,
 			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

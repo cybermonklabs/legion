@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strconv"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 type mergeQueryRequest struct {
@@ -421,14 +421,6 @@ func (b *memoryRecords) Scan(_ context.Context, _ string, visit func(string, []b
 	return nil
 }
 
-type answeredHere func(http.ResponseWriter, *http.Request)
-
-func (answer answeredHere) RoundTrip(r *http.Request) (*http.Response, error) {
-	w := httptest.NewRecorder()
-	answer(w, r)
-	return w.Result(), nil
-}
-
 type mergeStateQuery struct {
 	at    time.Duration
 	token string
@@ -450,12 +442,12 @@ func inMergeStateClock(t *testing.T, fake *mergeStateGitHub, test func(*mergeSta
 		fake.t = t
 		rig := &mergeStateClockRig{t: t, began: time.Now(), fake: fake, records: &memoryRecords{values: map[string][]byte{}}}
 		client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.merge-state", PEM: pem}, "https://github.test",
-			githubapp.WithHTTPClient(&http.Client{Transport: answeredHere(func(w http.ResponseWriter, r *http.Request) {
+			githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/graphql" {
 					rig.queries = append(rig.queries, mergeStateQuery{rig.at(), r.Header.Get("Authorization")})
 				}
 				fake.serve(w, r)
-			})}))
+			}))}))
 		if err != nil {
 			t.Fatal(err)
 		}

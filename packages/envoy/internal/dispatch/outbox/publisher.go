@@ -53,12 +53,13 @@ const (
 	// refuses a batch's statement for its data, the same one bound covers that statement and those
 	// that then record its owners one by one (settleAndRecord). It bounds the one read a turn
 	// starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile, so it
-	// gives the turn up. The ends of a batch's refused copies (endRefusedSends) have it once
+	// gives the turn up. The ends of a batch's refused copies (endUntakenSends) have it once
 	// together, before the batch's record has it.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
 	// claim it took. It is one statement too, so it is given the bound its pass's write is given.
+	// The statement that opens a batch's role tries (openRoleTries) is given it for the same reasons.
 	claimTimeout = recordTimeout
 )
 
@@ -95,8 +96,8 @@ type Deps struct {
 	// this process commits.
 	Broker *events.Broker
 	// Events wakes the outbox after every commit of an event, whichever process made it: cmd/dispatch
-	// passes its listener hub's wake on events.EventsChannel. With nil the outbox listens on that
-	// channel itself.
+	// passes its listener hub's wake on events.EventsChannel. With nil, Broker alone wakes it, and no
+	// event that another process commits does.
 	Events <-chan struct{}
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial). cmd/dispatch uses
 	// store.Pool.Dedicated with store.OutboxListenerApplicationName.
@@ -226,6 +227,9 @@ type Deps struct {
 	// (rolesend.Request.Deadline, model.Fence.Deadline). Whoever runs a batch, a lane or the expiry
 	// pass under a hold sets it in its own copy of Deps.
 	holdDeadline func() time.Time
+	// triesOpenedAt is when the batch opened its tries for roles (openRoleTries), which is how it tells them from those
+	// of any other. It is nil where the batch opened none.
+	triesOpenedAt *time.Time
 	// lanes is what the batches of one scan share: the owners they hold in flight, the outbox
 	// pool's one statement at a time, and the wake a released owner gives the scan (Outbox.scan).
 	// A batch run with none - one by itself, as this package's tests run it - holds no owner,
@@ -236,12 +240,6 @@ type Deps struct {
 	// relays an intent the other relays. New makes it; a batch run with none - one by itself,
 	// as this package's tests run it - guards nothing.
 	relaying *relayingIntents
-	// copyHolders is, at service alone, who holds each role that the copy decisions of one batch asked
-	// for (copyHolder), read once for all copies of the batch, whose loop alone uses it (sendChains). At
-	// listener, as outside a batch, it is nil and each decision reads anew: there the relay sends to the
-	// holder that it reads itself, so a session that took the role within the batch would get the mention
-	// and its copy.
-	copyHolders map[string]roleResolution
 	// wakeIntents wakes the holder's intent pass (Outbox.signalIntents): a batch calls it once
 	// it has recorded, whatever it recorded (publishBatch, whose doc holds what such a record
 	// frees for the pass). A batch run with none - one by itself, as this package's tests run
@@ -418,12 +416,16 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 // window's, or a client not connected - which gives the publisher hold up (Outbox), and releases
 // the not-acknowledged events rather than backing them off.
 //
+// A batch writes nothing for its roles' copies before they have gone, except that it is about to try them
+// (openRoleTries), which its record takes back or settles.
+//
 // The batch runs under hold, the publisher hold: its window is the hold's (Publisher.WindowUntil
 // with the hold's deadline), which checks the deadline before each send and writes nothing past
 // it, answering bus.ErrWindowDeadline. The deadline governs the sends: once one met it the batch
 // sends nothing more and is left unrecorded, since what its remaining sends came to is no longer
-// its to say, so a process that froze past its deadline neither sends nor writes when it
-// resumes. A batch whose sends all went out under the hold records what they came to however
+// its to say, so a process that froze past its deadline neither sends nor records when it
+// resumes: it only closes its own role tries that gave nothing (closeMissedRoleTries). A batch
+// whose sends all went out under the hold records what they came to however
 // long their answers took, the deadline passing while it waited for them included: the hold
 // covers the publish window it opened, and an answer that arrives after it is the answer to a
 // send the hold itself made. The record's back-offs, hold-backs and releases are written only
@@ -472,7 +474,7 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 // What such a settle came to is the batch's too: its published events are counted, and
 // an event it released reports the batch blocked, so the scan stops after it (Outbox.scan,
 // batchResult.blocked). A release settled early is no different from one the final settle
-// writes - the event moved nowhere and is due again at once - so the owner of that event keeps
+// writes - the event is due again at once - so the owner of that event keeps
 // its lane to the batch's end, where the lanes of the final settle's owners go back as well,
 // rather than giving it back with the wake that the owners settled with it give
 // (lanes.releaseEarly).
@@ -510,6 +512,15 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	}
 	resolveRoleHolders(ctx, deps, events)
 	chains := planChains(events)
+	openedAt, mine, err := openRoleTries(ctx, deps, holder, events)
+	if err != nil {
+		return batchResult{}, err
+	}
+	if !mine {
+		slog.Error("dispatch outbox: the publisher hold is no longer this turn's, so the batch sent nothing", "holder", holder)
+		return batchResult{fenced: true}, nil
+	}
+	deps.triesOpenedAt = openedAt
 
 	changed := deps.Publisher.ConnectionChanged()
 	window := deps.Publisher.WindowUntil(hold.Deadline)
@@ -533,9 +544,9 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// owner whose data is refused is left unrecorded alone; any other failure leaves every owner
 	// not recorded by then to be sent again. Every event the batch settles goes through here
 	// once, so each is logged once: the owners whose chains have finished, together, and at the
-	// batch's end every event no early settle took. Nothing is written once a send met the
-	// publisher hold's deadline: the batch is then left unrecorded, as the fenced batch it is
-	// reported. The deadline passing while the batch waited for the answers to the sends it made
+	// batch's end every event no early settle took. Nothing of an event is written once a send
+	// met the publisher hold's deadline: the batch is then left unrecorded, as the fenced batch it
+	// is reported. The deadline passing while the batch waited for the answers to the sends it made
 	// under the hold stops nothing here, the hold covering the window it opened; whether those
 	// answers may still be scheduled is the record's own check, on the database's clock
 	// (recordBatch).
@@ -571,13 +582,14 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				continue
 			}
 			if !result.fenced {
-				endRefusedSends(ends, deps, holder, event)
+				endUntakenSends(ends, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
-			event.outcome.recipients = deps.lookupPathRecipients(event)
+			event.outcome.recipients = deps.recipientsOf(event)
 			event.outcome.unrecorded = unrecordedCopies(event)
 			event.outcome.unmarked = !event.marked
+			event.outcome.earlierTrace = event.earlierTrace
 			part.outcomes = append(part.outcomes, event.outcome)
 			settled = append(settled, event)
 			if event.outcome.state == released {
@@ -594,13 +606,16 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		if len(done.released) != 0 && !result.fenced && ctx.Err() == nil {
 			slog.Error("dispatch outbox: NATS is unreachable, so the batch's released events wait for the next scan")
 		}
+		record, cancel := context.WithTimeout(written, recordTimeout)
+		defer cancel()
 		if result.fenced {
 			slog.Error("dispatch outbox: a send met the publisher hold's deadline, so the batch is left unrecorded",
 				"events", count)
+			if err := closeMissedRoleTries(record, deps, settled); err != nil {
+				slog.Error("dispatch outbox: close the role tries that the unrecorded batch did not make", "error", err)
+			}
 			return done, nil
 		}
-		record, cancel := context.WithTimeout(written, recordTimeout)
-		defer cancel()
 		write := func(together ...*ownerOutcomes) error {
 			var outcomes []outcome
 			var due []*batchEvent
@@ -937,8 +952,8 @@ const (
 	// mention cannot run the event to its dead-letter count.
 	blocked outcomeState = "blocked"
 	// released: the event was not tried to the end, because NATS was unreachable, the
-	// connection was replaced or the process is stopping, so it is due again at once, with no
-	// attempt counted.
+	// connection was replaced or the process is stopping, so it is due again at once. It counts an
+	// attempt only where the role service's answer was lost.
 	released outcomeState = "released"
 	// owedAgain: the event was not due, and the batch read its destinations only to hold its
 	// owner's later events back (planChains); the record writes what it owes now (owed_keys) and
@@ -981,6 +996,8 @@ type outcome struct {
 	// unmarked is that the batch read the event with no mark. Another holder can have settled the
 	// event's recipients since, and the record then leaves it open for them (recordBatch).
 	unmarked bool
+
+	earlierTrace bool
 }
 
 func owedKeys(event *batchEvent, reached []string, refused []refusedDestination) []string {
@@ -1075,8 +1092,7 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		failures = append(failures, event.resolveErr)
 	}
 	release := event.resolveLost
-	// awaitService counts the failures that are a wait for the role service.
-	awaitService := 0
+	awaitService, awaitWindow := 0, 0
 	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
 	// running controller (sendState waiting): it blocks the event and costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
@@ -1101,6 +1117,8 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 				holds = append(holds, hold)
 			} else if send.awaitsRoleService() {
 				awaitService++
+			} else if errors.As(send.err, new(sendWindowWait)) {
+				awaitWindow++
 			}
 			failures = append(failures, fmt.Errorf("%s %q: %w", send.dest.label, send.dest.id, send.err))
 		case held:
@@ -1141,7 +1159,10 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 		switch cause := errors.Join(failures...); {
 		case len(holds) == len(failures):
 			return d.waitForHolders(result, event.pendingEvent, holds, cause)
-		case len(holds)+awaitService == len(failures):
+		case len(holds)+awaitWindow == len(failures):
+			d.log().Info(eventAwaitsSendWindow, "event_id", event.event.ID, "error", cause)
+			return d.backOffAttempt(result, event.pendingEvent, cause)
+		case len(holds)+awaitService+awaitWindow == len(failures):
 			d.log().Info(eventAwaitsRoleService, "event_id", event.event.ID, "error", cause)
 			return d.backOffAttempt(result, event.pendingEvent, cause)
 		}
@@ -1292,6 +1313,9 @@ func deferPastWindow(events []*batchEvent) []outcome {
 	return past
 }
 
+// recordBatch's row of a role also takes the end of the try that the batch opened (openRoleTries), which $34 names by
+// its time. Another time there is a later holder's open try, and stays. A copy that the batch did not try has its first
+// try taken back. Where the write fails, the batch's tries stay open, and count as doubts.
 func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (holds bool, updated []int64, err error) {
 	if len(outcomes) == 0 {
 		return true, nil, nil
@@ -1316,6 +1340,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	var recipientKinds, recipientAddressees, recipientReasons []string
 	var recipientFollows, recipientBatched []bool
 	var closing []int64
+	var recipientTries []*float64
+	var recipientTryReasons []string
+	var recipientTryUnknown []bool
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		if result.unmarked && result.state == published {
@@ -1366,11 +1393,20 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			recipientPlaces = append(recipientPlaces, int64(row.Place))
 			recipientFollows = append(recipientFollows, row.Follows)
 			recipientBatched = append(recipientBatched, row.Batched)
+			recipientTryUnknown = append(recipientTryUnknown, result.earlierTrace)
+			var ago *float64
+			reason := ""
+			if row.try != nil {
+				ago, reason = new(row.try.ago.Seconds()), row.try.reason
+			}
+			recipientTries = append(recipientTries, ago)
+			recipientTryReasons = append(recipientTryReasons, reason)
 		}
 	}
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject, batched, reachedBatched, deps.take,
-		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing}
+		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces, recipientFollows, recipientBatched, closing,
+		recipientTries, recipientTryReasons, rolesend.MaybeStored, recipientTryUnknown, deps.triesOpenedAt}
 	arms, stored, err := graphstore.WriteArmsWhere(len(args)+1, reached.nodes, reached.tuples, reached.claims,
 		graphstore.ConditionalTuples{Where: `(select mine from event_record_hold)`, Tuples: reached.batched})
 	if err != nil {
@@ -1418,8 +1454,9 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			group by id
 		), recipient as (
 			select r.*
-			from unnest($22::bigint[], $23::text[], $24::text[], $25::text[], $26::bigint[], $27::boolean[], $28::boolean[])
-				as r(id, kind, addressee, reason, place, follows_thread, batched)
+			from unnest($22::bigint[], $23::text[], $24::text[], $25::text[], $26::bigint[], $27::boolean[], $28::boolean[],
+				$30::float8[], $31::text[], $33::boolean[])
+				as r(id, kind, addressee, reason, place, follows_thread, batched, tried_ago, try_reason, first_try_unknown)
 			cross join event_record_hold h
 			where h.mine or not r.batched
 		), ordered as materialized (
@@ -1438,9 +1475,26 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				o.id in (select id from recipient), $18) s
 			where s.recorded
 		), recipients as (
-			`+insertRecipientRows(`recipient r
-			join recorded c on c.event_id = r.id
-			join events e on e.id = r.id`)+`
+			insert into event_recipients as held (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread,
+				first_tried_at, last_try_reason, first_try_unknown)
+			select e.id, r.kind, r.addressee, r.reason, r.place,
+			       `+model.PersonWordsSQL("e")+`, false, e.created_at, r.follows_thread,
+			       now() - make_interval(secs => r.tried_ago), nullif(r.try_reason, ''), r.first_try_unknown
+			from recipient r
+			join events e on e.id = r.id
+			where r.tried_ago is not null or r.id in (select event_id from recorded)
+			order by r.id, r.kind, r.addressee
+			on conflict (event_id, addressee_kind, md5(addressee)) do update set
+				first_tried_at = case
+					when excluded.first_tried_at is null then nullif(held.first_tried_at, $34)
+					else coalesce(held.first_tried_at, excluded.first_tried_at)
+				end,
+				last_try_reason = case
+					when excluded.first_tried_at is null or held.last_try_reason = $32 then held.last_try_reason
+					else excluded.last_try_reason
+				end,
+				open_try_at = nullif(held.open_try_at, $34)
+			where excluded.first_tried_at is not null or held.open_try_at = $34
 		)`+arms+`
 		select mine, (select count(*) from recorded where closed),
 			(select array_agg(warning_id) from recorded where warning_id is not null),

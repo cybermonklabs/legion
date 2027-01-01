@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -14,16 +16,16 @@ var goingRunMissingRefusal = apicode.Refusal{Condition: apicode.GoingRunMissing,
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/going-runs", Caller: core.CallerRule{Kind: core.CallerPersonalCredentialForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:      core.SightOwnForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant},
+		Method: http.MethodPost, Pattern: "/going-runs", Caller: routing.Caller{Kind: routing.CallerPersonalCredential}, Versions: routing.OnlyV2,
+		Sight:      routing.SightOwn,
+		OwnerRules: []ownerrule.Rule{store.OwnerChecksGoingRunLimits, store.OwnerRecordsGoingRunGrant},
 		Description: "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. " +
 			"Once a project is private, a context that names a project or an issue which doesn't exist, or which the caller doesn't see, gets 404 PROJECT_NOT_FOUND or 404 ISSUE_NOT_FOUND and records nothing. " +
 			"A limited member is held to this while every project is public too.",
-		Handler: (&Server{Server: s}).createGoingRun, Resource: "going-runs", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingRunInput{}},
+		Handler: (&Server{Server: s}).createGoingRun, Resource: "going-runs", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: goingRunInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: goingrun.Run{}},
-		Scope: core.ScopeDeploymentForAPI,
+		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, goingWordsBlankRefusal, core.ValuePastBoundRefusal, bodyProjectMalformedRefusal, goingRunMissingRefusal,
 			core.ProjectMissingRefusal, documentkit.IssueMissingRefusal, core.ActingSessionMismatchRefusal,
