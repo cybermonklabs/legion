@@ -367,7 +367,7 @@ for (const [width, height, touch] of [
       await expect(
         item,
         "the selection in the row counts as words of the question"
-      ).toHaveAttribute("aria-disabled", "false");
+      ).not.toHaveAttribute("aria-disabled");
       await press(item);
       const popover = page.locator("[data-define-popover]");
       await expect(popover).toContainText(MEANING);

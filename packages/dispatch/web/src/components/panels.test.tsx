@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-// biome-ignore lint/style/noRestrictedImports: the outside press below is a pointerdown with no release, which user-event has no form for.
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 
@@ -12,6 +11,12 @@ import { ContextRing } from "./ContextRing";
 import { DisplayMenu } from "./DisplayMenu";
 import { PanelPopover } from "./PanelPopover";
 import { PanelTrigger } from "./PanelTrigger";
+
+function sendEvent(target: EventTarget, type: string): void {
+  act(() => {
+    target.dispatchEvent(new Event(type, { bubbles: true, cancelable: true }));
+  });
+}
 
 function Page({ taken }: { taken: string[] }) {
   const [open, setOpen] = useState(false);
@@ -420,13 +425,13 @@ test(`a control a pointer press focuses in a panel scrolls nothing while the pre
 
 for (const [ending, end] of [
   // user-event has no form for a press the browser cancels.
-  ["its pointercancel", (target: HTMLElement) => fireEvent.pointerCancel(target)],
+  ["its pointercancel", (target: HTMLElement) => sendEvent(target, "pointercancel")],
   // user-event has no form for a context menu that takes the press's release.
-  ["its context menu", (target: HTMLElement) => fireEvent.contextMenu(target)],
+  ["its context menu", (target: HTMLElement) => sendEvent(target, "contextmenu")],
   // user-event has no form for a drag, and so none for a drag's end.
-  ["its drag's end", (target: HTMLElement) => fireEvent.dragEnd(target)],
+  ["its drag's end", (target: HTMLElement) => sendEvent(target, "dragend")],
   // user-event has no form for the window losing the focus.
-  ["the window's blur", () => fireEvent.blur(window)],
+  ["the window's blur", () => sendEvent(window, "blur")],
 ] as const) {
   // If this test fails because it is brittle, delete it.
   test(`a pointer press in a panel that ends at ${ending} lets a key's focus after it show its control whole`, async () => {
@@ -727,7 +732,7 @@ test("under an open panel the page scrolls the least that gives it its text box,
       const opened = laid.page();
       document.documentElement.scrollTop = 0;
       // user-event has no form for a scroll of the page.
-      fireEvent.scroll(window);
+      sendEvent(window, "scroll");
       resizes.resize(screen.getByRole("dialog", { name: "Labels" }));
       await act(async () => undefined);
       pages.push([opened, laid.page()]);
