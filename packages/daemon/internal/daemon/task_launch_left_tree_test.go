@@ -1,7 +1,8 @@
 package daemon
 
 import (
-	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,17 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // A child that becomes its own root ends each worker it still has in the tree it left before its next task
 // starts, and its workers come back in its own tree. The child has a ready worker that would take the next
 // task in its running process, since the task asks for the model it runs, and a second worker. The move's
 // own ends have not run yet. The launch ends both workers and starts nothing in that pass. A second worker
-// in a turn is not cut: the launch waits, charges no failed launch and ends that worker after its turn. The
-// close of the tree the child left is woken once nothing of the child runs there (outbox.stopElsewhere). The
-// cleanup of that tree ends between the ends and the start. The task then starts in the child's own tree,
-// and both claims are there.
+// in a turn is not cut: the launch waits without an error, says so once, charges no failed launch and ends that
+// worker after its turn. While it waits, and once it ended the workers, the issue is read again soon and not at
+// the paced read, which grows to ten minutes. The close of the tree the child left is woken once nothing of the
+// child runs there (outbox.stopElsewhere). The cleanup of that tree ends between the ends and the start. The
+// task then starts in the child's own tree, and both claims are there.
 func TestAChildThatBecomesItsOwnRootEndsItsWorkersInTheTreeItLeftBeforeItsNextTask(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -36,19 +37,30 @@ func TestAChildThatBecomesItsOwnRootEndsItsWorkersInTheTreeItLeftBeforeItsNextTa
 				t.Fatal(err)
 			}
 			inTurn := row.second == supervise.StateWorking
+			var logged syncBuffer
+			f.w.log = slog.New(slog.NewTextHandler(&logged, nil))
+			queue, err := newTaskIssueQueue(f.w, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue.life, queue.ready = f.ctx, make(chan struct{})
+			f.w.taskIssues = queue
 			prompts := len(f.conn.Prompts())
 			due := time.Now().Add(time.Hour)
 			enqueueOutbox(t, f.st.Pool(), record.NewStore(), mustOutboxRow(t, closingTreeMovedTo, record.SuperviseRequest{Op: "tree_close",
 				Tree: closingTreeMovedTo, Role: claim.RoleArchitect, Generation: 1, Linger: 1}, due))
 
-			err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot)
+			err = f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot)
 			testwait.Returns(t, "the ready worker to settle", f.m.Wait)
 			first := movedTaskStarts(f.r.rt, f.earlier)
 			given := len(f.conn.Prompts()) - prompts
-			if errors.Is(err, wait.ErrWaiting) != inTurn || inTurn == (err == nil) || len(first) != 0 || given != 0 ||
+			if err != nil || len(first) != 0 || given != 0 ||
 				closingTreeStops(f.r.rt, f.worker) != 1 || !f.m.Claim().RunsNothing() {
-				t.Fatalf("the first launch answered %v, started workers in trees %v, gave the ready worker %d prompts and stopped it %d times, and the worker is %s; want %s, no start, no prompt, one stop and the worker queued",
-					err, movedTaskTrees(first), given, closingTreeStops(f.r.rt, f.worker), f.m.Claim().State, map[bool]string{false: "<nil>", true: "a wait for the turn"}[inTurn])
+				t.Fatalf("the first launch answered %v, started workers in trees %v, gave the ready worker %d prompts and stopped it %d times, and the worker is %s; want <nil>, no start, no prompt, one stop and the worker queued",
+					err, movedTaskTrees(first), given, closingTreeStops(f.r.rt, f.worker), f.m.Claim().State)
+			}
+			if !readsSoon(queue, custodyTestIssue) {
+				t.Errorf("after the first launch no read of %s comes within %s; want one", custodyTestIssue, formerAgentRetry)
 			}
 			if woken := leftTreeCloseWoken(t, f, due); woken == inTurn {
 				t.Errorf("after the first launch the close of tree %s is woken %t, want %t: it is woken once nothing of %s runs in that tree",
@@ -60,6 +72,10 @@ func TestAChildThatBecomesItsOwnRootEndsItsWorkersInTheTreeItLeftBeforeItsNextTa
 					second.Budgets.LaunchFailures != 0 || f.m.Claim().Budgets.LaunchFailures != 0 {
 					t.Fatalf("while its turn runs the second worker is %s and was stopped %d times; the launch failures are %d and %d; want it working, never stopped, and no launch failure",
 						second.State, closingTreeStops(f.r.rt, f.secondWorker), second.Budgets.LaunchFailures, f.m.Claim().Budgets.LaunchFailures)
+				}
+				err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot)
+				if waits := strings.Count(logged.String(), "a task waits for the workers of its issue in a tree the issue left"); err != nil || waits != 1 {
+					t.Errorf("the second launch during the turn answered %v, and both launches logged the wait %d times; want <nil> and once:\n%s", err, waits, logged.String())
 				}
 				if err := f.second.Handle(f.ctx, supervise.StreamTurnEnd{Claim: f.secondWorker}); err != nil {
 					t.Fatal(err)
@@ -96,6 +112,13 @@ func TestAChildThatBecomesItsOwnRootEndsItsWorkersInTheTreeItLeftBeforeItsNextTa
 			}
 		})
 	}
+}
+
+func readsSoon(q *taskIssueQueue, issue string) bool {
+	_, asked := q.soon.Load(issue)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return asked || q.issues[issue] != nil
 }
 
 func leftTreeCloseWoken(t *testing.T, f *closingTreeLaunch, due time.Time) bool {

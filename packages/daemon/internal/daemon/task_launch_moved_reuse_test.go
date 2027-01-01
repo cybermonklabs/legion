@@ -35,7 +35,9 @@ import (
 // launch and start the next one in the child's tree. That is the tree the child left where the child is back in
 // it before the move's end has stopped the worker: a stop that waited would find the child at home and stop
 // nothing. Where the task needs another model, Dispatch confirms the launch without the kept session, so the
-// launch that finds its worker ended stays the task's first and starts at a later pass.
+// launch that finds its worker ended stays the task's first and starts at a later pass. A child that moves before
+// Dispatch confirms anything, while the daemon saves the launch, takes the launch along: the worker starts in the
+// child's new tree in that same pass.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, otherModel, repo, agent, task, moved = "test-provider/model", "test-provider/other", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -44,6 +46,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		kept       bool
 		replaced   bool
 		before     bool
+		atSave     bool
 		moveAt     int
 		stopWithin bool
 		back       bool
@@ -58,6 +61,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
+		{name: "a new worker, the child moved while the daemon saved its launch", atSave: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,6 +128,13 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if row.atSave {
+				if _, err := st.Pool().Exec(ctx, `create function move_child_at_its_launch() returns trigger language plpgsql as $$
+					begin update issues set tree = '`+moved+`', parent = '`+moved+`' where key = new.issue; return new; end $$;
+					create trigger move_child_at_its_launch after insert on task_agent_launches for each row execute function move_child_at_its_launch()`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if row.moveAt > 0 {
 				client.moveAt, client.moveTo = row.moveAt, moved
 			}
@@ -176,6 +187,13 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			first := movedTaskStarts(r.rt, earlier)
 			t.Logf("the first launch answered %v after %d confirmations, started workers in trees %v and gave the worker %d prompts",
 				err, client.count(), movedTaskTrees(first), len(conn.Prompts())-prompts)
+			if row.atSave {
+				if err != nil || !slices.Equal(movedTaskTrees(first), []string{moved}) || m.Claim().Tree != moved || m.Claim().Budgets.LaunchFailures != 0 {
+					t.Errorf("with the child moved while the daemon saved the launch, the launch answered %v, started workers in trees %v, left the claim in tree %s and charged %d launch failures, want <nil>, one start in %s, the claim there and no charge",
+						err, movedTaskTrees(first), m.Claim().Tree, m.Claim().Budgets.LaunchFailures, moved)
+				}
+				return
+			}
 			if !row.before && row.moveAt == 0 {
 				testwait.Returns(t, "the kept worker to take the task", m.Wait)
 				if got := len(conn.Prompts()) - prompts; err != nil || got != 1 || len(first) != 0 || m.Claim().Tree != custodyTestIssue {

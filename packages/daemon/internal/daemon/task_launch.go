@@ -379,16 +379,28 @@ func (w *workflowRuntime) stopTaskIssueElsewhere(ctx context.Context, snapshot d
 			fmt.Errorf("%s is no longer placed in tree %s that the launch read: %w", issue, tree, acted))
 		return true, nil
 	}
+	if errors.Is(acted, wait.ErrWaiting) && w.taskIssues != nil {
+		if told, _ := w.formerWaits.Swap(leftTreeWait(issue), tree); told != tree {
+			w.log.Warn("a task waits for the workers of its issue in a tree the issue left", "error", acted)
+		}
+		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		return true, nil
+	}
+	w.formerWaits.Delete(leftTreeWait(issue))
 	if acted != nil {
 		return false, acted
 	}
 	if len(left) == 0 {
 		return false, nil
 	}
-	w.deferTaskRead(snapshot.Issue, snapshot.Revision, "the workers of its issue in a tree the issue left ended",
-		fmt.Errorf("%s is placed in tree %s; ended %s", issue, tree, strings.Join(left, ", ")))
+	if w.taskIssues != nil {
+		w.log.Warn("the workers of a task's issue in a tree the issue left ended", "issue", issue, "tree", tree, "ended", strings.Join(left, ", "))
+		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+	}
 	return true, nil
 }
+
+type leftTreeWait string
 
 func (w *workflowRuntime) placedIn(issue, tree string) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
