@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Dispatch serves a person's own agent tokens at `/api/v2/tokens`: `GET` lists them, `POST` makes one and `PATCH /api/v2/tokens/{id}` sets one's scopes.
+  Making a token and setting its scopes answer as at `/api/v2/me/agent-tokens`, which stays, and the dashboard's Settings page uses the new addresses.
+  The list answers `{items, total, next}`: `next` is the address of the next page, which starts behind the last token of the page before it, and takes `page_token` where the old list takes `offset`.
+  The list shows the caller's own tokens alone, an administrator's too, and the token's plaintext is only in the answer of the `POST` that made it.
+time: 2027-01-01T01:15:00Z
+custom:
+  Issue: INFRA-10470

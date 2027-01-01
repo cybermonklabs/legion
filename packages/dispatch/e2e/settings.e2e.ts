@@ -898,7 +898,7 @@ test("while a token's scope change is out, its other scope boxes look as boxes t
 }) => {
   const writes: string[] = [];
   const held = Promise.withResolvers<void>();
-  await page.route("**/api/v2/me/agent-tokens/*", async (route) => {
+  await page.route("**/api/v2/tokens/*", async (route) => {
     if (route.request().method() !== "PATCH") return route.fallback();
     writes.push(new URL(route.request().url()).pathname);
     await held.promise;

@@ -1479,23 +1479,20 @@ test("API client reads the default assignee of every project, page by page", asy
 
 test("API client reads every agent token of the reader, page by page", async () => {
   const tokens = Array.from({ length: 201 }, (_, index) => ({ id: `token-${index}` }));
-  const stub = stubFetch(({ path }) => {
-    const query = new URL(path, "http://dispatch.test").searchParams;
-    const offset = Number(query.get("offset"));
-    const limit = Number(query.get("limit"));
-    return Response.json({
-      items: tokens.slice(offset, offset + limit),
-      limit,
-      offset,
-      total: tokens.length,
-    });
-  });
+  const next = "/api/v2/tokens?limit=200&page_token=behind-token-199";
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === next
+        ? { items: tokens.slice(200), next: null, total: tokens.length }
+        : { items: tokens.slice(0, 200), next, total: tokens.length }
+    )
+  );
 
   const listed = await createApiClient(stub.fetch).listAgentTokens();
   expect(listed.map(({ id }) => id)).toEqual(tokens.map(({ id }) => id));
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=0"],
-    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=199"],
+    ["GET", "/api/v2/tokens?limit=200"],
+    ["GET", next],
   ]);
 });
 
@@ -1552,13 +1549,13 @@ test("API client mints an agent token and sets its scopes on v2 under the write'
       body: { name: "planner", projects: ["CORE"], scopes: ["person"] },
       key: "mint-1",
       method: "POST",
-      path: "/api/v2/me/agent-tokens",
+      path: "/api/v2/tokens",
     },
     {
       body: { scopes: ["person", "approve"] },
       key: "scopes-1",
       method: "PATCH",
-      path: "/api/v2/me/agent-tokens/token-1",
+      path: "/api/v2/tokens/token-1",
     },
   ]);
 });

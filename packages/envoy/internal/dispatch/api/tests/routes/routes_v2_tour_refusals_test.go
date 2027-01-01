@@ -263,6 +263,10 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a keyed status change with no credential", Change: refusalKeyedStatusChange, Code: apicode.NoIdentity},
 		{Name: "a due_date that is no calendar day", Change: refusalBody("due_date", "2026-13-01"), Code: apicode.DueDateInput},
 	},
+	"GET /api/v2/tokens": {
+		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
+		{Name: "a limit past 200", Change: refusalQueryReplaced("limit", "201"), Code: apicode.InvalidLimit},
+	},
 	"GET /api/v2/issues": {
 		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
 		{Name: "offset=0 beside continuation=true", Change: refusalContinuationOffset, Code: apicode.PageTokenOffset},

@@ -98,6 +98,39 @@ func TestAPersonManagesTheirOwnTokensAlone(t *testing.T) {
 	}
 }
 
+func TestTheTokensAddressReachesTheCallersOwnTokensAlone(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPersonalTokenRig(t)
+	handler, path := rig.OnRequests(t), "/api/v2/tokens"
+	mine := mintTokenListing(t, handler, path, "mine")
+	other := mintTokenAt(t, handler, path, apitest.AccessOwner, "other", []string{model.ScopePerson, model.ScopeApprove}, nil)
+
+	narrow := func(id string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+id, map[string]any{"scopes": []string{model.ScopePerson}}, apitest.AccessFull)
+	}
+	apitest.RequireTaken(t, "narrow the caller's token", narrow(mine.ID), http.StatusOK)
+	apitest.WantAccess(t, "narrow another person's token", narrow(other.ID), http.StatusNotFound, apicode.AgentTokenNotFound)
+
+	for _, holder := range []struct {
+		login  string
+		token  apitest.AgentTokenResponse
+		scopes []string
+	}{
+		{apitest.AccessFull, mine, []string{model.ScopePerson}},
+		{apitest.AccessOwner, other, other.Scopes},
+	} {
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, holder.login)
+		apitest.RequireTaken(t, "list the tokens of "+holder.login, answer, http.StatusOK)
+		rows := tokenRowsOf(t, "/api/v2", answer)
+		if len(rows) != 1 || rows[0].ID != holder.token.ID || !slices.Equal(rows[0].Scopes, holder.scopes) {
+			t.Errorf("GET %s as %s = %+v, want %s alone, with the scopes %v", path, holder.login, rows, holder.token.ID, holder.scopes)
+		}
+		if strings.Contains(answer.Body.String(), holder.token.Token) {
+			t.Errorf("GET %s as %s answers the plaintext of a token", path, holder.login)
+		}
+	}
+}
+
 func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPersonalTokenRig(t)

@@ -157,7 +157,7 @@ func (s *Server) listAgentTokens(w http.ResponseWriter, r *http.Request) {
 
 // agentTokensOf is every personal agent token of owner's that the request reaches, newest first, the
 // revoked ones among them with their revoked_at: what GET /api/v1/me/agent-tokens answers whole and
-// GET /api/v2/me/agent-tokens pages.
+// listAgentTokensV2 and listTokens page.
 func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToken, error) {
 	reach, err := s.agentTokenReachOf(r)
 	if err != nil {
@@ -189,8 +189,7 @@ func (s *Server) agentTokensOf(r *http.Request, owner string) ([]model.AgentToke
 	return tokens, nil
 }
 
-// createAgentTokenInput is the body of POST /api/v1/me/agent-tokens and of POST
-// /api/v2/me/agent-tokens (createAgentTokenV2).
+// createAgentTokenInput is the body that createAgentToken and createAgentTokenV2 read.
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
 	// Scopes is the set the new token holds. A body that names none at all leaves it to the
@@ -229,9 +228,9 @@ func (s *Server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // createAgentTokenFrom mints the token input asks for as actor and answers it, the plaintext with
-// it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
-// its body. An expires_at that is not after the database's now, or that is more than 366 days
-// after it, is 400 AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
+// it: the work of createAgentToken and createAgentTokenV2 once each has read its body. An
+// expires_at that is not after the database's now, or that is more than 366 days after it, is 400
+// AGENT_TOKEN_INPUT, and nothing is minted; the insert's own statement judges it
 // (agentTokenInsertNamingExpiry).
 func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
 	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
@@ -336,8 +335,8 @@ func (s *Server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) 
 }
 
 // updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
-// and answers the token: the work of PATCH /api/v1/me/agent-tokens/{id} and PATCH
-// /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
+// and answers the token: the work of updateAgentTokenScopes and updateAgentTokenV2 once each has
+// read its body. It writes the scopes alone, so the
 // token keeps its expires_at: a change of scopes never extends a token. A token of another
 // person's, one out of the request's reach, or none, is 404 NOT_FOUND; the /api/v2 route has
 // answered its own 404 for one already. A personal token that lists projects reaches those that
@@ -660,4 +659,11 @@ func scanAgentToken(row rowScanner) (model.AgentToken, error) {
 type CreateAgentTokenResponse struct {
 	model.AgentToken
 	Token string `json:"token"`
+}
+
+// Token is a personal agent token as /api/v2/tokens answers it to its list, its write and its
+// change.
+type Token struct {
+	model.AgentToken
+	Token string `json:"token,omitempty" description:"The token's plaintext, only in the answer of the POST that made the token and absent from every other answer."`
 }

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
-// from their requests, so that the walk misses the route whose request is deleted.
 var v2CreatesBesidePosts = []string{"PATCH /api/v2/issues/{key}", "PUT /api/v2/comments/{id}/state", "PUT /api/v2/issues/{key}/state"}
 
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
@@ -85,7 +83,6 @@ var v2CreateCalls = map[string]createCall{
 		postCall: postCalls["POST /api/v1/artifacts/{id}/rebuild"],
 		id:       func(f everyKindFixture) string { return f.unloadable },
 	},
-	// The state differs from the one PATCH sets before it: a write that changes nothing posts no reason.
 	"PUT /api/v2/issues/{key}/state": {postCall: postCall{succeeds: true, body: map[string]any{"state": "testing", "reason": "The change is ready to test."}}},
 	"PUT /api/v2/comments/{id}/state": {
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
@@ -185,6 +182,7 @@ var v2CreateCalls = map[string]createCall{
 	"POST /api/v2/markdown-file-round-trips":                           {postCall: noObject},
 	"POST /api/v2/markdown-round-trips":                                {postCall: noObject},
 	"POST /api/v2/me/agent-tokens":                                     {postCall: noObject},
+	"POST /api/v2/tokens":                                              {postCall: noObject},
 	"POST /api/v2/me/push-subscriptions":                               {postCall: noObject},
 	"POST /api/v2/messages/{id}/deliveries":                            {postCall: noObject},
 	"POST /api/v2/priorities":                                          {postCall: noObject},

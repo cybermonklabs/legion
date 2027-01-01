@@ -163,7 +163,7 @@ export function AgentTokensSection(): ReactNode {
       ),
     onSuccess: (created) => {
       setNewTokenOpen(false);
-      if (created === null) {
+      if (created?.token === undefined) {
         // Minted, and its value - shown once only - is gone with the answer
         // (`createToken.unanswered`): the token is listed once the list is read again, and the
         // reader can replace it.
@@ -180,7 +180,7 @@ export function AgentTokensSection(): ReactNode {
         safeToken,
         ...current,
       ]);
-      setShownToken(created);
+      setShownToken({ ...safeToken, token });
       resetCopyStatus();
     },
   });

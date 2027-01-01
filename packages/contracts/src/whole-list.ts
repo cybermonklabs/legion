@@ -53,3 +53,21 @@ export async function everyRow<Row>(
   }
   throw new WholeListUnread(keptChanging);
 }
+
+export interface LinkedPage<Row> {
+  readonly items: readonly Row[] | null;
+  readonly next: string | null;
+}
+
+export async function everyLinkedRow<Row>(
+  first: string,
+  readPage: (address: string) => Promise<LinkedPage<Row>>
+): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (let address: string | null = first; address !== null; ) {
+    const { items, next }: LinkedPage<Row> = await readPage(address);
+    rows.push(...(items ?? []));
+    address = next;
+  }
+  return rows;
+}

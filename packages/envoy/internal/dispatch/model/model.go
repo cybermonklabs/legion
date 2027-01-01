@@ -78,9 +78,10 @@ const ScopeLegionStatus = cipheroauth.ScopeLegionStatus
 
 // ScopeRead is the word that marks a read-only credential. GET /api/v1/whoami and GET /api/v2/me
 // list it among such a credential's scopes, and a read-only personal token's set holds it: POST
-// /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens take it as a mint word and keep it in
-// agent_read_tokens.scopes, the token lists name it, and PATCH /api/v1/me/agent-tokens/{id} and
-// PATCH /api/v2/me/agent-tokens/{id} refuse it. No credential holds it as a scope:
+// /api/v1/me/agent-tokens, POST /api/v2/me/agent-tokens and POST /api/v2/tokens take it as a mint
+// word and keep it in agent_read_tokens.scopes, the token lists name it, and PATCH
+// /api/v1/me/agent-tokens/{id}, PATCH /api/v2/me/agent-tokens/{id} and PATCH /api/v2/tokens/{id}
+// refuse it. No credential holds it as a scope:
 // Credential.ReadOnly marks the credential, Credential.Scopes never carries the word, and no route
 // requires it, so no recorded act names it either.
 const ScopeRead = "read"

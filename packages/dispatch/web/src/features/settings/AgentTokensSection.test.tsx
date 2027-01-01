@@ -3440,9 +3440,9 @@ async function revokeWithFirstAnswerLost(
   jest.useFakeTimers();
   const keys: string[] = [];
   answerRequests(
-    http.get("/api/v2/me/agent-tokens", () => {
+    http.get("/api/v2/tokens", () => {
       const items = listed();
-      return Response.json({ items, limit: 200, offset: 0, total: items.length });
+      return Response.json({ items, next: null, total: items.length });
     }),
     http.delete(`/api/v2/me/agent-tokens/${token.id}`, ({ request }) => {
       const key = request.headers.get("Idempotency-Key") ?? "";
@@ -3567,7 +3567,7 @@ test("a list read asked before a scope change answered does not put back the sco
 test("a mint the reader stopped says Retry asks again under its key, until the form shows something else", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
   const createAgentToken = spyOn(api, "createAgentToken").mockRejectedValue(
-    new NetworkError("/api/v2/me/agent-tokens", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/tokens", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {

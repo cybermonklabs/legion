@@ -272,7 +272,6 @@ export type {
   WriteValue,
 } from "@legion/contracts";
 export type {
-  AgentToken,
   ArchitectureComponentRead,
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -285,7 +284,6 @@ export type {
   ArchitectureTreeSource,
   ArtifactV2,
   AskRewriteAnswer,
-  CreatedAgentToken,
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
@@ -310,7 +308,11 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Token as AgentToken, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
+
+export type { AgentToken };
+
+export type CreatedAgentToken = AgentToken & Required<Pick<AgentToken, "token">>;
 
 export type DispatchUser = Pick<SignedInUserV2, "login">;
 

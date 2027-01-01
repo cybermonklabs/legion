@@ -3,6 +3,8 @@ package access
 import (
 	"net/http"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/ciphertoken"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -10,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -90,6 +94,38 @@ func (s *Server) listAgentTokensV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(tokens, core.V2Query[agentTokensV2Query](r).PageQuery))
+}
+
+type tokenListQuery struct {
+	routing.ListQuery `dispatch:"private"`
+}
+
+var tokenOrder = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
+	{Type: keyset.Time, Descending: true}, {Type: keyset.UUID, Descending: true},
+}}
+
+func tokenPlace(token model.AgentToken) keyset.Place {
+	return keyset.Place{keyset.TimeValue(token.CreatedAt), keyset.UUIDValue(uuid.MustParse(token.ID))}
+}
+
+func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return
+	}
+	page, err := core.OpenListPage(r, tokenOrder, core.V2Query[tokenListQuery](r).Limit)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	tokens, err := s.agentTokensOf(r, actor.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	total := len(tokens)
+	tokens, next := keyset.Sort(page, tokens, tokenPlace)
+	core.WriteJSON(w, http.StatusOK, routing.NewList(tokens, total, next))
 }
 
 func (s *Server) createAgentTokenV2(w http.ResponseWriter, r *http.Request) {

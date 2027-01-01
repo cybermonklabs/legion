@@ -47,7 +47,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
-import { everyRow } from "@legion/contracts/whole-list";
+import { everyLinkedRow, everyRow, WHOLE_LIST_PAGE } from "@legion/contracts/whole-list";
 
 import {
   type BrowserRequestTiming,
@@ -1584,23 +1584,21 @@ export class DispatchApiClient {
   }
 
   listAgentTokens() {
-    return everyRow(
-      (page) => this.read("/api/v2/me/agent-tokens", {}, page),
-      (token) => token.id,
-      LIST_KEPT_CHANGING
+    return everyLinkedRow(routeUrl("/api/v2/tokens", {}, { limit: WHOLE_LIST_PAGE }), (address) =>
+      this.json<Json200<Op<"/api/v2/tokens", "get">>>(address)
     );
   }
 
-  createAgentToken(input: Body<"/api/v2/me/agent-tokens", "post">, bounds: WriteBounds) {
-    return this.post("/api/v2/me/agent-tokens", {}, input, bounds);
+  createAgentToken(input: Body<"/api/v2/tokens", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/tokens", {}, input, bounds);
   }
 
   setAgentTokenScopes(
     id: string,
-    scopes: NonNullable<Body<"/api/v2/me/agent-tokens/{id}", "patch">>["scopes"],
+    scopes: NonNullable<Body<"/api/v2/tokens/{id}", "patch">>["scopes"],
     bounds: WriteBounds
   ) {
-    return this.patch("/api/v2/me/agent-tokens/{id}", { id }, { scopes }, bounds);
+    return this.patch("/api/v2/tokens/{id}", { id }, { scopes }, bounds);
   }
 
   async revokeAgentToken(id: string, bounds: WriteBounds): Promise<void> {

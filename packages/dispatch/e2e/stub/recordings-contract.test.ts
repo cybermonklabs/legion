@@ -678,8 +678,13 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
 
 const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
 
-function answersMintedToken(answer: unknown): boolean {
-  return JSON.stringify(answer ?? {}).includes(MINTED_TOKEN);
+const MADE_TOKEN = '"#/components/schemas/Token"';
+
+function answersMintedToken(responses: OpenApiOperation["responses"]): boolean {
+  return (
+    JSON.stringify(responses ?? {}).includes(MINTED_TOKEN) ||
+    JSON.stringify(responses?.["201"] ?? {}).includes(MADE_TOKEN)
+  );
 }
 
 const SECRET_BODY_FIELDS: readonly string[] = ["auth", "code", "p256dh", "registration_proof"];
@@ -1091,6 +1096,7 @@ describe("every committed recording answers what the generated contract declares
     );
     expect(refused).toEqual(secretRoutes());
     expect(refused).toContain("POST /api/v2/me/agent-tokens");
+    expect(refused).toContain("POST /api/v2/tokens");
     expect(refused).toContain("PUT /api/v2/credential-requests/{id}/state");
   });
 
@@ -1218,6 +1224,8 @@ describe("every committed recording answers what the generated contract declares
       ["PATCH", "/api/v2/issues/CORE-1"],
       ["POST", "/api/v2/issues/CORE-1/comments"],
       ["DELETE", "/api/v2/me/push-subscriptions/one"],
+      ["GET", "/api/v2/tokens"],
+      ["PATCH", "/api/v2/tokens/one"],
       ["GET", "/api/v2/me/agent-tokens"],
       ["GET", "/api/v1/me/agent-tokens"],
       ["PATCH", "/api/v1/me/agent-tokens/one"],

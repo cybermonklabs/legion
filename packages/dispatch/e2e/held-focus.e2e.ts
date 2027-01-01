@@ -774,18 +774,13 @@ for (const scope of [
   test(`New token ${scope} scope keeps keyboard focus while minting`, async ({ page }) => {
     const dialog = await openNewToken(page);
     const box = dialog.getByRole("checkbox", { exact: true, name: `${scope} (new token)` });
-    await checkPress(
-      box,
-      `${scope} scope`,
-      /Creating token/,
-      "POST",
-      /\/api\/v2\/me\/agent-tokens$/,
-      { busyIn: button(dialog, "Creating token…") }
-    );
+    await checkPress(box, `${scope} scope`, /Creating token/, "POST", /\/api\/v2\/tokens$/, {
+      busyIn: button(dialog, "Creating token…"),
+    });
   });
 }
 
-const mints = /\/api\/v2\/me\/agent-tokens$/;
+const mints = /\/api\/v2\/tokens$/;
 
 async function openNewToken(page: Page): Promise<Locator> {
   await page.goto("/settings");
@@ -868,7 +863,7 @@ test("Edit token Save keeps keyboard focus and says it is busy while saving", as
     "Edit token Save",
     /Saving/,
     "PATCH",
-    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/tokens\/[^/]+$/
   );
 });
 

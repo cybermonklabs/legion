@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/Token"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "next": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "next"
+  ],
+  "type": "object"
+}

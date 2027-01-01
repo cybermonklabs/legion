@@ -25,6 +25,8 @@ var credentialCreationRows = map[string][]string{
 	"PATCH /api/v1/me/agent-tokens/{id}":              nil,
 	"POST /api/v2/me/agent-tokens":                    nil,
 	"PATCH /api/v2/me/agent-tokens/{id}":              nil,
+	"POST /api/v2/tokens":                             nil,
+	"PATCH /api/v2/tokens/{id}":                       nil,
 	"POST /api/v1/credential-requests/machine-lookup": nil,
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,

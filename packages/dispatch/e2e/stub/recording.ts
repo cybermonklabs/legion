@@ -82,6 +82,7 @@ const secretHeaders: Record<string, true> = {
 const SECRET_WRITES: readonly { readonly method: string; readonly path: RegExp }[] = [
   { method: "POST", path: /^\/api\/v[12]\/me\/agent-tokens$/ },
   { method: "POST", path: /^\/api\/v[12]\/me\/push-subscriptions$/ },
+  { method: "POST", path: /^\/api\/v2\/tokens$/ },
   { method: "POST", path: /^\/api\/v1\/credential-requests\/machine-lookup$/ },
   { method: "POST", path: /^\/api\/v1\/credential-requests\/[^/]+\/(approve|deny)$/ },
   { method: "POST", path: /^\/api\/v2\/machine-login-lookups$/ },
@@ -130,14 +131,6 @@ export interface CapturedReads {
   settled(): Promise<void>;
 }
 
-/**
- * Records a row's answers while it runs against the real harness. A request `capturable` takes is
- * sent on, its answer kept in memory, and the page answered with it; every other request goes to
- * the server and is kept nowhere, so a write that carries a secret reaches no file, raw or
- * written. Playwright's own HAR recording filters on the URL alone and writes each request it
- * takes to a raw file before `normalise` reads it. `settled` waits for the requests a row leaves
- * out as it ends, such as the reads of the page its last click opened: a replay makes them too.
- */
 export function capturedReads({
   longestMs = LONGEST_SETTLE_MS,
   quietMs = QUIET_MS,
