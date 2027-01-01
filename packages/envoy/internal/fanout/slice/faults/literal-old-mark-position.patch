@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -141,7 +141,7 @@
+ }
+ 
+ func (c *core) markUnderPresent(mark native.FanoutBehind) native.FanoutBehind {
+-	if mark.LogID != c.logID {
++	if mark.LogID == "" {
+ 		owed := c.stores.Log.Owed(mark.LogID, mark.LogSeq, max(c.stores.Resume, 1))
+ 		if owed != mark.LogSeq {
+ 			mark.LogAt = 0

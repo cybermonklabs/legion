@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -351,6 +351,9 @@
+ 	work.m = &m
+ 	if onList {
+ 		s := c.session(listed)
++		if named := s.row.List; named != nil && named.WriteID == list.Entry.WriteID {
++			list.Entry.FirstSeq = named.FirstSeq
++		}
+ 		s.keepList(list)
+ 		if s.row.List == nil {
+ 			s.entry, s.judged = &list, false

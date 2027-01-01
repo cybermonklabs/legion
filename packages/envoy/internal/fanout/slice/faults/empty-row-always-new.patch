@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
+--- a/packages/envoy/internal/fanout/slice/first.go
++++ b/packages/envoy/internal/fanout/slice/first.go
+@@ -152,6 +152,8 @@
+ 
+ func (c *core) rowLost(s *session, newest uint64) bool {
+ 	switch {
++	case s.named == nil:
++		return false
+ 	case s.named != nil:
+ 		var passed look.Known
+ 		if s.passed != nil {

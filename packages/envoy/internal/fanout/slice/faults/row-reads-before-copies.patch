@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
+--- a/packages/envoy/internal/fanout/slice/first.go
++++ b/packages/envoy/internal/fanout/slice/first.go
+@@ -82,10 +82,7 @@
+ 		return false
+ 	}
+ 	s.judging = true
+-	lane := &c.reading
+-	if s.row.StoredAt == 0 || time.Since(time.Unix(0, s.row.StoredAt)) > quietAfter {
+-		lane = &c.quiet
+-	}
++	lane := &c.quiet
+ 	lane.waiting = append(lane.waiting, s)
+ 	c.readNewest(lane)
+ 	return false

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -68,7 +68,7 @@
+ 		p.Stopped = c.placed.Stopped
+ 	}
+ 	switch {
+-	case stands && (p.Stopped == nil || p.Stopped.Cause != c.stopCause):
++	case stands && p.Stopped != nil && p.Stopped.Cause == "":
+ 		p.Stopped = &native.FanoutStop{Cause: c.stopCause, Since: c.stoodSince.UnixNano()}
+ 	case moved, atEnd && time.Since(time.Unix(0, c.placed.EmptyAt)) >= c.cfg.EmptyEvery:
+ 	default:

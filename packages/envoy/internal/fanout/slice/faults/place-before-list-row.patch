@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -365,8 +365,7 @@
+ 		}
+ 		c.passing = append(c.passing, m.Seq)
+ 		c.listRead(s, list, m, work)
+-		work.open++
+-		c.rowOwed(s, due{work: work})
++		c.rowOwed(s, due{})
+ 	}
+ 	if named {
+ 		c.chainChanged(listed, m)

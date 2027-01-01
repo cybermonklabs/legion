@@ -1,0 +1,24 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -174,11 +174,15 @@
+ 			c.changed = append(c.changed, changedRow{s: s, revision: row.Revision})
+ 		}
+ 	}
+-	for name, mark := range start.Behind {
+-		s := c.session(name)
+-		s.behind = &behind{mark: c.markUnderPresent(mark), stored: true}
+-		c.tellMarked(s)
+-	}
++	time.AfterFunc(time.Second, func() {
++		c.r.queue.put(func() {
++			for name, mark := range start.Behind {
++				s := c.session(name)
++				s.behind = &behind{mark: c.markUnderPresent(mark), stored: true}
++				c.tellMarked(s)
++			}
++		})
++	})
+ 	c.tellStoodStill(start.Unread, passed)
+ 	c.tellNotReadable(start.NotReadable)
+ }

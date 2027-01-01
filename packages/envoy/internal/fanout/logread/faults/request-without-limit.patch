@@ -1,7 +1,11 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
+<<<<<<< 9b25c30badbb76337b27523af0a05cc2ed9d6d41
 @@ -322,7 +322,7 @@
+=======
+@@ -369,7 +369,7 @@
+>>>>>>> 45d2bd94e79e20859ef19bebe454c61b3b16738d
  
  func ask[T any](ctx context.Context, r *Reader, subject string, request func(context.Context) (T, error)) (T, error) {
  	before := r.js.Conn().LastError()

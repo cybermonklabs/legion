@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
+--- a/packages/envoy/internal/fanout/slice/first.go
++++ b/packages/envoy/internal/fanout/slice/first.go
+@@ -130,7 +130,7 @@
+ func (c *core) judged(s *session, newest storedEntry) {
+ 	c.r.count.rowReads.Add(1)
+ 	s.judging, s.judged = false, true
+-	told := slices.ContainsFunc(newest.gaps, func(gap copywrite.Result) bool { return gap.Gap.Reason == native.FanoutGapRowLost })
++	told := slices.ContainsFunc(newest.gaps, func(gap copywrite.Result) bool { return gap.Answer.Seq == newest.Answer.Seq && gap.Gap.Reason == native.FanoutGapRowLost })
+ 	if c.rowLost(s, newest.Answer.Seq) && !told {
+ 		c.r.count.rowsLost.Add(1)
+ 		s.gapFirst = c.oweRowLost(s)

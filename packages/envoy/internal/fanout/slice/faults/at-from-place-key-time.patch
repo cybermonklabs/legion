@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -343,7 +343,7 @@
+ 			newest = max(newest, place.LogAt)
+ 			earliest = min(cmp.Or(earliest, place.LogAt), place.LogAt)
+ 		case s == l.mailboxes && lost(place.MailboxID) && place.NamedSeq > 0:
+-			newest = max(newest, place.NamedAt)
++			newest = max(newest, place.LogAt)
+ 		}
+ 	})
+ 	if err != nil || newest == 0 {

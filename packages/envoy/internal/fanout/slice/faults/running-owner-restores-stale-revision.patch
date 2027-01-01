@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -510,7 +510,6 @@
+ 			return
+ 		}
+ 	}
+-	w.on = stands.revision
+ 	c.storeRow(w)
+ }
+ 

@@ -1,11 +1,16 @@
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
+<<<<<<< 9b25c30badbb76337b27523af0a05cc2ed9d6d41
 @@ -273,7 +273,7 @@
  		return Info{}, err
+=======
+@@ -89,7 +89,7 @@
+ // InfoOf takes an answer about stream only where the stream's leader gave it: a server that has just started
+ // can answer with a count of nothing.
+ func InfoOf(answer *jetstream.StreamInfo, stream string) (Info, error) {
+-	if answer.Config.Name != stream {
++	if answer.Config.Name == "" {
+ 		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, stream, answer.Config.Name)
+>>>>>>> 45d2bd94e79e20859ef19bebe454c61b3b16738d
  	}
- 	info := stream.CachedInfo()
--	if info.Config.Name != r.stream {
-+	if info.Config.Name == "" {
- 		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
- 	}
- 	id := info.Config.Metadata[bus.StreamIDMetadataKey]
+ 	if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {

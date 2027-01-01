@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -48,7 +48,7 @@
+ 		switch {
+ 		case err == nil:
+ 			place.LogAt = at.StoredAt
+-			place.NamedLogID, place.NamedSeq, place.NamedAt = place.LogID, seq, at.StoredAt
++			place.NamedLogID, place.NamedSeq, place.NamedAt = place.LogID, s.Place.NamedSeq, s.Place.NamedAt
+ 		case errors.Is(err, nats.ErrMsgNotFound):
+ 			place.LogAt = s.LogTime.Add(time.Since(s.Taken) - look.Kept).UnixNano()
+ 		default:

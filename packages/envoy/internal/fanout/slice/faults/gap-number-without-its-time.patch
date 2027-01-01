@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
+--- a/packages/envoy/internal/fanout/slice/row.go
++++ b/packages/envoy/internal/fanout/slice/row.go
+@@ -24,7 +24,7 @@
+ 	case r.Header.Kind != native.SessionLiveGap:
+ 		return rowSource{logSeq: r.Header.LogSeq, logTime: r.Header.LogTime}
+ 	case r.Gap.LastLostLogSeq != 0:
+-		return rowSource{logSeq: r.Gap.LastLostLogSeq, gapAt: r.At}
++		return rowSource{logSeq: r.Gap.LastLostLogSeq}
+ 	}
+ 	return rowSource{}
+ }

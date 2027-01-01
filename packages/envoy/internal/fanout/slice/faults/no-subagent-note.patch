@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -371,7 +371,7 @@
+ 	if named {
+ 		c.chainChanged(listed, m)
+ 	}
+-	for _, name := range verdict.BeforeList {
++	for _, name := range verdict.BeforeList[len(verdict.BeforeList):] {
+ 		if s := c.session(name); s.row.SubagentBeforeList == nil {
+ 			s.row.SubagentBeforeList = &native.FanoutSubagentBeforeList{LogSeq: m.Seq, StoredAt: m.StoredAt}
+ 			if s.row.LogID == "" {

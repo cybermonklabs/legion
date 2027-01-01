@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/first.go b/packages/envoy/internal/fanout/slice/first.go
+--- a/packages/envoy/internal/fanout/slice/first.go
++++ b/packages/envoy/internal/fanout/slice/first.go
+@@ -74,7 +74,7 @@
+ }
+ 
+ func (c *core) ready(s *session) bool {
+-	if s.judged {
++	if s.judged || s.revision != 0 {
+ 		return true
+ 	}
+ 	if s.judging {

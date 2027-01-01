@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -176,8 +176,6 @@
+ 	}
+ 	switch {
+ 	case log.First <= place.Seq+1:
+-	case j.young(place.EmptyAt, log):
+-		look.Verdict = Sign
+ 	default:
+ 		look.Verdict, look.Unread = EndedByAge, Range{First: place.Seq + 1, Last: log.First - 1}
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -134,7 +134,7 @@
+ 	if p.State == ListWhole {
+ 		return p.Projects, true
+ 	}
+-	return nil, p.State == ListAbsent
++	return nil, p.State != ListPartial
+ }
+ 
+ func (p PrivateList) sightOf(origin OriginFamily) sight {

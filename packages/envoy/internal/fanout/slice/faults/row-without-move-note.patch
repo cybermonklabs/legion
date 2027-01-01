@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
+--- a/packages/envoy/internal/fanout/slice/starting.go
++++ b/packages/envoy/internal/fanout/slice/starting.go
+@@ -187,7 +187,6 @@
+ 		c.endStart(s)
+ 		return
+ 	}
+-	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
+ 	if st.gap != nil {
+ 		c.gapAtStart(s, *st.gap)
+ 	}

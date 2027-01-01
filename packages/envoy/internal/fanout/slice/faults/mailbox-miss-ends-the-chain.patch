@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -315,7 +315,13 @@
+ 
+ func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywrite.Result) (storedEntry, error) {
+ 	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID)}
+-	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return c.entries.at(ctx, seq) })
++	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) {
++		reads, err := bus.JetStreamOn(c.d.Mailboxes.Conn(), nats.APIPrefix(c.d.Mailboxes.Options().APIPrefix))
++		if err != nil {
++			return nil, err
++		}
++		return reads.GetMsg(native.MailboxStream, seq, nats.Context(ctx))
++	})
+ 	entry.gaps = gaps
+ 	if err == nil && floor != nil && floor.Header.Kind == native.SessionLiveGap {
+ 		var below []copywrite.Result

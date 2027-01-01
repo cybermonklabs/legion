@@ -157,6 +157,30 @@ func TestLiveAReaderTakesNoOtherStreamForItsLog(t *testing.T) {
 	}
 }
 
+func TestLiveTheLogsStateIsTakenFromItsLeaderAlone(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 3)
+	member := testnats.StartStartingMember(t, rig.conn.ConnectedUrl(), "LOG")
+	conn := testnats.Connect(t, member.URL())
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	member.Answers(func(bool) bool { return true })
+	if info, err := ReadInfo(ctx, js, "LOG"); !errors.Is(err, bus.ErrNotFromLeader) {
+		t.Fatalf("a member that has just started says that the log goes from %d to %d (%v), want no answer", info.First, info.Last, err)
+	}
+	if _, err := Open(ctx, js, "LOG", 1); !errors.Is(err, bus.ErrNotFromLeader) {
+		t.Fatalf("a reader opens by the answer of a member that has just started: %v", err)
+	}
+	member.Answers(nil)
+	if info, err := ReadInfo(ctx, js, "LOG"); err != nil || info.First != 1 || info.Last != 3 || info.Lead.Server == "" {
+		t.Fatalf("the leader says that the log goes from %d to %d under %+v (%v), want 1 to 3", info.First, info.Last, info.Lead, err)
+	}
+}
+
 func TestLiveAReaderTakesNoOtherConsumerForItsOwn(t *testing.T) {
 	rig := newOneServerRig(t)
 	rig.publish(t, 2)

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -302,6 +302,9 @@
+ // Envoy-List-Before names, and always where began is unreadable or of another log. This says nothing
+ // of a list that is missing below the entry.
+ func FirstRowAt(began *native.FanoutBegan, logID string, entry Entry, newest uint64) FirstRow {
++	if entry.firstList() {
++		return FirstRow{}
++	}
+ 	fresh := newest == 0 && entry.firstList()
+ 	return FirstRow{Lost: !fresh && passedSince(began, logID, entry.Before), Copy: newest}
+ }

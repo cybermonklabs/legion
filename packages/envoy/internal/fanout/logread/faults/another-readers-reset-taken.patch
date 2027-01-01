@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -411,7 +411,7 @@
+ 		reset, err := ask(ctx, r, r.api("CONSUMER.RESET."+r.stream+"."+r.consumer), func(ctx context.Context) (*jetstream.ConsumerResetResponse, error) {
+ 			return r.js.ResetConsumerToSequence(ctx, r.stream, r.consumer, r.next)
+ 		})
+-		if err == nil && (reset.Stream != r.stream || reset.Name != r.consumer || reset.ResetSeq != r.next) {
++		if err == nil && (reset.Stream != r.stream || reset.ResetSeq != r.next) {
+ 			err = fmt.Errorf("%w: it sets back %s on %s to %d", bus.ErrOtherAnswer, reset.Name, reset.Stream, reset.ResetSeq)
+ 		}
+ 		if err != nil {

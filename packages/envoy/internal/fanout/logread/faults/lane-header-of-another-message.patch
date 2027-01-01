@@ -1,6 +1,10 @@
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
+<<<<<<< 9b25c30badbb76337b27523af0a05cc2ed9d6d41
 @@ -180,7 +180,7 @@
+=======
+@@ -233,7 +233,7 @@
+>>>>>>> 45d2bd94e79e20859ef19bebe454c61b3b16738d
  				if err != nil {
  					return route.Message{}, err
  				}

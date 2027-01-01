@@ -57,12 +57,52 @@ func WithNotes(note func(unanswered.Note)) Option {
 	return func(o *options) error { o.note = note; return nil }
 }
 
-// Info is the leader's log identity, settings, bounds and clock at one read.
+// Info is the leader's log identity, settings, bounds, clock and lead at one read.
 type Info struct {
 	LogID       string
 	First, Last uint64
 	At          time.Time
 	Config      jetstream.StreamConfig
+	Lead        Lead
+}
+
+// Lead is one lead of a stream: the server that leads it and since when, in nanoseconds since 1970, so a
+// server that lost the lead and took it back has another one. A stream with one copy names no time.
+type Lead struct {
+	Server string
+	Since  int64
+}
+
+// ReadInfo reads a stream's Info without a reader.
+func ReadInfo(ctx context.Context, js jetstream.JetStream, stream string) (Info, error) {
+	handle, err := unanswered.Ask(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (jetstream.Stream, error) { return js.Stream(ctx, stream) })
+	if err != nil {
+		return Info{}, err
+	}
+	return InfoOf(handle.CachedInfo(), stream)
+}
+
+// InfoOf takes an answer about stream only where the stream's leader gave it: a server that has just started
+// can answer with a count of nothing.
+func InfoOf(answer *jetstream.StreamInfo, stream string) (Info, error) {
+	if answer.Config.Name != stream {
+		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, stream, answer.Config.Name)
+	}
+	if err := bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
+		return Info{}, fmt.Errorf("the state of stream %s: %w", stream, err)
+	}
+	id := answer.Config.Metadata[bus.StreamIDMetadataKey]
+	if id == "" {
+		return Info{}, fmt.Errorf("log %s has no %s identity", stream, bus.StreamIDMetadataKey)
+	}
+	info := Info{
+		LogID: id, First: answer.State.FirstSeq, Last: answer.State.LastSeq,
+		At: answer.TimeStamp, Config: answer.Config, Lead: Lead{Server: answer.Cluster.Leader},
+	}
+	if since := answer.Cluster.LeaderSince; since != nil {
+		info.Lead.Since = since.UnixNano()
+	}
+	return info, nil
 }
 
 // Open owns an ephemeral reading from from, inclusive; CheckSettings is separate.
@@ -272,18 +312,7 @@ func (r *Reader) Info(ctx context.Context) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
-	info := stream.CachedInfo()
-	if info.Config.Name != r.stream {
-		return Info{}, fmt.Errorf("%w: the question for stream %s was answered with %s", bus.ErrOtherAnswer, r.stream, info.Config.Name)
-	}
-	id := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if id == "" {
-		return Info{}, fmt.Errorf("log %s has no %s identity", r.stream, bus.StreamIDMetadataKey)
-	}
-	return Info{
-		LogID: id, First: info.State.FirstSeq, Last: info.State.LastSeq,
-		At: info.TimeStamp, Config: info.Config,
-	}, nil
+	return InfoOf(stream.CachedInfo(), r.stream)
 }
 
 // Get reads an exact log message at the leader, never with a direct get. It leaves a header that cannot be

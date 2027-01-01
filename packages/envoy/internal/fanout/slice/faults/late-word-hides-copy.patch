@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/session.go b/packages/envoy/internal/fanout/slice/session.go
+--- a/packages/envoy/internal/fanout/slice/session.go
++++ b/packages/envoy/internal/fanout/slice/session.go
+@@ -317,6 +317,9 @@
+ 	entry := storedEntry{Result: c.sourceUnderPresent(r), named: namedBy(r, raw.Data, c.logID)}
+ 	floor, gaps, err := copywrite.Floor(raw, func(seq uint64) (*nats.RawStreamMsg, error) { return c.entries.at(ctx, seq) })
+ 	entry.gaps = gaps
++	if r.Header.Kind == native.SessionMailCopyKindProjectRemoved {
++		return entry, err
++	}
+ 	if err == nil && floor != nil && floor.Header.Kind == native.SessionLiveGap {
+ 		var below []copywrite.Result
+ 		below, err = c.gapsBelow(ctx, *floor)

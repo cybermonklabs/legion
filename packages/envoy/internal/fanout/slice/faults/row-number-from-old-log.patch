@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -110,7 +110,7 @@
+ 	}
+ 	of, _ := look.ParseIdentity(row.LogID)
+ 	through, _ := c.stores.Log.Bound(of)
+-	if row.LogSeq > through {
++	if row.LogSeq > through && through == 0 {
+ 		gapAt := int64(0)
+ 		if through != 0 {
+ 			gapAt = cmp.Or(row.GapAt, row.StoredAt)

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/loss.go b/packages/envoy/internal/fanout/slice/loss.go
+--- a/packages/envoy/internal/fanout/slice/loss.go
++++ b/packages/envoy/internal/fanout/slice/loss.go
+@@ -364,7 +364,7 @@
+ 	first, err := l.log.leader.Since(ctx, stores.Mailboxes.At)
+ 	switch {
+ 	case err == nil:
+-		resume = min(resume, first.Seq-1)
++		resume = max(resume, first.Seq-1)
+ 	case !errors.Is(err, nats.ErrMsgNotFound):
+ 		return 0, err
+ 	}

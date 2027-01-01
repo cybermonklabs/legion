@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/look/judge.go b/packages/envoy/internal/fanout/look/judge.go
+--- a/packages/envoy/internal/fanout/look/judge.go
++++ b/packages/envoy/internal/fanout/look/judge.go
+@@ -335,10 +335,8 @@
+ 		return false
+ 	}
+ 	switch own.Kind {
+-	case route.EntryList, route.EntryOwnEnd:
++	case route.EntryList:
+ 		return true
+-	case route.EntryHandover:
+-		return leadsNowhere(own, newest)
+ 	}
+ 	return false
+ }
