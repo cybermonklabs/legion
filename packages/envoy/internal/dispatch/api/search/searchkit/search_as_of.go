@@ -562,12 +562,8 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 func searchAsOfVisibleItem(kind, id string, seen int) string {
 	return id + ` not in (
                    select item_node.id from graph_nodes item_node
-                    where ` + searchAsOfHiddenNode(kind, seen) + `)`
-}
-
-func searchAsOfHiddenNode(kind string, seen int) string {
-	return `item_node.kind = '` + kind + `' and ` + refs.MayBeRefusedRow(kind, "item_node") + `
-                      and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen))
+                    where item_node.kind = '` + kind + `' and ` + refs.MayBeRefusedRow(kind, "item_node") + `
+                      and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen)) + `)`
 }
 
 const searchAsOfEntryIssue = `(entry.kept->>'issue_key')`

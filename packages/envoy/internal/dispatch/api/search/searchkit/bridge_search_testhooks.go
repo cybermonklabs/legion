@@ -705,6 +705,8 @@ func ServerRecordRelatedCheckForTest(s *core.Server, ctx context.Context, source
 
 func MeaningItemArmFieldForTest(v *meaningItem) *meaningVectorArmKind { return v.arm }
 
+var MeaningItemArmOfForTest = meaningItemArmOf
+
 var MeaningItemArmStatementForTest = meaningItemArm.statement
 
 func MeaningItemColdForTest(v *meaningItem) bool { return v.cold }
@@ -859,17 +861,6 @@ type MeaningItemAnswerFieldsForTest struct {
 
 func NewMeaningItemAnswerForTest(f MeaningItemAnswerFieldsForTest) *meaningItemAnswer {
 	return &meaningItemAnswer{flag: f.Flag, rows: f.Rows, held: f.Held, timeout: f.Timeout, left: f.Left, rolledBack: f.RolledBack}
-}
-
-type MeaningItemArmFieldsForTest struct {
-	Arm    *meaningVectorArmKind
-	Opener string
-	Window searchWindow
-	Seen   int
-}
-
-func NewMeaningItemArmForTest(f MeaningItemArmFieldsForTest) *meaningItemArm {
-	return &meaningItemArm{arm: f.Arm, opener: f.Opener, window: f.Window, seen: f.Seen}
 }
 
 type MeaningPrewarmPassFieldsForTest struct {

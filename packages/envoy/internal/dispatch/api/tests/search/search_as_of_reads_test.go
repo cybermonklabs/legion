@@ -615,8 +615,6 @@ func statementRead(text string) string {
 
 const onTwoConnections = " on two connections"
 
-// rowsOnTwoConnections reads a search at cut on two connections, and counts the rows that each statement
-// of its request read on either one: statements inside functions and runs that only plan a statement too.
 func rowsOnTwoConnections(t *testing.T, w *searchAtCutWorld, cut asof.Cut) func(target string, statements, hits []string) apitest.RowsRead {
 	t.Helper()
 	explained, counter := &apitest.ReportedPlans{}, &apitest.StatementCounter{}

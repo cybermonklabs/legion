@@ -386,11 +386,7 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut)
-}
-
-func aPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T, options testserver.TestServerOptions) {
-	w := newSearchAtCutWorldWith(t, options, "ASME", "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.Vectors["rope"] = apitest.QueryVector()
 	unchanged := w.Message(t, "The keel needs fresh varnish.")
 	changed := w.Message(t, "The mast needs new rope.")
@@ -620,11 +616,7 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, aPastTimeSearchFindsNoPostDeletedAfterTheCut)
-}
-
-func aPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T, options testserver.TestServerOptions) {
-	w := newSearchAtCutWorldWith(t, options, "ASDL", "Count the shorebirds", "The count's notes.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true}, "ASDL", "Count the shorebirds", "The count's notes.")
 	comment := w.Comment(t, "A note on the zebrafinch survey.")
 	message := w.Message(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, apitest.AngledVector(0.9, 2))
@@ -873,14 +865,14 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 // statement of one project does not (searchAsOfAskWindowProject). A search of every project reads
 // them and finds it. A search of A reads them and drops it, since it is not of A at the cut. The
 // server has its vector arms on, and its copy in meaning_vectors lies in A's partition, but no search
-// at a past time reads that copy: none of its statements names the table, as one of a search of the
-// present does, and its record says so.
+// at a past time reads that copy, on one connection or on two: none of its statements names the table, as
+// one of a search of the present does, and its record says so.
 func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const home, other = "SEEA", "SEEB"
 	sent := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true, Tracer: sent}, home, "Rig the schooner", "The rigging plan.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{MeaningVectorArms: true, Tracer: sent, CutStatementBound: apitest.PastTheRun}, home, "Rig the schooner", "The rigging plan.")
 	apitest.CreateSuggestionProject(t, w.handler, other)
 	document := testserver.CreateProjectDocument(t, w.handler, other, "Seamanship", "# Seamanship\n\nThe watch bill.\n")
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")
@@ -917,6 +909,8 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 		if at.Degraded != "" {
 			t.Fatalf("%s at the cut is degraded (%s): its meaning arms did not run", search.name, at.Degraded)
 		}
+		target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
+		requireSameAnswerOnTwoConnections(t, w.served, w.handler, sent, target, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice"))
 		if named := sent.Containing(mark, "meaning_vectors"); named != 0 {
 			t.Errorf("%s at the cut sent %d statements that name meaning_vectors, want none", search.name, named)
 		}

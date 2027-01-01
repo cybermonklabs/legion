@@ -228,8 +228,8 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
      and ` + k.readable + k.filters(a.window)
 	source := meaningVectorSourceRead(k.kind, "$11")
 	scope := ` and v.kind = '` + k.kind + `' and v.model = $11`
-	row := func(project, distance string) string {
-		return "v.id as meaning_id, v.owner_id as meaning_owner, " + project + " as meaning_project, " + distance + " as meaning_distance"
+	row := func(distance string) string {
+		return "v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, " + distance + " as meaning_distance"
 	}
 	marker := "/* meaning " + meaningItemMarker[kind] + " " + k.graph.Key
 	var body, answer string
@@ -242,7 +242,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
   ` + meaningGraphCurrentSQL("array["+project+"::text]", k.graph.Key) + `
 ),
 ` + k.name + `_walk as materialized (
-  select ` + row("v.project_key", "("+order+")::float8") + `
+  select ` + row("("+order+")::float8") + `
     from meaning_vectors v` + k.reads + source + `, q
    where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
    order by ` + order + `
@@ -272,7 +272,7 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 			flag = "(select n from counted) > " + walked
 		}
 		body += k.name + `_exact as materialized (
-  select ` + row("v.project_key", "v.distance") + `
+  select ` + row("v.distance") + `
     from (` + copies + `
            order by distance) v` + k.reads + source + `, q
    where ` + where + tests + `

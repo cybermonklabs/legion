@@ -534,7 +534,7 @@ func (q *meaningQueue) lockRelations() []string {
 	for _, arm := range q.arms {
 		relations = append(relations, arm.relations...)
 	}
-	if q.filteredSearch() {
+	if q.parameters.filtered() {
 		relations = append(relations, "search_items")
 	}
 	slices.Sort(relations)
@@ -581,7 +581,7 @@ func (q *meaningQueue) build(read []meaningSlice, failed bool) {
 	if failed {
 		q.causes = append(q.causes, SearchCauseReachFailed)
 	}
-	filtered := q.filteredSearch()
+	filtered := q.parameters.filtered()
 	passes := map[*meaningVectorArmKind]*meaningFilteredPassState{}
 	exact := map[*meaningVectorArmKind][]meaningSlice{}
 	for _, slice := range read {

@@ -105,7 +105,7 @@ const vectorPartsModel = "test"
 
 func vectorPartsItem(t *testing.T, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, model string, own ...any) explaintest.Statement {
 	t.Helper()
-	statement := searchkit.MeaningItemArmStatementForTest(*searchkit.NewMeaningItemArmForTest(searchkit.MeaningItemArmFieldsForTest{Arm: arm, Opener: searchkit.SearchQOpenerForTest(12, true), Window: searchkit.SearchSinceForTest, Seen: searchkit.SearchMeaningSeenParamForTest}), kind)
+	statement := searchkit.MeaningItemArmStatementForTest(searchkit.MeaningItemArmOfForTest(arm, searchkit.SearchSinceForTest, searchkit.SearchOneProjectForTest), kind)
 	arguments := append(searchkit.SearchMeaningQueryArgumentsForTest(t.Context(), searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}, apitest.QueryVector(), model), own...)
 	for _, unread := range searchkit.MeaningItemStatementUnreadForTest(&statement) {
 		if unread <= len(arguments) {

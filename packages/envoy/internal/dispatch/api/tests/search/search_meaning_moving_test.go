@@ -113,8 +113,8 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 				if shape != searchkit.SearchShapeNoneForTest {
 					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, searchkit.SearchShapeNoneForTest)
 				}
-			} else if present := !strings.Contains(form.target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != present {
-				t.Fatalf("%s as %s ran as %q, want the arms over meaning_vectors run: %t", form.target, login, shape, present)
+			} else {
+				requireVectorArms(t, form.target, shape, true)
 			}
 		}
 		return answers

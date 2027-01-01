@@ -70,10 +70,6 @@ type meaningFilteredSlice struct {
 	counted  map[string]bool
 }
 
-func (q *meaningQueue) filteredSearch() bool {
-	return q.parameters.filtered()
-}
-
 func meaningFilteredArm(arm *meaningVectorArmKind) bool {
 	return slices.Contains(meaningVectorFormArms, arm)
 }

@@ -163,6 +163,13 @@ func searchShapeOf(t *testing.T, served *api.ServerForTest, database *store.Stor
 	return oneSearchRecord(t, database, "id = $1::uuid", searchID).Shape
 }
 
+func requireVectorArms(t *testing.T, target, shape string, on bool) {
+	t.Helper()
+	if want := on && !strings.Contains(target, core.AsOfParameterForTest+"="); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != want {
+		t.Errorf("GET %s ran as %q, want its arms over meaning_vectors run: %t, since a search of the present alone runs them", target, shape, want)
+	}
+}
+
 // TestAVectorArmFindsACommentAndADocumentByMeaningAlone holds the document and comment arms over
 // meaning_vectors to finding, by meaning alone, a comment and a document that share no word with
 // the query, in every shape of the present's meaning statement, and to naming the shape followed
