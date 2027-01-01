@@ -141,6 +141,18 @@ func TestTheReleaseForecastOfANativelyHeldArchitectIsTheRostersStart(t *testing.
 			},
 		},
 		{
+			name:     "ready_generated_production_slot_whose_attempt_ran_on_the_architect_whose_claim_a_person_stopped",
+			stopMark: true,
+			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
+				const production = "generated/production/1/build"
+				slot := launchReady(team)
+				slot.Key, slot.Ready = production, true
+				attempt := native(team)
+				attempt.TaskKey = production
+				return plan(task), []dispatch.WorkflowTaskSlot{slot}, []dispatch.WorkflowAttempt{attempt}
+			},
+		},
+		{
 			name:        "ready_slot_whose_task_has_two_newest_attempts",
 			wantUnknown: true,
 			work: func(team string) (*dispatch.WorkflowPlan, []dispatch.WorkflowTaskSlot, []dispatch.WorkflowAttempt) {
