@@ -2486,15 +2486,24 @@ func (q *taskIssueQueue) applyTaskLifecycleFact(ctx context.Context, snapshot di
 			if err := store.LockAdmission(ctx, tx); err != nil {
 				return err
 			}
-			issue := settled.(intake.DispatchIssue)
+			issue, ok := settled.(intake.DispatchIssue)
+			if !ok {
+				return nil
+			}
 			var err error
+			var stopActor string
+			if ownResume && !change.Resumed {
+				if _, stopActor, err = records.IssueStop(ctx, tx, issue.Key); err != nil {
+					return err
+				}
+			}
 			reopen, err = q.work.admission.PlanReopenedIssue(ctx, tx, issue, func(current record.Issue) bool {
 				if !resumeStopped || stop {
 					return false
 				}
 				if ownResume && !change.Resumed {
 					return record.SessionStop(change.Actor) && current.StoppedBy == current.Key &&
-						current.StopActor == change.Actor && current.StopSeq < hint.Revision
+						stopActor == change.Actor && current.StopSeq < hint.Revision
 				}
 				_, refusal := taskTodoStopRelease(current, issue, asked, existing, laterStop)
 				return refusal == ""
