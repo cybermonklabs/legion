@@ -560,9 +560,9 @@ func TestIssueReadKeepsBoundedPlansAtExactLiteralCuts(t *testing.T) {
 		}
 		return pid, plans
 	}
-	fresh := func(tracer pgx.QueryTracer) (*store.Store, http.Handler) {
+	fresh := func(tracer pgx.QueryTracer) (*store.Store, *pgxpool.Pool, http.Handler) {
 		t.Helper()
-		db := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		db, raw := storetest.ReopenedWithPool(t, database, func(config *pgxpool.Config) {
 			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 			if tracer != nil {
 				config.ConnConfig.Tracer = tracer
@@ -571,12 +571,12 @@ func TestIssueReadKeepsBoundedPlansAtExactLiteralCuts(t *testing.T) {
 		server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
 			Store: db, DocsTestOptions: apitest.DocsTestOptions{LeavesOwedSettlements: true},
 		})
-		return db, server
+		return db, raw, server
 	}
 	var coldBody string
 	var coldBackends []int
 	for i, stock := range []bool{true, false, false, true, true, false} {
-		db, server := fresh(nil)
+		db, _, server := fresh(nil)
 		pid, plans := backend(db, current)
 		if plans != 0 || slices.Contains(coldBackends, pid) {
 			t.Fatalf("cold arm %d already had a cut plan or reused backend %d", i+1, pid)
@@ -596,7 +596,7 @@ func TestIssueReadKeepsBoundedPlansAtExactLiteralCuts(t *testing.T) {
 	}
 
 	args := new(storetest.StatementArgsRecorder)
-	db, server := fresh(probeArgsTracer{args: args})
+	db, raw, server := fresh(probeArgsTracer{args: args})
 	cuts := []asof.Cut{nearCreation, current}
 	want := make([]string, len(cuts))
 	for i, cut := range cuts {
@@ -649,7 +649,8 @@ func TestIssueReadKeepsBoundedPlansAtExactLiteralCuts(t *testing.T) {
 			t.Logf("bounded literal rollover: backend=%d first_read_plans=0 old_plans=0 retained=%d", pid, kept)
 		}
 		func() {
-			conn, err := db.Pool.Acquire(t.Context())
+			// Return the backend to the pool so the next cut can replace its plans.
+			conn, err := raw.Acquire(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
