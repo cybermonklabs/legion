@@ -89,7 +89,7 @@ var (
 		"TestASearchAtACutTellsTheOrderThatTheCopiesCannot",
 		"TestASearchAtACutWalksNoVectorIndex",
 		"TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape",
-		"TestTheComparisonByTheCopiesHoldsNoVectorInItsHash",
+		"TestTheComparisonByTheCopiesCarriesNoVectorIntoItsJoin",
 		"TestTheComparisonOfOneProjectReadsNoTextOfAnother",
 		"TestTheRankingAtACutReadsNoVersionOfAnotherKindOrProject",
 	}
