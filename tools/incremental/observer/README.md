@@ -221,16 +221,34 @@ lacked something, it can have missed more than that one look. So then it is the 
 | seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range`: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
-That is the stop alone. With what the recorder does in it, work that only asks for files takes many times as long as without a
-recorder, and the more so the more of it runs at once, since two threads serve all units of one plug-in. The worst case known are
-C files of one line and six headers each, compiled by `gcc -O1 -c` as units of one plug-in (medians of 8 runs of each, by turns):
+That is the stop alone. What the recorder does in it comes on top: 20 to 30 µs of its processor time for a call on average, and about as
+much by the clock where two threads serve many processes at once. So **the price follows how many calls stop in each second of the
+work, and not how long the work is**. The aim is at most 10 % by the clock for each test target. Medians, by turns with and without:
 
-| Files | `make` | Watched | |
-| --- | --- | --- | --- |
-| 240, 8 at once | 1.7 s | 9.4 s | 5.6 times as long |
-| 600, 30 at once | 1.5 s | 25 s | 17 times as long |
+| Work | Calls that stop in a second of work | Without | Watched | |
+| --- | --- | --- | --- | --- |
+| The 95 test files of a project under Bun, as one target | about 500 | 133.6 s | 135.8 s | 1.7 % longer, and 9.7 % more processor time |
+| 30 of these files, without the one that takes longest | not counted | 17.8 s | 20.3 s | 15 % longer |
+| A Lean module of 28 units, built from nothing, with the recorder on its 18 native steps | about 16,000 in these steps | 2.20 s | 2.69 s | 22 % longer |
+| 153 Go tests, each a unit, which start `git` and other programs, 30 at once | about 35,000 | 11.1 s | 88 s | 8 times as long |
+| 240 C files of one line and six headers, `gcc -O1 -c`, 8 at once | about 27,000 | 1.7 s | 9.4 s | 5.6 times as long |
+| 600 of them, 30 at once | about 27,000 | 1.5 s | 25 s | 17 times as long |
 
-Such a compile makes about 2,000 calls that stop, and little else. Work that computes loses less.
+**So the aim is met for the first row alone.**
+
+- **Bun:** the stops are not what costs there. They take half a second of the 25 that the recorder adds. Under it the main threads of the
+  program move from one processor to another 1,872 times and not 107 times, and why is not known yet. By `ptrace` the same work has
+  2.9 % more processor time, and the 30 files take 9 % longer.
+- **Lean:** of the 0.89 s of processor time that come on top, the stops take 0.27 s. Most of the rest is between the end of a step and its
+  record, about 32 ms for each of the 18. What takes so long there is not known yet.
+- **Work that starts many other programs** is the worst case known. In the 153 tests 3.2 million calls stop, and only one in seven of
+  them notes something new. Such a program looks at hundreds of files at its start and does little else. A quarter of the stops are
+  handlers for signals (`rt_sigaction`), of which a program in Go sets 50 at its start; they are the cheapest ones and take 5 % of
+  the time. More threads do not help: two serve all units of one plug-in, from four units at once on they are busy all the time, and more of them wait
+  for each other (4 threads 82 s, 8 threads 88 s, 16 threads 108 s). So such work is to be kept by what its own language says of it,
+  as the plug-in for Go tests does.
+
+Nobody has the recorder on who does not ask for it.
 
 Each directory on the way to a file is looked at when a unit first comes there and once more when the unit ends, since only its two
 times say that a stranger moved it away and back. Without that a wrong result could be kept, so its price is accepted. A Lean project
