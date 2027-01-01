@@ -280,7 +280,13 @@ func (st *settlement) indexCitingBlocks(ctx context.Context, version model.Versi
 		return graphstore.Uncaused{}, err
 	}
 	recordBlockIndex(ctx, tx, room, plan.Held())
-	if err := write(ctx, tx, plan.Queue); err != nil {
+	owe := store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}})
+	if err := write(ctx, tx, func(b *store.WriteBatch) error {
+		if err := plan.Queue(b); err != nil {
+			return err
+		}
+		return owe(b)
+	}); err != nil {
 		return graphstore.Uncaused{}, fmt.Errorf("write the links of the blocks of %s citing a question its settlement opened: %w", room, err)
 	}
 	return plan.Stated(), nil

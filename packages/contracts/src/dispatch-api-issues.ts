@@ -278,9 +278,11 @@ export const IssueCloseInputsChangedEventPayloadSchema = /* @__PURE__ */ lazySch
             "ci_evidence",
             "commit_hold",
             "default_repository",
+            "deploy",
             "document",
             "gated_steps",
             "issue_repository",
+            "project_keys",
             "pull_request",
           ])
         ),

@@ -46,3 +46,10 @@ func execHeadWrite(ctx context.Context, pool *store.Pool, repo string, number in
 		return owePullRequestInputs(ctx, tx, repo, []int{number})
 	})
 }
+
+// oweDeployInputs owes each refused close a mark for a recorded deploy. A close reads the current
+// deploys of each repository a check of it names, which need not be the issue's own, so the mark
+// reaches every refused close (CloseInputs.Everywhere).
+func oweDeployInputs(ctx context.Context, tx pgx.Tx) error {
+	return store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDeploy, Everywhere: true}))
+}

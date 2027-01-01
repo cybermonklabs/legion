@@ -180,6 +180,13 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
 	}
+	if artifact.IssueKey != nil {
+		// The close of the issue that held the document read it.
+		if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Issues: []string{*artifact.IssueKey}})); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	if lensed {
 		lenses, err := refs.StaleLensesOn(ctx, tx, artifact.RefKey)
 		if err == nil {

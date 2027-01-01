@@ -112,6 +112,9 @@ func retireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
 		return Retirement{}, fmt.Errorf("clear the retired document's role: %w", err)
 	}
+	if err := write(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{artifactID}})); err != nil {
+		return Retirement{}, err
+	}
 	superseded, err := standingApproval(ctx, tx, artifactID)
 	if err != nil {
 		return Retirement{}, err

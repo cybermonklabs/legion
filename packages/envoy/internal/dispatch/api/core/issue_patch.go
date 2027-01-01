@@ -1955,6 +1955,10 @@ func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []mode
 	if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
 		return err
 	}
+	// A close reads the pull requests an issue links.
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputPullRequest, Issues: []string{key}})); err != nil {
+		return err
+	}
 	if len(links) == 0 {
 		return nil
 	}

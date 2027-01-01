@@ -162,6 +162,10 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputCheckResult,
+		Issues: []string{current.IssueKey, current.CheckIssueKey}})); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}

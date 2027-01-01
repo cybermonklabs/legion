@@ -1234,6 +1234,8 @@ const (
 	CloseInputPullRequest       = "pull_request"
 	CloseInputCheckResult       = "check_result"
 	CloseInputAttester          = "attester"
+	CloseInputDeploy            = "deploy"
+	CloseInputProjectKeys       = "project_keys"
 )
 
 // IssueCloseInputsChangedEventPayload is the payload of issue.close_inputs_changed: writes changed

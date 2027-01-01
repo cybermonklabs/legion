@@ -93,6 +93,10 @@ func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	if _, err := tx.Exec(ctx, `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, created.Key); err != nil {
 		return refused(fmt.Errorf("store the delivery-rank setting of project %s: %w", created.Key, err))
 	}
+	// Every close reads the project keys, which name the issue keys its words find (lineWordsFor).
+	if err := store.RunWrite(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputProjectKeys, Everywhere: true})); err != nil {
+		return refused(err)
+	}
 	event, err := ev.Append(ctx, tx, model.ProjectCreated.New(model.Event{ProjectKey: &created.Key}, by,
 		model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
 	if err != nil {

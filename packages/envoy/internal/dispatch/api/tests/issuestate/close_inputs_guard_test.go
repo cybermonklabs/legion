@@ -3,7 +3,9 @@
 package issuestate_test
 
 import (
+	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -175,9 +177,20 @@ func closeInputWriteSites(t *testing.T, root string, inputs []string) map[string
 		if err != nil {
 			return err
 		}
+		// CommentGroup.Text drops directives such as //go:build, so read each comment's own text, and
+		// keep a file the serving build compiles: one whose constraint holds without testhooks.
 		for _, group := range parsed.Comments {
-			if group.Pos() < parsed.Package && strings.Contains(group.Text(), "go:build") && strings.Contains(group.Text(), "testhooks") {
-				return nil
+			for _, comment := range group.List {
+				if comment.Pos() >= parsed.Package || !constraint.IsGoBuild(comment.Text) {
+					continue
+				}
+				expr, err := constraint.Parse(comment.Text)
+				if err != nil {
+					return fmt.Errorf("read the build constraint of %s: %w", path, err)
+				}
+				if !expr.Eval(func(tag string) bool { return tag != "testhooks" && tag != "ignore" }) {
+					return nil
+				}
 			}
 		}
 		files = append(files, file{path: filepath.ToSlash(rel), ast: parsed})
@@ -581,4 +594,59 @@ func calledNames(dir string, imports map[string]string, decl *ast.FuncDecl) map[
 
 // closeInputWriteReasons names each write of a close check input that calls no
 // store.OweCloseInputs, and why no refused close needs a wake from it.
-var closeInputWriteReasons = map[string]string{}
+var closeInputWriteReasons = map[string]string{
+	"applied_deliveries cievents/apply.go:ClaimEffect":                                   "claims a handler's effect for applyHandlers; where the claim covers a receipt (ci_receipt_uncovered), applyHandlers marks the head changed, and the Applied result flows into cievents.MarkOwed in the applying transaction",
+	"applied_deliveries delivery/applied_deliveries.go:claimEffect":                      "claims a delivery effect (pull_request_head, attribution_event, pull_request, run, run_jobs, deployed_event, deploy_recorded, github_authority, merge_window); ci_receipt_uncovered reads only effects named ci_<kind>, which the CI intake claims",
+	"artifact_reviews docs/approval_review.go:FillReviewContentHashes":                   "a boot repair that sets only content_sha256 of old reviews; the close reads a review's version, state and event",
+	"artifact_reviews docs/approval_review.go:queueReview":                               "appends the verdict event on the document's own issue (documentOwnerEvent with artifact.IssueKey), the one issue whose close reads the document's reviews; the event moves that issue's revision",
+	"artifact_version_forms store/task_run_starts_job.go:writeTaskRunStartsForms":        "fills only task_run_starts of a version's form row, where it is null, and deletes the empty rows it held; the close reads a version's text, size and kind (versions.TextOf), which stay",
+	"artifact_version_forms versions/pass.go:writeDocument":                              "turns whole versions into deltas and moves delta bases; each version keeps its row and its text, which is what the close reads",
+	"artifact_versions files/backfill.go:RestoreRows":                                    "moves a file version's bytes back from the object store into its row; the close reads a document's text and version rows, which stay",
+	"artifact_versions files/backfill.go:moveRow":                                        "moves a file version's bytes from its row into the object store; the close reads a document's text and version rows, which stay",
+	"artifact_versions versions/pass.go:writeDocument":                                   "turns whole versions into deltas and moves delta bases; each version keeps its row and its text, which is what the close reads",
+	"artifacts api/documents/artifact_rename.go:Server.renameArtifactTo":                 "sets only artifacts.name; the close finds its Verification document by issue, role or slug (RoleDocumentFrom)",
+	"artifacts events/broker.go:Broker.queueAppend":                                      "sets only the owner row's last_seq for the event it appends; an issue event moves that issue's revision itself",
+	"artifacts events/broker.go:OwnerAppender.queueRun":                                  "sets only the owner row's last_seq for the events it appends; an issue event moves that issue's revision itself",
+	"ci_check_runs cievents/record.go:RecordParkedRead":                                  "records a parked repair answer's read for parkOn, which adds the head to the Applied result with evidenceChanged; the result flows into cievents.MarkOwed in the applying transaction",
+	"ci_check_runs cievents/runs.go:applyCheckRun":                                       "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"ci_check_suites cievents/record.go:RecordParkedRead":                                "records a parked repair answer's read for parkOn, which adds the head to the Applied result with evidenceChanged; the result flows into cievents.MarkOwed in the applying transaction",
+	"ci_check_suites cievents/suites.go:applyCheckSuite":                                 "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"ci_commit_statuses cievents/record.go:RecordParkedRead":                             "records a parked repair answer's read for parkOn, which adds the head to the Applied result with evidenceChanged; the result flows into cievents.MarkOwed in the applying transaction",
+	"ci_commit_statuses cievents/statuses.go:applyStatus":                                "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"ci_lane_controls cievents/lanestart.go:applyLaneControl":                            "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head; a lane change owes every refused close (Applied lane)",
+	"ci_lane_controls cievents/serving.go:RecordFullBackfill":                            "records the full backfill; ci_lane_serving also needs serving, which SetServing sets after the backfill and owes every refused close, and a second record leaves the view as it was",
+	"ci_lane_covers cievents/lanestart.go:applyLaneStartCover":                           "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"ci_lane_head_holds cievents/lanestart.go:holdReplacedHead":                          "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"ci_receipt_debts cievents/repair_loss.go:RepairStep.skipLossReceipt":                "sets only recovery_checked, which ci_receipt_uncovered and the close do not read",
+	"ci_receipt_debts cievents/repair_receipts.go:RepairStep.claimExpiredReceipt":        "sets only claimed_through, which ci_receipt_uncovered and the close do not read; the answer it asks for arrives through the intake, which owes",
+	"ci_receipt_debts cievents/repair_receipts.go:RepairStep.readExpiredReceipt":         "releases only claimed_through, which ci_receipt_uncovered and the close do not read",
+	"ci_receipt_debts cievents/repair_receipts.go:applyReceipt":                          "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"ci_receipt_debts cievents/repair_receipts.go:finishReceipt":                         "answers a receipt for the intake and marks the head changed in the Applied result, which flows into cievents.MarkOwed in the applying transaction",
+	"ci_workflow_jobs cievents/jobs.go:applyWorkflowJob":                                 "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"ci_workflow_runs cievents/record.go:RecordParkedRead":                               "records a parked repair answer's read for parkOn, which adds the head to the Applied result with evidenceChanged; the result flows into cievents.MarkOwed in the applying transaction",
+	"ci_workflow_runs cievents/workflow_runs.go:applyWorkflowRun":                        "a handler of the CI intake: its Applied result flows into cievents.MarkOwed in the applying transaction (CIIntake.commit, Replayer.Batch), which owes the closes that read the head",
+	"deploys delivery/deploy_fan_out.go:fanOutBatch":                                     "sets only fanned_out_at and fan_out_cursor, which the close does not read (delivery.CurrentDeploysSQL); the deploy's record owed the refused closes when it was written",
+	"doc_updates docs/compaction.go:PgVersioned.writeCompaction":                         "folds a document's updates into one that holds the same content (compaction refuses a fold that differs, documentContent.differsFrom)",
+	"document_indexed_versions refs/blocks.go:BlockIndexing.Queue":                       "queued only by the steps that owe the document's refused closes in the same batch: docs planBlockIndex's indexBlocks and the settlement's QuestionCitations write (settlement_version.go)",
+	"issues api/core/issue_claim.go:writeIssueClaim":                                     "sets only the claim columns of the issue; the close reads an issue's key, project, priority, repository and parent (delivery.CloseFactsStatement), and each caller appends an event on the issue",
+	"issues api/core/issue_patch.go:writeReopenedAbove":                                  "reopens closed issues above a reopened one: a closed issue holds no refused close (oweCloseInputsStatement reads open issues), and each reopened issue gets an event of its own",
+	"issues api/issues/issue_claim.go:queueIssueClaim":                                   "sets only the claim columns of the issue; the close reads an issue's key, project, priority, repository and parent (delivery.CloseFactsStatement), and the claim appends an event on the issue",
+	"issues boardrank/allocate.go:WriteRun":                                              "sets only rank, which the close does not read",
+	"issues docs/task_progress.go:Service.publishTaskProgress":                           "sets only tasks_done, tasks_total and tasks_version, which the close does not read",
+	"issues events/broker.go:Broker.queueAppend":                                         "sets only the owner row's last_seq for the event it appends; an issue event moves that issue's revision itself",
+	"issues events/broker.go:OwnerAppender.queueRun":                                     "sets only the owner row's last_seq for the events it appends; an issue event moves that issue's revision itself",
+	"projects access/store.go:SetOwner":                                                  "sets only projects.owner; the close reads a project's key, gated steps and default repository",
+	"projects access/store.go:writeVisibility":                                           "sets only projects.visibility; the close reads a project's key, gated steps and default repository",
+	"projects api/access/project_default_assignee.go:Server.writeProjectDefaultAssignee": "sets only projects.default_assignee; the close reads a project's key, gated steps and default repository",
+	"projects api/access/project_proven_sessions.go:Server.writeProjectProvenSessions":   "sets only projects.proven_sessions; the close reads a project's key, gated steps and default repository",
+	"projects events/broker.go:Broker.queueAppend":                                       "sets only the owner row's last_seq for the event it appends; the close reads a project's key, gated steps and default repository",
+	"projects events/broker.go:OwnerAppender.queueRun":                                   "sets only the owner row's last_seq for the events it appends; the close reads a project's key, gated steps and default repository",
+	"pull_request_heads cireconcile/pass.go:Reconciler.advanceExpiry":                    "sets only the reconcile's read stamps (ci_read_sha, ci_read_version, ci_head_version, ci_record_expires_at), which the close does not read (delivery headsAttributedQuery); the CI it reads arrives through the intake, which owes",
+	"pull_request_heads cireconcile/pass.go:Reconciler.clearExpiry":                      "sets only the reconcile's read stamps (ci_read_sha, ci_read_version, ci_head_version, ci_record_expires_at), which the close does not read (delivery headsAttributedQuery); the CI it reads arrives through the intake, which owes",
+	"pull_request_heads cireconcile/pass.go:Reconciler.keepExpiry":                       "sets only the reconcile's read stamps (ci_read_sha, ci_read_version, ci_head_version, ci_record_expires_at), which the close does not read (delivery headsAttributedQuery); the CI it reads arrives through the intake, which owes",
+	"pull_request_heads cireconcile/pass.go:Reconciler.leaveExpired":                     "sets only the reconcile's read stamps (ci_read_sha, ci_read_version, ci_head_version, ci_record_expires_at), which the close does not read (delivery headsAttributedQuery); the CI it reads arrives through the intake, which owes",
+	"pull_request_heads cireconcile/pass.go:Reconciler.leaveForLater":                    "sets only the reconcile's read stamps (ci_read_sha, ci_read_version, ci_head_version, ci_record_expires_at), which the close does not read (delivery headsAttributedQuery); the CI it reads arrives through the intake, which owes",
+	"pull_request_heads cireconcile/pass.go:Reconciler.markDueWithoutBucket":             "sets only the reconcile's read stamps (ci_read_sha, ci_read_version, ci_head_version, ci_record_expires_at), which the close does not read (delivery headsAttributedQuery); the CI it reads arrives through the intake, which owes",
+	"pull_request_heads cireconcile/pass.go:Reconciler.stampRead":                        "sets only the reconcile's read stamps (ci_read_sha, ci_read_version, ci_head_version, ci_record_expires_at), which the close does not read (delivery headsAttributedQuery); the CI it reads arrives through the intake, which owes",
+	"pull_request_heads delivery/ci_read_whole.go:RequestCIWholeReads":                   "asks a whole read of a head's CI (ci_read_whole_sha, ci_read_whole_asks): an open ask only holds a close, and its answer clears the ask through ClearCIWholeRead, which owes",
+}

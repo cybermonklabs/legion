@@ -679,6 +679,9 @@ func (p *PgVersioned) pruneTransactions(ctx context.Context, conn *pgx.Conn, roo
 	if _, err := tx.Exec(ctx, `delete from doc_checkpoints where artifact_id = $1`, room); err != nil {
 		return fmt.Errorf("clear document prune checkpoint: %w", err)
 	}
+	if err := write(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}})); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit document prune: %w", err)
 	}
@@ -790,6 +793,9 @@ func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 		if err != nil {
 			return err
 		}
+		if err := write(ctx, tx, store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}})); err != nil {
+			return err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit delete document: %w", err)
 		}
@@ -871,10 +877,11 @@ func (p *PgVersioned) recoverPruneTx(ctx context.Context, tx pgx.Tx, room string
 	if !checkpoint.found {
 		return 0, false, nil
 	}
+	owe := store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{room}})
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		b.Queue(finishPruneWhat, finishPruneStatement, room, checkpoint.ceiling)
 		b.Queue(clearPruneCheckpointWhat, clearPruneCheckpointStatement, room)
-		return nil
+		return owe(b)
 	}); err != nil {
 		return 0, false, err
 	}

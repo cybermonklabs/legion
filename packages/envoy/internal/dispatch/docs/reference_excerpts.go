@@ -318,9 +318,11 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
 	recordBlockIndex(ctx, tx, version.ArtifactID, indexing.Held())
+	// A close reads the blocks of its documents and which versions hold them (document_block_history).
+	owe := store.OweCloseInputs(ctx, store.CloseInputs{Input: model.CloseInputDocument, Artifacts: []string{version.ArtifactID}})
 	indexBlocks := func(b *store.WriteBatch) error {
 		indexing.Queue(b)
-		return nil
+		return owe(b)
 	}
 	return slices.Concat(indexing.Moved(), cited), indexBlocks, indexing.Stated(), indexing.Won(), nil
 }

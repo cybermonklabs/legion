@@ -204,6 +204,9 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	if err != nil {
 		return model.Deploy{}, false, err
 	}
+	if err := oweDeployInputs(ctx, tx); err != nil {
+		return model.Deploy{}, false, err
+	}
 	if err := notifyDeployFanOut(ctx, tx); err != nil {
 		return model.Deploy{}, false, err
 	}
@@ -337,6 +340,11 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *even
 	written, err := appendDeployWritten(ctx, tx, broker, projects, stored...)
 	if err != nil {
 		return 0, err
+	}
+	if len(stored) > 0 {
+		if err := oweDeployInputs(ctx, tx); err != nil {
+			return 0, err
+		}
 	}
 	if owed {
 		if err := notifyDeployFanOut(ctx, tx); err != nil {
