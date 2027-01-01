@@ -17,6 +17,7 @@ import { type Json, record, until } from "./host-records-runtime";
 const TOLD_AFTER_MS = 60_000;
 const QUIET_MS = 75_000;
 const STAYS_MS = 20_000;
+const READS_WITHIN_MS = 30_000;
 /** A save on a slow disk ends within this time after its last write. */
 const SAVED_AFTER_MS = 5_000;
 export const BEGAN = "Envoy cannot use this session's message records";
@@ -302,7 +303,11 @@ export async function removedRecords(session: RecordsHost): Promise<void> {
   relay.assertHeld(copy);
   await nothingShown(session, old, waiting);
   await session.capture("removed-while-running");
-  if (session.noticesWait !== true) await session.agentReads();
+  if (session.noticesWait !== true) {
+    await session.agentReads();
+    // The prompt is only typed when that returns. The notice stands in the conversation once its turn has begun.
+    for (const end = Date.now() + READS_WITHIN_MS; Date.now() < end && holding(await session.rows(), GONE) === 0; ) await Bun.sleep(500);
+  }
   const goneShown = holding(await session.rows(), GONE);
   const goneWaits =
     session.noticesWait === true ? (await session.queued()).split(GONE).length - 1 : 0;
