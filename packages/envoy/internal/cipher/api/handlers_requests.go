@@ -425,7 +425,8 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal
 type requestDecision struct {
 	// Who decided it: the approver's login, "session:<enrollment id>" (the session cancelled it),
 	// "launcher:<credential id>" (its launcher ended the session, or its operator ended its machine
-	// login from one of their machines) or "broker" (the session's lease lapsed).
+	// login from one of their machines), "operator:<account>" (the operator of the NATS auth service
+	// ended the sign-in that the session came from) or "broker" (the session's lease lapsed).
 	By string `json:"by"`
 	// When it was decided.
 	At time.Time `json:"at"`

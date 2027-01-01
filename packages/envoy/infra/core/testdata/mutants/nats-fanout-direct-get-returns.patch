@@ -1,0 +1,14 @@
+# nats-fanout-direct-get-returns: FANOUT imports the stream-level direct get of envoy_fanout, so a fan-out client reads its bucket from a server that can be behind.
+# package: ./infra/core/
+# must fail: TestFanoutGetsNoKeyOfItsBucketDirectly/first-hold
+# must fail: TestFanoutGetsNoKeyOfItsBucketDirectly/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -393,6 +393,7 @@
+ 	for _, wake := range []string{bus.LegionWakeTopic, contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()} {
+ 		b.service(holder(bus.Stream), FanoutAccount, wake, Response{})
+ 	}
++	b.service(holder(kvStream+native.FanoutBucket), FanoutAccount, jsAPI+"DIRECT.GET."+kvStream+native.FanoutBucket, streamedResponse)
+ 
+ 	for _, entry := range natsgrant.RoleStorage().Publish {
+ 		if stream := calledStream(entry); stream != "" {

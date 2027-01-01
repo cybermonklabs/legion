@@ -29,6 +29,7 @@ const (
 	authOperator
 	authSessionMove
 	authHoldRead
+	authAccountOrOperator
 )
 
 // caller is who server.authenticate proved a request came from. Which field is set follows from
@@ -304,6 +305,20 @@ func renewAuth(h func(*server, http.ResponseWriter, *http.Request, string)) rout
 func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.account.Name)
+	}}
+}
+
+// accountOrOperatorAuth is accountAuth for a route that the operator entry of BROKER_NATS_SERVICES
+// may call too, with the platform token that operatorAuth's routes take. A token that is not the
+// operator's is judged as accountAuth's is, also where the broker names no operator, so the power is
+// asked of a listed caller alone. A token for a NATS audience whose issuer could not be read is
+// 503 ISSUER_UNAVAILABLE with Retry-After. Where the broker cuts connections, the operator's token of
+// a pod or an account that the operator has ended is 403 service_ended, and 503 DATABASE_UNAVAILABLE
+// while that cannot be read (admitOperator). The handler is given the name that the answer's record
+// has for the caller, which it logs when it acts, and the operator's account, "" for a listed caller.
+func accountOrOperatorAuth(needs power, h func(s *server, w http.ResponseWriter, r *http.Request, callerName, operator string)) routeHandler {
+	return routeHandler{auth: authAccountOrOperator, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
+		h(s, w, r, who.principal(authAccountOrOperator).recorded, who.operator)
 	}}
 }
 
@@ -802,15 +817,17 @@ func routes() []apiRoute {
 		// by machine: one row per box key they signed in with and have not revoked, each naming
 		// the machine's Google account, the box key's thumbprint, and when the sign-in was made
 		// and last used. The person is the one the caller names, as it is for every list
-		// Dispatch's server relays.
-		{http.MethodGet, "/v1/person-signins", accountAuth(relaysDecisions, (*server).listPersonSignIns)},
+		// Dispatch's server relays. The operator may call it too, for when Dispatch is away.
+		{http.MethodGet, "/v1/person-signins", accountOrOperatorAuth(relaysDecisions, (*server).listPersonSignIns)},
 		// End one of the named person's sign-ins: that box key trades no token at the exchange
 		// again, and every access token already minted on that box under that sign-in ends in
 		// the revoke's own transaction, so none of them outlives it. The person's sign-ins on
 		// their other boxes keep working, and the box signs in again with a key of its own. The
 		// revoking person is the one the request names, which the broker takes on the caller's
-		// word: a revoke only takes power away.
-		{http.MethodPost, "/v1/person-signins/{id}/revoke", accountAuth(relaysDecisions, (*server).revokePersonSignIn)},
+		// word: a revoke only takes power away. The operator may call it too, for when Dispatch is
+		// away, and names the person in the same field; the audit record then names the operator,
+		// not the person, as the one who revoked.
+		{http.MethodPost, "/v1/person-signins/{id}/revoke", accountOrOperatorAuth(relaysDecisions, (*server).revokePersonSignIn)},
 		// End everything one Google account holds under an address another account now holds,
 		// whenever it was issued, and refuse it anything new there: a Dispatch that records
 		// accounts is to call it when another account takes an address it holds for a person
