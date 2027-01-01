@@ -68,6 +68,7 @@ import { accessSensitiveReads } from "../../api/event-refresh";
 import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
+import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
 import type {
   Actor,
   Agent,
@@ -2507,6 +2508,42 @@ test.each(CONVERSATION_READS)(
     }
   }
 );
+
+test("a page of comments that a background refresh adds is read in the background", async () => {
+  const stub = stubLists();
+  const list = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  const reads: [string | undefined, string][] = [];
+  let before: string | null = null;
+  list.mockImplementation(async (_issue, asked) => {
+    reads.push([asked?.before, readContext().purpose]);
+    return asked?.before === undefined
+      ? { ...commentThreadPage([comment("kept")]), before, remaining: before === null ? 0 : 1 }
+      : commentThreadPage([comment("late")]);
+  });
+  const client = newQueryClient();
+  const { queryKey } = conversationCommentsQuery("CORE-1");
+  const view = render(tab({ "CORE-1": issueState() }, true, client));
+  try {
+    await screen.findByText(BODY_WORDS.kept);
+    reads.splice(0);
+    before = "older";
+
+    act(
+      () =>
+        void readingAs(backgroundRead(), () => client.invalidateQueries({ exact: true, queryKey }))
+    );
+
+    await screen.findByText(BODY_WORDS.late);
+    expect(reads).toEqual([
+      [undefined, "background"],
+      ["older", "background"],
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    stub.restore();
+  }
+});
 
 test("a refresh of the comments that failed is still told once a later page of them is read, until all of them are read again", async () => {
   const user = userEvent.setup();
