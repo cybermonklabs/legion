@@ -931,10 +931,11 @@ The four share one module, which pins their dependency versions, and one image; 
   A load, a write and the end of a page count as uses, and a read of the open document does not.
   Where nothing unused is left, a page waits for a close that is under way, because that close gives its space back.
   If it still does not fit while another document loads, its page waits for that load too, because a loaded document is charged much less than one that is about to load.
-  Both waits together last at most 20 seconds (`loadWait`).
+  It looks again when the first of them ends, and waits at most 45 seconds in all (`loadWait`).
   If there is no space then, its page's socket closes with 4503 `DOC_BUSY`: a document page connects again by itself, and an Inbox pane that has not drawn its document shows the question without it.
+  Once the server stops, a page that waits gets its 503 at once and starts no load (`EndWaitsForSpace`), because the stop waits for it.
 
-- A document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
+- An open document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
   Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads.
   Once it is loaded, it is charged for what it holds (`stateContent.charge`): a price for each piece, writer, nested type and key of its history, one for each byte of text, and still 96 bytes for each byte of the values in attributes and formats, which can take almost that much.
   A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
