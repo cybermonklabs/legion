@@ -149,6 +149,11 @@ type AcceptDeliveryStateInput struct {
 	FirstHandling           string          `json:"first_handling,omitempty"`
 }
 
+type AcceptedMessageDeliveryV2 struct {
+	core.AcceptedDelivery
+	AlreadyAccepted bool `json:"already_accepted,omitempty" description:"True where an earlier request of this session accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise."`
+}
+
 type MessageRepliesV2Query struct {
 	FollowUp bool `query:"follow_up"`
 }
@@ -301,22 +306,28 @@ func (s *Server) listCommentCorrectionsV2(w http.ResponseWriter, r *http.Request
 	if !s.RequireCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.answerPostCorrectionsV2(w, r, refs.ItemComment)
+	query := core.V2Query[postCorrectionsV2Query](r)
+	window, err := correctionsWindow(&query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.answerPostCorrectionsV2(w, r, refs.ItemComment, query, window)
 }
 
-func (s *Server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request, kind refs.ItemKind) {
-	query := core.V2Query[postCorrectionsV2Query](r)
-	window := postHistoryWindow{limit: query.Limit, offset: query.Offset, counted: true}
+func correctionsWindow(query *postCorrectionsV2Query) (postHistoryWindow, error) {
+	window := postHistoryWindow{limit: query.Limit, offset: query.Offset, counted: true, oldestFirst: query.After != nil}
 	var err error
 	if window.after, err = readCorrectionPosition("after", query.After); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return postHistoryWindow{}, err
 	}
 	if window.before, err = readCorrectionPosition("before", query.Before); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return postHistoryWindow{}, err
 	}
-	window.oldestFirst = window.after != nil
+	return window, nil
+}
+
+func (s *Server) answerPostCorrectionsV2(w http.ResponseWriter, r *http.Request, kind refs.ItemKind, query postCorrectionsV2Query, window postHistoryWindow) {
 	read, tally, err := s.postHistory(r.Context(), kind, r.PathValue("id"), window)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -527,6 +538,7 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := core.IssueOwner(key)
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -538,7 +550,7 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
-	s.AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
+	s.AnswerCommentListV2(w, r, generation, commentListV2Route, key, etag, basis, func() (any, error) {
 		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
 		if err != nil {
 			return nil, err
@@ -563,7 +575,7 @@ func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r))
+	read, ok := s.readableThreadAs(w, r, id, core.RequestSession(r), core.ErrMessageMissing)
 	if !ok {
 		return
 	}
@@ -608,10 +620,16 @@ func (s *Server) listMessageCorrectionsV2(w http.ResponseWriter, r *http.Request
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
-	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r)); !ok {
+	query := core.V2Query[postCorrectionsV2Query](r)
+	window, err := correctionsWindow(&query)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerPostCorrectionsV2(w, r, refs.ItemMessage)
+	if _, ok := s.readableThreadAs(w, r, id, core.RequestSession(r), core.ErrMessageMissing); !ok {
+		return
+	}
+	s.answerPostCorrectionsV2(w, r, refs.ItemMessage, query, window)
 }
 
 func (s *Server) createMessageDeliveryV2(w http.ResponseWriter, r *http.Request) {
@@ -639,33 +657,31 @@ func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
-	attempt, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt"))
-	if !ok {
+	if _, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt")); !ok {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, body.Actor)
 	if !ok {
 		return
 	}
-	if attempt.AcceptedAt != nil && core.Deref(attempt.AcceptedAs) == AcceptedAsUserTurn {
-		message, err := s.LoadMessage(r.Context(), s.Deps.Store.Pool, "", id)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		present := body
-		present.State = "accepted"
-		accepter := apiform.SetBy("")
-		if AttemptIsFor(attempt.SessionID, actor.ID) {
-			accepter = apiform.SetBy(apiform.IdentityOf(actor))
-		}
-		if apiform.ChangesNothing(body, present, accepter, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body})
-			return
-		}
-	}
 	storedAt, elapsedMs := acceptTimingOf(body.EnvoyStoredAt, body.PluginReceiptToAcceptMS)
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling, s.answerRepeatedAcceptV2)
+}
+
+func (s *Server) answerRepeatedAcceptV2(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int) {
+	attempt, err := core.LoadMessageDeliveryAttempt(r.Context(), tx, message.ID, number)
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the accepted attempt: %w", err))
+		return
+	}
+	if err := tx.Rollback(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, AcceptedMessageDeliveryV2{
+		AcceptedDelivery: core.AcceptedDelivery{MessageDelivery: attempt, Body: message.Body},
+		AlreadyAccepted:  true,
+	})
 }
 
 func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {

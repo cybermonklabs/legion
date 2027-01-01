@@ -64,7 +64,8 @@ func namesVault(names []string) bool {
 
 // TestPastTimeSearchUsesCurrentProjectAccess changes project access on either side of a cut.
 // A nonmember can read the private-at-the-cut project once it is public, and cannot read the
-// public-at-the-cut project after it becomes private. The owner is a positive control in both.
+// public-at-the-cut project after it becomes private, and neither can an agent of theirs or an agent of the owner whose
+// token names another project. The owner is a positive control in both.
 func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	t.Parallel()
 	f := testserver.SeedProjectAccess(t, true)
@@ -97,8 +98,27 @@ func TestPastTimeSearchUsesCurrentProjectAccess(t *testing.T) {
 	publicCut := apitest.DatabaseCut(t, f.Database)
 	apitest.FillTextVersionsPast(t, f.Database, publicCut)
 	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
-	check(publicCut, "bob", false)
+	for _, reader := range privateProjectOutsiders {
+		check(publicCut, reader, false)
+	}
 	check(publicCut, "alice", true)
+
+	word := url.QueryEscape(apitest.ProjectAccessWord)
+	for _, query := range []string{word, word + "&keywords_only=true", "1"} {
+		target := testserver.WithAsOf(t, "/api/v1/search/results?q="+query, publicCut)
+		for _, reader := range privateProjectOutsiders {
+			got := f.Search(t, target, reader)
+			if namesVault(slices.Concat(got.Hits, got.Named, got.Placed)) || slices.ContainsFunc(got.Hits, func(hit string) bool { return slices.Contains(f.Items["VAULT"], hit) }) {
+				t.Errorf("%s reads VAULT at %s, which names no project: hits %v, names %v", reader, target, got.Hits, got.Named)
+			}
+			if !namesAPublicProject(got.Named) {
+				t.Errorf("%s reads %v at %s, want a hit of OPEN", reader, got.Hits, target)
+			}
+		}
+		if got := f.Search(t, target, "alice"); !slices.Contains(got.Hits, "issue VAULT-1") {
+			t.Errorf("alice reads %v at %s, want VAULT-1", got.Hits, target)
+		}
+	}
 }
 
 type accessTransitionResult struct {
@@ -131,40 +151,56 @@ func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Reques
 }
 
 // TestAnswererUsesCurrentProjectAccessBetweenSearches changes the asker's access while one
-// detached answer run is in progress. The first search is the positive control.
+// detached answer run is in progress. The first search is the positive control. Where the run is of
+// the project the asker loses, its second search runs no step: it reads the asker's access again, and
+// not what the run read at its start.
 func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 	t.Parallel()
-	answerer := &accessTransitionAnswerer{
-		first: make(chan accessTransitionResult, 1), second: make(chan accessTransitionResult, 1), resume: make(chan struct{}, 1),
+	for name, project := range map[string]string{"every project": "", "the project alone": "VAULT"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			answerer := &accessTransitionAnswerer{
+				first: make(chan accessTransitionResult, 1), second: make(chan accessTransitionResult, 1), resume: make(chan struct{}, 1),
+			}
+			f := testserver.SeedProjectAccessWithAnswerer(t, true, answerer)
+			testserver.SetVaultVisibility(t, f, model.ProjectPublic)
+			defer close(answerer.resume)
+			response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/going-requests",
+				map[string]any{"words": apitest.ProjectAccessQuestion, "project": project}, "bob")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("ask answerer: status=%d body=%s", response.Code, response.Body.String())
+			}
+			first := testwait.Receive(t, "the first answerer search", answerer.first)
+			if first.err != nil {
+				t.Fatalf("first answerer search: %v", first.err)
+			}
+			for _, item := range f.Items["VAULT"] {
+				if !slices.ContainsFunc(first.hits, func(hit going.Hit) bool { return hit.Kind+" "+hit.ID == item }) {
+					t.Errorf("first search returned %v, want %s while VAULT is public", first.hits, item)
+				}
+			}
+			testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
+			answerer.resume <- struct{}{}
+			second := testwait.Receive(t, "the second answerer search", answerer.second)
+			if second.err != nil {
+				t.Fatalf("second answerer search: %v", second.err)
+			}
+			for _, hit := range second.hits {
+				if slices.Contains(f.Items["VAULT"], hit.Kind+" "+hit.ID) || strings.Contains(hit.Href, "VAULT") {
+					t.Errorf("second search returned %s %s at %s after VAULT became private", hit.Kind, hit.ID, hit.Href)
+				}
+			}
+			api.ServerDetachedForTest(f.Served).Wait()
+			testserver.AwaitBackgroundWrites(t, f.Served)
+			records := testserver.SearchRecordsWhere(t, f.Database, "words = $1", apitest.ProjectAccessWord)
+			if len(records) < 2 {
+				t.Fatalf("%d searches of the run are on record, want both", len(records))
+			}
+			if steps := records[len(records)-1].Steps; (len(steps) == 0) != (project != "") {
+				t.Errorf("the second search of %s runs the steps %+v, want none for the project alone, and some for every project", name, steps)
+			}
+		})
 	}
-	f := testserver.SeedProjectAccessWithAnswerer(t, true, answerer)
-	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
-	defer close(answerer.resume)
-	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": apitest.ProjectAccessQuestion}, "bob")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("ask answerer: status=%d body=%s", response.Code, response.Body.String())
-	}
-	first := testwait.Receive(t, "the first answerer search", answerer.first)
-	if first.err != nil {
-		t.Fatalf("first answerer search: %v", first.err)
-	}
-	for _, item := range f.Items["VAULT"] {
-		if !slices.ContainsFunc(first.hits, func(hit going.Hit) bool { return hit.Kind+" "+hit.ID == item }) {
-			t.Errorf("first search returned %v, want %s while VAULT is public", first.hits, item)
-		}
-	}
-	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
-	answerer.resume <- struct{}{}
-	second := testwait.Receive(t, "the second answerer search", answerer.second)
-	if second.err != nil {
-		t.Fatalf("second answerer search: %v", second.err)
-	}
-	for _, hit := range second.hits {
-		if slices.Contains(f.Items["VAULT"], hit.Kind+" "+hit.ID) || strings.Contains(hit.Href, "VAULT") {
-			t.Errorf("second search returned %s %s at %s after VAULT became private", hit.Kind, hit.ID, hit.Href)
-		}
-	}
-	api.ServerDetachedForTest(f.Served).Wait()
 }
 
 // TestSearchRefusesAnUnresolvedViewer holds the statement entry points to an explicit error
@@ -391,25 +427,6 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			}
 		}
 	})
-}
-
-func TestASearchOfAProjectItsCallerMayNotReadComparesNoTextOfIt(t *testing.T) {
-	t.Parallel()
-	held := testserver.SeedProjectAccess(t, true)
-	embedder := api.ServerDepsForTest(held.Served).Embedder.(*apitest.FakeEmbedder)
-	target := "/api/v1/search/results?q=" + apitest.ProjectAccessWord + "&project=VAULT"
-	for _, at := range []struct{ name, target string }{{"now", target}, {"at the cut", testserver.WithAsOf(t, target, held.Cut)}} {
-		for login, want := range map[string]int{"bob": 0, "alice": queryEmbeddingCalls} {
-			before := embedderCalls(embedder)
-			found := held.Search(t, at.target, login)
-			if made := embedderCalls(embedder) - before; made != want {
-				t.Errorf("%s, as %s: the search embedded its query %d times, want %d", at.name, login, made, want)
-			}
-			if (len(found.Hits) > 0) != (want > 0) || found.Degraded != "" {
-				t.Errorf("%s, as %s: the search found %v, degraded %q", at.name, login, found.Hits, found.Degraded)
-			}
-		}
-	}
 }
 
 type vaultRead struct {

@@ -67,13 +67,18 @@ type ExchangeConfig struct {
 	Clock              clock.Clock
 	Introspectors      map[identity.Account][]identity.Account
 	// Member tells for the word member of a token's rights whether its person is a full or a limited member
-	// (projectaccess.Members). It is nil on a broker without Dispatch, whose tokens of a person have no word.
+	// (projectaccess.Members). It is nil on a broker that has neither Dispatch to ask nor a Workspace domain,
+	// whose tokens of a person have no word.
 	Member sessionpath.MemberOf
 	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
 	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
 	// every registration is refused.
 	PaneRegistrars []identity.Account
+	// SessionMoveLegacyAccount is BROKER_SESSION_MOVE_LEGACY_ACCOUNT: the bare Kubernetes
+	// service-account subject whose live session-name binding an attested person's pod may take,
+	// and whose keyed Envoy registration that pod's write token may name. "" moves nothing.
+	SessionMoveLegacyAccount string
 	// KeysReadLimit and DispatchReadLimit replace exchangeReadLimit when positive, for a test of
 	// the keys deadline or of a Dispatch read that must not wait 3 s; no deployment sets them.
 	KeysReadLimit     time.Duration
@@ -220,8 +225,24 @@ func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 		if !slices.Contains(subjectTokenAlgorithms, token.SignatureAlgorithm) {
 			return nil, fmt.Errorf("oauth: a subject token signed with %q is refused: its issuer signs with a published key", token.SignatureAlgorithm)
 		}
+		if token.Claims != nil && endless(token.Claims.ToMapClaims()) {
+			return nil, errors.New("oauth: a subject token whose exp is null, 0 or after the year 9999 is refused")
+		}
 		return keys.Key(ctx, token.KeyID, string(token.SignatureAlgorithm))
 	}
+}
+
+// lastExpiry is the last second of the year 9999 in UTC, the last that RFC 3339 text in UTC can name.
+const lastExpiry = 253402300799
+
+// endless reports whether claims name an exp that the exchange refuses before it looks for a key. That is
+// one that is null, that becomes 0 in whole seconds (as 0.5 does) or that is read as a time after
+// lastExpiry. An exp that is absent, that is no number or that has passed is left to the checks that
+// follow. So is a number such as 1e19 that overflows to a negative time, as it can on amd64.
+func endless(claims jwt.MapClaims) bool {
+	_, named := claims["exp"]
+	exp, err := claims.GetExpirationTime()
+	return named && err == nil && (exp.Int64() == 0 || exp.Int64() > lastExpiry)
 }
 
 var errIssuerNotTaken = errors.New("oauth: the subject token's iss names no issuer the exchange takes")
@@ -516,7 +537,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			return
 		}
 	}
-	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
+	taken, fixed, err := p.claimSession(txCtx, session, decided, keyHolder, proved, samePerson, subjectTokenType == oauthwire.SubjectTokenTypePaneSession)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -526,7 +547,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	committed = true
-	logSessionClaim(decided.Session, session.Principal, session.Registrar, taken, fixed)
+	logSessionClaim(decided.Session, session.Principal, session.Registrar, decided.SandboxUID, taken, fixed)
 	if placeholderTrade {
 		writeOAuthJSON(w, http.StatusOK, placeholderAnswer)
 		return
@@ -586,7 +607,7 @@ func (p *Provider) approveFlag(form url.Values) (bool, error) {
 	return true, nil
 }
 
-func logSessionClaim(name, principal, registrar string, take oauthstore.SessionTake, fixed bool) {
+func logSessionClaim(name, principal, registrar, sandbox string, take oauthstore.SessionTake, fixed bool) {
 	switch {
 	case take.Enrollment != "":
 		slog.Info("broker: the token exchange wrote under a session name with the key of its holder's own enrollment of it",
@@ -594,6 +615,9 @@ func logSessionClaim(name, principal, registrar string, take oauthstore.SessionT
 	case take.HandedOver:
 		slog.Info("broker: the token exchange handed a session name over as BROKER_SESSION_HANDOVERS declares",
 			"session", name, "from", take.From, "to", principal, "registrar", registrar)
+	case take.Moved:
+		slog.Info("broker: an attested person's pod took a legacy session name",
+			"session", name, "from", take.From, "to", principal, "sandbox_uid", sandbox)
 	case take.From != "" && fixed:
 		slog.Warn("broker: the token exchange took a session name the configuration fixes from its holder",
 			"session", name, "from", take.From, "to", principal)
@@ -774,6 +798,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	}
 	if claims.PersonPod {
 		written.SandboxUID = claims.SandboxUID
+	}
+	if claims.PersonPod && claims.SandboxUID != "" && !read && claims.Session == name {
+		written.PriorRegistration = movePriorRegistration(claims.PriorRegistrationAnnotation, p.exchange.SessionMoveLegacyAccount)
 	}
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err
@@ -1104,7 +1131,8 @@ func machineUndecided(err error) error {
 	return oauth2.ErrTemporarilyUnavailable.WithHint("Whether the machine this sign-in acts through may write under the session name could not be decided; try again.").WithWrap(err).WithDebugError(err)
 }
 
-func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, name, keyHolder, proved, samePerson string, pane bool) (take oauthstore.SessionTake, fixed bool, err error) {
+func (p *Provider) claimSession(ctx context.Context, session *oauthstore.ExchangeSession, decided oauthwire.Claims, keyHolder, proved, samePerson string, pane bool) (take oauthstore.SessionTake, fixed bool, err error) {
+	name := decided.Session
 	expires := session.GetExpiresAt(oauth2.AccessToken)
 	if name == "" || session.Principal == "" || expires.IsZero() {
 		return take, false, oauth2.ErrServerError.WithDebugf("the exchange issued a token without deciding its session name (%t), principal (%t) and expiry (%t)",
@@ -1117,6 +1145,10 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	}
 	if keyHolder != "" {
 		claim.Key, claim.KeyHolder = proved, keyHolder
+	}
+	if legacy := p.exchange.SessionMoveLegacyAccount; legacy != "" && decided.PersonPod && decided.SandboxUID != "" &&
+		decided.Person != "" && session.Principal == exchange.PersonPrincipal(decided.Person) {
+		claim.MoveFrom = p.exchange.Registry.PodPrincipal(legacy)
 	}
 	take, err = p.store.BindExchangeSession(ctx, claim)
 	var held *oauthstore.SessionHeldError

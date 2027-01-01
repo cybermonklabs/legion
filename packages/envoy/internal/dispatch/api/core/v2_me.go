@@ -76,6 +76,12 @@ func defaultMark(kind, id string) MarkV2 {
 
 type storedMarks struct{ rows, seen, order string }
 
+// MarkedMessageSeen passes the message at alias as what a mark names: the first message of a conversation by
+// access.ConversationClause, as the lists take it, and each other one by access.MessageClause.
+func MarkedMessageSeen(alias, viewer string) string {
+	return `case when ` + alias + `.in_reply_to is null then ` + access.ConversationClause(alias, viewer) + ` else ` + access.MessageClause(alias, viewer) + ` end`
+}
+
 var storedMarksOf = map[string]storedMarks{
 	"issue": {
 		rows: `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
@@ -99,7 +105,7 @@ var storedMarksOf = map[string]storedMarks{
 	"message": {
 		rows: `select r.message_id::text, r.dismissed_at from user_agent_thread_dismissed r
 		where r.login = $1 and ($2::text is null or r.message_id::text = $2)`,
-		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.MessageClause("marked", "$3") + ` offset 0)`,
+		seen:  `exists (select 1 from messages marked where marked.id = r.message_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
 		order: ` order by r.message_id`,
 	},
 	"ask": {
