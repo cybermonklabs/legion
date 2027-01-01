@@ -259,6 +259,9 @@ func belowDirectPost(id string) []belowPost {
 		{"comment_mentions", `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'person:erin', 'btw')`, "comment_id = $1::uuid"},
 		{"comment_thread_follows", `insert into comment_thread_follows (comment_id, session_id, follows) values ($1::uuid, 'direct-unplaced', true)`, "comment_id = $1::uuid"},
 		{"comment_deliveries", `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1::uuid, 'session:direct-unplaced', 1, 'btw', 'sent')`, "comment_id = $1::uuid"},
+		{"comment_acceptances", `insert into comment_acceptances (comment_id) values ($1::uuid)`, "comment_id = $1::uuid"},
+		{"comment_send_request_keys", `insert into comment_send_request_keys (comment_id, send_request_key) values ($1::uuid, 'sent under')`, "comment_id = $1::uuid"},
+		{"user_agent_comment_thread_dismissed", `insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($1::uuid, 'carol', now())`, "comment_id = $1::uuid"},
 		{"item_person_mentions", `insert into item_person_mentions (comment_id, login, writer) values ($1::uuid, 'erin', '{"kind":"user","id":"carol"}')`, "comment_id = $1::uuid"},
 		{"kept_delivery_expiries", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('kept-' || $1, 'reviewer', 'comment', $1::uuid)`, "post_id = $1::uuid"},
 		{"post_body_history", `insert into post_body_history (comment_id, body, edited_by) values ($1::uuid, 'old words', '{"kind":"user","id":"carol"}')`, "comment_id = $1::uuid"},
@@ -269,7 +272,7 @@ func belowDirectPost(id string) []belowPost {
 		{"search_text_versions", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			values ('comment', $1, '', 1, 1, now(), 'words', 'row', ''::tsvector)`, "kind = 'comment' and id = $1::text"},
 	}
-	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id"} {
+	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id", "comment.accepted": "comment_id", "comment.withdrawn": "comment_id"} {
 		rows = append(rows, belowPost{"events", `insert into events (type, actor, payload, notify, seq)
 			values ('` + kind + `', '{"kind":"user","id":"carol"}', jsonb_build_object('` + id + `', $1::text, 'attempt', 9, 'target', 'session:none'), false, 1)`,
 			"type = '" + kind + "' and payload ->> '" + id + "' = $1::text"})

@@ -1182,9 +1182,9 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
-	"comment_block_texts_owed":               {Class: RowSecurityOpen},
-	"comment_parties_cursor":                 {Class: RowSecurityOpen},
-	"moved_posts_copy":                       {Class: RowSecurityOpen},
+	"comment_block_texts_owed":               {Class: RowSecurityServer, Holds: "the ids of a copied comment's blocks and a sum of the text of each", Surface: "content", Activated: true},
+	"comment_parties_cursor":                 {Class: RowSecurityServer, Holds: "the conversation and the post that the pass over the direct posts has reached", Surface: "content", Activated: true},
+	"moved_posts_copy":                       {Class: RowSecurityServer, Holds: "the message that the copy of the messages has reached", Surface: "content", Activated: true},
 	"comment_acceptances":                    {Class: RowSecurityOpen},
 	"comment_send_request_keys":              {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
