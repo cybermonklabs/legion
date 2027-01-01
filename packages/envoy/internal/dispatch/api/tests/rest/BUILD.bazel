@@ -179,8 +179,7 @@ go_test(
 
 test_parts(
     long_parts = [
-        "capability_checks_test",
-        "capability_matrix_issues_test",
-        "capability_matrix_posts_test",
+        "write_matrix_test",
+        "write_rows_test",
     ],
 )

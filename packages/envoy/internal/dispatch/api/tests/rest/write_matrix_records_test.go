@@ -106,7 +106,7 @@ var _ = registerWriteMatrixFamily(writeMatrixFamily{
 	},
 	fill:  fillWriteMatrixRecords,
 	cases: writeMatrixRecordsCases,
-	tests: []func(*testing.T){TestWriteMatrixRecords1, TestWriteMatrixRecords2, TestWriteMatrixRecords3, TestWriteMatrixRecords4, TestWriteMatrixRecords5},
+	tests: []func(*testing.T){TestWriteMatrixRecords1, TestWriteMatrixRecords2, TestWriteMatrixRecords3},
 	unreadableTests: []func(*testing.T){
 		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords,
 	},
@@ -125,18 +125,6 @@ func TestWriteMatrixRecords2(t *testing.T) {
 }
 
 func TestWriteMatrixRecords3(t *testing.T) {
-	fillWriteMatrixAlone(t, "records")
-	t.Parallel()
-	runWriteMatrix(t, "records")
-}
-
-func TestWriteMatrixRecords4(t *testing.T) {
-	fillWriteMatrixAlone(t, "records")
-	t.Parallel()
-	runWriteMatrix(t, "records")
-}
-
-func TestWriteMatrixRecords5(t *testing.T) {
 	fillWriteMatrixAlone(t, "records")
 	t.Parallel()
 	runWriteMatrix(t, "records")

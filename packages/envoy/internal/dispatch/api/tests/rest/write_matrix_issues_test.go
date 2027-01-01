@@ -145,7 +145,7 @@ var _ = registerWriteMatrixFamily(writeMatrixFamily{
 	},
 	fill:  fillWriteMatrixIssues,
 	cases: writeMatrixIssuesCases,
-	tests: []func(*testing.T){TestWriteMatrixIssues1, TestWriteMatrixIssues2, TestWriteMatrixIssues3, TestWriteMatrixIssues4},
+	tests: []func(*testing.T){TestWriteMatrixIssues1, TestWriteMatrixIssues2},
 })
 
 func TestWriteMatrixIssues1(t *testing.T) {
@@ -155,18 +155,6 @@ func TestWriteMatrixIssues1(t *testing.T) {
 }
 
 func TestWriteMatrixIssues2(t *testing.T) {
-	fillWriteMatrixAlone(t, "issues")
-	t.Parallel()
-	runWriteMatrix(t, "issues")
-}
-
-func TestWriteMatrixIssues3(t *testing.T) {
-	fillWriteMatrixAlone(t, "issues")
-	t.Parallel()
-	runWriteMatrix(t, "issues")
-}
-
-func TestWriteMatrixIssues4(t *testing.T) {
 	fillWriteMatrixAlone(t, "issues")
 	t.Parallel()
 	runWriteMatrix(t, "issues")

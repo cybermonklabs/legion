@@ -94,7 +94,7 @@ var _ = registerWriteMatrixFamily(writeMatrixFamily{
 	public:  matrixComments,
 	fill:    fillWriteMatrixComments,
 	cases:   writeMatrixCommentsCases,
-	tests:   []func(*testing.T){TestWriteMatrixComments1, TestWriteMatrixComments2, TestWriteMatrixComments3},
+	tests:   []func(*testing.T){TestWriteMatrixComments1, TestWriteMatrixComments2},
 	unreadableTests: []func(*testing.T){
 		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments1,
 		TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfComments2,
@@ -109,12 +109,6 @@ func TestWriteMatrixComments1(t *testing.T) {
 }
 
 func TestWriteMatrixComments2(t *testing.T) {
-	fillWriteMatrixAlone(t, "comments")
-	t.Parallel()
-	runWriteMatrix(t, "comments")
-}
-
-func TestWriteMatrixComments3(t *testing.T) {
 	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	runWriteMatrix(t, "comments")

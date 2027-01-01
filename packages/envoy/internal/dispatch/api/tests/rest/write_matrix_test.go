@@ -139,6 +139,19 @@ var writeMatrixClasses = []string{
 	"project-scoped-unseen", "project-scoped-restricted",
 }
 
+// walkedRefusals are the limited tokens that a test of their own sends to every route, each with the
+// refusal that the token gets there before a handler. The matrix leaves out the rows that want it, and
+// keeps each row where such a token is let through or is refused otherwise.
+var walkedRefusals = map[string]string{
+	"results-only": "RESULTS_ONLY_TOKEN", "approve-only": "APPROVE_ONLY_TOKEN",
+	"read-only-broker": "READ_ONLY_TOKEN", "cut": "READ_ONLY_TOKEN", "read-only-personal": "READ_ONLY_TOKEN",
+}
+
+func walkedElsewhere(each writeMatrixCase, class string) bool {
+	refusal, walked := walkedRefusals[class]
+	return walked && matrixWantOf(each, apitest.CredentialClass{Name: class}) == apitest.CallRefused(refusal)
+}
+
 type writeMatrixCase struct {
 	tool       string
 	state      string
@@ -266,10 +279,16 @@ func runWriteMatrix(t *testing.T, family string) {
 				if (row*len(writeMatrixClasses)+column)%len(matrix.tests) != lane {
 					continue
 				}
+				cases := slices.DeleteFunc(slices.Clone(matrix.cases), func(each writeMatrixCase) bool {
+					return each.tool != tool || walkedElsewhere(each, name)
+				})
+				if len(cases) == 0 {
+					continue
+				}
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
 					rig := newWriteMatrixRig(t, matrix, name)
-					rig.RunEach(t, slices.DeleteFunc(slices.Clone(matrix.cases), func(each writeMatrixCase) bool { return each.tool != tool }))
+					rig.RunEach(t, cases)
 				})
 			}
 		})

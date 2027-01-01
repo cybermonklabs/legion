@@ -22,18 +22,12 @@ var _ = registerWriteMatrixFamily(writeMatrixFamily{
 	private: matrixIssueCreatesPrivate,
 	fill:    fillWriteMatrixIssueCreates,
 	cases:   writeMatrixIssueCreatesCases,
-	tests:   []func(*testing.T){TestWriteMatrixIssueCreates1, TestWriteMatrixIssueCreates2},
+	tests:   []func(*testing.T){TestWriteMatrixIssueCreates},
 })
 
 var matrixRestrictedCreate = new(apitest.CallRefused("RESTRICTED_MEMBER"))
 
-func TestWriteMatrixIssueCreates1(t *testing.T) {
-	fillWriteMatrixAlone(t, "issue-creates")
-	t.Parallel()
-	runWriteMatrix(t, "issue-creates")
-}
-
-func TestWriteMatrixIssueCreates2(t *testing.T) {
+func TestWriteMatrixIssueCreates(t *testing.T) {
 	fillWriteMatrixAlone(t, "issue-creates")
 	t.Parallel()
 	runWriteMatrix(t, "issue-creates")
