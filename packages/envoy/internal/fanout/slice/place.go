@@ -381,7 +381,7 @@ func (c *core) caughtUp(name string, turn, through uint64) (joined bool, read ui
 	switch {
 	case !s.owes(turn):
 		return false, c.applied, ErrOwedAgain
-	case through < c.applied:
+	case through < c.applied, c.applied < min(s.behind.mark.ListLogSeq, c.bound(s.behind.mark.ListLogID)):
 		return false, c.applied, nil
 	}
 	s.behind.joined = true

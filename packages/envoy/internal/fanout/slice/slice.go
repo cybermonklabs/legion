@@ -315,8 +315,9 @@ func (r *Runner) Read(m route.Message) {
 
 // CaughtUp says that the pass gave a session everything it is owed through log number through. Where that
 // is all the slice has read, the session gets its mail live again and joined is true; its mark ends after
-// the last owed copy and its row are stored. Otherwise the pass goes on up to read and asks again. An older
-// turn gets ErrOwedAgain.
+// the last owed copy and its row are stored. Otherwise the pass goes on up to read and asks again. A slice
+// that has not read the mark's list yet takes no session back: it counts that list only from its own number,
+// and the mark can count it from an earlier one. An older turn gets ErrOwedAgain.
 func (r *Runner) CaughtUp(ctx context.Context, session string, turn, through uint64) (joined bool, read uint64, err error) {
 	type answer struct {
 		joined bool

@@ -99,6 +99,10 @@ func TestAMarkThatANewOwnerLowersStillOwesOnlyWhatItsListCounts(t *testing.T) {
 			rig.markOf(session)
 			log.leads("a", settled, nil)
 			second := rig.served(log.take("second"), func(_ *Config, d *Dependencies) { d.Look = log.look(rig.stores) })
+			asked := make(chan struct{})
+			second.asked = sync.OnceFunc(func() { close(asked) })
+			defer second.asked()
+			second.holds.beforeLog = func(uint64) { <-asked }
 			second.begin()
 			last := rig.mail(session, "after the takeover")
 			rig.untilCopied(session, last)
