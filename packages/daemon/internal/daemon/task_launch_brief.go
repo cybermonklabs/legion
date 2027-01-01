@@ -48,7 +48,9 @@ type taskTextOptions struct {
 	// ServesAs and RoleType are of a role that the plan or the repository defines.
 	ServesAs claim.Role
 	RoleType string
-	Branch   *taskbranch.Choice
+	// Runs is the role whose agent gets the text. The architect gets tasks of roles that no worker has.
+	Runs   claim.Role
+	Branch *taskbranch.Choice
 }
 
 func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
@@ -67,7 +69,7 @@ func (w *workflowRuntime) taskLaunchBranch(ctx context.Context, snapshot dispatc
 func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, confirmed report.Confirmation, options taskTextOptions) (string, error) {
 	p, reviewBase := *confirmed.Placement, confirmed.ReviewBase
 	definition := taskLaunchDefinition(snapshot, attempt)
-	if options.TaskByCommand && !claim.ByCommand(cmp.Or(options.ServesAs, taskRuntimeRole(definition.Role))) {
+	if options.TaskByCommand && !claim.ByCommand(cmp.Or(options.ServesAs, options.Runs, taskRuntimeRole(definition.Role))) {
 		return "", fmt.Errorf("the text of task %s of %s: the text of the role %q is not ready for an agent that gets its task with a command", launch.Task, launch.Issue, definition.Role)
 	}
 	var text strings.Builder

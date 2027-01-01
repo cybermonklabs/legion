@@ -92,6 +92,16 @@ func (m *Machine) pinHelloKey(incarnation, thumbprint string) {
 	}
 }
 
+// ProcessKey is the thumbprint of the key that the claim's present process named in its hello, or "" when
+// no hello of this process named one. It takes no lock, so a look at every claim waits for no decision.
+func (m *Machine) ProcessKey() string {
+	view := m.view.Load()
+	if loc := view.Claim.Locator; loc == nil || view.key.incarnation != loc.Incarnation {
+		return ""
+	}
+	return view.key.thumbprint
+}
+
 const (
 	revokeAttempts   = 3
 	revokeRetryDelay = 10 * time.Second

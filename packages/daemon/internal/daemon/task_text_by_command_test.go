@@ -95,12 +95,21 @@ func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 			t.Errorf("the %s's text of a task by command is:\n%s\nwant today's text with the report command in place of the identity, and only for a merger its rules before it:\n%s", role, got, work)
 		}
 	}
-	for _, role := range []string{"architect", "acceptance", "retro", "critic"} {
+	for _, role := range []string{"acceptance", "retro", "critic"} {
 		c := taskTextOf(role)
 		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true})
 		if text != "" || err == nil || !strings.Contains(err.Error(), role) || !strings.Contains(err.Error(), "not ready") {
 			t.Errorf("the %s's text of a task by command = %q, %v; want a refusal that names the role and says its text is not ready", role, text, err)
 		}
+	}
+}
+
+func TestTheArchitectGetsTheTextOfAnAcceptanceByCommand(t *testing.T) {
+	t.Parallel()
+	c := taskTextOf("acceptance")
+	text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{TaskByCommand: true, Runs: claim.RoleArchitect})
+	if err != nil || !strings.Contains(text, "dispatch report --body") || !strings.Contains(text, `"verdict"`) || strings.Contains(text, "Task report identity:") {
+		t.Errorf("the architect's text of an acceptance by command = %q, %v; want its report command with a verdict and no identity of the tool", text, err)
 	}
 }
 

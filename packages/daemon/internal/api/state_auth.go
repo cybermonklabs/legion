@@ -14,6 +14,15 @@ const invalidStateReader = "Invalid state read credential: present the operator'
 
 func (s *server) stateReader(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(proofHeader) != "" {
+			if _, _, refused := s.provenAgent(r); refused != nil {
+				s.proofs.challenge(w, refused)
+				s.writeFailure(w, r, refused.status, refused.code, refused.message)
+				return
+			}
+			next(w, r)
+			return
+		}
 		if !s.readsState(r) {
 			s.refuse(w, r, http.StatusForbidden, invalidStateReader)
 			return

@@ -133,6 +133,14 @@ func (r *outbox) takesTasksByCommand(agent record.OwedHolder) bool {
 	return r.claimByCommand(c)
 }
 
+// runsByCommand says how the agent of a claim works now: a process keeps the way in which it was started.
+func (r *outbox) runsByCommand(token claim.Token, role claim.Role) bool {
+	if machine, found := r.supervisor.Machine(token); found {
+		return machine.TakesTasksByCommand()
+	}
+	return r.claimByCommand(supervise.Claim{Token: token, Role: role})
+}
+
 func (r *outbox) claimByCommand(c supervise.Claim) bool {
 	return r.supervisor != nil && r.supervisor.deps.TaskByCommand != nil && r.supervisor.deps.TaskByCommand(c)
 }

@@ -1985,7 +1985,7 @@ func StoredClaim(c Claim) Claim {
 
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports}
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, key: m.helloKey}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -2013,6 +2013,7 @@ type publishedView struct {
 	watching     bool
 
 	awaitsReports bool
+	key           helloKey
 }
 
 func (p *publishedView) due() time.Time {

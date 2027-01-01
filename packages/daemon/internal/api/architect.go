@@ -490,7 +490,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
+	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", provenGrant(r, &req.GrantID)}, field{"issue", req.Issue}, field{"reason", req.Reason}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {

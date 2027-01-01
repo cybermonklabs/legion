@@ -17,6 +17,8 @@ type (
 	Caller            = internal.Caller
 	Introspection     = internal.Introspection
 	Options           = internal.Options
+	ProofClaimError   = internal.ProofClaimError
+	RequestProof      = internal.RequestProof
 	Verified          = internal.Verified
 	Verifier          = internal.Verifier
 )
@@ -47,6 +49,10 @@ func NewAccountToken(setting, path string) *AccountToken {
 }
 
 func Presented(r *http.Request) (string, bool) { return internal.Presented(r) }
+
+func ReadRequestProof(proof, method, target string) (RequestProof, error) {
+	return internal.ReadRequestProof(proof, method, target)
+}
 
 func ValidFor(answer Introspection) (time.Duration, error) { return internal.ValidFor(answer) }
 

@@ -132,6 +132,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,
+		DaemonURL:            cfg.DaemonURL,
 		State:                state,
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
