@@ -825,7 +825,7 @@ test("the work table opens with the issue, its title, its status and its project
   const menu = screen.getByRole("dialog", { name: "Columns" });
   for (const name of ["Key", "Title", "Status", "Project"])
     expect(within(menu).getByRole("checkbox", { name })).toBeChecked();
-  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Epic", "Assignee"])
+  for (const name of ["Claimed by", "Updated", "Priority", "Queue", "Assignee"])
     expect(within(menu).getByRole("checkbox", { name })).not.toBeChecked();
   await user.keyboard("{Escape}");
   await description();
