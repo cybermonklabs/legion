@@ -155,8 +155,8 @@ function createClaudeMailHarness(
 
   const card: MailHarnessWays["card"] = (message, text) => {
     const { identity, rendered } = message
-    const { delivery, envelope, payloadShownAsText } = rendered
-    const eventId = envelope?.event_id
+    const { delivery, payloadShownAsText } = rendered
+    const { eventId } = identity
     const messageId =
       isTargetedPost(delivery) && payloadShownAsText === undefined ? delivery.id : undefined
     const write = (content: string, mayWrite: MayWrite): Promise<Shown> => {
