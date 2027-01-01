@@ -359,3 +359,44 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 		})
 	}
 }
+
+// With the switch for staged writes on, as the next release writes, the requirement nodes a write
+// adds to a plan task's serves are resolved once, together, and a node the resolver does not hold
+// refuses the write with the same words whatever the reason; a node the same task already named is
+// not resolved again, and a document no issue holds names none.
+//
+//nolint:paralleltest // this test toggles the process-wide staged-write setting.
+func TestOnlyTheRequirementNodesAWriteAddsAreResolved(t *testing.T) {
+	t.Cleanup(CreateStagedForTest())
+	prior := parsedPlan(t, servingTask("t1", firstRequirementNode))
+	tree := parsedPlan(t, servingTask("t1", firstRequirementNode+" "+secondRequirementNode))
+	second := strings.TrimPrefix(secondRequirementNode, "dispatch://requirement/")
+	var asked [][]string
+	resolve := func(issue string, held ...string) func([]string) (string, map[string]bool, error) {
+		return func(ids []string) (string, map[string]bool, error) {
+			asked = append(asked, ids)
+			found := map[string]bool{}
+			for _, id := range held {
+				found[id] = true
+			}
+			return issue, found, nil
+		}
+	}
+	err := CheckRequirementNodes(tree, prior, resolve("CORE-1"))
+	if !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), secondRequirementNode) || !strings.Contains(err.Error(), "CORE-1") || strings.Contains(err.Error(), firstRequirementNode) {
+		t.Errorf("a new node the resolver does not hold: %v, want a block pointer refusal naming %s and CORE-1 alone", err, secondRequirementNode)
+	}
+	if want := [][]string{{second}}; !slices.EqualFunc(asked, want, slices.Equal) {
+		t.Errorf("the resolver was asked %q, want %q: the new node alone, once", asked, want)
+	}
+	if err := CheckRequirementNodes(tree, prior, resolve("CORE-1", second)); err != nil {
+		t.Errorf("a new node the resolver holds: %v, want none", err)
+	}
+	asked = nil
+	if err := CheckRequirementNodes(prior, prior, resolve("CORE-1")); err != nil || len(asked) != 0 {
+		t.Errorf("an unchanged node: %v after %d reads, want no refusal and no read", err, len(asked))
+	}
+	if err := CheckRequirementNodes(tree, prior, resolve("")); !errors.Is(err, ErrBlockPointer) || !strings.Contains(err.Error(), "no issue") {
+		t.Errorf("a document no issue holds: %v, want a refusal that says no issue holds it", err)
+	}
+}

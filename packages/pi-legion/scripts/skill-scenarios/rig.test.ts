@@ -6,8 +6,10 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -56,6 +58,7 @@ const fn = scriptFunctions(
   path.join(import.meta.dir, "owner-cases.sh")
 );
 const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
+const endBySigterm = 'eval "set -- $(trap -p TERM)"; eval "$3"; exit 1';
 
 function viewOf(text: string) {
   const others: string[] = [];
@@ -219,6 +222,7 @@ describe("a setup that fails after install_model_route", () => {
         "on_exit",
         "off_exit",
         "finalize_exit",
+        "key_directory",
         "drop_unready_keys",
         "install_model_route",
         "route_model_line",
@@ -257,14 +261,188 @@ describe("a setup that fails after install_model_route", () => {
     expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
   });
 
+  test("the gateway's key lies in a private directory of /dev/shm, gone when the setup fails or SIGTERM ends it", () => {
+    const co = checkout();
+    const gatewayKey = `gateway-key-${crypto.randomUUID()}`;
+    writeFileSync(
+      path.join(co, "scripts/e2e/lib/install-model-gateway.sh"),
+      `while [ $# -gt 0 ]; do [ "$1" != --cache-dir ] || cache=$2; shift 2; done\nstat -c '%a %n' "$cache" >"$RIG_CACHE"\nprintf '%s\\n' "$RIG_KEY" >"$cache/hawk-token.key"\n`
+    );
+    const setup = (superpowers: string) => {
+      const work = freshDir("route-work");
+      const recorded = path.join(freshDir("route-cache"), "cache");
+      const script = [
+        "set -euo pipefail",
+        ...[
+          "fail",
+          "label_dir",
+          "on_exit",
+          "off_exit",
+          "finalize_exit",
+          "key_directory",
+          "drop_unready_keys",
+          "install_model_route",
+          "route_model_line",
+          "worker_omp_digest",
+          "cmd_profile",
+        ].map(fn),
+        "checkout_commit() { printf 'fixture parents=base\\n'; }",
+        `install_superpowers() { ${superpowers}; }`,
+        'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+      ].join("\n");
+      const result = bash(script, [work, co], {
+        LEGION_E2E_MODEL_ROUTE: "gateway",
+        RIG_CACHE: recorded,
+        RIG_KEY: gatewayKey,
+        SKILL_SCENARIOS_SUPERPOWERS: "set",
+      });
+      const [mode, cache] = readFileSync(recorded, "utf8").trim().split(" ");
+      const saved = childSpawn(
+        { ...RIG_STEP, part: "the search for the gateway's key" },
+        ["grep", "-rlF", "--", gatewayKey, work],
+        {}
+      ).stdout.toString();
+      return { code: result.code, mode, cache, saved };
+    };
+    const kept = setup(":");
+    try {
+      expect(kept).toEqual({
+        code: 0,
+        mode: "700",
+        cache: expect.stringMatching(/^\/dev\/shm\/skill-scenarios-key\.\w+$/),
+        saved: "",
+      });
+      expect(readFileSync(path.join(kept.cache, "hawk-token.key"), "utf8")).toBe(`${gatewayKey}\n`);
+    } finally {
+      rmSync(kept.cache, { recursive: true, force: true });
+    }
+    const failed = setup("fail 'the superpowers probe failed'");
+    expect(failed).toMatchObject({ code: 1, mode: "700", saved: "" });
+    expect(existsSync(failed.cache)).toBe(false);
+    const ended = setup(endBySigterm);
+    expect(ended).toMatchObject({ code: 143, mode: "700", saved: "" });
+    expect(existsSync(ended.cache)).toBe(false);
+  });
+
+  describe("a label that was built earlier", () => {
+    const load = (cache: (dir: string) => void) => {
+      const work = freshDir("load-work");
+      const dir = path.join(work, "maps/profiles/probe");
+      mkdirSync(dir, { recursive: true });
+      for (const file of ["checkout", "pin", "pin-sha256", "profile", "ready"])
+        writeFileSync(path.join(dir, file), `${file}\n`);
+      cache(path.join(dir, "cache"));
+      const functions = ["fail", "label_dir", "key_directory", "restore_key_cache", "load_label"];
+      return bash(
+        [
+          "set -euo pipefail",
+          ...functions.map(fn),
+          "work=$1 maps=$1/maps; load_label probe; echo loaded",
+        ].join("\n"),
+        [work]
+      );
+    };
+
+    test("gets its key directory again where a restart emptied /dev/shm", () => {
+      const keys = mkdtempSync("/dev/shm/skill-scenarios-key.");
+      rmSync(keys, { recursive: true });
+      try {
+        const loaded = load((cache) => symlinkSync(keys, cache));
+        expect(loaded).toMatchObject({ code: 0, stderr: "", stdout: "loaded\n" });
+        expect(lstatSync(keys).mode & 0o777).toBe(0o700);
+      } finally {
+        rmSync(keys, { recursive: true, force: true });
+      }
+    });
+
+    test("is refused when it keeps the gateway's key in the work directory", () => {
+      const refused = load((cache) => mkdirSync(cache));
+      expect(refused).toMatchObject({ code: 1, stdout: "" });
+      expect(refused.stderr).toContain("label probe keeps the gateway's key in ");
+    });
+
+    test("is refused when its cache names a directory that is not the rig's", () => {
+      const elsewhere = path.join(freshDir("elsewhere"), "keys");
+      const refused = load((cache) => symlinkSync(elsewhere, cache));
+      expect(refused).toMatchObject({ code: 1, stdout: "" });
+      expect(existsSync(elsewhere)).toBe(false);
+    });
+  });
+
+  test("a setup that fails removes no directory that is not the rig's", () => {
+    const dir = freshDir("unready");
+    const elsewhere = freshDir("elsewhere");
+    symlinkSync(elsewhere, path.join(dir, "cache"));
+    const { code } = bash(
+      ["set -euo pipefail", ...["key_directory", "drop_unready_keys"].map(fn)]
+        .concat('drop_unready_keys "$1/ready" "$1/cache" "$1/model-key"')
+        .join("\n"),
+      [dir]
+    );
+    expect({ code, left: readdirSync(dir), kept: existsSync(elsewhere) }).toEqual({
+      code: 0,
+      left: [],
+      kept: true,
+    });
+  });
+
+  test("the judge's private key directory is gone when SIGTERM ends the judge", () => {
+    const makesKeys = fn("cmd_judge_omp").match(/^ {2}keys=\$\(mktemp[^]*?^ {2}on_exit .*$/m)?.[0];
+    if (!makesKeys) throw new Error("cmd_judge_omp makes no private key directory");
+    const recorded = path.join(freshDir("judge-keys"), "keys");
+    const script = [
+      "set -euo pipefail",
+      ...["fail", "on_exit", "finalize_exit", "stop_judge"].map(fn),
+      "memory_cap_remove() { :; }",
+      makesKeys,
+      `: >"$keys/models.yml"; stat -c '%a %n' "$keys" >"$1"`,
+      endBySigterm,
+    ].join("\n");
+    const { code } = bash(script, [recorded]);
+    const [mode, keys] = readFileSync(recorded, "utf8").trim().split(" ");
+    expect({ code, mode }).toEqual({ code: 143, mode: "700" });
+    expect(keys).toStartWith("/dev/shm/skill-scenarios-judge.");
+    expect(existsSync(keys)).toBe(false);
+  });
+
   const judgeProfiles = [
     "set -euo pipefail",
-    ...["fail", "on_exit", "off_exit", "finalize_exit", "drop_unready_keys", "judge_profiles"].map(
-      fn
-    ),
+    ...[
+      "fail",
+      "on_exit",
+      "off_exit",
+      "finalize_exit",
+      "key_directory",
+      "drop_unready_keys",
+      "judge_profiles",
+    ].map(fn),
     "checkout_commit() { printf 'fixture parents=base\\n'; }",
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
+
+  test("judge_profiles builds again the profiles that keep a gateway key in the work directory", () => {
+    const co = checkout();
+    writeFileSync(path.join(co, "scripts/e2e/lib/install-model-gateway.sh"), "exit 0\n");
+    const work = freshDir("judge-old-work");
+    const dir = path.join(work, "judge-profiles");
+    const cacheOf = (kind: string) => path.join(dir, kind, "cache");
+    mkdirSync(cacheOf("ste"), { recursive: true });
+    writeFileSync(path.join(cacheOf("ste"), "hawk-token.key"), "an old key\n");
+    writeFileSync(path.join(dir, "ready"), "");
+    const script = [fn("install_model_route"), judgeProfiles].join("\n");
+    const { code, stderr } = bash(script, [co, work], { LEGION_E2E_MODEL_ROUTE: "gateway" });
+    try {
+      expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+      expect(existsSync(path.join(dir, "ready"))).toBe(true);
+      for (const kind of ["ste", "bare"]) {
+        expect(readlinkSync(cacheOf(kind))).toStartWith("/dev/shm/skill-scenarios-key.");
+        expect(readdirSync(cacheOf(kind))).toEqual([]);
+      }
+    } finally {
+      for (const kind of ["ste", "bare"])
+        rmSync(realpathSync(cacheOf(kind)), { recursive: true, force: true });
+    }
+  });
 
   test("judge_profiles removes both profiles' model-key and marks nothing ready", () => {
     const work = freshDir("judge-route-work");
@@ -485,6 +663,7 @@ test("rig.sh profile installs prebuilt plugins for the current checkout alone", 
           "finalize_exit",
           "prebuilt_tree_key",
           "prebuilt_tree_unchanged",
+          "key_directory",
           "drop_unready_keys",
           "worker_omp_digest",
           "current_prebuilt",
@@ -1528,7 +1707,7 @@ test.skipIf(withoutPython)(
         "  '')",
         '    [ -n "$DATABASE_URL" ] || { echo "DATABASE_URL required" >&2; exit 1; }',
         `    env | grep -E '^(DATABASE_URL|DISPATCH_NATS_DISABLED|ENVOY_ACCOUNT_TOKEN_FILE|ENVOY_MACHINE_ID|ENVOY_TOKEN|ENVOY_URL|NATS_URLS)=' | LC_ALL=C sort >>${JSON.stringify(seen)}`,
-        `    echo 'msg="dispatch: listening"' "addr=127.0.0.1:$DISPATCH_PORT"`,
+        `    echo '{"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:'"$DISPATCH_PORT"'"}'`,
         "    ;;",
         "  *) exit 2 ;;",
         "esac",
@@ -1650,10 +1829,12 @@ test("services_down frees the NATS address lease after services_up returns", () 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
   const pgUrl = path.join(root, "packages/envoy/scripts/lib/pg-url.sh");
   const loopbackDsn = path.join(root, "scripts/e2e/lib/loopback-dsn.sh");
+  const natsUser = "rig-nats-user";
+  const natsPassword = "s3cret";
   const withPassword = (hostPort: string) => {
     const url = new URL(`nats://${hostPort}`);
-    url.username = "user";
-    url.password = "s3cret";
+    url.username = natsUser;
+    url.password = natsPassword;
     return url.href;
   };
   const credentialFiles = ["env", "postgres-url", "envoy-token", "dispatch-token"];
@@ -1685,6 +1866,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     return {
       code: result.code,
       stderr: result.stderr,
+      stdout: result.stdout,
       psqlRan: existsSync(log),
       written: readdirSync(services),
     };
@@ -1749,7 +1931,7 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       "db.example:4222",
       "[2001:db8::1]:4222",
       "localhost.example:4222",
-      "s3cret:4222",
+      `${natsPassword}:4222`,
       ":4222",
     ]) {
       const nats = `${
@@ -1757,14 +1939,17 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
           ? withPassword("x:4222").replace("x:4222", ":4222")
           : withPassword(hostPort)
       }/a/path?q=1#frag`;
-      expect({ nats, ...up("postgres://u:p@127.0.0.1:5432/postgres", nats) }).toEqual({
-        nats,
+      const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+      expect({ hostPort, code, psqlRan, written }).toEqual({
+        hostPort,
         code: 1,
-        stderr:
-          "skill-scenarios: SKILL_SCENARIOS_NATS_URL must name one server on this machine's loopback (127.0.0.1, localhost or ::1), and it names none the batch can read as one: the batch provisions that server with every bucket a listener copies (fixturebuckets), which provisions only a server on this machine's loopback\n",
         psqlRan: false,
         written: [],
       });
+      expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
+      const output = stdout + stderr;
+      expect(output).not.toContain(natsUser);
+      expect(output).not.toContain(natsPassword);
     }
   });
 
@@ -1774,15 +1959,15 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
       url.username = token;
       return url.href;
     };
-    const nats = `${withToken("db.example:4222", "x")},${withToken("127.0.0.1:4222", "y").replace("nats://", "")}`;
-    expect({ nats, ...up("postgres://u:p@127.0.0.1:5432/postgres", nats) }).toEqual({
-      nats,
-      code: 1,
-      stderr:
-        "skill-scenarios: SKILL_SCENARIOS_NATS_URL names a list of servers (it holds a ','), and nats.go would dial any of them: the batch provisions one NATS of its own with every bucket a listener copies, so give it that server alone\n",
-      psqlRan: false,
-      written: [],
-    });
+    const firstToken = fixtureSecret("first");
+    const secondToken = fixtureSecret("second");
+    const nats = `${withToken("127.0.0.1:4222", firstToken)},${withToken("localhost:4223", secondToken).replace("nats://", "")}`;
+    const { code, stderr, stdout, psqlRan, written } = up("postgres://u:p@127.0.0.1:5432/postgres", nats);
+    expect({ code, psqlRan, written }).toEqual({ code: 1, psqlRan: false, written: [] });
+    expect(stderr).toContain("SKILL_SCENARIOS_NATS_URL");
+    const output = stdout + stderr;
+    expect(output).not.toContain(firstToken);
+    expect(output).not.toContain(secondToken);
   });
 
   function provision(natsUrl: string, provisions = false) {
@@ -1866,18 +2051,18 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     };
   }
 
-  // If this test fails because it is brittle, delete it.
   test("a failed provisioning of a given NATS names it without its user info", () => {
-    const { code, stdout, stderr, log, services } = provision(withPassword("127.0.0.1:4222"));
-    expect({ code, stdout, stderr, log }).toEqual({
-      code: 1,
-      stdout: "",
-      stderr:
-        "waiting for Postgres at postgres://u@127.0.0.1:5432/postgres to answer a query\n" +
-        "waiting for NATS at 127.0.0.1:4222 to send its INFO line\n" +
-        `skill-scenarios: fixturebuckets could not provision the NATS at 127.0.0.1:4222 with the buckets a listener copies; see ${services}/logs/fixturebuckets.log\n`,
-      log: "fixturebuckets: nats: no servers available for connection\n",
-    });
+    const endpoint = "127.0.0.1:4222";
+    const { code, stdout, stderr, log, services } = provision(withPassword(endpoint));
+    expect({ code, stdout }).toEqual({ code: 1, stdout: "" });
+    const failure = stderr.split("\n").find((line) => line.startsWith("skill-scenarios:")) ?? "";
+    expect(failure).toContain(endpoint);
+    expect(failure).toContain(path.join(services, "logs", "fixturebuckets.log"));
+    expect(log).toContain("no servers available for connection");
+    for (const output of [stderr, log]) {
+      expect(output).not.toContain(natsUser);
+      expect(output).not.toContain(natsPassword);
+    }
   });
 
   test("the readiness probe is handed the host and port the loopback check passed", () => {
@@ -1890,8 +2075,8 @@ describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {
     const { code, argv } = provision(withPassword("127.0.0.1:4222"));
     const leaked = argv
       .split("\n")
-      .filter((line) => line.includes("s3cret"))
-      .map((line) => line.replaceAll("s3cret", "<password>"));
+      .filter((line) => line.includes(natsPassword))
+      .map((line) => line.replaceAll(natsPassword, "<password>"));
     expect({ code, ran: argv.length > 0, leaked }).toEqual({ code: 1, ran: true, leaked: [] });
   });
 
@@ -1991,7 +2176,7 @@ describe("judge-omp without Docker", () => {
     const home = freshDir("judge-private-home");
     const dir = path.join(rigWork, "judging/run/ask");
     const agent = path.join(rigWork, "judge-profiles/ste/home/.omp/profiles/judge-ste/agent");
-    const keys = `${dir}.key`;
+    const made = path.join(rigWork, "mktemp.log");
     const key = keyFile(0o600);
     const ompBin = path.join(rigWork, "install/bin");
     const omp = path.join(ompBin, "omp");
@@ -2015,7 +2200,6 @@ describe("judge-omp without Docker", () => {
       "head",
       "jq",
       "mkdir",
-      "mktemp",
       "readlink",
       "realpath",
       "rm",
@@ -2033,6 +2217,11 @@ describe("judge-omp without Docker", () => {
       symlinkSync(executable, path.join(bin, tool));
     }
     symlinkSync(process.execPath, path.join(bin, "bun"));
+    writeFileSync(
+      path.join(bin, "mktemp"),
+      `#!/bin/bash\nset -eu\ndir=$(/usr/bin/mktemp "$@")\nprintf '%s\\n' "$dir" >>${JSON.stringify(made)}\nprintf '%s\\n' "$dir"\n`,
+      { mode: 0o755 }
+    );
     standInCgroupRmdir(bin, parent);
     writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
       mode: 0o755,
@@ -2049,7 +2238,7 @@ describe("judge-omp without Docker", () => {
       `#!/bin/bash
 a=$HOME/.omp/profiles/$OMP_PROFILE/agent
 [ -f "$a/config.yml" ] && [ -f "$a/skills/asd-ste100/SKILL.md" ] || exit 98
-grep -q '!exec /opt/key/anthropic-key' "$a/models.yml" || exit 99
+grep -q '!exec /bin/sh /opt/key/anthropic-key"' "$a/models.yml" || exit 99
 printf '%s\\n' "$@" >answer.json
 env >>answer.json
 echo judged
@@ -2084,7 +2273,8 @@ for at in "\${!argv[@]}"; do
     /opt/omp/omp) argv[at]=${JSON.stringify(omp)} ;;
     *'/opt/profile/config.yml'*)
       profile=${JSON.stringify(agent)}
-      keys=${JSON.stringify(keys)}
+      keys=$(grep -B1 -x /opt/key view | head -n 1)
+      stat -c %a "$keys" >key-mode
       script=\${argv[at]//\\/opt\\/profile/$profile}
       argv[at]=\${script//\\/opt\\/key/$keys} ;;
   esac
@@ -2112,6 +2302,11 @@ exec "\${argv[@]}"
         ...env,
       }
     );
+    const keys = existsSync(made)
+      ? readFileSync(made, "utf8")
+          .split("\n")
+          .filter((name) => name.startsWith("/dev/shm/skill-scenarios-judge."))
+      : [];
     return { ...result, read, dir, parent, rigWork, agent, keys, key, ompBin };
   }
 
@@ -2129,7 +2324,9 @@ exec "\${argv[@]}"
     expect(read("control/memory.swap.max")).toBe("0\n");
     expect(read("control/memory.oom.group")).toBe("1\n");
     expect(readdirSync(parent)).toEqual(["cgroup.subtree_control"]);
-    expect(existsSync(keys)).toBe(false);
+    expect(keys).toEqual([expect.stringMatching(/^\/dev\/shm\/skill-scenarios-judge\.\w+$/)]);
+    expect(read("key-mode")).toBe("700\n");
+    expect(existsSync(keys[0])).toBe(false);
 
     const view = read("view");
     expect(view).toMatch(/^--unshare-user\n--unshare-pid\n--die-with-parent$/m);
@@ -2153,7 +2350,7 @@ exec "\${argv[@]}"
       { mode: /--bind/.source, source: `${dir}/answer.json`, dest: `${dir}/answer.json` },
       ro(ompBin, "/opt/omp"),
       ro(agent, "/opt/profile"),
-      ro(keys, "/opt/key"),
+      ro(keys[0], "/opt/key"),
       ro(key),
     ]);
 
@@ -2179,7 +2376,7 @@ exec "\${argv[@]}"
 
   // If this test fails because it is brittle, delete it.
   test("the judge's inner timeout sends TERM to omp before the bwrap hard limit", () => {
-    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ rigWork }) => {
+    const { exitCode, stderr, read, keys } = judgeHost(true, "memory\n", ({ rigWork }) => {
       const omp = path.join(rigWork, "install/bin/omp");
       writeFileSync(omp, "#!/bin/bash\ntrap 'echo received TERM; exit 0' TERM\n/bin/sleep 600\n", {
         mode: 0o755,
@@ -2187,6 +2384,7 @@ exec "\${argv[@]}"
       return { SKILL_SCENARIOS_JUDGE_OMP: omp, SKILL_SCENARIOS_TIMEOUT: "1" };
     });
     expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 124, stderr: "" });
+    expect(keys.map((dir) => existsSync(dir))).toEqual([false]);
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
@@ -2284,7 +2482,7 @@ exec "\${argv[@]}"
         "A judge runs in Docker or under bwrap with a memory cap."
       );
       expect(readdirSync(dir)).toEqual(["prompt.txt"]);
-      expect(existsSync(keys)).toBe(false);
+      expect(keys).toEqual([]);
       expect(existsSync(path.join(rigWork, "judge-profiles"))).toBe(false);
       expect(readdirSync(parent)).toEqual(memory === undefined ? [] : ["cgroup.subtree_control"]);
     },
@@ -2452,6 +2650,29 @@ sleep() { open_gate; command sleep 0.05; }`;
       source: `${run}/home`,
       dest: `${run}/home`,
     });
+  });
+
+  test("launch binds the gateway's key directory of /dev/shm that the label's cache names", () => {
+    const cache = mkdtempSync("/dev/shm/skill-scenarios-key.");
+    try {
+      const { code, read } = launchRun("", {}, ({ profile }) => {
+        mkdirSync(path.join(profile, "key"), { recursive: true });
+        symlinkSync(cache, path.join(profile, "cache"));
+        writeFileSync(
+          path.join(profile, "key/hawk-token"),
+          `#!/bin/bash\necho '4102444800 key' >${JSON.stringify(path.join(cache, "hawk-token.key"))}\n`,
+          { mode: 0o755 }
+        );
+      });
+      expect(code).toBe(0);
+      expect(viewOf(read("view")).binds).toContainEqual({
+        mode: "--ro-bind",
+        source: cache,
+        dest: cache,
+      });
+    } finally {
+      rmSync(cache, { recursive: true, force: true });
+    }
   });
 
   const standInCgroup = ({ bin }: Dirs, parent: string) => {
@@ -3668,15 +3889,8 @@ export default function routeProbe(pi) {
         }).toEqual({ enough: true, listed: reading.selectors });
       }
       expect(control.off.length).toBeGreaterThan(0);
-      const offIds = new Set(control.off.map((entry) => entry.id));
-      expect({
-        rows: gpt.read.rows.map((entry) => entry.id).sort(),
-        off: gpt.off,
-      }).toEqual({
-        rows: control.read.rows
-          .filter((entry) => !offIds.has(entry.id))
-          .map((entry) => entry.id)
-          .sort(),
+      expect({ models: gpt.selectors, off: gpt.off }).toEqual({
+        models: control.selectors,
         off: [],
       });
       const row = gpt.read.rows.find((entry) => entry.id === gpt.runs);

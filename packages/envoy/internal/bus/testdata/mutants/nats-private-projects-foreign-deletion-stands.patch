@@ -1,0 +1,15 @@
+# nats-private-projects-foreign-deletion-stands: a deletion by hand that the leader gives stays, so a reader that takes only Dispatch's own deletions refuses the whole list without an end.
+# package: ./envoybus/
+# must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_hand/a_public_project
+# must fail: TestADeletionThatDispatchDidNotWriteIsAnsweredByTheDatabase/by_hand/no_project_of_the_database
+--- a/packages/envoy/internal/bus/private_projects_writer.go
++++ b/packages/envoy/internal/bus/private_projects_writer.go
+@@ -527,7 +527,7 @@
+ 	}
+ 	var unproven []string
+ 	for i, project := range given {
+-		if !own[i] {
++		if false && !own[i] {
+ 			unproven = append(unproven, project)
+ 		}
+ 	}

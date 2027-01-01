@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"html"
@@ -115,6 +116,11 @@ var (
 func onwardAddress(t *testing.T, start *httptest.ResponseRecorder, host string) *url.URL {
 	t.Helper()
 	requirePageHeaders(t, "the link start's page", host, start, framedByNoSite)
+	return onwardDestination(t, start)
+}
+
+func onwardDestination(t *testing.T, start *httptest.ResponseRecorder) *url.URL {
+	t.Helper()
 	refresh, link := onwardRefresh.FindStringSubmatch(start.Body.String()), onwardLink.FindStringSubmatch(start.Body.String())
 	if start.Code != http.StatusOK || start.Header().Get("Referrer-Policy") != "no-referrer" || start.Header().Get("Cache-Control") != "no-store" ||
 		refresh == nil || link == nil || refresh[1] != link[1] {
@@ -161,6 +167,9 @@ func TestBrowserPrincipalTheLinkStartBindsItsStateAndFlowToTheInitiatingPrincipa
 	if flow.Email != linkEmail || flow.Issuer != linkPrincipal.Issuer || flow.Subject != linkPrincipal.Subject ||
 		flow.Generation == nil || *flow.Generation != linkGeneration || flow.Origin != linkOrigin || flow.Nonce == "" || flow.Verifier == "" {
 		t.Errorf("the flow binds %+v, want %s, %+v, generation %d and %s", flow, linkEmail, linkPrincipal, linkGeneration, linkOrigin)
+	}
+	if drawn, err := base64.RawURLEncoding.DecodeString(flow.Nonce); err != nil || len(drawn) != 24 {
+		t.Errorf("the flow's nonce decodes to %d bytes (%v), want 24 bytes of base64url", len(drawn), err)
 	}
 	lifetime := int64(linkFlowLifetimes)
 	if flow.Exp < before.Unix()+lifetime || flow.Exp > after.Unix()+lifetime {

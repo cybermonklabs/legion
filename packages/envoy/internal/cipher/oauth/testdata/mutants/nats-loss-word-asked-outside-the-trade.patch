@@ -1,0 +1,14 @@
+# nats-loss-word-asked-outside-the-trade: the question for the word member does not belong to the trade's decision and compares no counts, so a remembered answer from before a loss gives a new token the word full.
+# package: ./internal/cipher/oauth/
+# must fail: TestNoTokenAfterALossSaysThatItsPersonIsFull
+--- a/packages/envoy/internal/cipher/oauth/member_word.go
++++ b/packages/envoy/internal/cipher/oauth/member_word.go
+@@ -36,7 +36,7 @@
+ 		logNoWord(ctx, decided.Session, "this broker has neither Dispatch to ask for the member kind of a person nor a Workspace domain to go by (BROKER_PROJECT_ACCESS_URL, BROKER_SIGNIN_DOMAIN)")
+ 		return "", nil
+ 	}
+-	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
++	read, cancel := projectaccess.ReadContext(projectaccess.EndedWithToken(context.Background()), readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+ 	member, err := p.exchange.Member(read, person)
+ 	cancel()
+ 	switch {

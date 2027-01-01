@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -65,8 +66,8 @@ func (rig *LiveSocketRig) HubOnClock(fake *clocktest.Fake) *HubRig {
 	return hub
 }
 
-func DeliverySubscribe(sub string, view core.DeliveryLiveView) api.LiveSubscribe {
-	return api.LiveSubscribe{Type: "subscribe", Sub: sub, View: core.LiveView{DeliveryLiveView: view}}
+func DeliverySubscribe(sub string, view core.DeliveryLiveView) access.LiveSubscribe {
+	return access.LiveSubscribe{Type: "subscribe", Sub: sub, View: core.LiveView{DeliveryLiveView: view}}
 }
 
 func (rig *LiveSocketRig) Sockets(t *testing.T, n int) []*core.LiveSocketForTest {
@@ -294,12 +295,6 @@ func (c *SocketClient) Event(t *testing.T, sub string) core.LiveEventFrame {
 	return event
 }
 
-func (c *SocketClient) Quiet(t *testing.T, within time.Duration, why, what string) {
-	t.Helper()
-	testwait.Span(t, within, why)
-	c.SentNothingUnread(t, what)
-}
-
 func (c *SocketClient) SentNothingUnread(t *testing.T, what string) {
 	t.Helper()
 	for {
@@ -384,13 +379,13 @@ func DecodeSocketFrame(t *testing.T, data []byte) any {
 	case "heartbeat":
 		return apitest.DecodeSocketFrameAs[core.LiveHeartbeat](t, data)
 	case "events_start":
-		return apitest.DecodeSocketFrameAs[api.LiveEventsStart](t, data)
+		return apitest.DecodeSocketFrameAs[access.LiveEventsStart](t, data)
 	case "event":
 		return apitest.DecodeSocketFrameAs[core.LiveEventFrame](t, data)
 	case "agent":
 		return apitest.DecodeSocketFrameAs[core.LiveAgentFrame](t, data)
 	case "ended":
-		return apitest.DecodeSocketFrameAs[api.LiveEnded](t, data)
+		return apitest.DecodeSocketFrameAs[access.LiveEnded](t, data)
 	}
 	t.Fatalf("a frame of no known type: %.200s", data)
 	return nil

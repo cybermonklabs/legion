@@ -98,3 +98,4 @@ The flag `-update-stored-formats` writes this build's answers there, and `go tes
 `Dispatch-Caller` describes the current request's credential, not the stored format; `internal/dispatch/routes/caller_header_test.go` checks it against the same credential's identity read.
 The test stores the three rows over the versions a server of its own writes, reads them through the reads that `answers.json` names, and writes each id and time the server makes as a placeholder; it compares every other member of each answer whole.
 For each ask entry of `f03` to `f29`, the expected answer holds `question_document`, the document that the reader resolves the ask's text against.
+For each `spec-form` entry, the expected `Link` header names the route's successor, `GET /api/v2/artifacts/{id}/spec-form`.

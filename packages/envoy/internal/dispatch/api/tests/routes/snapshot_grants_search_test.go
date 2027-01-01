@@ -3,25 +3,64 @@
 package routes_test
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
 	snapshotSearchWord   = "Snapshotwort"
 	snapshotSearchSecret = "Quillfeather"
 )
+
+type stagesReaders struct {
+	*apitest.BetweenTheStagesReads
+	mu   sync.Mutex
+	kept []model.Viewer
+}
+
+func (s *stagesReaders) arm() {
+	s.mu.Lock()
+	s.kept = nil
+	s.mu.Unlock()
+	s.Armed.Store(true)
+}
+
+func (s *stagesReaders) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	if kept := access.KeptReaders(ctx); len(kept) > len(s.kept) {
+		s.kept = kept
+	}
+	s.mu.Unlock()
+	return s.BetweenTheStagesReads.TraceQueryStart(ctx, conn, data)
+}
+
+func (s *stagesReaders) see(project string) (sees []bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, reader := range s.kept {
+		sees = append(sees, slices.Contains(reader.Sees, project))
+	}
+	return sees
+}
 
 func newSnapshotSearchRig(t *testing.T, hook *apitest.AfterTheViewerRead, meaning bool) (rig *testserver.PrivateProjectRig, seen, taken string) {
 	t.Helper()
@@ -93,6 +132,115 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 	}
 }
 
+// A search that names only projects its reader may not see answers as one of a project that does not
+// exist, on the read of what the reader sees at the request's start, and runs no step. Where the
+// project is given to the reader after that read, the answer still holds nothing, and the next one
+// holds all: the issue that its words find and the one that only its meaning finds. Where it is taken
+// after that read, the search runs, and its own snapshot holds both back.
+func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
+	t.Parallel()
+	const byMeaning, missing, inTitle = "A lantern for the harbour", "MISSING", "orrery"
+	for _, search := range []struct {
+		name, path string
+		beside     []string
+		past       bool
+	}{
+		{"v1 search", "/api/v1/search", nil, false},
+		{"v1 search results", "/api/v1/search/results", nil, false},
+		{"v2 search results", "/api/v2/search-results", nil, false},
+		{"v2 search results, beside a project of no name it knows", "/api/v2/search-results", []string{"NONESUCH"}, false},
+		{"v1 search at a past time", "/api/v1/search", nil, true},
+	} {
+		t.Run(search.name, func(t *testing.T) {
+			t.Parallel()
+			hook := &apitest.AfterTheViewerRead{}
+			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
+				snapshotSearchWord: apitest.QueryVector(), byMeaning: apitest.AngledVector(0.9, 2),
+			}}
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+				Tracer: hook, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder},
+			})
+			apitest.SeedSnapshotReader(t, rig.Database)
+			wordsFind := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" "+inTitle, nil)
+			meaningFinds := rig.Issue(t, apitest.PrivateTestProject, byMeaning, nil)
+			rig.MakePrivate(t)
+			apitest.ProcessAllPending(t, rig.Database, embedder)
+			testserver.AwaitQuietDatabase(t, rig.Database, false)
+			at := func(path string) string { return path }
+			if search.past {
+				cut := apitest.DatabaseCut(t, rig.Database)
+				apitest.FillTextVersionsPast(t, rig.Database, cut)
+				at = func(path string) string { return testserver.WithAsOf(t, path, cut) }
+			}
+			ask := func(words, project string, kinds ...string) (answer string, steps []string) {
+				t.Helper()
+				path := at(search.path + "?" + url.Values{"q": {words}, "project": append([]string{project}, search.beside...), "kind": kinds}.Encode())
+				response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), apitest.SnapshotReader))
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s as %s: %d %s", path, apitest.SnapshotReader, response.Code, response.Body.String())
+				}
+				fields := apitest.DecodeBody[map[string]any](t, response)
+				for _, own := range []string{"took_ms", "search_id", "filters"} {
+					delete(fields, own)
+				}
+				rest, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testserver.AwaitBackgroundWrites(t, rig.Served)
+				records := testserver.SearchRecordsWhere(t, rig.Database, "words = $1", words)
+				for _, step := range records[len(records)-1].Steps {
+					steps = append(steps, step.Name)
+				}
+				return string(rest), steps
+			}
+			during := func(act func()) (answer string, steps []string) {
+				t.Helper()
+				hook.Act = act
+				hook.Ran.Store(false)
+				hook.Armed.Store(true)
+				answer, steps = ask(snapshotSearchWord, apitest.PrivateTestProject)
+				if !hook.Ran.Load() {
+					t.Fatal("the search read nothing of what its reader sees, so nothing changed after that read")
+				}
+				return answer, steps
+			}
+
+			none, steps := ask(snapshotSearchWord, missing)
+			if len(steps) != 0 {
+				t.Errorf("a search of a project that does not exist runs %q, want no step", steps)
+			}
+			if answer, steps := ask(snapshotSearchWord, apitest.PrivateTestProject); answer != none || len(steps) != 0 {
+				t.Errorf("a search of a project its reader may not see runs %q and answers\n%s\nwant no step and the answer for a project that does not exist\n%s", steps, answer, none)
+			}
+			if answer, steps := ask(wordsFind, apitest.PrivateTestProject, "issue"); strings.Contains(answer, inTitle) || len(steps) != 0 {
+				t.Errorf("a search of a project its reader may not see for the key of its issue runs %q and answers\n%s\nwant no step and nothing found", steps, answer)
+			}
+			answer, steps := during(func() {
+				apitest.AccessWrite(t, rig.Database, "give the project to every member", func(tx pgx.Tx) error {
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPublic,
+						model.Actor{Kind: "user", ID: apitest.BrokerTestPerson})
+					return err
+				})
+			})
+			if answer != none || len(steps) != 0 {
+				t.Errorf("a search whose reader is given the project after its first read runs %q and answers\n%s\nwant no step and\n%s", steps, answer, none)
+			}
+			if answer, steps = ask(snapshotSearchWord, apitest.PrivateTestProject); !strings.Contains(answer, wordsFind) || !strings.Contains(answer, meaningFinds) ||
+				strings.Contains(answer, `"degraded"`) || !slices.Contains(steps, searchkit.SearchStepEmbedForTest) {
+				t.Errorf("the next search runs %q and answers %s, want %s, which its words find, and %s, which its meaning finds, and no mark", steps, answer, wordsFind, meaningFinds)
+			}
+			if answer, steps := ask(wordsFind, apitest.PrivateTestProject, "issue"); !strings.Contains(answer, inTitle) || len(steps) == 0 {
+				t.Errorf("the search for the key of that issue runs %q and answers %s once the project is open, want %s found", steps, answer, wordsFind)
+			}
+			answer, steps = during(func() { apitest.TakeProjectFromTheReader(t, rig.Database, rig.Deps.Events, apitest.PrivateTestProject) })
+			if strings.Contains(answer, wordsFind) || strings.Contains(answer, meaningFinds) || !slices.Contains(steps, searchkit.SearchStepStatementForTest) {
+				t.Errorf("a search whose reader loses the project after its first read runs %q and answers %s, want it to run and to hold neither %s nor %s", steps, answer, wordsFind, meaningFinds)
+			}
+		})
+	}
+}
+
 // A related check holds the rows it offers to the grants of the transaction each of its stages
 // reads them in (snapshotViewerOf in relatedKeywordSearch and relatedMeaningSearch): the reader
 // loses PRIV between the sight gate's read of what it sees and the check's transactions, and the
@@ -135,9 +283,9 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 				t.Fatalf("%s as %s: %d %s, want 200", check.path, apitest.SnapshotReader, response.Code, response.Body.String())
 			}
 			made := apitest.DecodeBody[displaymodel.Suggestions](t, response)
-			if made.Outcome != core.RelatedNoneForTest {
+			if made.Outcome != searchkit.RelatedNoneForTest {
 				t.Errorf("%s as %s answered outcome %q, want %q, a check made that offers nothing: %s",
-					check.path, apitest.SnapshotReader, made.Outcome, core.RelatedNoneForTest, response.Body.String())
+					check.path, apitest.SnapshotReader, made.Outcome, searchkit.RelatedNoneForTest, response.Body.String())
 			}
 			if made.SearchQuery != "" {
 				t.Errorf("%s as %s searched for %q, want no word: the words are counted over the rows of %s, which the reader lost before the check's transactions",
@@ -188,7 +336,7 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 	t.Parallel()
 	t.Run("the check's own project", func(t *testing.T) {
 		t.Parallel()
-		hook := &apitest.BetweenTheStagesReads{Acted: make(chan struct{})}
+		hook := &stagesReaders{BetweenTheStagesReads: &apitest.BetweenTheStagesReads{Acted: make(chan struct{})}}
 		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Embedder: &apitest.FakeEmbedder{}, Clock: clocktest.Held()})
 		apitest.SeedSnapshotReader(t, rig.Database)
 		taken := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" orrery "+snapshotSearchSecret, nil)
@@ -198,15 +346,18 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		path := "/api/v2/projects/" + apitest.PrivateTestProject + "/related-searches"
 		body := map[string]any{"title": snapshotSearchWord + " orrery", "text": snapshotSearchWord + " orrery drift"}
 
-		hook.Armed.Store(true)
+		hook.arm()
 		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
 		hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &takeErr)
+		if sees := hook.see(apitest.PrivateTestProject); !slices.Equal(sees, []bool{true, false}) {
+			t.Errorf("%s as %s kept readers of whom %v see %s, want the keyword stage's and then the meaning stage's", path, apitest.SnapshotReader, sees, apitest.PrivateTestProject)
+		}
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s as %s: %d %s, want 200", path, apitest.SnapshotReader, response.Code, response.Body.String())
 		}
-		if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Search != core.RelatedMeaningAndKeywordsForTest || made.Outcome != core.RelatedNoneForTest {
+		if made := apitest.DecodeBody[displaymodel.Suggestions](t, response); made.Search != searchkit.RelatedMeaningAndKeywordsForTest || made.Outcome != searchkit.RelatedNoneForTest {
 			t.Errorf("%s as %s answered search %q, outcome %q, want %q and %q, the meaning stage's answer offering nothing: %s",
-				path, apitest.SnapshotReader, made.Search, made.Outcome, core.RelatedMeaningAndKeywordsForTest, core.RelatedNoneForTest, response.Body.String())
+				path, apitest.SnapshotReader, made.Search, made.Outcome, searchkit.RelatedMeaningAndKeywordsForTest, searchkit.RelatedNoneForTest, response.Body.String())
 		}
 		for _, secret := range []string{taken, snapshotSearchSecret} {
 			if strings.Contains(response.Body.String(), secret) {
@@ -246,9 +397,9 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
 		hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &takeErr)
 		got := apitest.CrossRouteSuggestions(t, path+" as "+apitest.SnapshotReader, response)
-		if got.Search != core.RelatedMeaningAndKeywordsForTest {
+		if got.Search != searchkit.RelatedMeaningAndKeywordsForTest {
 			t.Fatalf("%s as %s answered search %q, want %q: only the meaning stage's answer offers other projects' questions",
-				path, apitest.SnapshotReader, got.Search, core.RelatedMeaningAndKeywordsForTest)
+				path, apitest.SnapshotReader, got.Search, searchkit.RelatedMeaningAndKeywordsForTest)
 		}
 		if len(got.OtherProjects) != 0 {
 			t.Errorf("%s as %s, who lost %s after the cross-project leg read its grants, was offered %+v, want nothing",
@@ -274,7 +425,7 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 // open. The owner's check after that says answered, the control that the answer was written.
 func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
 	t.Parallel()
-	hook := &apitest.BetweenTheStagesReads{After: core.RelatedKeywordQueryForTest, Acted: make(chan struct{})}
+	hook := &apitest.BetweenTheStagesReads{After: searchkit.RelatedKeywordQueryForTest, Acted: make(chan struct{})}
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Clock: clocktest.Held()})
 	apitest.SeedSnapshotReader(t, rig.Database)
 	ask := apitest.CreateSearchAsk(t, rig.Handler, rig.Issue(t, apitest.PrivateTestProject, "Storage planning", nil),

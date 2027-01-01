@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,10 +65,43 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 	}
 }
 
+// A committed write wakes the upkeep on its notification. The worker's tick never comes here, and
+// the title is written only once the worker's first batch has read no marks and rolled back, so
+// nothing but the wake brings the batch that applies it.
+func TestACommittedWriteWakesTheUpkeepOnItsNotification(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, false)
+	f.api(t)
+	gate := storetest.NewStatementGate()
+	through, _ := storetest.LinkedStore(t, f.Store, gate)
+	worker, hold := (&fixture{Store: through}).worker(t)
+	must(t, worker.Activate(t.Context()))
+	issue := f.create(t, "Title before the wake", "")
+	drain(t, worker, f)
+	wake := hubtest.Wakes(t, f.Store, upkeep.Channel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+
+	gate.Arm(storetest.IsRollback, func(context.Context, *pgx.Conn) {})
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := async(func() error { return worker.UnderHoldWithNoTick(ctx, hold, wake) })
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the worker to stop", stopped)
+	})
+	must(t, testwait.Receive(t, "the worker's first batch to roll back with no marks read", gate.RolledBack()))
+
+	f.title(t, issue.Key, "Title after the wake")
+	testwait.Until(t, "the worker to apply the title's marks", func() (int, bool) {
+		n := number(t, f, ownMarks, upkeep.OwnSources)
+		return n, n == 0
+	})
+	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
+}
+
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 	for _, batches := range []string{"one batch", "two batches"} {
 		t.Run(batches, func(t *testing.T) {
-			f := openFixture(t, false)
+			f := openBeforeUpkeepSwitch(t)
 			f.api(t)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -107,42 +141,49 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a satisfied edit is superseded", func(t *testing.T) {
-		f := openFixture(t, false)
-		f.api(t)
-		w, _ := f.worker(t)
-		must(t, w.Activate(t.Context()))
-		issue := f.create(t, "Original title", "The spec.")
-		drain(t, w, f)
-		original := currentText(t, f, issue.Key)
-		saveVector(t, f, issue.Key, original)
-		drain(t, w, f)
-		exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+	for _, schema := range []struct {
+		name string
+		open func(*testing.T) *fixture
+	}{
+		{"before the switch", openBeforeUpkeepSwitch},
+		{"after the switch", func(t *testing.T) *fixture { return openFixture(t, false) }},
+	} {
+		t.Run("a satisfied edit is superseded "+schema.name, func(t *testing.T) {
+			f := schema.open(t)
+			f.api(t)
+			w, _ := f.worker(t)
+			must(t, w.Activate(t.Context()))
+			issue := f.create(t, "Original title", "The spec.")
+			drain(t, w, f)
+			original := currentText(t, f, issue.Key)
+			saveVector(t, f, issue.Key, original)
+			drain(t, w, f)
+			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
 
-		f.title(t, issue.Key, "A different title")
-		b := queuedWrite(t, f, issue.Key)
-		f.title(t, issue.Key, "Original title")
-		a := queuedWrite(t, f, issue.Key)
-		a.outcome = "satisfied"
-		f.title(t, issue.Key, "The final title")
-		c := queuedWrite(t, f, issue.Key)
-		current := currentText(t, f, issue.Key)
-		storedAt := textAt(t, f, `select pending_since::text from embeddings where kind = 'issue' and id = $1`, issue.Key)
-		queuedAt := textAt(t, f, `select written_at::text from search_upkeep_marks
-			where source = 'issue_text' and key = $1 order by id desc limit 1`, issue.Key)
-		drain(t, w, f)
-		requireAudits(t, f, b, a, c)
-		if n := number(t, f, `select count(*) from embeddings where kind = 'issue' and id = $1
-			and text_snapshot = $2 and content_hash = $3 and embedded_hash = $4
-			and pending_since = $5::text::timestamptz`, issue.Key, current, hash(current), hash(original), storedAt); n != 1 {
-			t.Error("a superseded satisfied edit replaced the kept trigger's current text, hash or pending time")
-		}
-		if n := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1
-			and text_snapshot = $2 and content_hash = $3 and pending_since = $4::text::timestamptz`,
-			issue.Key, current, hash(current), queuedAt); n != 1 {
-			t.Error("the queue did not keep the final text, hash and pending time")
-		}
-	})
+			f.title(t, issue.Key, "A different title")
+			b := queuedWrite(t, f, issue.Key)
+			f.title(t, issue.Key, "Original title")
+			a := queuedWrite(t, f, issue.Key)
+			a.outcome = "satisfied"
+			f.title(t, issue.Key, "The final title")
+			c := queuedWrite(t, f, issue.Key)
+			current := currentText(t, f, issue.Key)
+			const vectorRow = `select concat_ws(' ', content_hash, embedded_hash, pending_since, text_snapshot) from embeddings where kind = 'issue' and id = $1`
+			stored := textAt(t, f, vectorRow, issue.Key)
+			queuedAt := textAt(t, f, `select written_at::text from search_upkeep_marks
+				where source = 'issue_text' and key = $1 order by id desc limit 1`, issue.Key)
+			drain(t, w, f)
+			requireAudits(t, f, b, a, c)
+			if got := textAt(t, f, vectorRow, issue.Key); got != stored {
+				t.Errorf("a superseded satisfied edit changed the vector's row from %q to %q", stored, got)
+			}
+			if n := number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1
+				and text_snapshot = $2 and content_hash = $3 and pending_since = $4::text::timestamptz`,
+				issue.Key, current, hash(current), queuedAt); n != 1 {
+				t.Error("the queue did not keep the final text, hash and pending time")
+			}
+		})
+	}
 }
 
 func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {

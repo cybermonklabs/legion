@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  More generated Dispatch API types gain the display tree that a read answers beside a stored text
+  for a caller that sends `Dispatch-Trees: 1`: `words_tree` on `GoingRunWithPlan` and `field_trees` on
+  the new `ReceiptWithTrees`, which the reads of a run's report answer. Each is optional, since the
+  route writes it only under that header. An attempt of `IssueWorkflowSnapshot` is the new
+  `WorkflowAttemptRead`, whose `report` is a `ReceiptWithTrees`.
+time: 2026-12-31T16:25:00Z
+custom:
+  Issue: INFRA-7366

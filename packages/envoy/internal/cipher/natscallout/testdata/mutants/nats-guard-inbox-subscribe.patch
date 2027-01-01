@@ -3,15 +3,7 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/added-inbox-subscribe
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -6,6 +6,7 @@
- 	"errors"
- 	"fmt"
- 	"log/slog"
-+	"slices"
- 	"strings"
- 	"time"
- 
-@@ -378,7 +379,9 @@
+@@ -499,7 +499,9 @@
  }
  
  func guard(account string, d Decision) *Refusal {

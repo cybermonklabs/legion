@@ -30,7 +30,7 @@ const WORDS = "audit";
 const MEANING = "The check that compares each ledger row with its mirror before the ledger moves.";
 const DEFINING = `Defining “${WORDS}”…`;
 const FAILED = "Dispatch could not define these words.";
-const DEFINITIONS_PATH = "/api/v1/definitions";
+const DEFINITIONS_PATH = "/api/v2/definitions";
 const BOUND_MS = 150_000;
 const WATCH_MS = 210_000;
 const RELEASE_BY_MS = WATCH_MS + 60_000;
@@ -736,6 +736,12 @@ export async function checkDefineEnds(
         lastFault?.inserts.some((insert) => insert.held)
       ) {
         heldBeforeKill = lastFault;
+        await expect
+          .poll(async () => (await definitions(seeded.askId))[0]?.finished_at, {
+            message: "(g) A stored the model's definition before it was killed",
+            timeout: 25_000,
+          })
+          .toEqual(expect.any(String));
         const committedBeforeKill = await definitions(seeded.askId);
         const firstSend = (await pageEvidence(page)).sends.find(
           (send) => send.method === "POST" && send.path === DEFINITIONS_PATH

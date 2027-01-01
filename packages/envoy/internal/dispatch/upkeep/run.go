@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,18 +55,15 @@ func (c Config) releaseBound() time.Duration {
 
 type runner struct {
 	Config
-	holder               uuid.UUID
-	warnedOlder          bool
-	afterIssueMarks      func(context.Context) error
-	beforeBatchCommit    func(context.Context) error
-	beforeActivationFill func(context.Context, pgx.Tx) error
-	beforeReconcileWrite func(context.Context) error
-	afterPendingBatch    func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
-	reconcileBatchSize   int
-	markBatchSize        int
-	markAfter            int64
-	beforeHeldRetry      func()
-	activity             string
+	runnerHooks
+	holder             uuid.UUID
+	warnedOlder        bool
+	on                 bool
+	askedAt            time.Time
+	reconcileBatchSize int
+	markBatchSize      int
+	markAfter          int64
+	activity           string
 }
 
 func Run(ctx context.Context, cfg Config) {
@@ -81,6 +77,7 @@ func Run(ctx context.Context, cfg Config) {
 		g, err := ReadGate(ctx, cfg.Leases)
 		if err == nil {
 			r.noteGate(g)
+			r.on = false
 			var hold *duty.Hold
 			hold, err = duty.TryHold(ctx, cfg.Leases, HoldName, r.holder, duty.HoldOptions{
 				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Logger: cfg.Logger,
@@ -114,6 +111,11 @@ func (r *runner) noteGate(g Gate) {
 	r.warnedOlder = unexpected
 }
 
+func (r *runner) keepGate(g Gate) {
+	r.noteGate(g)
+	r.on, r.askedAt = g.On, time.Now()
+}
+
 func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan time.Time) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
@@ -128,9 +130,13 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 	periodic := true
 	wake := r.Wake
 	for ctx.Err() == nil {
-		g, err := ReadGate(ctx, r.Leases)
+		g, err := Gate{On: true}, error(nil)
+		if !r.on {
+			if g, err = ReadGate(ctx, r.Leases); err == nil {
+				r.keepGate(g)
+			}
+		}
 		if err == nil {
-			r.noteGate(g)
 			switch {
 			case g.On:
 				var more bool
@@ -148,6 +154,9 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 			case periodic && (g.KeptTriggers && g.older || !g.marking):
 				err = r.gateOff(ctx)
 			}
+		}
+		if err != nil {
+			r.on = false
 		}
 		if errors.Is(err, duty.ErrHoldLost) {
 			return err
