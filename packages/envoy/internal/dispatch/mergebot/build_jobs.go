@@ -1,8 +1,11 @@
 package mergebot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/rand"
 	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -239,8 +242,16 @@ func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''
 
 const maxNamedTargetsBytes = 64 << 10
 
-func namedTargetsValue(named []string) string {
-	return shellQuote(strings.Join(slices.Sorted(slices.Values(named)), " "))
+func namedTargetsValue(named []string) string { return shellQuote(packTargets(named)) }
+
+func packTargets(labels []string) string {
+	var packed bytes.Buffer
+	w := gzip.NewWriter(&packed)
+	for _, label := range slices.Sorted(slices.Values(labels)) {
+		_, _ = fmt.Fprintln(w, label)
+	}
+	_ = w.Close()
+	return base64.StdEncoding.EncodeToString(packed.Bytes())
 }
 
 func (s BuildSettings) command(req buildJobRequest) string {
@@ -259,7 +270,7 @@ func (s BuildSettings) command(req buildJobRequest) string {
 		vars = append(vars, [2]string{"MB_WRITER_URL", pin.URL}, [2]string{"MB_WRITER_SHA256", pin.SHA256})
 	}
 	if len(req.Named) > 0 {
-		vars = append(vars, [2]string{"MB_TARGETS", strings.Join(slices.Sorted(slices.Values(req.Named)), " ")})
+		vars = append(vars, [2]string{"MB_TARGETS", packTargets(req.Named)})
 	}
 	var b strings.Builder
 	for _, v := range vars {

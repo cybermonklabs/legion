@@ -603,7 +603,7 @@ The result journals each test with missing output.
 If any of them is outside the targets that run again, after the base's failures are left out, the second run tests the full target list instead, also when no failed target is left to run again.
 A failed result that an earlier version recorded with only one missing output also gets a second run of the full list, because it does not list the other tests with missing output.
 So does a failed result with a failed Job that lists no failed or blocked target, as one that an earlier version recorded without those lists can be: a second run of the listed targets alone could pass while that Job's failures stay untested.
-The list goes in each Job's command, which Linux limits to 128 KiB, so a list of more than 64 KiB also gets a second run of the full list.
+The list goes in each Job's command packed (gzip, then base64), and Linux limits that command to 128 KiB, so a list that takes more than 64 KiB packed also gets a second run of the full list.
 A member that is not ready at the first run's end does not keep the others from the second run: it leaves at the second run's end, and the others take that run's result.
 The second run is the staging's next push, with the reason `second_run`, the targets in `named` and the first run's push in `named_of`; a second run of the full list has no `named`.
 Its plan Job's journal intent holds the targets, the commit and the base's full run on `main` that the first run's comparison read (`base`, absent when the bot read none) before the Job starts, and each Job of a named run tests only those targets (`MB_TARGETS`), with `--nocache_test_results`, so that a cached pass of the first run cannot stand for the second run.

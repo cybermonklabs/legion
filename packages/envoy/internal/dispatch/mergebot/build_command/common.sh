@@ -92,7 +92,7 @@ cat "$out/native" "$out/arm" >"$out/compatible"
 awk 'FILENAME == ARGV[1] { ok[$0] = 1; next } !ok[$NF] { print $NF, "incompatible" }' "$out/arm" "$out/label-kinds.other" >>"$out/dropped"
 sort -u -o "$out/dropped" "$out/dropped"
 if [[ -n ${MB_TARGETS:-} ]]; then
-	tr ' ' '\n' <<<"$MB_TARGETS" | sed '/^$/d' | sort -u >"$out/named"
+	base64 -d <<<"$MB_TARGETS" | gzip -d | sort -u >"$out/named"
 	for list in native arm; do
 		awk 'FILENAME == ARGV[1] { named[$0] = 1; next } named[$0]' "$out/named" "$out/$list" >"$out/$list.named"
 		mv "$out/$list.named" "$out/$list"
