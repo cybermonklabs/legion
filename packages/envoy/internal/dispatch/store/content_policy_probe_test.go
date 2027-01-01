@@ -369,6 +369,7 @@ func seedContentPolicyTable(t *testing.T, ctx context.Context, conn *pgx.Conn, t
 func TestContentPolicyProofDetectsHiddenRowsFromBroadenedPolicy(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	probes := seedContentPolicyProbes(t, database, map[string]bool{"messages": true})
 	probe := probes[0]
 	ctx := t.Context()

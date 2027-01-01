@@ -245,7 +245,7 @@ func TestANamedPersonsRowFindsAnItemThatARowRuleHides(t *testing.T) {
 			for _, statement := range []string{
 				`delete from user_threads where login = '` + bob + `'`,
 				`alter table graph_nodes enable row level security`,
-				`alter table asks enable row level security`,
+				`create policy hides_every_question on asks as restrictive to dispatch_app using (false)`,
 				`select set_config('dispatch.viewer_sees', 'SECRET', true), set_config('dispatch.viewer_open', 'true', true)`,
 				`set local role dispatch_app`,
 			} {

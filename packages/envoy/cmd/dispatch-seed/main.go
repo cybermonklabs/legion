@@ -204,8 +204,8 @@ type Options struct {
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
 // release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
-// need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
-// migration it runs that function's own statements alone, since the rest can refuse an older schema.
+// need and such a schema lacks (laterObjects), the seed makes and drops again. Of an object's
+// migration it runs that object's own statements alone, since the rest can refuse an older schema.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -261,6 +261,7 @@ var laterObjects = []laterObject{
 	{"view", "public.document_block_text_store", "", 20261229010500},
 	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
 	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
+	{"view", "public.ask_answers", "", 20270101000050},
 }
 
 func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
@@ -276,17 +277,21 @@ func (o laterObject) held(ctx context.Context, database *store.Store) (bool, err
 
 func (o laterObject) statements() (string, error) {
 	text, err := store.MigrationText(o.migration)
-	if err != nil || o.kind == "view" {
-		return text, err
+	if err != nil {
+		return "", err
+	}
+	beginnings := []string{"create view " + o.name + " ("}
+	if o.kind == "function" {
+		beginnings = []string{"create function " + o.name + "(", "revoke execute on function " + o.name + "("}
 	}
 	var own []string
 	for _, statement := range pgmigrate.Statements(text) {
-		if strings.HasPrefix(statement, "create function "+o.name+"(") || strings.HasPrefix(statement, "revoke execute on function "+o.name+"(") {
+		if slices.ContainsFunc(beginnings, func(beginning string) bool { return strings.HasPrefix(statement, beginning) }) {
 			own = append(own, statement)
 		}
 	}
-	if len(own) != 2 {
-		return "", fmt.Errorf("migration %d makes %s and takes it from PUBLIC in %d statements, want 2", o.migration, o.name, len(own))
+	if len(own) != len(beginnings) {
+		return "", fmt.Errorf("migration %d makes the %s %s in %d statements, want %d", o.migration, o.kind, o.name, len(own), len(beginnings))
 	}
 	return strings.Join(own, ";\n"), nil
 }

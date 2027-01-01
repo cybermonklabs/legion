@@ -35,7 +35,7 @@
 -- asserted of graph_tuples.
 create function public.item_documents(item_kind text, item text)
 returns table (owned_by uuid, part_of uuid, anchored_to uuid)
-language sql stable as $$
+language sql stable parallel safe as $$
   select (max(stated.document) filter (where stated.relation = 'owned_by'))::uuid,
     (max(stated.document) filter (where stated.relation = 'part_of'))::uuid,
     (max(stated.document) filter (where stated.relation = 'anchored_to'))::uuid
@@ -58,7 +58,7 @@ $$;
 
 create function public.comment_copies(id uuid)
 returns table (author jsonb, created_at timestamptz, artifact_id uuid, anchor_artifact_id uuid)
-language sql stable as $$
+language sql stable parallel safe as $$
   select node.made_by, node.made_at, document.owned_by, document.anchored_to
   from public.graph_nodes node
   cross join lateral public.item_documents('comment', node.id) document
@@ -67,7 +67,7 @@ $$;
 
 create function public.ask_copies(id uuid)
 returns table (author jsonb, created_at timestamptz, state text, artifact_id uuid, block_artifact_id uuid, anchor_artifact_id uuid)
-language sql stable as $$
+language sql stable parallel safe as $$
   select node.made_by, node.made_at,
     coalesce((
       select case when fact.asserted then fact.to_id end

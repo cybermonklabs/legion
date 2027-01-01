@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -152,6 +154,33 @@ func versionHashOf(t *testing.T, ctx context.Context, database *pgx.Conn, docume
 	return stored, reviewed
 }
 
+func giveStoredItemsTheirFacts(t *testing.T, databaseURL string) {
+	t.Helper()
+	database, err := store.Open(t.Context(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Pool.Close()
+	const beforeTheGraphDecides = 20270101000020
+	if err := storetest.MigrateThrough(t.Context(), database, beforeTheGraphDecides); err != nil {
+		t.Fatalf("migrate through %d: %v", beforeTheGraphDecides, err)
+	}
+	facts.LoadHandWrittenRows(t, database.Pool)
+	if _, err := database.Pool.Exec(t.Context(), `
+		select set_config('by_hand.statement_names_node_kind', 'false', true);
+		create trigger stored_item before update on comments for each row when (new.node_kind is null) execute function by_hand.give_facts();
+		create trigger stored_item before update on asks for each row when (new.node_kind is null) execute function by_hand.give_facts();
+		update comments set body = body where node_kind is null;
+		update asks set question = question where node_kind is null;
+		select by_hand.write('ask', ask_id::text, since, jsonb_build_object('kind', 'session', 'id', session_id),
+			array[('session', session_id, null, null)::by_hand.node], array[('followed_by', 'session', session_id)::by_hand.fact])
+		from ask_followers where node_kind is null;
+		update ask_followers set node_kind = 'ask', node_address = ask_id::text where node_kind is null`); err != nil {
+		t.Fatalf("give the stored items their facts, as the release before does: %v", err)
+	}
+	facts.DropHandWrittenRows(t, database.Pool)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testing.T) {
 	ctx := context.Background()
@@ -246,6 +275,7 @@ func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testi
 	}
 	stopProcess(t, previous)
 	waitNoLiveProcess(t, ctx, database)
+	giveStoredItemsTheirFacts(t, databaseURL)
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)
