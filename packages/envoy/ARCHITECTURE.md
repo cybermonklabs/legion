@@ -779,9 +779,10 @@ The four share one module, which pins their dependency versions, and one image; 
   `pmdoc.ValidDocument.Edited`, `pmdoc.BlockTexts` and `pmdoc.MarkSplits` know a block they have read by its node, so a write into that node would also make their answers stale.
   A function that writes in place, such as `pmdoc.EnsureBlockIDs`, is given a tree of the caller's own: a fresh parse, or a `Clone`.
 
-- `internal/dispatch/asks` alone writes an ask, and hands every other package what it reads of one.
+- `internal/dispatch/asks` alone writes an ask, but for its access column, `project_key`, and hands every other package what it reads of one.
   A write takes the proof that its caller holds the lock of the ask's owner (`store.OwnerLock`), and refuses the ask of any other owner, so no write forgets the lock.
   `asks.SettleAtOnce`, through which a seed of a test database writes, takes no such proof.
+  The row security triggers and the key fill write that column, as they write the access columns of a search item (the item on the search word counts, below).
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
   Who follows an ask, and whom it waits on, are read from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it, but for the two changes below.
@@ -1059,6 +1060,18 @@ The four share one module, which pins their dependency versions, and one image; 
   A trigger writes the comment's id into the row (`comment_id`), so that a build that does not know the column writes it too.
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
+
+- `internal/dispatch/graphstore` declares each kind of link and each type of node that Dispatch's Go code writes to the graph (`kinds.go`), and its writing functions take nothing else.
+  A kind that a migration writes in SQL is outside these declarations.
+  Code of another package can name a declaration but cannot make one: a Go string is no `LinkKind` and no `NodeType`, and a write that asserts a link of an empty kind, or a node of an empty type, is refused.
+  A withdrawal states nothing, so its kind is not checked.
+  `DeclaredLink` and `DeclaredType` find the declaration of a text that a request or a row holds, and give every other text the empty value.
+  Another package gives a write text that no declaration names in two cases alone.
+  `WithdrawnLink` names a stored link that the write withdraws, because a newer build can have stored a link whose kind this build does not declare.
+  `SchemaLink` names a link of a field of the installed block schema, because the store can hold a newer block schema than the build that serves it, and a save of a document that uses such a field must pass.
+  `TestEachCallerThatNamesAnUndeclaredKindIsListed` (`checks/graph-kinds`) lists each call of these two, with its function and the source of its text, and each place in `graphstore` that makes a kind or a type outside `kinds.go`.
+  Where `graphstore` reads a stored node, it takes the node's type from the row with no lookup, and a write gives the row that type again, so that a newer build's type stays.
+  The attribute of a tuple that states a value stays text.
 
 - Keep an index through the release that stops reading it, since a process of the build before may still serve beside it and read it.
   Retire it in a later release only after the deployment proves every build that needs it has stopped (`internal/dispatch/store/README.md`, "Retired indexes"); the retirement worker does not check process builds.
@@ -2570,6 +2583,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A write gives one feed to each project it touches whose controller a daemon has published: an issue created or closed, a change of an issue's own or inherited priority or of the priorities it serves, and a rename, move or deletion of a priority that an open issue serves.
   An issue below that already serves the priority some other way does not count as touched.
   A feed names only its own project's issues, and names the writer of another project's issue as the feed's system actor.
+  A feed names no strategic priority, whoever gets it: for a change of one, or of those that an issue serves, it names the issues of its project that the change touches.
+  It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
@@ -4097,6 +4112,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   With less than two minutes left it gets all that is left, without a draw; `operator` and `topology`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
 
+- One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
+  Only today's servers decide whether a copy is ready, because the same copy gives out every secret, and a fault of the new servers must not hold up its release.
+  Each set answers only servers of its own layout, because an address can lead to a server of the other set by a second name, and the rules for the new servers read no stop of today's.
+
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
   The Legion daemon and the auth service each compile the table of the daemon's consumers (`natsgrant.DaemonConsumers`) and deploy apart, so a release of the auth service with a new row comes before the daemon that opens it.
   A release that drops a row comes after the last daemon that opens it, because a daemon that is refused the create of one of its consumers does not start.
@@ -4229,6 +4248,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy with no sender produces no sender notice.
 
 - `internal/copyform` gives a message of the log the form in which every reader gets it: its id and digest, publisher, project and text, or the word that the text was too large.
+  A copy is judged two times: `route` cuts its text when it is stored, and the read service judges the stored text again when it gives it out, since the reader's rights can have changed.
+  The stored text no longer says which project recorded a check's result or holds a changed ask, because it goes to the session as it is.
+  So the copy names those projects beside its text (`source_projects`), and only where fan-out knew all of them: without the list the second look takes them for unknown and keeps none of those results and asks.
   Whoever shows a stored message takes the form from there, so a session that gets one message by mail and by a page of stored messages sees one id.
   It takes only a message that `copyrules.ReadStoredFrame` admitted, and makes a copy of no other.
   It imports no NATS and nothing of fan-out, and judges no reader: its caller says which text the reader may see.
@@ -5225,6 +5247,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A session on `native` has one list of projects at a time (`internal/cipher/sessionlist`), since its mail is copied by that list: with two at once, one program would get mail that it may not see.
   The hub's login alone stores the list, in the statement that also decides between two first logins; a token request compares and tells.
   Another list gets in once the last login by the first one is over, or sooner once a look has found no connection of the session: a refused login asks for one, and each named server has to say two times that it holds none.
+  While there are servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)), it always waits for that end.
   A finished look only permits.
   The login that brings the other list uses it up in its own statement, where the look's stamp has to be that of the row it has locked.
   The database gives the row another stamp at each login by the first list, so one at an auth process of an older release counts too, and so does one that changes neither the list's id nor its end.
@@ -5311,6 +5334,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The deletes of the login's expired rows keep no plan, for the same reason.
 
 - These ends take the connections with them within 10 seconds, where a stack names its hub's servers (`BROKER_NATS_SERVER_NAMES`): a session's path that changes or gets a new link, a pod and an account that the operator ends, a token that ends with a loss of access, a token, a credential or a person's sign-in that is revoked, a machine login that a new one replaces included, and the tokens of the instances that a session's move left.
+  A connection on servers where no look asks ([Two sets of servers](infra/docs/nats-hub.md#two-sets-of-servers)) stays until its login ends, 15 minutes at most.
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   A token and a credential get their row from the next look, since they stand in the broker's own database and the rows in the login's.
@@ -5324,6 +5348,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A path's row also names the session: a path can have had several links, and a move has ended it only once the connections by each of them are gone.
   Its age counts from the first look that finds it, which is after the commit, and never from its write: a transaction can commit long after it wrote, and a sign-in can be let in between the two.
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
+  While there are servers where no look asks, those answers finish nothing, and the row is finished 16 minutes after its find.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
 
