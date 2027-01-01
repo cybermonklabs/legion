@@ -218,6 +218,17 @@ The four share one module, which pins their dependency versions, and one image; 
   Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
 
+- When a session wakes over a handover, its sign-in reads the record of the former reader once, and notes as `former_handled` the highest number of the log that this reader has handled or has confirmed in its own mailbox.
+  Where that record cannot be read, the sign-in is `unavailable`.
+  An event of a topic has the same number of the log in each mailbox, so the session's own copy of one at or below `former_handled` says `maybe` where it would say `no`: the former reader can have handled the event in another mailbox.
+  A copy that names the session, by its address or in a mention, or that went to a role never says `maybe` for that, and a number of another log counts for nothing.
+  `maybe` is no proof: the former reader can still have an event below that number open, or may never have got it.
+  `no` is none either, since a message that the former reader had handled counts only once the service has its receipt.
+  Apart from copies that name the session, at most 16 such messages reach both agents without a word.
+  Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
+  What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
+  `former_handled` goes out once the session's own place has reached it.
+
 - A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
   What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
   Handovers count together only if they stood together: on a way of two or more each one is read a second time at the end, and a list on the way that is being written and leads elsewhere is brought to its end first.
