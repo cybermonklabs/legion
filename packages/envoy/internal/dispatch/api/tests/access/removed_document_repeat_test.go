@@ -13,20 +13,28 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// A removed document leaves no row that its repeat could be held to. The answer goes to the login that removed it, by the
-// key that it sent, and nobody else can tell a removed document from a hidden one or from one that nobody made.
+// A removed document leaves no row that its repeat could be held to. The answer goes to who removed it, by the key that
+// they sent, and nobody else can tell a removed document from a hidden one or from one that nobody made. Nor can another
+// token of the same person, although it shares the person's keys.
 func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Tracer: apitest.RequestTracer{}})
 	const owner, member, outsider = apitest.BrokerTestPerson, apitest.ListedPerson, apitest.UnlistedPerson
-	remove := func(login, id, key string) (*httptest.ResponseRecorder, []string) {
+	elsewhere := apitest.MintListingToken(t, rig.Handler, member, "the member's token for the public project", []string{apitest.BrokerTestProject})
+	within := apitest.MintListingToken(t, rig.Handler, member, "the member's token for the private project", []string{apitest.PrivateTestProject})
+	remove := func(caller, id, key string) (*httptest.ResponseRecorder, []string) {
 		t.Helper()
 		trace := &apitest.RequestTrace{}
-		request := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/artifacts/"+id, nil, login)
+		request := apitest.NewDispatchRequest(t, http.MethodDelete, "/api/v2/artifacts/"+id, nil, caller)
+		if caller == elsewhere || caller == within {
+			request.Header.Del("X-Dispatch-User")
+			request.Header.Set("Authorization", "Bearer "+caller)
+		}
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		response := rig.Serve(request.WithContext(context.WithValue(request.Context(), apitest.RequestTraceKey{}, trace)))
 		var statements []string
@@ -43,12 +51,14 @@ func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 	}
 	removed := apitest.EmptyDocument(t, rig.Handler, rig.Private.Issue, "removed.md").ID
 	standing := testserver.CreateIssueDocument(t, rig.Handler, rig.Private.Issue, "standing.md", "# Standing\n").ID
+	byToken := apitest.EmptyDocument(t, rig.Handler, rig.Private.Issue, "removed-by-a-token.md").ID
 	madeUp := uuid.NewString()
-	removal, refusal := uuid.NewString(), uuid.NewString()
+	removal, tokensRemoval, refusal := uuid.NewString(), uuid.NewString(), uuid.NewString()
 
 	// requireAlike sends one key for the removed document, for a hidden one and for one that nobody made.
 	requireAlike := func(what, login, key string) {
 		t.Helper()
+		remove(login, madeUp, uuid.NewString()) // The first use of a token is recorded, which would count as a statement more.
 		var first string
 		var asked []string
 		for _, id := range []string{madeUp, standing, removed} {
@@ -70,6 +80,10 @@ func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 
 	requireRemoved("a member removes a document", member, removed, removal, false)
 	requireRemoved("the member, who sees every project, sends the removal again", member, removed, removal, true)
+	requireAlike("another token of the member, under the key of the member's removal", elsewhere, removal)
+	requireRemoved("a token removes a document", within, byToken, tokensRemoval, false)
+	requireRemoved("the token sends its removal again", within, byToken, tokensRemoval, true)
+	requireRemoved("the token's person sends it again at their own sign-in", member, byToken, tokensRemoval, true)
 	requireAlike("an outsider, under the key of the member's removal", outsider, removal)
 	requireAlike("an outsider, under a key of their own", outsider, uuid.NewString())
 	for what, key := range map[string]string{"under the key of the member's removal": removal, "under a key of their own": uuid.NewString()} {
@@ -105,4 +119,12 @@ func TestARepeatedRemovalOfADocumentAnswersOnlyWhoRemovedIt(t *testing.T) {
 			t.Errorf("who lost the project sends the key of their removal for %s: %d %s, want what a made-up id gets: %s", what, answer.Code, answer.Body, missing.Body)
 		}
 	}
+
+	apitest.LoseAnswer(t, rig.Database, removal)
+	lost, _ := remove(member, removed, removal)
+	if code, _ := testserver.RefusalOf(t, lost); lost.Code != http.StatusConflict || code != apicode.KeyCommitted.Name() {
+		t.Errorf("who removed the document sends it again after its answer was lost: %d %s, want 409 %s", lost.Code, lost.Body, apicode.KeyCommitted.Name())
+	}
+	requireAlike("another token of the member, once the answer was lost", elsewhere, removal)
+	requireAlike("an outsider, once the answer was lost", outsider, removal)
 }

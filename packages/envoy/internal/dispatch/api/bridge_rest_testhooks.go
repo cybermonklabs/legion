@@ -183,7 +183,7 @@ var ServerGoingGrantOfForTest = (*server).GoingGrantOf
 func ServerGoingRunEventsForTest(v *server) *core.GoingRunEventSignal { return v.GoingRunEvents }
 
 var ServerHoldToSightClassForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute, arg1 apiMoveHttp.HandlerFunc) apiMoveHttp.HandlerFunc {
-	return (&apiaccess.Server{Server: apiMoveServer.Server}).HoldToSightClass(arg0, nil, arg1)
+	return (&apiaccess.Server{Server: apiMoveServer.Server}).HoldToSightClass(arg0, arg1)
 }
 
 var ServerHoldToSightForTest = (*server).holdToSight

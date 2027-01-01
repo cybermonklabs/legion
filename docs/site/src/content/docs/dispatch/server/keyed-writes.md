@@ -18,6 +18,9 @@ See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
 While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+The one exception is a repeat of `DELETE /api/v2/artifacts/{id}`: whoever removed the document gets the `204` again, also after they lost its project, or `409 KEY_COMMITTED` after a lost answer.
+That is the person at their own sign-in, or the agent or personal token that removed it; everybody else gets `404`, as for a document that never was.
+After a lost answer Dispatch no longer knows which personal token removed it, so that token gets `404` too.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
 The same holds for a stored refusal of a write whose path names no item.
@@ -62,8 +65,6 @@ Dispatch stores who sent the first request only with its answer, so after a lost
 
 A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
-A repeat of `DELETE /api/v2/artifacts/{id}` answers its `204` again to whoever removed the document, also after they lost its project.
-Everybody else gets `404` for it, as for a document that never was.
 
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
 A repeat of a finished call answers its `200` from what its steps stored, each issue as its step's write answered it.

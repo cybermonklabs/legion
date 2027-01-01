@@ -115,7 +115,7 @@ var stepsStillTaken = []string{
 
 // stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.
 var stepsKeepingTheirAnswer = map[string]string{
-	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to the login that removed it",
+	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
 }
 
 var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
@@ -181,6 +181,9 @@ func repeatHiddenPart(t *testing.T, part int) {
 	if want := ofPart(stepsStillTaken); !slices.Equal(found.stillTaken, want) {
 		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", found.stillTaken, want)
 	}
+	if want := ofPart(slices.Sorted(maps.Keys(stepsKeepingTheirAnswer))); !slices.Equal(found.kept, want) {
+		t.Errorf("the steps %q keep their answer, want %q", found.kept, want)
+	}
 	for _, pattern := range patternsThatRefuseARepeat {
 		if !patterns[pattern] || ownPatterns[pattern] && !slices.Contains(found.refused, pattern) {
 			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
@@ -189,7 +192,7 @@ func repeatHiddenPart(t *testing.T, part int) {
 }
 
 type hiddenRepeats struct {
-	sentByAToken, stillTaken, refused []string
+	sentByAToken, stillTaken, kept, refused []string
 }
 
 func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep) (found hiddenRepeats) {
@@ -239,6 +242,7 @@ func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.T
 			if fresh != again || takesAProject {
 				found.refused = append(found.refused, route.Pattern)
 				if reason, keeps := stepsKeepingTheirAnswer[step.NameMethod()]; keeps {
+					found.kept = append(found.kept, step.NameMethod())
 					if !isKeptAnswer(again, step.Status) || again.Body.Len() != 0 || fresh.Code != http.StatusNotFound {
 						t.Errorf("the repeat answers %d %s, and a fresh write %d %s, want the kept answer without a word, and 404: %s",
 							again.Code, again.Body.String(), fresh.Code, fresh.Body.String(), reason)

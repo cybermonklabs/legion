@@ -111,8 +111,12 @@ func TestAStartAboutAHiddenNameAnswersAsAboutOneThatNobodyMade(t *testing.T) {
 	requireStarts("once the member left the project", append(slices.Clone(others), w.member), public)
 	// The token that lists the project they left starts there too, and loses only its run's answer (MissesListedProjectClause).
 	for at, start := range starts {
-		if got := ask(w.hidden, at, start.public); !strings.HasPrefix(got, "201, ") {
-			t.Errorf("once the member left the project, %s starts %s, %s: %s, want 201", w.hidden.name, start.name, start.public, got)
+		want := taken
+		if start.path == apitest.CommandBarRuns {
+			want = "201, then 404"
+		}
+		if got := ask(w.hidden, at, start.public); got != want {
+			t.Errorf("once the member left the project, %s starts %s, %s: %s, want %s", w.hidden.name, start.name, start.public, got, want)
 		}
 	}
 }

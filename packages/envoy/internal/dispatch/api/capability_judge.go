@@ -267,7 +267,7 @@ func (s *server) judgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	if (&apiaccess.Server{Server: s.Server}).SightPassesUnread(route, step.Path.PathValue("key"), caller.Actor, caller.Human, caller.Viewer, true) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	refusal, _, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
+	refusal, err := apiaccess.SightRowRefusal(ctx, q, route, step.Path, caller.Actor, caller.Viewer)
 	if errors.Is(refusal, core.ErrLaterPost) {
 		return layerJudgement{atCall: laterPostAtCall()}, err
 	}
