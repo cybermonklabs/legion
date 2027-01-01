@@ -185,7 +185,7 @@ func TestProjectControllerGrantsP0ToProvenSession(t *testing.T) {
 func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	preflight := &apitest.StatementHook{Request: "the close", SQL: core.ControllerP0SessionSelectForTest}
+	preflight := &apitest.StatementHook{Request: "the close", SQL: core.ControllerP0SessionSelect}
 	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Settle: time.Hour, Tracer: preflight})
 	const project = apitest.BrokerTestProject
 	const replacement = "replacement-controller-session"
