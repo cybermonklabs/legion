@@ -265,8 +265,11 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			issueRepositories = append(issueRepositories, strings.ToLower(p.Repository))
 			issueNumbers = append(issueNumbers, p.PullRequest)
 		}
+		// A released task keeps its result (TaskResultAttempt), and the CI of that result still
+		// settles (SettleProducerCI), so the pull request of a kept result is read as the selected
+		// attempt's is.
 		slot := w.Slot(attempt.TaskKey)
-		if !selectedAttempt(slot, attempt) {
+		if w.TaskResultAttempt(slot) != attempt {
 			continue
 		}
 		if PlanTask(attempt.Definition).ProducesWork() {
@@ -282,7 +285,7 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 				continue
 			}
 		}
-		if slot.ClosedAt != nil {
+		if !selectedAttempt(slot, attempt) || slot.ClosedAt != nil {
 			continue
 		}
 		launch := attempt.LatestLaunch()
