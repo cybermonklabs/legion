@@ -16,12 +16,12 @@ import {
   heldWithOpen,
   isFree,
   isKept,
+  LOST,
   newBench,
   waits,
 } from "../../test/native/role-cases";
 
 const HOUR = 60 * MINUTE;
-const LOST = "reviewer lost to ";
 const UNAVAILABLE = '{"protocol":1,"result":"unavailable","retry_after_ms":60000}';
 describe("the connection", () => {
   const isRoleCall = (text: string) => text !== "heartbeat" && text !== "end";
@@ -314,9 +314,32 @@ describe("the connection", () => {
     }
   );
 
+  const REFUSED = { answer: { refusal: { code: "bad_request" } } } as const;
+  for (const [how, next] of [
+    ["is refused too", [{ request: { lateBy: 700 }, ...REFUSED }]],
+    ["and each one after it is lost", Array(20).fill({ request: "lost" })],
+  ] as const) {
+    test(`P9: a heartbeat that stands is answered after the next one was refused, the regular one ${how}, and the refusal counts`, async () => {
+      const bench = newBench();
+      const late = { answer: { lateBy: 4_500 } };
+      bench.service.plan("heartbeat", {}, late, REFUSED, ...next);
+      bench.start();
+      await bench.run(85);
+      bench.program.break();
+      await bench.run(1);
+      bench.program.comeBack();
+      await bench.run(91.5);
+      expect(bench.askedAt("heartbeat").slice(1, 4).map(Math.round)).toEqual([86, 87, 90]);
+      expect(bench.hears().filter((word) => word.startsWith("presence"))).toEqual([
+        "presence-refused",
+      ]);
+      expect(bench.askedAt("catchup").slice(-2).map(Math.round)).toEqual([87, 177]);
+    });
+  }
+
   test("P9: a refused heartbeat is told once and the next regular one still goes", async () => {
     const bench = newBench();
-    bench.service.plan("heartbeat", { answer: { refusal: { code: "bad_request" } } });
+    bench.service.plan("heartbeat", REFUSED);
     bench.start();
     await bench.run(100);
     expect(bench.askedAt("heartbeat")).toEqual([0, 90].map((at) => expect.closeTo(at, 1)));
