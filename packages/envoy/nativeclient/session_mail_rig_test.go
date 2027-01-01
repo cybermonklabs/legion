@@ -403,7 +403,11 @@ func (s *readService) states(r native.SessionListRequest, rights nativeclient.Ri
 		case s.refused[t] != "":
 			result.Refused = append(result.Refused, native.SessionTopicRefusal{Topic: t, Reason: s.refused[t], Instead: topicTwo})
 		case s.later[t] != 0:
-			result.Later = &native.SessionTopicsLater{Topics: []string{t}, RetryAfterMs: uint64(s.later[t].Milliseconds())}
+			if result.Later == nil {
+				result.Later = &native.SessionTopicsLater{}
+			}
+			result.Later.Topics = append(result.Later.Topics, t)
+			result.Later.RetryAfterMs = max(result.Later.RetryAfterMs, uint64(s.later[t].Milliseconds()))
 		case !slices.Contains(next.Topics, t):
 			next.Topics = append(next.Topics, t)
 		}
