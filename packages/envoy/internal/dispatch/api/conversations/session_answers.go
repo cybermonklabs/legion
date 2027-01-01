@@ -55,6 +55,8 @@ const sessionAnswersCursorRecovery = "the cursor is stale or too far behind: rea
 // written to the session, which a credential without the person scope reads only as a session of
 // its own person. A refusal says that the session exists and works for somebody else, so where the
 // session is out of the caller's sight it answers hidden in its place, and the read lists nothing.
+// The refusal of a Legion daemon's session says neither, since every daemon's name gets it
+// (core.NamesDaemonSession): it comes before the sight, and no such session is hidden in its place.
 // A session that reads its own answers is neither refused nor hidden.
 //
 // The owner is read before the sight, because a broker's request commits the place of its session

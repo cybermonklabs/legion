@@ -1030,7 +1030,7 @@ func refuseSessionOfAnotherPerson(ctx context.Context, q Queryer, person *string
 	}
 	if NamesDaemonSession(named) {
 		return Errorf(apicode.ActorSessionMismatch,
-			"the session this request names is a Legion daemon's, which only the daemon's own credential acts for; GET /api/v1/whoami names the person this request's credential acts for")
+			"the session this request names is a Legion daemon's, which no person's token may name as its own; GET /api/v1/whoami names the person this request's credential acts for")
 	}
 	defer AuthTimeOf(ctx).Span()()
 	another, err := access.SessionOfAnotherPerson(ctx, q, named, login)

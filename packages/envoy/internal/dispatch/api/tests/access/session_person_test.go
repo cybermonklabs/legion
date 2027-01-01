@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -654,6 +655,21 @@ func TestEveryLegionDaemonsSessionIsRefusedAlikeToAPersonalToken(t *testing.T) {
 				t.Errorf("the daemons get %d answers, want one: %v", len(refusals), refusals)
 			}
 		})
+	}
+	moving := regexp.MustCompile(`"(since|from|cursor)":"[^"]*"`)
+	for _, path := range []string{"/api/v1/agents/{session}/answers", "/api/v2/agents/{session}/answers"} {
+		list := func(project string) string {
+			answer := apitest.WantStatus(t, "a token that holds person reads the answers of "+project+"'s daemon",
+				apitest.AgentRequest(t, rig.Handler, http.MethodGet, strings.ReplaceAll(path, "{session}", daemon(project)), nil, person), http.StatusOK)
+			return moving.ReplaceAllLiteralString(answer.Body.String(), "")
+		}
+		hidden, unknown, seen := list(apitest.PrivateTestProject), list(missing), list(apitest.BrokerTestProject)
+		if hidden != unknown || !strings.Contains(hidden, `"items":[]`) {
+			t.Errorf("%s with a token that holds person: a hidden daemon's answers are %s, and those of one that nobody has %s, want one empty list", path, hidden, unknown)
+		}
+		if hidden == seen || !strings.Contains(seen, daemon(apitest.BrokerTestProject)) {
+			t.Errorf("%s with a token that holds person: the answers of a daemon whose project it sees are %s, want its own list", path, seen)
+		}
 	}
 	const session = "another session of the reader"
 	proved := apitest.LiveNamedToken(rig.Caller.Jkt)
