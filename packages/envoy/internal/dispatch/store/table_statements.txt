@@ -260,6 +260,7 @@ meaning_vectors_residency observation | which parts of the meaning search the da
 meaning_vectors_residency_epochs observation | the start of the database server to which the readings in meaning_vectors_residency belong
 meaning_vectors_stale_sweep duty | how far the deletion of meaning numbers that an older build left is | until that deletion is done in every database, then INFRA-10507 deletes it
 merge_bot_build_journal event | each step of a merge bot test on the build service: its jobs, their end, refusals and the result | nearest merge_bot_staging_pushes: it has one row for each push, and one push starts several jobs with many steps
+merge_bot_first_readiness judgement | when the merge bot first judged each pull request ready or could not read its readiness, its first delivery rank, and the group or test commit that showed each, kept after those rows expire | nearest merge_bot_groups: a group row expires after 30 days, and this first judgement must outlive it
 merge_bot_groups judgement | each group of pull requests that the merge bot put together to test, and why it left others out
 merge_bot_judgements duty | the merge bot's place in judging each repository, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_marks duty | the merge bot's place in each of its kinds of work on a repository

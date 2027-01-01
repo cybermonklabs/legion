@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -696,6 +697,9 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStatesInLegacyMode(t *testing.T) 
 		awaitClosed(t, "the pass's write of H1's record", gate.entered)
 		moved := rig.pushed(t, 70, apitest.EachHeadH1, eachHeadH2, rig.Issue, time.Now())
 		testwait.Until(t, "the move waiting on the lock of #70's head", func() (int, bool) {
+			if waiting := storetest.WritersInMemory(t, rig.Database.Pool); waiting > 0 {
+				return waiting, true
+			}
 			waiting := rig.CountRows(t, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory"))
 			return waiting, waiting > 0
 		})

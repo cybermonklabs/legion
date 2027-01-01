@@ -88,6 +88,9 @@ Build the change.
 				!slices.Equal(definition.Attests, []string{"build"}) {
 				t.Fatalf("the selected %s task must both need and attest build: %+v", tc.role, definition)
 			}
+			if build := slices.IndexFunc(view.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "build" }); build < 0 {
+				t.Fatalf("the selected plan lacks build: %+v", view.Plan.Tasks)
+			}
 			requireTaskNotStarted(r, view, "check")
 			approveTypedPlan(r)
 
@@ -145,8 +148,9 @@ Build the change.
 			if launch.Model != listed || err != nil || !strings.Contains(prompt, wantPrompt) {
 				t.Fatalf("%s model = %q and prompt = %q (%v), want %q and %q", tc.role, launch.Model, prompt, err, listed, wantPrompt)
 			}
-			if !strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
-				t.Fatalf("%s task prompt lacks the task text or implementation report: %q", tc.role, check.message)
+			if !strings.Contains(check.message, " of "+r.key+" as "+string(tc.role)+".") ||
+				!strings.Contains(check.message, taskText) || !strings.Contains(check.message, finished.Summary) {
+				t.Fatalf("%s task prompt lacks the issue, task text or implementation report: %q", tc.role, check.message)
 			}
 			if tc.repoType == "implementation" {
 				saved, found, err := r.st.ReadClaim(t.Context(), check.worker.token)
@@ -364,7 +368,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 			slot := dispatch.WorkflowTaskSlot{Key: take.Task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true,
 				ReadinessRevision: take.ReadinessRevision}
 
-			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client)
+			launchErr := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil)
 			if spawned := r.rt.CallsOf("Spawn"); len(spawned) != 0 {
 				t.Fatalf("the refused role started %d processes, want none: %+v", len(spawned), spawned)
 			}
@@ -414,7 +418,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 						when, all, custodyTestIssue, take.Task, tc.reason, take.Issue)
 				}
 			}
-			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil); err != nil {
 				t.Fatalf("observe the refused launch: %v", err)
 			}
 			wantOneNotice("after a second pass")
@@ -425,7 +429,7 @@ func TestATaskAnotherTeamTookWhoseRoleCannotLaunchTellsOnlyThatTeamsArchitect(t 
 				take.TeamRun, launch.Claim); err != nil {
 				t.Fatal(err)
 			}
-			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client); err != nil {
+			if err := w.applyOutsideTask(ctx, source, slot, source.Attempts[0], client, nil); err != nil {
 				t.Fatalf("pass over the unstarted launch 2 of the gone claim: %v", err)
 			}
 			wantOneNotice("after launch 2 waits unstarted on the claim that launch 1 left gone")

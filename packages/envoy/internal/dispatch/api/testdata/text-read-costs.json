@@ -765,31 +765,31 @@
   },
   "GET /api/v1/me/replies [every row of the Inbox] trees": {
     "cold": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 11
     },
     "warm": {
-      "statements": 12,
+      "statements": 13,
       "round_trips": 7
     }
   },
   "GET /api/v1/me/replies [replies and agents] trees": {
     "cold": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 11
     },
     "warm": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 7
     }
   },
   "GET /api/v1/me/replies trees": {
     "cold": {
-      "statements": 9,
+      "statements": 10,
       "round_trips": 11
     },
     "warm": {
-      "statements": 9,
+      "statements": 10,
       "round_trips": 7
     }
   },
@@ -1769,21 +1769,21 @@
   },
   "GET /api/v2/me/threads [replies and agents] trees": {
     "cold": {
-      "statements": 11,
+      "statements": 12,
       "round_trips": 11
     },
     "warm": {
-      "statements": 11,
+      "statements": 12,
       "round_trips": 7
     }
   },
   "GET /api/v2/me/threads trees": {
     "cold": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 11
     },
     "warm": {
-      "statements": 10,
+      "statements": 11,
       "round_trips": 7
     }
   },
