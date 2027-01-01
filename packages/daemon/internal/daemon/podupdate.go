@@ -646,6 +646,12 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 		if scopeErr = s.endOutsideTaskScopesBeforeReplacement(ctx, pod, s.machinesGroup(issue)); scopeErr != nil {
 			return fmt.Errorf("%w: %w", errReplacementNotDue, errors.Join(scopeErr, s.releaseRoundMembers(ctx, issue, recorded.Operation)))
 		}
+		// due reads the pause before the writes that follow it: the members' holds that replacementDue
+		// writes, and the scope ends above. A pause that lands during them holds the pod, so the pause
+		// is read again after the last of them; only the runtime's act on the pod follows this read.
+		if s.roundClockNow().held() {
+			return errors.Join(pauseHoldsPod(issue), s.releaseRoundMembers(ctx, issue, recorded.Operation))
+		}
 		return nil
 	}
 	if err := rc.call(limited, s.recordedDue(recorded, &asked, check)); err != nil {
@@ -831,6 +837,11 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 
 var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 
+// pauseHoldsPod refuses a replacement whose last word reads that a project's pause holds the pod.
+func pauseHoldsPod(issue string) error {
+	return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+}
+
 func (s *supervision) replacementDue(issue, round, operation string, at time.Time) func(context.Context) error {
 	return func(ctx context.Context) error {
 		members, err := s.readReplacementEligibility(ctx, issue, round, at)
@@ -849,7 +860,7 @@ func (s *supervision) readReplacementEligibility(ctx context.Context, issue, rou
 	group := s.noticeGroup(claimsOf(claims, issue))
 	clock := s.roundClockNow()
 	if clock.held() {
-		return nil, fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
+		return nil, pauseHoldsPod(issue)
 	}
 	if turned := turnsSince(group, at); len(turned) > 0 {
 		return nil, fmt.Errorf("%w: %s started a turn after the replacement decision began", errReplacementNotDue, strings.Join(turned, ", "))
