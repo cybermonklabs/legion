@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { Button, innermostModal } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   memo,
@@ -46,7 +46,6 @@ import {
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
 } from "../../components/list-pane/ReadingView";
-import { ROW_OWNER_SELECTOR, rowPaneKeys } from "../../components/list-pane/row-pane-keys";
 import type { PlacedRow } from "../../components/list-pane/selection-place";
 import { useInboxHandOff } from "../../components/list-pane/useInboxHandOff";
 import {
@@ -61,6 +60,7 @@ import {
   rowAround,
   useListFocus,
 } from "../../components/list-pane/useListFocus";
+import { useListKeys } from "../../components/list-pane/useListKeys";
 import { useListOpening } from "../../components/list-pane/useListOpening";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
@@ -99,7 +99,7 @@ import { issueFieldWrite } from "../issue/issue-field-writes";
 import { pickPressesOf } from "../issue/useIssueFieldWrite";
 import { useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
+import { CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import { IndependentReadTogether } from "../refs/reference-reads-together";
@@ -123,18 +123,11 @@ import {
   type KeymapScope,
   takesText,
   useKeymap,
-  useKeymapScope,
 } from "../shell/keymap";
-import { closestMatching, focusIsLoose } from "../shell/roving";
+import { focusIsLoose } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { useNearScreen } from "../shell/useQueriesOnScreen";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
-import {
-  defineSelectionKey,
-  quotableSelection,
-  quoteReplyKey,
-  quoteSelection,
-} from "../threads/quote-reply";
 import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/thread-order";
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import {
@@ -152,9 +145,9 @@ import { AskOwnerLink } from "./AskOwnerLink";
 import { AskShortRow } from "./AskShortRow";
 import { AskAssignWritesContext, AskAssignWritesProvider } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
-import { changeFormIn, focusAnswerField, focusChangeForm } from "./answer-place";
+import { changeFormIn, focusChangeForm } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
-import { askCardActions, useAskCardKeys } from "./ask-card-keys";
+import { askCardActions } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
 import { InAskRowContext, useInboxWrites } from "./ask-writes";
 import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
@@ -211,7 +204,7 @@ import { ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
 import { listHoldsAsksOf } from "./one-read";
-import { ASK_OPTION_KEYS, askOptionForKey, inOwnCard } from "./option-digits";
+import { ASK_OPTION_KEYS } from "./option-digits";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -220,9 +213,7 @@ import {
   useOutstandingAnswerWrites,
 } from "./outstanding-answers";
 import { useInboxOwnSend } from "./own-send-landing";
-import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
@@ -2229,272 +2220,45 @@ function InboxBody({
       (phoneReading ? paneScroller() : bar === null ? null : firstFocusableIn(bar, () => true));
     target?.focus({ preventScroll: true });
   });
-  /** Where the answer keys - Enter and 1-9 - act: the selected question's own card, not the
-   *  whole column. The column of a question written as a decision block draws the whole live
-   *  document, and `ProofDocument` hosts an answerable card for every open block of it
-   *  (`ProofDocument.tsx`), so the first `[data-ask-option]` under the column is the first open
-   *  block's, which is another question than the one the reader selected. Null where the
-   *  selected row has no card drawn for it: an approval, whose column is the document's
-   *  version and whose answer is the Approve in its card's foot, a document whose block has not
-   *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
-   *  keys act on the focused row, as all of them do. */
-  const answerHand = () => {
-    if (
-      mode === "cards" &&
-      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
-    ) {
-      return closestMatching(document.activeElement, "[data-ask-card]");
-    }
-    if (!keysOnShownRow) return focusedRow();
-    const id = paneSelection.selectedNow.current;
-    if (id === undefined || paneIsBehind()) return null;
-    return (
-      paneRef.current?.querySelector<HTMLElement>(`[data-ask-card="${CSS.escape(id)}"]`) ?? null
-    );
-  };
-  const inAnswerHand = (selector: string) => inOwnCard(answerHand(), selector);
+  const { backApplies, cardHand, cardScope, keys, listKeys } = useListKeys({
+    BULK_PICKER_SELECTOR,
+    bulkBarShown,
+    composing,
+    done,
+    focusedOptionCount,
+    focusInList,
+    focusInPane,
+    hand,
+    handRow,
+    inbox,
+    inHand,
+    keymapScope,
+    keysOnShownRow,
+    landOnRow,
+    listRef,
+    mode,
+    move,
+    openFocused,
+    openPhoneSearch,
+    paneIsBehind,
+    paneRef,
+    paneReturn,
+    paneScroller,
+    paneSelection,
+    paneWayBack,
+    phonePage,
+    rowFocus,
+    rowFocusPlace,
+    rows,
+    scroller,
+    searchRef,
+    viewer,
+  });
   // The bar is reached through its own ref, which holds wherever the header draws it.
   const bulkPicker = () => bulkBarRef.current?.querySelector<HTMLElement>(BULK_PICKER_SELECTOR);
   // Which row `h` was pressed on, so Escape from the bulk picker - which sits above the bands and
   // has no row to fall back through - is one level out rather than a dead end.
   const pickerOrigin = useRef<string | null>(null);
-  useKeymapScope(keymapScope);
-  // The selected question's card takes its keys first: the `ask` scope stands above the list's
-  // own. The drawer is a dialog, which consults its own scope alone, so there the card's keys
-  // go on the dialog's scope instead.
-  const cardScope: KeymapScope = keymapScope === DIALOG_SCOPE ? keymapScope : "ask";
-  useKeymapScope(cardScope === "ask" ? "ask" : null);
-  const modalOverList = () => {
-    const modal = innermostModal();
-    return modal !== null && modal !== scroller?.current;
-  };
-  /** The card the Inbox's card keys act on: the selected question's (`answerHand`), but none
-   *  while the focus is inside an ask card on a page that consults the `ask` scope, where that
-   *  card's own keys act on it (`AskBody`) - so one key never has two bindings acting at once.
-   *  In the drawer a card's own keys are never consulted, so the Inbox's act there, on the card
-   *  holding the focus, else on the focused row's. None while the compose dialog is open, whose
-   *  keys every key is (`listKeys`). */
-  const cardHand = () =>
-    composing
-      ? null
-      : cardScope === "ask"
-        ? outsideAskCard()
-          ? answerHand()
-          : null
-        : modalOverList()
-          ? null
-          : (closestMatching(document.activeElement, "[data-ask-card]") ?? answerHand());
-  const pendingOptionAsk = () => {
-    const id = paneSelection.paneId;
-    const onSelectedStop =
-      mode === "reading"
-        ? document.activeElement === paneScroller()
-        : mode === "columns" && focusedRow()?.dataset.inboxRow === id;
-    return onSelectedStop &&
-      !composing &&
-      id !== undefined &&
-      !paneIsBehind() &&
-      inHand(PANE_DOCUMENT_LOADING_SELECTOR) !== null &&
-      focusedOptionCount() > 0
-      ? id
-      : undefined;
-  };
-  /** Where `back` takes the reader one level out: from inside a row to the row, from a row off
-   *  it, and from the reading column to the row it shows. Escape's order is inner first: this,
-   *  then the selection the rows were marked with (`clear-selection`).
-   *  Below 1280 px a row's reading view hides the list, so there is no row to come back to:
-   *  `leave-reading` is that width's Escape, and this one stands down there. */
-  const backApplies = () =>
-    mode !== "reading" &&
-    (rowAround(document.activeElement) !== null ||
-      (mode === "columns" && focusInPane() && paneWayBack() !== null));
-  /** The list's own keys. While the compose dialog is open every key is the dialog's: in the
-   *  drawer this list's keys stand in the dialog scope beside the dialog's, where `j` or Escape
-   *  would act on the list under it, so the list lets its keys go until the dialog closes. */
-  const listKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
-    composing
-      ? []
-      : keymapScope === DIALOG_SCOPE
-        ? bindings.map((binding) => ({
-            ...binding,
-            when: () => !modalOverList() && binding.when?.() !== false,
-          }))
-        : [...bindings];
-  // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
-  // row shows. Below 1280 px with no row open the list's own `1`–`9` and Enter open the focused
-  // row instead (`open-option`, `open-row`), so these stand down there.
-  const cardLead: KeyBinding[] = [
-    {
-      effect: "moves nothing",
-      id: "option",
-      keys: ASK_OPTION_KEYS,
-      label: "Pick an option",
-      suppressRepeat: true,
-      run: (event) => {
-        const option = askOptionForKey(cardHand(), event.key);
-        if (option !== null) {
-          option.click();
-          return;
-        }
-        const id = pendingOptionAsk();
-        const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
-        if (id !== undefined && offered.some((key) => key === event.key)) {
-          landOnRow(id, { key: event.key, kind: "option" });
-        }
-      },
-      when: () =>
-        mode !== "list" &&
-        (inOwnCard(cardHand(), "[data-ask-option]") !== null || pendingOptionAsk() !== undefined),
-    },
-    {
-      effect: "moves the reader",
-      id: "answer",
-      keys: "Enter",
-      label: "Put the cursor in the answer box",
-      suppressRepeat: true,
-      // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
-      // one a decision block hosts among them, so Enter puts the caret in it.
-      run: () => focusAnswerField(inAnswerHand("[data-ask-answer]")),
-      // Enter is the list's key: it carries the reader from the row they are on into the
-      // column's answer box. Everywhere else the key belongs to the control that holds the
-      // focus - the card's own `Ask back instead` or an option inside the column, a row's owner
-      // link, a band's fold, the bulk-snooze bar, a filter control - and the registry's handler
-      // calls `preventDefault` for every binding that fires, so a binding that claimed the key
-      // there would press nothing. It fires from a row itself, with the focus on nothing
-      // (`document.body`), where a reader who has pressed no key yet stands, and from the
-      // column's own focus stop, where the column's hand-off puts a focus its question took with
-      // it, so the key opens the question shown next as it would from the body. `h` stands down
-      // inside an ask card for the same reason (`outsideAskCard`). Below 1280 px the row is
-      // hidden with the list once its view is open, and the view's scroller, where the pick
-      // left the focus, stands in for it: the Inbox control beside it keeps its own Enter.
-      when: () =>
-        mode !== "list" &&
-        (keysOnShownRow
-          ? (focusedRow() !== null ||
-              document.activeElement === document.body ||
-              document.activeElement === paneScroller()) &&
-            inAnswerHand("[data-ask-answer]") !== null
-          : !composing && !modalOverList() && inAnswerHand("[data-ask-answer]") !== null),
-    },
-  ];
-  // The lead goes in with the card's other keys, in the help's order.
-  useAskCardKeys(cardHand, cardLead, cardScope);
-  // Quote reply and Define on words of a thread the list or the column shows
-  // (`threads/quote-reply.ts`), the selection bar's two keys. The card in hand quotes and defines
-  // its own question's words with its own `q` and `d`, and these stand down while the card's apply
-  // (in the drawer all of them are the dialog's scope). An ask's card drawn in a thread row's body
-  // is the card in hand while the reading column is hidden (the drawer, a page too narrow for it)
-  // and the row itself holds the focus, where a press on the card's words leaves it. It is none
-  // with the column shown, which finds its card by the selected row's id, the thread's and never
-  // the ask's, and none with the focus off the row (the drawer's Close): there the bar's Define
-  // over its question needs its `d` here.
-  useKeymap(
-    keymapScope,
-    listKeys([
-      quoteReplyKey(
-        "Quote selected words in a reply",
-        quoteSelection,
-        () => askCardActions(cardHand())?.hasSelection() !== true && quotableSelection() !== null
-      ),
-      defineSelectionKey(
-        () =>
-          askCardActions(cardHand())?.canDefine() !== true &&
-          quotableSelection()?.define !== undefined
-      ),
-    ])
-  );
-  const keys = rowPaneKeys({
-    acts: {
-      back: {
-        run: () => {
-          if (mode === "columns" && focusInPane()) {
-            paneWayBack()?.();
-            return;
-          }
-          const row = rowAround(document.activeElement);
-          if (row === focusedRow()) {
-            row?.blur();
-            rowFocus.current = null;
-            rowFocusPlace.current = -1;
-          } else {
-            row?.focus();
-          }
-        },
-        when: backApplies,
-      },
-      leaveReading: {
-        run: () => {
-          if (outsideAskCard()) paneSelection.close();
-          else paneScroller()?.focus();
-        },
-        when: () =>
-          mode === "reading" &&
-          !(document.activeElement !== null && takesText(document.activeElement)) &&
-          document.activeElement?.matches(BULK_PICKER_SELECTOR) !== true &&
-          (outsideAskCard() || paneScroller() !== null),
-      },
-      leaveSearch: {
-        run: () => (paneSelection.selectedRow() ?? rows()[0])?.focus(),
-        when: () => searchRef.current !== null && document.activeElement === searchRef.current,
-      },
-      readPane: {
-        run: () => {
-          if (paneReturn.current === null) {
-            paneReturn.current =
-              focusedRow()?.dataset.inboxRow ??
-              paneSelection.selectedRow()?.dataset.inboxRow ??
-              null;
-          }
-          paneScroller()?.focus();
-        },
-        when: () => keysOnShownRow && paneScroller() !== null,
-      },
-      search: {
-        run: () => {
-          if (searchRef.current === null) openPhoneSearch();
-          else searchRef.current.focus();
-        },
-        when: () =>
-          (!phonePage || !bulkBarShown) &&
-          (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
-          mode !== "reading",
-      },
-    },
-    backFromText: true,
-    copyControl: COPY_REF_SELECTOR,
-    copyOpensRow: () => mode === "list" && handRow()?.kind === "ask",
-    focusInList,
-    focusedRow,
-    hand,
-    hasRows: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
-    noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
-    openRow: (event, target) => {
-      const row = handRow();
-      if (target !== undefined) openFocused({ kind: target }, event);
-      else if (row?.kind === "ask" && row.ask.kind !== "approval") {
-        openFocused({ kind: "answer" }, event);
-      } else openFocused(undefined, event);
-    },
-    opensRow: () => mode === "list" && focusedRow() !== null,
-    ownPage: () => {
-      const owner = inHand(ROW_OWNER_SELECTOR);
-      const row = handRow();
-      if (owner === null) return row?.kind === "answered" ? row.answered.entries[0].ref : undefined;
-      return mode === "list" && row?.kind !== "ask" && owner instanceof HTMLAnchorElement
-        ? owner.href
-        : undefined;
-    },
-    reply: {
-      box: INBOX_REPLY_BOX,
-      opensRow: mode === "list",
-      takes: () => handRow()?.kind === "thread",
-    },
-    scroller: paneScroller,
-    searchLabel: "Search asks",
-    showsRow: keysOnShownRow,
-    step: (delta, event, letter) =>
-      move(delta, event, undefined, letter && mode === "columns" && !done),
-  });
   const inboxKeys: KeyBinding[] = [
     keys.next,
     keys.previous,
