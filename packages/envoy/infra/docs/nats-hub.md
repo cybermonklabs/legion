@@ -1057,6 +1057,12 @@ programs: then nothing is lost. If the auth service goes back first, each token 
 its calls until its program has a new one, after at most one token's life. No new token has the word, so
 each session counts as limited until the auth service is forward again.
 
+**To take only the read service back below the release that judges by the word `member` what a session
+may follow**, take the mail paths off the programs first, too. The older service judges the topics of
+each session as those of a limited member. So a session's next heartbeat takes its topics of GitHub,
+teams, meetings and Slack off its list, with the reason `limited_member`. Nothing adds them again by
+itself, also not once the service is forward again: each session has to follow them anew.
+
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.
 

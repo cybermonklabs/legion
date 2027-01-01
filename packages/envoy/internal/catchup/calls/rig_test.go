@@ -502,6 +502,11 @@ func callerOf(t *testing.T, session string, scope native.CanonicalScope) Caller 
 
 func (p *replica) try(session string, request native.SessionListRequest) (native.SessionListResult, error) {
 	p.rig.t.Helper()
+	return p.tryAs(session, fullScope, request)
+}
+
+func (p *replica) tryAs(session string, scope native.CanonicalScope, request native.SessionListRequest) (native.SessionListResult, error) {
+	p.rig.t.Helper()
 	ctx := p.rig.context()
 	if request.Start {
 		waiting, stop := p.rig.clock.WithTimeout(ctx, lists.SignInWait)
@@ -514,7 +519,7 @@ func (p *replica) try(session string, request native.SessionListRequest) (native
 			return native.SessionListResult{}, err
 		}
 	}
-	return p.calls.List(ctx, p.conn, callerOf(p.rig.t, session, fullScope), request, noPresence)
+	return p.calls.List(ctx, p.conn, callerOf(p.rig.t, session, scope), request, noPresence)
 }
 
 func (p *replica) ask(session, status string, request native.SessionListRequest) native.SessionListResult {

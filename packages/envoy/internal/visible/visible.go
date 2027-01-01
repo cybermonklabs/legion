@@ -103,12 +103,16 @@ type Reader struct {
 // ReaderOf returns the reader that stated rights make. They open mail where they open a role send, and
 // no scope word opens a private project: only the projects of the rights do.
 //
-// The member is the word of the sign-in, and a LimitedMember where the rights have no such word.
-func ReaderOf(session string, rights native.CanonicalScope, member Member) Reader {
-	return Reader{
-		Session: session, Projects: rights.Projects, RightsKnown: true, Member: member,
+// Only the word full in the rights makes a FullMember. Another word, or none, makes a LimitedMember.
+func ReaderOf(session string, rights native.CanonicalScope) Reader {
+	reader := Reader{
+		Session: session, Projects: rights.Projects, RightsKnown: true,
 		ScopeOpensMail: rights.MaySend(),
 	}
+	if rights.Member == native.TokenMemberFull {
+		reader.Member = FullMember
+	}
+	return reader
 }
 
 // ListState says how much of the list of private projects its reader has.
