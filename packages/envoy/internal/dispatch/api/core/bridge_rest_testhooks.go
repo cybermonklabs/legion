@@ -6,53 +6,26 @@ import (
 	"encoding/json"
 	"net/http"
 
+	pgx "github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var BeginSearchTermRefreshForTest = beginSearchTermRefresh
-
-const BroadcastResolveTimeoutForTest = broadcastResolveTimeout
-
-var CallsOfForTest = CallsOf
-
-const CheckWhenAfterMergeForTest = CheckWhenAfterMerge
-
-const CheckWhenDefaultBranchForTest = CheckWhenDefaultBranch
-
-var ChooseGoingRouteForTest = ChooseGoingRoute
-
 type CliBindingForTest = CliBinding
 
 var CommandUUIDForTest = CommandUUID
-
-var CommentThreadPageQueryForTest = commentThreadPageQuery
-
-func CommitUnknownErrorErrForTest(v *CommitUnknownError) error { return v.Err }
-
-type CommitUnknownErrorForTest = CommitUnknownError
 
 type DataCheckForTest = dataCheck
 
 var DecodedV2ForTest = DecodedV2
 
-const DefinitionAgentAnsweredForTest = DefinitionAgentAnswered
-
-const DefinitionAgentUnansweredForTest = definitionAgentUnanswered
-
-const DefinitionDefinedForTest = DefinitionDefined
-
 const DelegationResolveForTest = DelegationResolveForAPI
 
-var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
-
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
 
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
-
-var ErrSearchTimedOutForTest = ErrSearchTimedOut
 
 var ErrTransactionPastBoundForTest = ErrTransactionPastBound
 
@@ -60,17 +33,13 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
-var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
+type GoingRouteMutationForTest = GoingRouteMutation
 
-var IsUniqueViolationForTest = IsUniqueViolation
+var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 type JudgedRouteForTest = judgedRoute
 
 func JudgedRouteJudgeForTest(v *judgedRoute) CapabilityJudge { return v.Judge }
-
-var LensAddressForTest = LensAddress
-
-var LensKindNamedForTest = LensKindNamed
 
 var LimitToTransactionBoundForTest = limitToTransactionBound
 
@@ -90,23 +59,13 @@ func ListAnswerKeyOwnerForTest(v *ListAnswerKey) *string { return &v.owner }
 
 func ListAnswerKeyRouteForTest(v *ListAnswerKey) string { return v.route }
 
-var LockExternalIssueCreationForTest = lockExternalIssueCreation
-
 var LockProvenSessionsSharedForTest = lockProvenSessionsShared
 
 var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
-const MessageReplyChainsQueryForTest = messageReplyChainsQuery
-
 var MissingRowV1ForTest = MissingRowV1
-
-const NearCopyNotMadeFailedForTest = NearCopyNotMadeFailed
-
-var NearCopyNotMadeReasonForTest = nearCopyNotMadeReason
-
-var NearCopyScoreTermsForTest = nearCopyScoreTerms
 
 func NewListAnswerKeyForTest(f ListAnswerKeyFieldsForTest) *ListAnswerKey {
 	return &ListAnswerKey{Etag: f.Etag, owner: f.Owner, route: f.Route}
@@ -115,10 +74,6 @@ func NewListAnswerKeyForTest(f ListAnswerKeyFieldsForTest) *ListAnswerKey {
 func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
 }
-
-const NoRequirementsGapForTest = NoRequirementsGap
-
-var OneFileOfEachKindForTest = oneFileOfEachKind
 
 var OpenApprovalAsksAtCutStatementForTest = openApprovalAsksAtCutStatement
 
@@ -148,29 +103,15 @@ var ParseEventListOptionsForTest = ParseEventListOptions
 
 type PersonMarksLockForTest = personMarksLock
 
-const ProjectDocumentReferencesSQLForTest = projectDocumentReferencesSQL
-
 type ProjectResolverForTest = ProjectResolver
 
 var ProofStoreFaultForTest = proofStoreFault
 
-var QueueOwnAgentReplyRootLockForTest = queueOwnAgentReplyRootLock
-
 var ReadJSONBodyForTest = ReadJSONBody
-
-type ReasoningEndForTest = ReasoningEnd
 
 var RefPrefixAmbiguousRefusalForTest = RefPrefixAmbiguousRefusal
 
-var RelatedRecordRetryableForTest = relatedRecordRetryable
-
-func RelaySubscriptionWakeForTest(v *RelaySubscription) func() { return v.Wake }
-
-const ReplyChainQueryForTest = ReplyChainQuery
-
 var RequestSessionForTest = RequestSession
-
-var ReviewerActorForTest = ReviewerActor
 
 var RouteRowPolicyForTest = RouteRow.policy
 
@@ -186,26 +127,33 @@ var ScanOpenApprovalRequestsForTest = scanOpenApprovalRequests
 
 const ScopeProjectInBodyForTest = ScopeProjectInBodyForAPI
 
-var ScopedMessageReplyChainsQueryForTest = scopedMessageReplyChainsQuery
-
-var SearchFailedForTest = SearchFailed
-
-const SearchTermRefreshStatementTimeoutForTest = searchTermRefreshStatementTimeout
-
 const ServerTransactionBoundForTest = ServerTransactionBound
 
 var SocketRouteForTest = SocketRoute
 
 type StatusChangeRefusalForTest = StatusChangeRefusal
 
+type TestHookCallForTest = TestHookCall
+
+var TestHookFanoutHeardForTest = (*TestHookFanout).heard
+
+var TestHookFanoutUnansweredForTest = (*TestHookFanout).unanswered
+
+type TestHookPartsForTest = TestHookParts
+
 const TestHookTimeoutForTest = testHookTimeout
 
 type TestHookWaitForTest = TestHookWait
+
+const TestHooksChannelForTest = TestHooksChannel
+
 type TransactionBoundKeyForTest = TransactionBoundKey
 
 var UnaddressedForTest = Unaddressed
 
-const UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 var V2BodyArmForTest = V2BodyArm
 
@@ -215,6 +163,20 @@ func V2RequestBodyReadForTest(v *V2Request) bool { return v.BodyRead }
 
 func V2RequestMembersForTest(v *V2Request) map[string]json.RawMessage { return v.Members }
 
-var V2UploadForTest = v2Upload
+// What the tests of rest alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
 
-var ArtifactKindForTest = artifactKind
+var ErrSweepCutoffForTest = ErrSweepCutoff
+
+var OwnTimeErrorForTest = func(err error) error { return ownTimeError{err} }
+
+type SettlementTxFieldsForTest struct {
+	Tx     pgx.Tx
+	Cutoff SweepCutoff
+}
+
+const SweepCutOffLineForTest = sweepCutOffLine
+
+var SweepPassErrorForTest = SweepPassError
+
+var WithSweepCutoffForTest = WithSweepCutoff

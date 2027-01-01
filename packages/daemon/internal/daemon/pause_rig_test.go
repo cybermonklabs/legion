@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = "outbox pause stop ended its stop row"
-	pauseReleasedLine = pause.HeldRowReleasedMessage
+	pausePausedLine     = "pause: the project is paused"
+	pauseStoppedLine    = "outbox pause stop ended its stop row"
+	pauseOwedLaunchLine = "supervise: the launch owed by the pause was recorded with the claim's end"
+	pauseReleasedLine   = pause.HeldRowReleasedMessage
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -352,8 +353,8 @@ type pauseEnvoy struct {
 }
 
 type pauseEnvoyPublish struct {
-	topic, message string
-	at             time.Time
+	listenerPublish
+	at time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
@@ -369,10 +370,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
-		var body struct {
-			Topic   string `json:"topic"`
-			Message string `json:"message"`
-		}
+		var body listenerPublish
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"bad body"}`)
@@ -389,7 +387,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
+		e.sent = append(e.sent, pauseEnvoyPublish{listenerPublish: body, at: e.clock.Now()})
 		_, _ = io.WriteString(w, `{}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
@@ -416,11 +414,23 @@ func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 	defer e.mu.Unlock()
 	var to []pauseEnvoyPublish
 	for _, sent := range e.sent {
-		if sent.topic == notify.RoleTopicPrefix+string(token) {
+		if sent.Topic == notify.RoleTopicPrefix+string(token) {
 			to = append(to, sent)
 		}
 	}
 	return to
+}
+
+func (e *pauseEnvoy) acceptedOn(topic string) []listenerPublish {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var accepted []listenerPublish
+	for _, sent := range e.sent {
+		if sent.Topic == topic {
+			accepted = append(accepted, sent.listenerPublish)
+		}
+	}
+	return accepted
 }
 
 type pauseDaemonRig struct {

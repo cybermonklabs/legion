@@ -6,11 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,7 +23,7 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask event identity", "A spec")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Ship it?",
 		"options":  []map[string]string{{"label": "Ship"}},
 		"actor":    apitest.SessionActor(),
@@ -26,12 +31,9 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create ask: status=%d body=%s", created.Code, created.Body.String())
 	}
-	ask := apitest.DecodeBody[struct {
-		ID            string `json:"id"`
-		OpenedEventID int64  `json:"opened_event_id"`
-	}](t, created)
-	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
-		"selected": []string{"Ship"},
+	ask := apitest.DecodeBody[displaymodel.AskMentionResponse](t, created)
+	answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"},
 	}, "alice")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
@@ -41,13 +43,7 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	if events.Code != http.StatusOK {
 		t.Fatalf("list events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	rows := apitest.DecodeBody[[]struct {
-		ID      int64 `json:"id"`
-		Payload struct {
-			OpenedEventID int64 `json:"opened_event_id"`
-		} `json:"payload"`
-		Type string `json:"type"`
-	}](t, events)
+	rows := apitest.DecodeBody[[]core.ScopedEvent](t, events)
 
 	var openedEventID int64
 	for _, row := range rows {
@@ -73,13 +69,49 @@ func TestIssueAskEventsExposeOpenedEventID(t *testing.T) {
 	if persisted.OpenedEventID != openedEventID {
 		t.Fatalf("persisted ask.opened opened_event_id=%d, want %d", persisted.OpenedEventID, openedEventID)
 	}
-	if ask.OpenedEventID != openedEventID {
-		t.Fatalf("created ask opened_event_id=%d, want %d", ask.OpenedEventID, openedEventID)
+	if ask.OpenedEventID == nil || *ask.OpenedEventID != openedEventID {
+		t.Fatalf("created ask %s, want opened_event_id %d", created.Body.String(), openedEventID)
 	}
 	for _, row := range rows {
 		if row.Type == "ask.opened" || row.Type == "ask.answered" {
-			if row.Payload.OpenedEventID != openedEventID {
-				t.Fatalf("%s opened_event_id=%d, want %d", row.Type, row.Payload.OpenedEventID, openedEventID)
+			served, err := json.Marshal(row.Payload)
+			if err != nil {
+				t.Fatalf("encode the served %s payload: %v", row.Type, err)
+			}
+			payload, err := model.DecodeEventPayload(row.Type, served)
+			if err != nil {
+				t.Fatalf("decode the served %s payload %s: %v", row.Type, served, err)
+			}
+			carried, _ := model.AskOf(model.Event{Type: row.Type, Payload: payload})
+			if carried.OpenedEventID == nil || *carried.OpenedEventID != openedEventID {
+				t.Fatalf("%s carries %s, want opened_event_id %d", row.Type, served, openedEventID)
+			}
+		}
+	}
+
+	apitest.SeedExec(t, database, "an ask.answered that does not decode",
+		`update events set payload = payload || '{"options":7,"referenced_by_count":3,"anchor_artifact":{"slug":"a"},"approval_artifact":{"slug":"b"}}'
+		where type = 'ask.answered' and payload->>'id' = $1`, ask.ID)
+	for reader, events := range map[string]*httptest.ResponseRecorder{
+		"a person":  apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil, "alice"),
+		"a session": apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events?limit=50", nil),
+	} {
+		if events.Code != http.StatusOK {
+			t.Fatalf("list events beside one that does not decode as %s: status=%d body=%s", reader, events.Code, events.Body.String())
+		}
+		served := map[string]map[string]json.RawMessage{}
+		raw := apitest.DecodeBody[[]struct {
+			Payload map[string]json.RawMessage `json:"payload"`
+		}](t, events)
+		for at, row := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
+			served[row.Type] = raw[at].Payload
+		}
+		if answered := served["ask.answered"]; string(answered["options"]) != "7" || !strings.Contains(string(served["ask.opened"]["options"]), "Ship") {
+			t.Errorf("%s was served %s, want the undecodable ask.answered as it is stored, beside the ask.opened", reader, events.Body.String())
+		}
+		for _, member := range []string{"referenced_by_count", "anchor_artifact", "approval_artifact"} {
+			if stored, given := served["ask.answered"][member]; given {
+				t.Errorf("%s was served the stored %s %s of an event that does not decode, want none: it depends on the reader", reader, member, stored)
 			}
 		}
 	}
@@ -89,7 +121,7 @@ func TestIssueAskEventsHydrateAnchorDocument(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask event document", "A quoted passage.")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"anchor":   map[string]string{"artifact": "spec", "quote": "quoted passage"},
 		"question": "What does this mean?",
 		"actor":    apitest.SessionActor(),
@@ -156,7 +188,7 @@ func TestIssueAskEventsKeepDeletedAnchorDocumentReadable(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"artifact"`
 	}](t, uploaded)
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"anchor":   map[string]string{"artifact": artifact.Artifact.ID, "quote": "quoted passage"},
 		"question": "What does this mean?",
 		"actor":    apitest.SessionActor(),

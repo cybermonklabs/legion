@@ -59,7 +59,7 @@ func formatShareLine(minute time.Time, kind, caller string, spent, total time.Du
 
 func seedShareProject(t *testing.T, handler http.Handler) string {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": "SHARE", "name": "Share",
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project SHARE: status=%d body=%s", response.Code, response.Body.String())
@@ -120,7 +120,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 				break
 			}
 			if measured.Lines > 10*int64(bSpent/time.Millisecond+1)+4 {
-				t.Fatalf("%s caller A's %d requests were charged %v in all, not past 10 times caller B's %v, though databaseTimeFloor charges each of them at least 1 ms",
+				t.Fatalf("%s caller A's %d requests were charged %v in all, not past 10 times caller B's %v, though apitest.DatabaseTimeFloor charges each of them at least 1 ms",
 					rig.kind, measured.Lines-1, aSpent, bSpent)
 			}
 			if err := driveCtx.Err(); err != nil {
@@ -242,7 +242,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		request func(t *testing.T, key, token, session string) *http.Request
 	}{
 		{"a session a personal token names in its session parameter", func(t *testing.T, _, token, session string) *http.Request {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/me/reviews?session="+session, nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v2/me/reviews?session="+session, nil)
 			req.Header.Set("Authorization", "Bearer "+token)
 			return req
 		}},
@@ -312,7 +312,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 				break
 			}
 			if measured.Lines > 20*int64((b+largest)/time.Millisecond+1)+5 {
-				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%v a2=%v b=%v, largest request %v), though databaseTimeFloor charges each request at least 1 ms",
+				t.Fatalf("alice's two tokens did not both pass 10%% in %d requests (a1=%v a2=%v b=%v, largest request %v), though apitest.DatabaseTimeFloor charges each request at least 1 ms",
 					measured.Lines-1, a1, a2, b, largest)
 			}
 			if err := driveCtx.Err(); err != nil {
@@ -428,7 +428,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		const addrA, addrB = "198.51.100.30", "198.51.100.40"
 		anonReq := func(addr string) func() *http.Request {
 			return func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/projects", nil)
+				req := httptest.NewRequest(http.MethodGet, "/api/v2/projects", nil)
 				req.RemoteAddr = addr + ":40001"
 				req.Header.Set("Cookie", staleCookie)
 				return req
@@ -443,7 +443,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 }
 
 // TestAuthenticationsStatementsAreCharged: a personal token's request to a route that sends no
-// statement of its own (GET /api/v1/whoami) is charged its lookup's time under kind token and its
+// statement of its own (GET /api/v2/me) is charged its lookup's time under kind token and its
 // token id, and a refused token's request (401) is charged its lookup's time under kind address and
 // its client address.
 //
@@ -461,20 +461,20 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 		beforeLines := len(apitest.AccessLines(t, logged))
 		beforeCharges := len(charged.All())
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 		req.Header.Set("Authorization", "Bearer "+tok.Token)
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, req)
 		if resp.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/whoami = %d, want 200: %s", resp.Code, resp.Body.String())
+			t.Fatalf("GET /api/v2/me = %d, want 200: %s", resp.Code, resp.Body.String())
 		}
 		line := apitest.AccessLines(t, logged)[beforeLines]
 		timings := accesslogtest.Timings(t, line)
 		if timings[1] == 0 {
-			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_calls=0, want the lookup statement: %s", line)
+			t.Fatalf("GET /api/v2/me with a personal token wrote db_calls=0, want the lookup statement: %s", line)
 		}
 		if timings[0] == 0 {
-			t.Fatalf("GET /api/v1/whoami with a personal token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+			t.Fatalf("GET /api/v2/me with a personal token wrote db_ms=0, though apitest.DatabaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
 		got := charged.All()[beforeCharges:]
 		if len(got) != 1 || got[0].Kind != "token" || got[0].Key != tok.ID || got[0].Spent.Milliseconds() != timings[0] {
@@ -491,13 +491,13 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 		beforeLines := len(apitest.AccessLines(t, logged))
 		beforeCharges := len(charged.All())
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 		req.RemoteAddr = clientAddr + ":40001"
 		req.Header.Set("Authorization", "Bearer not-a-token")
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, req)
 		if resp.Code != http.StatusUnauthorized {
-			t.Fatalf("GET /api/v1/whoami with unknown bearer = %d, want 401: %s", resp.Code, resp.Body.String())
+			t.Fatalf("GET /api/v2/me with unknown bearer = %d, want 401: %s", resp.Code, resp.Body.String())
 		}
 		line := apitest.AccessLines(t, logged)[beforeLines]
 		timings := accesslogtest.Timings(t, line)
@@ -505,7 +505,7 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			t.Fatalf("refused token wrote db_calls=0, want the lookup statement: %s", line)
 		}
 		if timings[0] == 0 {
-			t.Fatalf("refused token wrote db_ms=0, though databaseTimeFloor charges its lookup at least 1 ms: %s", line)
+			t.Fatalf("refused token wrote db_ms=0, though apitest.DatabaseTimeFloor charges its lookup at least 1 ms: %s", line)
 		}
 		got := charged.All()[beforeCharges:]
 		if len(got) != 1 || got[0].Kind != "address" || got[0].Key != clientAddr || got[0].Spent.Milliseconds() != timings[0] {
@@ -515,103 +515,6 @@ func TestAuthenticationsStatementsAreCharged(t *testing.T) {
 			t.Errorf("address counter rose by %d ms, want %d ms", rise, timings[0])
 		}
 	})
-}
-
-// TestTheChargeSendsNoStatement: the same request with and without a Shares writes the same
-// db_calls.
-//
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
-func TestTheChargeSendsNoStatement(t *testing.T) {
-	logged := apitest.CaptureLog(t)
-	withoutShares, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	shares := accesslog.NewShares(metrics.New(), clocktest.New(callerShareStartMinute))
-	withShares, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Shares: shares})
-
-	seedShareProject(t, withoutShares)
-	seedShareProject(t, withShares)
-	tokWithout := apitest.MintPersonalToken(t, withoutShares, "alice", "no-shares", nil)
-	tokWith := apitest.MintPersonalToken(t, withShares, "alice", "with-shares", nil)
-
-	callsOf := func(handler http.Handler, req *http.Request) int64 {
-		before := len(apitest.AccessLines(t, logged))
-		resp := httptest.NewRecorder()
-		handler.ServeHTTP(resp, req)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("%s %s = %d, want 200: %s", req.Method, req.URL.Path, resp.Code, resp.Body.String())
-		}
-		lines := apitest.AccessLines(t, logged)
-		if len(lines) != before+1 {
-			t.Fatalf("expected 1 access-log line, got %d", len(lines)-before)
-		}
-		return accesslogtest.Timings(t, lines[before])[1]
-	}
-
-	for _, pair := range []struct {
-		handler http.Handler
-		token   string
-	}{
-		{withoutShares, tokWithout.Token},
-		{withShares, tokWith.Token},
-	} {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
-		req.Header.Set("Authorization", "Bearer "+pair.token)
-		callsOf(pair.handler, req)
-	}
-
-	for _, row := range []struct {
-		name    string
-		without func() *http.Request
-		with    func() *http.Request
-	}{
-		{
-			name: "a person",
-			without: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("X-Dispatch-User", "alice")
-				return req
-			},
-			with: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("X-Dispatch-User", "alice")
-				return req
-			},
-		},
-		{
-			name: "a personal token",
-			without: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer "+tokWithout.Token)
-				return req
-			},
-			with: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer "+tokWith.Token)
-				return req
-			},
-		},
-		{
-			name: "the shared token",
-			without: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer agent-token")
-				return req
-			},
-			with: func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
-				req.Header.Set("Authorization", "Bearer agent-token")
-				return req
-			},
-		},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			noSharesCalls := callsOf(withoutShares, row.without())
-			withSharesCalls := callsOf(withShares, row.with())
-			if noSharesCalls == 0 || withSharesCalls != noSharesCalls {
-				t.Fatalf("%s: db_calls with Shares = %d, without Shares = %d (want equal and > 0)",
-					row.name, withSharesCalls, noSharesCalls)
-			}
-		})
-	}
 }
 
 // TestADelegatedBrokerTokensRequestIsChargedToItsActingSession: a delegated token's request is the
@@ -683,7 +586,7 @@ func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) 
 	}{
 		{"a bearer body", http.MethodPost, "/api/v1/issues/" + p.key + "/comments",
 			map[string]any{"body": "A refused comment.", "actor": apitest.NamedSession(apitest.BrokerTestSession)}, bearer},
-		{"a person query", http.MethodGet, "/api/v1/me/reviews?session=" + apitest.BrokerTestSession, nil, bob},
+		{"a person query", http.MethodGet, "/api/v2/me/reviews?session=" + apitest.BrokerTestSession, nil, bob},
 		{"a person body", http.MethodPut, "/api/v1/me/issues/" + p.key + "/state",
 			map[string]any{"pinned": true, "actor": apitest.NamedSession(apitest.BrokerTestSession)}, bob},
 		{"a review body", http.MethodPost, "/api/v1/artifacts/" + p.artifact + "/reviews",

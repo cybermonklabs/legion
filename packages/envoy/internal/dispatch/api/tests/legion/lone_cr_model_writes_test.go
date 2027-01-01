@@ -13,7 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -42,48 +44,46 @@ func TestADefineStoresItsSelectionsAndTheModelsDefinitionsWithLineFeeds(t *testi
 		Reply: modeltest.Reply{Text: string(reply)},
 	})
 	askID := rig.Ask(apitest.RewriteQuestion)
-	define := func(t *testing.T, path, selection string) core.DefinitionReadForTest {
+	define := func(t *testing.T, selection string) graphkit.DefinitionReadForTest {
 		t.Helper()
-		response := apitest.WantStatus(t, "alice's Define", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
+		response := apitest.WantStatus(t, "alice's Define", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
 			map[string]any{"ask_id": askID, "words": []string{selection}}, "alice"), http.StatusCreated)
-		return apitest.DecodeBody[core.DefinitionReadForTest](t, response)
+		return apitest.DecodeBody[graphkit.DefinitionReadForTest](t, response)
 	}
-	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
-		t.Run(path+": selection", func(t *testing.T) {
-			id := define(t, path, selected).ID
-			var kept, asked []string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select words from definitions where id = $1::uuid`, id).Scan(&kept); err != nil {
-				t.Fatalf("read the definition's words: %v", err)
+	t.Run("selection", func(t *testing.T) {
+		id := define(t, selected).ID
+		var kept, asked []string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select words from definitions where id = $1::uuid`, id).Scan(&kept); err != nil {
+			t.Fatalf("read the definition's words: %v", err)
+		}
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select words from word_questions where source = 'define' and text_key = 'define:' || $1`, id).Scan(&asked); err != nil {
+			t.Fatalf("read the word question's words: %v", err)
+		}
+		for what, stored := range map[string][]string{"the definition's words": kept, "the word question's words": asked} {
+			if len(stored) != 1 {
+				t.Fatalf("%s are %q, want the one selection", what, stored)
 			}
-			if err := rig.Database.Pool.QueryRow(t.Context(), `
-				select words from word_questions where source = 'define' and text_key = 'define:' || $1`, id).Scan(&asked); err != nil {
-				t.Fatalf("read the word question's words: %v", err)
-			}
-			for what, stored := range map[string][]string{"the definition's words": kept, "the word question's words": asked} {
-				if len(stored) != 1 {
-					t.Fatalf("%s are %q, want the one selection", what, stored)
-				}
-				requireLineFeeds(t, what, stored[0], selected)
-			}
-		})
-		t.Run(path+": definitions", func(t *testing.T) {
-			id := rig.CompletedDefinition("alice", define(t, path, modelSelection)).ID
-			var encoded []byte
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select definitions from definitions where id = $1::uuid`, id).Scan(&encoded); err != nil {
-				t.Fatalf("read the definition's definitions: %v", err)
-			}
-			var stored []reviewer.Definition
-			if err := json.Unmarshal(encoded, &stored); err != nil {
-				t.Fatalf("decode the definition's definitions %s: %v", encoded, err)
-			}
-			if len(stored) != 1 || len(stored[0].Links) != 1 {
-				t.Fatalf("the definition's definitions are %+v, want the model's one definition with its one link", stored)
-			}
-			requireLineFeeds(t, "the definition's words", stored[0].Words, words)
-			requireLineFeeds(t, "the definition's meaning", stored[0].Meaning, meaning)
-			requireLineFeeds(t, "the definition's link", stored[0].Links[0], link)
-		})
-	}
+			requireLineFeeds(t, what, stored[0], selected)
+		}
+	})
+	t.Run("definitions", func(t *testing.T) {
+		id := rig.CompletedDefinition("alice", define(t, modelSelection)).ID
+		var encoded []byte
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select definitions from definitions where id = $1::uuid`, id).Scan(&encoded); err != nil {
+			t.Fatalf("read the definition's definitions: %v", err)
+		}
+		var stored []reviewer.Definition
+		if err := json.Unmarshal(encoded, &stored); err != nil {
+			t.Fatalf("decode the definition's definitions %s: %v", encoded, err)
+		}
+		if len(stored) != 1 || len(stored[0].Links) != 1 {
+			t.Fatalf("the definition's definitions are %+v, want the model's one definition with its one link", stored)
+		}
+		requireLineFeeds(t, "the definition's words", stored[0].Words, words)
+		requireLineFeeds(t, "the definition's meaning", stored[0].Meaning, meaning)
+		requireLineFeeds(t, "the definition's link", stored[0].Links[0], link)
+	})
 }
 
 func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
@@ -92,7 +92,7 @@ func TestTheServedModelIsStoredWithLineFeeds(t *testing.T) {
 	rig := testserver.NewRewriteRigWith(t, []string{"steer"}, apitest.RewriteRigOptions{Served: served})
 	requireCalls := func(t *testing.T, what, encoded string) {
 		t.Helper()
-		var calls []core.ReviewerCallForTest
+		var calls []conversationkit.ReviewerCallForTest
 		if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
 			t.Fatalf("decode %s %s: %v", what, encoded, err)
 		}
@@ -143,7 +143,7 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 		t.Fatalf("the stand-in got %d requests, want none", requests)
 	}
 	encoded := apitest.StoredText(t, rig.Database, "the definition's calls", `select calls::text from definitions where id = $1::uuid`, defined.ID)
-	var calls []core.ReviewerCallForTest
+	var calls []conversationkit.ReviewerCallForTest
 	if err := json.Unmarshal([]byte(encoded), &calls); err != nil {
 		t.Fatalf("decode the definition's calls %s: %v", encoded, err)
 	}

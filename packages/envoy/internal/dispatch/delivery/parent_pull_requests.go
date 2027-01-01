@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -51,17 +52,16 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 // (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
 // freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
 // (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
-// returned wrapped; any other row's failure stamps the row read at now and leaves it the rule it
-// was judged by, so it falls due again a period on, as every parent row does, rather than at every
-// pass ahead of every row read longest ago, and is logged at WARN, noted on the attempt
-// (githubreads.NoteFailuref) and counted.
+// returned wrapped. Any other row's failure is logged at WARN, noted on the attempt
+// (githubreads.NoteFailuref) and counted, and it stamps the row read at now, so that the row falls
+// due again a period on, rather than at every pass ahead of every row read longest ago. The row
+// keeps the rule it was judged by, or takes that of a row that owes a read where it had no read
+// time. A row that another write changed during the read keeps what that write left, such as the
+// read that an event asks for: an event clears read_via, and an incomplete read-through the read
+// time.
 //
-// A row can refuse GitHub's answer, since no write ends a merge or lays an older copy over a row. A
-// merged row whose answer is not merged is settled under the current rule, as after a 404: another
-// repository has the parent's name now, and each later answer would be refused too. An answer older
-// than the row can be a late copy, so that row keeps its rule and falls due again a period on. A row
-// that another write changed since the list keeps what that write left, such as the read that an
-// event asks for: an event clears read_via, and each other write moves the read time.
+// A row that refuses GitHub's answer stays due, or is settled, as one of the reconcile's own pass
+// (ListStalePullRequestHeads).
 //
 // It writes one INFO line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
@@ -85,15 +85,16 @@ func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) e
 	fanErr := boundedFanOut(ctx, reconcilePartialConcurrency, due, func(ctx context.Context, row PullRequestHead) error {
 		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, row.Repo, row.Number, now, headReadMode{})
 		if err == nil && read.answered && !read.applied {
-			err = stampRefusedParentAnswer(ctx, r.pool, row, read.head.State, marks, now)
+			err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
 		}
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
 			}
 			counts.failed.Add(1)
-			if stampErr := stampHeadChecked(ctx, r.pool, row.Repo, row.Number, marks, now, nil); stampErr != nil {
-				err = errors.Join(err, stampErr)
+			if stampErr := execDiscoveryWrite(ctx, r.pool, stampPullRequestHeadChecked+`
+				and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, nil, marks, row.CheckedAt); stampErr != nil {
+				err = errors.Join(err, fmt.Errorf("stamp the failed read: %w", stampErr))
 			}
 			r.logger().Warn("dispatch delivery: read a parent's pull request", "repo", row.Repo, "number", row.Number, "error", err)
 			githubreads.NoteFailuref(ctx, "read the parent's pull request %s#%d: %w", row.Repo, row.Number, err)
@@ -138,18 +139,6 @@ func (r *Reconcile) logPass(moved, due int, counts *parentReadCounts) {
 	r.logger().Info("dispatch delivery: parent pull requests pass", "moved", moved, "due", due,
 		"read", counts.read.Load(), "changed", counts.changed.Load(), "closed", counts.closed.Load(),
 		"unreadable", counts.unreadable.Load(), "refused", counts.refused.Load(), "failed", counts.failed.Load())
-}
-
-func stampRefusedParentAnswer(ctx context.Context, pool *store.Pool, row PullRequestHead, answered string, unreadMarks int64, now time.Time) error {
-	var rule *int
-	if row.State == "merged" && answered != "merged" {
-		rule = new(AttributionRuleVersion)
-	}
-	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadChecked+`
-		and read_via is not null and checked_at is not distinct from $6`, row.Repo, row.Number, now, rule, unreadMarks, row.CheckedAt); err != nil {
-		return fmt.Errorf("stamp the refused answer of %s#%d: %w", row.Repo, row.Number, err)
-	}
-	return nil
 }
 
 var dueParentPullRequestsQuery = `
@@ -351,9 +340,6 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return false, failed(err)
-	}
 	for _, key := range []string{row.repo, row.urlRepo} {
 		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
 			return false, failed(err)
@@ -372,7 +358,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 		return false, failed(err)
 	}
 	var survivor string
-	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
+	err = tx.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2`,
 		row.urlRepo, row.number).Scan(&survivor)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, failed(err)
@@ -381,6 +367,9 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if survivor == "" {
 		if _, err := tx.Exec(ctx, `update pull_request_heads set repo = $3, read_via = $1 where repo = $1 and number = $2`,
 			row.repo, row.number, row.urlRepo); err != nil {
+			return false, failed(err)
+		}
+		if _, err := tx.Exec(ctx, moveCommitReadMark, row.repo, row.number, row.urlRepo); err != nil {
 			return false, failed(err)
 		}
 	} else {
@@ -408,4 +397,85 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	}
 	r.logger().Info("dispatch delivery: a parent's pull request moved to its own repository", attributes...)
 	return true, nil
+}
+
+// moveCommitReadMark keys the mark of a row whose IDs only a result's commit read gave
+// (pull_request_commit_read_heads) under the repository the row moved to, so the moved row still
+// gives no identity until an event of its pull request.
+const moveCommitReadMark = `
+	with moved as (
+		delete from pull_request_commit_read_heads where repo = lower($1) and number = $2 returning number
+	)
+	insert into pull_request_commit_read_heads (repo, number)
+	select lower($3), number from moved
+	on conflict do nothing`
+
+func rekeyAndDropHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
+	var moved []model.Event
+	if broker != nil {
+		var err error
+		if moved, err = dropMoveEvents(ctx, tx, broker, dropped, survivingRepo, number); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `select check_states_rekey_former_heads($1, $2, $3)`, dropped, survivingRepo, number); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		with dropped as (
+			delete from pull_request_heads where repo = $1 and number = $3 returning unread_marks
+		)
+		update pull_request_heads kept set checked_at = null, unread_marks = dropped.unread_marks
+		from dropped where kept.repo = $2 and kept.number = $3 and dropped.unread_marks > kept.unread_marks`,
+		dropped, survivingRepo, number); err != nil {
+		return nil, err
+	}
+	// The kept row's IDs are its own, so only its own mark says whether they came from a commit
+	// read: the dropped row's mark goes with the row.
+	if _, err := tx.Exec(ctx, endCommitReadMark, dropped, number); err != nil {
+		return nil, err
+	}
+	return moved, nil
+}
+
+func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropped, survivingRepo string, number int) ([]model.Event, error) {
+	type headRow struct {
+		issue       *string
+		source, url string
+	}
+	found := map[string]headRow{}
+	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
+		var repo string
+		var head headRow
+		err := row.Scan(&repo, &head.issue, &head.source, &head.url)
+		found[repo] = head
+		return err
+	}, `
+		select repo, issue_key, attribution_source, url from pull_request_heads
+		where number = $1 and repo in ($2, $3)
+		order by repo collate "C"
+		for no key update`, number, dropped, survivingRepo); err != nil {
+		return nil, err
+	}
+	left, leftFound := found[dropped]
+	kept, keptFound := found[survivingRepo]
+	if !leftFound || !keptFound || sameText(left.issue, kept.issue) {
+		return nil, nil
+	}
+	moved := attributionMoveEvents(survivingRepo, number, kept.url, left.issue, kept.issue, kept.source,
+		"the head row stored as "+dropped+" was dropped for the one stored as "+survivingRepo)
+	if err := broker.LockOwners(ctx, tx, moved...); err != nil {
+		return nil, err
+	}
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for i, event := range moved {
+			if err := broker.QueueAppend(batch, event, func(written model.Event) { moved[i] = written }); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return moved, nil
 }

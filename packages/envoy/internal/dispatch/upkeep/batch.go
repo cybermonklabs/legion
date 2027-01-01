@@ -30,12 +30,15 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	var applied issueApplied
 	size := cmp.Or(r.markBatchSize, batchSize)
 	err := r.write(ctx, func(tx pgx.Tx) error {
-		g, err := ReadGateInTx(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if !g.On {
-			return errGateChanged
+		if !r.on || time.Since(r.askedAt) >= pollInterval {
+			g, err := ReadGateInTx(ctx, tx)
+			if err != nil {
+				return err
+			}
+			r.keepGate(g)
+			if !g.On {
+				return errGateChanged
+			}
 		}
 		rows, err := tx.Query(ctx, firstMarks, OwnSources, size, r.markAfter)
 		if err != nil {
@@ -123,10 +126,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if !active {
 			return errGateChanged
 		}
-		if r.beforeBatchCommit != nil {
-			return r.beforeBatchCommit(ctx)
-		}
-		return nil
+		return r.runBeforeBatchCommit(ctx)
 	})
 	full := err == nil && selected == size
 	if err == nil {

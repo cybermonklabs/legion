@@ -2,10 +2,9 @@ package core
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
-	"maps"
-	"net/http"
-	"net/url"
+
 	"slices"
 	"sort"
 	"strconv"
@@ -15,19 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-const GoingCataloguePath = "/api/v1/going/catalogue"
-
-var GoingCLIOnly = struct {
-	Action, Argument string `json:"-" dispatch:"private"`
-}{
-	Action: "dispatch_issue_update", Argument: "remove_external_link",
-}
-
 const (
-	GoingWriteNoToolYet     = "no dispatch tool performs it yet"
-	GoingWriteProjectAccess = "who may see a project, and its members, is an owner's or an administrator's own decision"
-
-	GoingWriteReadAsPost = "a read sent as a POST, which writes nothing"
+	GoingWriteNoToolYet = "no dispatch tool performs it yet"
 
 	GoingWriteLeftOutToolCall = "the write of a tool goingToolsLeftOut names"
 )
@@ -40,7 +28,7 @@ type GoingRoute struct {
 	Path         map[string]string            `json:"-" dispatch:"private"`
 	WhenArgument string                       `json:"-" dispatch:"private"`
 	WhenValue    goingtools.Guard             `json:"-" dispatch:"private"`
-	Body         map[string]any               `json:"-" dispatch:"private"`
+	State        goingtools.State             `json:"-" dispatch:"private"`
 	Members      map[string]goingtools.Member `json:"-" dispatch:"private"`
 }
 
@@ -87,176 +75,12 @@ type GoingActionV2 struct {
 }
 
 type GoingRouteV2 struct {
-	Method  string         `json:"method"`
-	Pattern string         `json:"pattern"`
-	Body    map[string]any `json:"body,omitempty"`
+	Method  string                     `json:"method"`
+	Pattern string                     `json:"pattern"`
+	Body    map[string]json.RawMessage `json:"body,omitempty"`
 }
 
-// GoingDoer is the one thing a caller needs of an HTTP client, so a test watches what was sent
-// and whether anything was sent at all.
-type GoingDoer interface {
-	Do(*http.Request) (*http.Response, error)
-}
-
-// GoingArgumentError is the refusal of a call the action's own schema does not accept, raised
-// before any request.
-type GoingArgumentError struct {
-	Action string
-	Reason string
-}
-
-func (e GoingArgumentError) Error() string {
-	return fmt.Sprintf("%s: %s", e.Action, e.Reason)
-}
-
-func GoingRequestBody(entry GoingAction, route GoingRoute, arguments map[string]any) map[string]any {
-	unsent := make(map[string]bool, len(route.Path))
-	for _, argument := range route.Path {
-		unsent[argument] = true
-	}
-	for _, row := range entry.Routes {
-		if row.WhenArgument != "" && row.WhenValue != nil {
-			unsent[row.WhenArgument] = true
-		}
-	}
-	body := map[string]any{}
-	for _, field := range entry.Request {
-		parent, _, nested := strings.Cut(route.Members[field.Name].To, ".")
-		if _, given := arguments[field.Name]; field.Required && nested && !given {
-			body[parent] = map[string]any{}
-		}
-	}
-	var joining []string
-	for name, value := range arguments {
-		member, mapped := route.Members[name]
-		switch {
-		case mapped && member.Joins:
-			joining = append(joining, name)
-		case mapped && member.To != "":
-			setGoingMember(body, member.To, member.Sent(value))
-		case !mapped && !unsent[name]:
-			body[name] = value
-		}
-	}
-	for _, name := range joining {
-		member := route.Members[name]
-		if !GoingJoinStarted(body, member.To) {
-			continue
-		}
-		parent, rest, _ := strings.Cut(member.To, ".")
-		object := body[parent].(map[string]any)
-		if _, given := arguments[parent]; given {
-			object = maps.Clone(object)
-			body[parent] = object
-		}
-		setGoingMember(object, rest, member.Sent(arguments[name]))
-	}
-	for member, value := range route.Body {
-		body[member] = value
-	}
-	return body
-}
-
-func GoingJoinStarted(body map[string]any, to string) bool {
-	parent, _, _ := strings.Cut(to, ".")
-	_, started := body[parent].(map[string]any)
-	return started
-}
-
-func setGoingMember(body map[string]any, path string, value any) {
-	for {
-		name, rest, nested := strings.Cut(path, ".")
-		if !nested {
-			body[name] = value
-			return
-		}
-		object, held := body[name].(map[string]any)
-		if !held {
-			object = map[string]any{}
-			body[name] = object
-		}
-		body, path = object, rest
-	}
-}
-
-var goingOneOfArguments = map[string][]string{
-	"dispatch_follow":   {"ask", "comment"},
-	"dispatch_unfollow": {"ask", "comment"},
-}
-
-func CheckGoingOneOf(action string, arguments map[string]any) string {
-	set, ruled := goingOneOfArguments[action]
-	if !ruled {
-		return ""
-	}
-	named := 0
-	for _, argument := range set {
-		if _, held := arguments[argument]; held {
-			named++
-		}
-	}
-	if named == 1 {
-		return ""
-	}
-	return fmt.Sprintf("name exactly one of %s; this call names %d", strings.Join(set, " and "), named)
-}
-
-func ChooseGoingRoute(entry GoingAction, arguments map[string]any, session string) (GoingRoute, string, bool) {
-	for _, route := range entry.Routes {
-		if route.WhenArgument != "" && !goingtools.Picked(arguments, route.WhenArgument, route.WhenValue) {
-			continue
-		}
-		path, filled := route.Pattern, true
-		for placeholder, argument := range route.Path {
-			value := session
-			if argument != goingtools.CallerSession {
-				named, held := arguments[argument]
-				text, isText := named.(string)
-				if !held || !isText {
-					filled = false
-					break
-				}
-				value = text
-			}
-			if value == "" {
-				filled = false
-				break
-			}
-			path = strings.ReplaceAll(path, "{"+placeholder+"}", url.PathEscape(value))
-		}
-		if filled {
-			return route, path, true
-		}
-	}
-	return GoingRoute{}, "", false
-}
-
-func GoingNoRouteReason(entry GoingAction) string {
-	wants := make([]string, 0, len(entry.Routes))
-	for _, route := range entry.Routes {
-		named := make([]string, 0, len(route.Path))
-		for _, argument := range route.Path {
-			if argument == goingtools.CallerSession {
-				argument = "the calling session"
-			}
-			named = append(named, argument)
-		}
-		sort.Strings(named)
-		want := route.Method + " " + route.Pattern
-		if len(named) > 0 {
-			want += " needs " + strings.Join(named, ", ")
-		}
-		if route.WhenValue != nil {
-			want += fmt.Sprintf(" with %s %v", route.WhenArgument, route.WhenValue)
-		} else if route.WhenArgument != "" {
-			want += " with " + route.WhenArgument
-		}
-		wants = append(wants, want)
-	}
-	return "these arguments name no route of this action: " + strings.Join(wants, "; ")
-}
-
-func CheckGoingArguments(fields []toolspec.ToolField, arguments map[string]any) string {
+func CheckGoingArguments(fields []toolspec.ToolField, arguments goingtools.Arguments) string {
 	declared := make(map[string]toolspec.ToolField, len(fields))
 	for _, field := range fields {
 		declared[field.Name] = field
@@ -286,8 +110,9 @@ func CheckGoingArguments(fields []toolspec.ToolField, arguments map[string]any) 
 	return ""
 }
 
-func CheckGoingValue(field toolspec.ToolField, value any) string {
-	if value == nil {
+func CheckGoingValue(field toolspec.ToolField, value json.RawMessage) string {
+	kind := goingtools.ArgumentKind(value)
+	if kind == jsontext.KindNull {
 		if field.Nullable {
 			return ""
 		}
@@ -295,26 +120,23 @@ func CheckGoingValue(field toolspec.ToolField, value any) string {
 	}
 	switch field.Kind {
 	case toolspec.ToolFieldString:
-		if _, ok := value.(string); !ok {
+		if kind != jsontext.KindString {
 			return "must be a string"
 		}
 	case toolspec.ToolFieldEnum:
-		text, ok := value.(string)
-		if !ok || !slices.Contains(field.Values, text) {
+		if kind != jsontext.KindString || !slices.Contains(field.Values, goingtools.ArgumentText(value)) {
 			return "must be one of " + strings.Join(field.Values, ", ")
 		}
 	case toolspec.ToolFieldNumber:
-		switch value.(type) {
-		case float64, float32, int, int64, json.Number:
-		default:
+		if kind != jsontext.KindNumber {
 			return "must be a number"
 		}
 	case toolspec.ToolFieldBoolean:
-		if _, ok := value.(bool); !ok {
+		if kind != jsontext.KindTrue && kind != jsontext.KindFalse {
 			return "must be true or false"
 		}
 	case toolspec.ToolFieldArray:
-		items, ok := value.([]any)
+		items, ok := goingtools.ArgumentList[json.RawMessage](value)
 		if !ok {
 			return "must be an array"
 		}
@@ -324,7 +146,7 @@ func CheckGoingValue(field toolspec.ToolField, value any) string {
 			}
 		}
 	case toolspec.ToolFieldObject:
-		nested, ok := value.(map[string]any)
+		nested, ok := goingtools.ArgumentObject(value)
 		if !ok {
 			return "must be an object"
 		}

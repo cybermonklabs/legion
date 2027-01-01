@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,6 +161,7 @@ type execRunner struct {
 	podGitConfig bool
 	enter        func(*syscall.SysProcAttr)
 	graceNow     func() time.Time
+	log          func(line string)
 }
 
 func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]string) Runner {
@@ -182,12 +185,42 @@ func (r execRunner) Timeout() time.Duration {
 }
 
 func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
+	env, err := r.env(command)
+	if err != nil {
+		return Result{}, err
+	}
+	deadline := time.Now().Add(command.Timeout)
+	result, err := r.runOnce(ctx, command, env)
+	if err != nil || !r.podGitConfig || ctx.Err() != nil {
+		return result, err
+	}
+	bounded, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	line, direct, past := pastUnreachedRoute(command.Argv, result, env, func(args ...string) (string, error) {
+		probe, err := r.runOnce(bounded, Command{Argv: slices.Concat([]string{"git"}, args), Dir: command.Dir, Timeout: time.Until(deadline)}, env)
+		if err == nil && (probe.TimedOut || probe.ExitCode != 0) {
+			err = fmt.Errorf("git config exited %d", probe.ExitCode)
+		}
+		return probe.Stdout, err
+	})
+	if command.Timeout = time.Until(deadline); !past || command.Timeout <= 0 {
+		return result, nil
+	}
+	log := r.log
+	if log == nil {
+		log = func(line string) { fmt.Fprintln(os.Stderr, "workspace: "+line) }
+	}
+	log(line)
+	return r.runOnce(bounded, command, direct)
+}
+
+func (r execRunner) runOnce(ctx context.Context, command Command, env []string) (Result, error) {
 	if command.Timeout <= 0 {
 		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
 	}
 	bounded, cancelDeadline := context.WithTimeout(ctx, command.Timeout)
 	defer cancelDeadline()
-	child, killed, err := r.child(bounded, command)
+	child, killed, err := r.child(bounded, command, env)
 	if err != nil {
 		return Result{}, err
 	}
@@ -224,7 +257,7 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	return result, nil
 }
 
-func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func() bool, error) {
+func (r execRunner) child(ctx context.Context, command Command, env []string) (*exec.Cmd, func() bool, error) {
 	if !filepath.IsAbs(command.Dir) {
 		return nil, nil, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
 	}
@@ -255,22 +288,6 @@ func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func
 	}
 	child := exec.CommandContext(ctx, executable, args...)
 	child.Dir = command.Dir
-	environ := r.environ
-	if environ == nil {
-		environ = os.Environ()
-	}
-	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
-	if !r.podGitConfig {
-		base = slices.DeleteFunc(base, isGitConfigPair)
-	}
-	env, err := mergeGitConfigEnvironment(base, command.Env)
-	if err != nil {
-		return nil, nil, err
-	}
-	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
-	if err != nil {
-		return nil, nil, err
-	}
 	child.Env = env
 	graceNow := r.graceNow
 	if graceNow == nil {
@@ -283,10 +300,30 @@ func (r execRunner) child(ctx context.Context, command Command) (*exec.Cmd, func
 	return child, killed, nil
 }
 
+func (r execRunner) env(command Command) ([]string, error) {
+	environ := r.environ
+	if environ == nil {
+		environ = os.Environ()
+	}
+	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
+	env, err := mergeGitConfigEnvironment(base, command.Env)
+	if err != nil {
+		return nil, err
+	}
+	return pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
+}
+
 type guardedWorkspace struct {
 	jjDir string
 	repo  string
 }
+
+type workspaceLayoutError struct{ error }
+
+func (e workspaceLayoutError) Unwrap() error { return e.error }
 
 func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error) {
 	if root == "" {
@@ -294,7 +331,7 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 	}
 	for _, dir := range []string{root, clone} {
 		if err := refuseSymlinkedLayout(root, dir); err != nil {
-			return guardedWorkspace{}, err
+			return guardedWorkspace{}, workspaceLayoutError{err}
 		}
 	}
 	if !requireJJ {
@@ -307,13 +344,13 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 	}
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: it has no .jj of its own, which a workspace of the shared clone %s always has", root, clone)}
 	case err != nil || !info.IsDir():
-		return guardedWorkspace{}, fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))
+		return guardedWorkspace{}, workspaceLayoutError{fmt.Errorf("refusing to run jj in %s: its .jj is not a real directory (%v)", root, describeEntry(info, err))}
 	}
 	repo, err := sharedRepository(jjDir, clone)
 	if err != nil {
-		return guardedWorkspace{}, err
+		return guardedWorkspace{}, workspaceLayoutError{err}
 	}
 	return guardedWorkspace{jjDir: jjDir, repo: repo}, nil
 }
@@ -523,6 +560,8 @@ func RoleGitEnvironment(container, launch []string) ([]string, error) {
 	return env, nil
 }
 
+// GitPushEnvironment is env without the git includes that the pod's container named
+// (PodGitIncludesEnv) and without that list. It does not change env.
 func GitPushEnvironment(env []string) ([]string, error) {
 	var marker string
 	for _, entry := range env {
@@ -537,21 +576,212 @@ func GitPushEnvironment(env []string) ([]string, error) {
 	if err := json.Unmarshal([]byte(marker), &includes); err != nil {
 		return nil, errors.New("invalid pod Git include list")
 	}
-	count, err := gitConfigCount(env)
+	direct, _, err := withoutIncludes(env, includes)
 	if err != nil {
 		return nil, err
+	}
+	return slices.DeleteFunc(direct, func(entry string) bool { return strings.HasPrefix(entry, PodGitIncludesEnv+"=") }), nil
+}
+
+func withoutIncludes(env, files []string) (direct, leftOut []string, err error) {
+	count, err := gitConfigCount(env)
+	if err != nil {
+		return nil, nil, err
 	}
 	pairs, err := readGitConfigPairs(env, count)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	pairs = slices.DeleteFunc(pairs, func(pair [2]string) bool {
-		return strings.EqualFold(pair[0], "include.path") && slices.Contains(includes, pair[1])
+	kept := slices.DeleteFunc(slices.Clone(pairs), func(pair [2]string) bool {
+		if !strings.EqualFold(pair[0], "include.path") || !slices.Contains(files, pair[1]) {
+			return false
+		}
+		if !slices.Contains(leftOut, pair[1]) {
+			leftOut = append(leftOut, pair[1])
+		}
+		return true
 	})
-	base := slices.DeleteFunc(env, func(entry string) bool {
-		return isGitConfigPair(entry) || strings.HasPrefix(entry, PodGitIncludesEnv+"=")
-	})
-	return appendGitConfig(base, 0, pairs), nil
+	base := slices.DeleteFunc(slices.Clone(env), isGitConfigPair)
+	return appendGitConfig(base, 0, kept), leftOut, nil
+}
+
+var rewriteProbe = []string{"config", "--show-origin", "-z", "--get-regexp", `^url\..*\.insteadof$`}
+
+func rewritesTo(out string, hosts []string) []string {
+	var files []string
+	fields := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		file, fromFile := strings.CutPrefix(fields[i], "file:")
+		key, _, _ := strings.Cut(fields[i+1], "\n")
+		base, rewrite := strings.CutPrefix(key, "url.")
+		base, insteadOf := strings.CutSuffix(base, ".insteadof")
+		to, err := url.Parse(base)
+		if !fromFile || !rewrite || !insteadOf || err != nil || to.Hostname() == "" || slices.Contains(files, file) {
+			continue
+		}
+		if slices.ContainsFunc(hosts, func(host string) bool { return strings.EqualFold(host, to.Hostname()) }) {
+			files = append(files, file)
+		}
+	}
+	return files
+}
+
+var unreachedHost = regexp.MustCompile(`Failed to connect to (\S+) port \d+ after \d+ ms: |Could not resolve host: (\S+)`)
+
+func unreachedHosts(stderr string) []string {
+	var hosts []string
+	for _, line := range strings.FieldsFunc(stderr, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if strings.HasPrefix(line, "remote:") || strings.Contains(line, "remote error:") {
+			continue
+		}
+		for _, match := range unreachedHost.FindAllStringSubmatch(line, -1) {
+			if host := match[1] + match[2]; !slices.Contains(hosts, host) {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	return hosts
+}
+
+func pastUnreachedRoute(argv []string, result Result, env []string, ask func(args ...string) (string, error)) (line string, direct []string, ok bool) {
+	transfer, isTransfer := gitTransfer(argv)
+	if !isTransfer || result.TimedOut || result.ExitCode == 0 {
+		return "", nil, false
+	}
+	hosts := unreachedHosts(result.Stderr)
+	if len(hosts) == 0 {
+		return "", nil, false
+	}
+	rewrites, err := ask(rewriteProbe...)
+	if err != nil {
+		return "", nil, false
+	}
+	direct, routes, err := withoutIncludes(env, rewritesTo(rewrites, hosts))
+	if err != nil || len(routes) == 0 {
+		return "", nil, false
+	}
+	return pastRouteLine(transfer, hosts), direct, true
+}
+
+func pastRouteLine(transfer string, hosts []string) string {
+	return transfer + " could not reach " + strings.Join(hosts, ", ") + "; running it again at once without the include that routes to it"
+}
+
+// RunPastUnreachedRoutes is runIn(env), except that a git transfer that could not reach a host
+// that an include of env sends a URL to runs once more at once, through runIn, in env without that
+// include, as a pod runner runs it. git is the git that names the include, and log takes the line
+// written before the second run.
+func RunPastUnreachedRoutes(log func(string), git string, env []string, runIn func(env []string) func(args ...string) (string, error)) func(args ...string) (string, error) {
+	run := runIn(env)
+	return func(args ...string) (string, error) {
+		out, err := run(args...)
+		if err == nil {
+			return out, nil
+		}
+		line, direct, past := pastUnreachedRoute(args, exitOf(err), env, func(probe ...string) (string, error) {
+			return run(slices.Concat([]string{git}, probe)...)
+		})
+		if !past {
+			return out, err
+		}
+		log(line)
+		return runIn(direct)(args...)
+	}
+}
+
+func gitTransfer(argv []string) (string, bool) {
+	if len(argv) == 0 {
+		return "", false
+	}
+	args := argv[1:]
+	switch filepath.Base(argv[0]) {
+	case "git":
+		if at := GitSubcommand(args); at >= 0 && slices.Contains([]string{"fetch", "clone", "ls-remote"}, args[at]) {
+			return "git " + args[at], true
+		}
+	case "jj":
+		if at := JJCommandWord(args); at >= 0 && args[at] == "git" {
+			rest := args[at+1:]
+			if sub := JJCommandWord(rest); sub >= 0 && slices.Contains([]string{"fetch", "clone"}, rest[sub]) {
+				return "jj git " + rest[sub], true
+			}
+		}
+	}
+	return "", false
+}
+
+// GitSubcommand is the index in args, git's arguments, of its subcommand, past git's own options
+// and their values, or -1 where git runs none: for help, its version or one of its paths.
+func GitSubcommand(args []string) int {
+	value := false
+	for i, arg := range args {
+		switch {
+		case value:
+			value = false
+		case slices.Contains([]string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source", "--shallow-file"}, arg):
+			value = true
+		case slices.Contains([]string{"--help", "-h", "--version", "-v", "--html-path", "--man-path", "--info-path"}, arg),
+			strings.HasPrefix(arg, "--exec-path") && !strings.HasPrefix(arg, "--exec-path="):
+			return -1
+		case !strings.HasPrefix(arg, "-"):
+			return i
+		}
+	}
+	return -1
+}
+
+// JJWordValues are jj's global options that take a value, as the next argument or after = or, for
+// a short one, joined to it.
+var JJWordValues = []string{"-R", "--repository", "--at-operation", "--at-op", "--color", "--config", "--config-file"}
+
+var jjWordFlags = []string{"--ignore-working-copy", "--no-integrate-operation", "--ignore-immutable", "--debug", "--quiet", "--no-pager"}
+
+// JJCommandWord is the index in args, jj's arguments, of its first command word, past jj's global
+// options and their values, or -1 where an option jj takes no further word for comes first.
+func JJCommandWord(args []string) int {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if _, offset, ok := JJOption(arg, JJWordValues); ok {
+			if offset < 0 {
+				i++
+			}
+			continue
+		}
+		switch {
+		case slices.Contains(jjWordFlags, arg), arg == "--", JJHelpWord(arg):
+		case len(arg) > 1 && arg[0] == '-':
+			return -1
+		default:
+			return i
+		}
+	}
+	return -1
+}
+
+// JJHelpWord says whether arg asks jj for its help or its version.
+func JJHelpWord(arg string) bool {
+	return arg == "--help" || arg == "--version" || strings.HasPrefix(arg, "-h") || strings.HasPrefix(arg, "-V")
+}
+
+// JJOption is the option of values that arg is, and where its value starts in arg: -1 where the
+// value is the next argument.
+func JJOption(arg string, values []string) (name string, offset int, ok bool) {
+	for _, value := range values {
+		switch {
+		case arg == value:
+			return value, -1, true
+		case strings.HasPrefix(value, "--"):
+			if strings.HasPrefix(arg, value+"=") {
+				return value, len(value) + 1, true
+			}
+		case strings.HasPrefix(arg, value):
+			if arg[len(value)] == '=' {
+				return value, len(value) + 1, true
+			}
+			return value, len(value), true
+		}
+	}
+	return "", 0, false
 }
 
 func mergeGitConfigEnvironment(base, command []string) ([]string, error) {
@@ -745,12 +975,16 @@ func runFailure(argv []string, result Result, err error) error {
 	return fmt.Errorf("run %s: %w", strings.Join(argv, " "), procgroup.Said(err, result.Stderr))
 }
 
+type workspaceCommandExit struct{ error }
+
+func (e workspaceCommandExit) Unwrap() error { return e.error }
+
 func commandFailure(argv []string, result Result) error {
 	command := strings.Join(argv, " ")
 	if result.TimedOut {
 		return fmt.Errorf("command timed out: %s\n%s", command, strings.TrimSpace(result.Stderr))
 	}
-	return fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))
+	return workspaceCommandExit{fmt.Errorf("command failed (exit %d): %s\n%s", result.ExitCode, command, strings.TrimSpace(result.Stderr))}
 }
 
 func onClone(cloneDir string, args ...string) ([]string, error) {

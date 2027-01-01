@@ -35,14 +35,17 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		down func() (string, error)
 	}{
 		{"20261229080223_retained_document_revisions", RowSecurityDocumentRevisionsSQL, RowSecurityDocumentRevisionsDownSQL},
-		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(RowSecurityClasses) }, RowSecurityIssueSessionsDownSQL},
-		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(RowSecurityClasses) }, func() (string, error) {
+		{"20261229080225_issue_sessions_parent", func() (string, error) { return RowSecurityIssueSessionsSQL(beforeOnePlan(RowSecurityClasses)) }, RowSecurityIssueSessionsDownSQL},
+		{"20261229080234_session_tuple_marks", func() (string, error) { return RowSecuritySessionTuplesSQL(beforeOnePlan(RowSecurityClasses)) }, func() (string, error) {
 			if *updateContentRowSecurity {
 				return rowSecuritySessionTuplesDownSQL(os.DirFS("."))
 			}
 			return RowSecuritySessionTuplesDownSQL()
 		}},
+		{"20261229080305_error_author_unmarked", RowSecurityErrorAuthorMarkSQL, RowSecurityErrorAuthorMarkDownSQL},
 		{"20261230165500_node_changed_event_keys", RowSecurityNodeChangedSQL, RowSecurityNodeChangedDownSQL},
+		{"20261231001709_document_blocks_left_to_fill", RowSecurityLeftToFillSQL, RowSecurityLeftToFillDownSQL},
+		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -56,6 +59,16 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			matchContentMigration(t, "migrations/"+stage.name+"."+direction+".sql", sql)
 		}
 	}
+	rooms, err := RowSecurityDocumentRoomsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20261229080306_doc_room_state_keys.up.sql", rooms)
+	revisions, err := RowSecurityRoleHolderRevisionsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
 }
@@ -120,7 +133,7 @@ func matchCoverageStamps(t *testing.T) {
 	if !found {
 		t.Fatalf("%s has no coverage stamper", path)
 	}
-	stamp, err := RowSecurityClasses.stampSQL("search_coverage_issues")
+	stamp, err := beforeOnePlan(RowSecurityClasses).stampSQL("search_coverage_issues")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +149,7 @@ func matchIssueListStamps(t *testing.T) {
 	}
 	written, _, _ = strings.Cut(written, "lock table ")
 	for _, table := range []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"} {
-		stamp, err := RowSecurityClasses.stampSQL(table)
+		stamp, err := beforeOnePlan(RowSecurityClasses).stampSQL(table)
 		if err != nil {
 			t.Fatal(err)
 		}

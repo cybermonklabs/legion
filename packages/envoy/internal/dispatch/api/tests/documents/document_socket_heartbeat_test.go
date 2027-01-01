@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,7 +47,7 @@ func TestACookieDocumentSocketClosesThoughABearerRidesBesideIt(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	rig := testserver.NewDocumentSocketTokenRig(t, heartbeat, fake, withBrokerTokenServer)
 	rig.CreateSpec(t)
-	read := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+rig.ArtifactID+"/text", nil)
+	read := httptest.NewRequest(http.MethodGet, "/api/v2/artifacts/"+rig.ArtifactID+"?include=text", nil)
 	read.AddCookie(rig.Cookie)
 	response := httptest.NewRecorder()
 	rig.Api.ServeHTTP(response, read)
@@ -127,7 +129,7 @@ func TestADocumentSocketOpenedByItsCookieClosesOnceTheCookieEnds(t *testing.T) {
 // (decideDocumentSocketCaller), since its proof is spent: on a request whose upgrade decided no
 // caller, a token the broker still holds live is refused. The control asks the broker alone
 // (callerStillResolves), which keeps the token.
-func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testing.T) {
+func TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	caller := testserver.NewBrokerCaller(t)
@@ -137,13 +139,13 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testi
 	if err := api.ServerCallerStillResolvesForTest(rig.Served, request); err != nil {
 		t.Fatalf("the broker's answer for the token alone refused it (%v), want it live", err)
 	}
-	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, api.ErrSocketNotAdmittedForTest) {
+	if err := api.ServerDocumentSocketStillResolvesForTest(rig.Served, request); !errors.Is(err, documents.ErrSocketNotAdmittedForTest) {
 		t.Fatalf("a broker token's heartbeat with no caller decided answered %v, want errSocketNotAdmitted", err)
 	}
 }
 
 // A document socket's heartbeat runs from its upgrade's decision of its caller
-// (whileCallerResolves), on what that decision admitted, and its read of the room's project only
+// (WhileCallerResolves), on what that decision admitted, and its read of the room's project only
 // from the admission's hand-off (seenDocumentSocket), so an admission that takes longer than a
 // heartbeat, or than the project read's interval, is checked while it waits and decided, not cut
 // short. Here a broker token's upgrade waits in its sight gate's read of the caller's viewer
@@ -153,7 +155,7 @@ func TestADocumentSocketHeartbeatRefusesABrokerTokenNoAdmissionRecorded(t *testi
 // socket stays open through two heartbeats after that and still serves. Controls, each a planted
 // edit: documentSocketStillResolves answering errSocketNotAdmitted for a broker token whatever its
 // decided caller refuses the slow admission at its first heartbeat, which arms no heartbeat after
-// it, and the row fails at its wait for the next; whileCallerResolves arming the project read's
+// it, and the row fails at its wait for the next; WhileCallerResolves arming the project read's
 // timer at its loop's start, not at the hand-off, starts a read on the lock at roomReadInterval,
 // and the row fails at its count of project reads.
 func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T) {
@@ -168,6 +170,9 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.Broker.Says(token, answer)
 	rig.CreateSpec(t)
+	if _, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); err != nil {
+		t.Fatalf("record the session's first use, which needs the projects table too: %v", err)
+	}
 
 	lock, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {
@@ -224,7 +229,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	})
 
 	at := opened
-	for past := opened.Add(api.RoomReadIntervalForTest + heartbeat); at.Before(past); {
+	for past := opened.Add(requestkit.RoomReadIntervalForTest + heartbeat); at.Before(past); {
 		at = at.Add(heartbeat)
 		apitest.AwaitArmedAt(t, fake, "the heartbeat while the admission waits", at)
 		checked := api.ServerHeartbeatChecksForTest(rig.Served).Load()
@@ -326,11 +331,11 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			rig.Logins.Looked.Store(0)
 
 			next := opened.Add(time.Duration(socket.liveChecks+1) * heartbeat)
-			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), next, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), next, heartbeat, open, socket.name)
 			serves(t)
 
 			rig.Broker.Says(token, ciphertoken.Introspection{Active: false})
-			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, next, lapsed, heartbeat, func() bool { isOpen, _ := open(); return isOpen }, socket.name)
+			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, next, lapsed, heartbeat, open, socket.name)
 			apitest.SocketClosesAtNext(t, rig.VerifierClock, lapsed, socket.name, open)
 			refused(t)
 			if introspections := rig.Broker.Count() - asked; introspections != 1 {
@@ -354,7 +359,7 @@ func TestADocumentSocketsHeartbeatPresentsNoSpentProof(t *testing.T) {
 	peer := rig.OpenDocument(t, rig.ArtifactID, false, testserver.PresentingAt(t, caller, rig.ArtifactID, token))
 
 	open := apitest.DocumentSocketOpen(peer)
-	testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), opened.Add(5*heartbeat), heartbeat, func() bool { isOpen, _ := open(); return isOpen }, "the document socket")
+	testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), opened.Add(5*heartbeat), heartbeat, open, "the document socket")
 	peer.Barrier(t)
 }
 

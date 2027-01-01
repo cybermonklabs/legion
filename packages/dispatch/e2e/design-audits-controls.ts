@@ -1,6 +1,6 @@
 import { expect, type Page } from "@playwright/test";
 
-import { type DesignAudit, designFindings } from "./design-audits";
+import { coveredPresses, type DesignAudit, designFindings, wordsUnder } from "./design-audits";
 
 const ROOT = "[data-audit-root]";
 
@@ -160,6 +160,37 @@ export async function auditControlsWithMouse(page: Page): Promise<void> {
   }
   await readsNothing(page);
   await inlinePadding(page);
+  await wordsUnderANote(page);
+}
+
+async function wordsUnderANote(page: Page): Promise<void> {
+  const note = page.getByRole("status");
+  const panel = (inside: string) => `<!doctype html>
+<style>
+  body { margin: 0; font: 14px/20px sans-serif; }
+  p { position: absolute; margin: 0; }
+</style>
+<p style="top: 880px">Behind</p>
+<p style="top: 910px">Behind and lower</p>
+<div style="position: fixed; inset: 0; overflow: auto; background: white">
+  <div style="height: 908px"></div>
+  <div style="position: relative">${inside}</div>
+</div>`;
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.setContent(panel('<span role="status">Copy failed</span>'));
+  expect(await wordsUnder(note), "a note below the window, over the page behind its panel").toEqual(
+    []
+  );
+  await page.setContent(
+    panel('<span>Under</span><span role="status" style="position: absolute; left: 0">Copied</span>')
+  );
+  expect(await wordsUnder(note), "a note below the window, over a word of its panel").toEqual([
+    "Under",
+  ]);
+  await page.setContent(panel('<span role="status" style="position: fixed">Copied</span>'));
+  expect(await wordsUnder(note), "a note that no scroll brings into the window").toEqual([
+    "nothing read: the note stands outside the window",
+  ]);
 }
 
 async function inlinePadding(page: Page): Promise<void> {
@@ -223,7 +254,6 @@ const PRESS_AREA_KINDS = [
     side: "before",
   },
   { hook: "", name: "a control in a control row", row: "control-row", side: "after" },
-  { hook: 'data-list-group-toggle=""', name: "a group's toggle", side: "after" },
   { hook: 'class="max-md:after:w-11"', name: "a priority's chip", side: "after" },
 ] as const;
 
@@ -333,8 +363,21 @@ async function pressSquares(page: Page): Promise<void> {
   expect((covered.presses ?? []).join("\n")).toMatch(
     /<button> "Save": \d+ presses on its own box land on <button> "Undo"'s press square/u
   );
+  const pair = `<div style="display: flex; gap: 8px; padding: 16px 0">
+    <button class="ds-control" style="height: 36px" type="button">Save</button>
+    <button class="ds-control reach" style="height: 36px" type="button">Undo</button>
+  </div>`;
+  await page.setContent(
+    narrow(`${PRESS_SQUARE_STYLE}${reaching}${pageOf({ extra: `${pair}${pair}` })}`)
+  );
+  expect(await coveredPresses(page, ROOT), "one press area over two like controls").toEqual([
+    expect.stringMatching(/"Save": \d+ presses on its own box land on .+ \(2 times\)$/u),
+  ]);
   await page.setContent(narrow(pageOf().replace(/<button [^>]*>Save<\/button>/u, "")));
   expect(await designFindings(page, ROOT, "presses")).toEqual([
+    `nothing read: no drawn control under ${ROOT}`,
+  ]);
+  expect(await coveredPresses(page, ROOT)).toEqual([
     `nothing read: no drawn control under ${ROOT}`,
   ]);
 }

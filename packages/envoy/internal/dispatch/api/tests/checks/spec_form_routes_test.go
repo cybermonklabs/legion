@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -244,7 +245,7 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 	}
 }
 
-func requireScope(t *testing.T, read api.SpecFormReadForTest, scope string, root *string) {
+func requireScope(t *testing.T, read documents.SpecFormReadForTest, scope string, root *string) {
 	t.Helper()
 	if read.Scope != scope || !reflect.DeepEqual(read.Root, root) {
 		t.Fatalf("read = scope %q, root %v; want %q, %v", read.Scope, apitest.PtrText(read.Root), scope, apitest.PtrText(root))
@@ -364,7 +365,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	before := readFormState(t, tree.Database, issue.Key)
 	read := testserver.SpecFormReadOf(t, tree.Handler, issue.PrimaryArtifactID)
 	read.FindingLines = nil
-	want := api.SpecFormReadForTest{
+	want := documents.SpecFormReadForTest{
 		ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1,
 		InScope: true, Scope: "covered", Plays: "spec", Root: new("ACME-1"),
 		Texts: map[specform.Kind]int{
@@ -399,6 +400,49 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	}
 	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, ""); response.Code != http.StatusUnauthorized {
 		t.Fatalf("a read with no credential: status=%d body=%s, want 401", response.Code, response.Body.String())
+	}
+
+	path := "/artifacts/" + issue.PrimaryArtifactID + "/spec-form"
+	for _, query := range []string{"", "?version=1"} {
+		v1 := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1"+path+query, nil, "alice")
+		v2 := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+path+query, nil, "alice")
+		if v2.Code != http.StatusOK || v2.Body.String() != v1.Body.String() {
+			t.Errorf("GET /api/v2%s%s: status=%d body=%s, want 200 with the answer of /api/v1, %s", path, query, v2.Code, v2.Body.String(), v1.Body.String())
+		}
+		if link, want := v1.Header().Values("Link"), apitest.SuccessorLinkOf("/api/v2"+path); !slices.Equal(link, []string{want}) {
+			t.Errorf("GET /api/v1%s%s links %q, want %q", path, query, link, want)
+		}
+	}
+	attachment := apitest.MultipartRequest(t, tree.Handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "log.txt"},
+		"log.txt", "text/plain", []byte("A log line.\n"), "alice")
+	if attachment.Code != http.StatusCreated {
+		t.Fatalf("upload a file: status=%d body=%s", attachment.Code, attachment.Body.String())
+	}
+	file := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, attachment).Artifact.ID
+	unsettled := testserver.UploadFormDocument(t, tree.Handler, issue.Key, "unsettled.md", "# Unsettled\n\nNo version.\n")
+	testserver.AwaitSettled(t, tree.Database, unsettled.ID)
+	apitest.SeedExec(t, tree.Database, "remove the version of unsettled.md", `delete from artifact_versions where artifact_id = $1`, unsettled.ID)
+	for _, refused := range []struct {
+		path   string
+		status int
+		code   string
+	}{
+		{path + "?version=0", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?version=one", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?version=2147483648", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?number=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		{path + "?version=99", http.StatusNotFound, "VERSION_NOT_FOUND"},
+		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "NOT_DOCUMENT"},
+		{"/artifacts/" + unsettled.ID + "/spec-form", http.StatusConflict, "NO_VERSION"},
+	} {
+		response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+refused.path, nil, "alice")
+		if refusal := apitest.DecodeBody[apitest.RefusedAnswer](t, response); response.Code != refused.status || refusal.Code != refused.code {
+			t.Errorf("GET /api/v2%s: status=%d body=%s, want %d %s", refused.path, response.Code, response.Body.String(), refused.status, refused.code)
+		}
+		if contentType := response.Header().Get("Content-Type"); contentType != "application/problem+json" {
+			t.Errorf("GET /api/v2%s answered Content-Type %q, want a problem document", refused.path, contentType)
+		}
 	}
 }
 

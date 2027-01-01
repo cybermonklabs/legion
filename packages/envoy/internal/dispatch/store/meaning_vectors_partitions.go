@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -31,7 +32,46 @@ const meaningVectorMoveSlice = 5 * time.Second
 // of a project move, in either direction, a reader of meaning_vectors finds only those that stand in one of its
 // partitions at that moment.
 func (s *Store) EnsureMeaningVectorPartitions(ctx context.Context) error {
-	return (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx)
+	if err := (&meaningVectorPass{store: s, batch: meaningVectorMoveBatch, slice: meaningVectorMoveSlice}).run(ctx); err != nil {
+		return err
+	}
+	return s.cleanMeaningVectorGraphsInEachVacuum(ctx)
+}
+
+const meaningVectorPartitionsWithoutIndexCleanup = `select c.relname
+	from pg_inherits i join pg_class c on c.oid = i.inhrelid
+	where i.inhparent = 'public.meaning_vectors'::regclass
+	  and not coalesce(c.reloptions, '{}') @> array['vacuum_index_cleanup=on']
+	order by c.relname`
+
+func (s *Store) cleanMeaningVectorGraphsInEachVacuum(ctx context.Context) error {
+	rows, err := s.Pool.Query(ctx, meaningVectorPartitionsWithoutIndexCleanup)
+	if err != nil {
+		return fmt.Errorf("list the meaning vector partitions whose vacuum may skip their graphs: %w", err)
+	}
+	partitions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read the meaning vector partitions whose vacuum may skip their graphs: %w", err)
+	}
+	for _, partition := range partitions {
+		err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local lock_timeout='500ms'`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `alter table `+pgx.Identifier{"public", partition}.Sanitize()+` set (vacuum_index_cleanup = on)`)
+			return err
+		})
+		switch {
+		case err == nil:
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+			slog.Info("dispatch: setting a meaning vector partition's vacuum timed out, and the next pass tries again", "partition", partition, "error", err)
+		default:
+			slog.Error("dispatch: setting a meaning vector partition's vacuum failed", "partition", partition, "error", err)
+		}
+	}
+	return nil
 }
 
 type meaningVectorPass struct {
@@ -220,7 +260,7 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	}
 	if !part.stands {
 		constraint := pgx.Identifier{part.table + "_project_check"}.Sanitize()
-		if _, err := tx.Exec(ctx, `create table `+part.sql()+` (like public.meaning_vectors including all)`); err != nil {
+		if _, err := tx.Exec(ctx, `create table `+part.sql()+` (like public.meaning_vectors including all) with (vacuum_index_cleanup = on)`); err != nil {
 			return attachMeaningVectors, err
 		}
 		if _, err := tx.Exec(ctx, `alter table `+part.sql()+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
@@ -235,16 +275,16 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 	}
 	var left int
 	if err := tx.QueryRow(ctx, `with waiting as materialized (
-			select ctid as at from public.meaning_vectors_default where project_key = $1 order by kind, id limit $2 + 1
+			select ctid as at from public.meaning_vectors_default where project_key >= $1 and project_key <= $1 order by project_key, kind, id limit $2 + 1
 		), moved as (
 			delete from public.meaning_vectors_default where ctid = any(array(select at from waiting where (select count(*) from waiting) <= $2))
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), copied as (
-			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 			select * from moved `+meaningVectorNewerWins+` returning kind, id
 		), queued as (
 			insert into public.meaning_vectors_owner_repairs (kind, owner_id)
-			select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied
+			select distinct v.kind, `+meaningVectorRepairOwner+` from copied v
 		)
 		select count(*) from waiting`, key, batch).Scan(&left); err != nil {
 		return attachMeaningVectors, err
@@ -268,12 +308,15 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key string
 
 func moreMeaningVectorsWait(ctx context.Context, tx pgx.Tx, key string, batch int) (more bool, err error) {
 	err = tx.QueryRow(ctx, `select count(*) > $2 from (
-		select from public.meaning_vectors_default where project_key = $1 order by kind, id limit $2 + 1) waiting`, key, batch).Scan(&more)
+		select from public.meaning_vectors_default where project_key >= $1 and project_key <= $1 order by project_key, kind, id limit $2 + 1) waiting`, key, batch).Scan(&more)
 	return more, err
 }
 
 const meaningVectorNewerWins = `on conflict (project_key, kind, id) do update
-	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding`
+	set owner_id = excluded.owner_id, author_kind = excluded.author_kind, model = excluded.model, embedding = excluded.embedding,
+		text_repeat = excluded.text_repeat`
+
+const meaningVectorBatchSettings = `set local enable_seqscan = off; set local enable_bitmapscan = off`
 
 func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int) error {
 	part, err := heldMeaningVectorPartition(ctx, tx, back.key, func(part meaningVectorPartition) bool { return part.graph })
@@ -285,25 +328,28 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 		return nil
 	}
 	if part.graph {
-		var waiting bool
-		if err := tx.QueryRow(ctx, `select exists (select from public.meaning_vectors_default where project_key = $1)`, back.key).Scan(&waiting); err != nil {
+		waiting, err := moreMeaningVectorsWait(ctx, tx, back.key, 0)
+		if err != nil {
 			return err
 		}
 		if waiting {
-			if _, err := tx.Exec(ctx, `drop index `+pgx.Identifier{"public", part.table + "_hnsw"}.Sanitize()); err != nil {
+			if err := dropMeaningVectorGraphs(ctx, tx, part); err != nil {
 				return err
 			}
 		}
 	}
+	if _, err := tx.Exec(ctx, meaningVectorBatchSettings); err != nil {
+		return err
+	}
 	var picked int
 	if err := tx.QueryRow(ctx, `with picked as materialized (
-			select ctid as at, kind, id from public.meaning_vectors_default where project_key = $1 and (kind, id) > ($2, $3)
-			order by kind, id limit $4 for update skip locked
+			select ctid as at, kind, id from public.meaning_vectors_default where (project_key, kind, id) > ($1, $2, $3) and project_key <= $1
+			order by project_key, kind, id limit $4 for update skip locked
 		), moved as (
 			delete from public.meaning_vectors_default where ctid = any(array(select at from picked))
-			returning project_key, kind, id, owner_id, author_kind, model, embedding
+			returning project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
 		), copied as (
-			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding)
+			insert into `+part.sql()+` (project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
 			select * from moved `+meaningVectorNewerWins+`
 		)
 		select count(*), coalesce(max(kind), ''), coalesce(max(id) filter (where kind = (select max(kind) from picked)), '') from picked`,
@@ -326,7 +372,7 @@ func (back *meaningVectorReturn) fill(ctx context.Context, tx pgx.Tx, batch int)
 }
 
 func checkMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string, batch int) (next meaningVectorReturnStep, err error) {
-	part, err := heldMeaningVectorPartition(ctx, tx, key, func(meaningVectorPartition) bool { return false })
+	part, err := lockMeaningVectorPartition(ctx, tx, key)
 	if err != nil {
 		return checkMeaningVectors, err
 	}
@@ -354,4 +400,16 @@ func checkMeaningVectorPartitionStep(ctx context.Context, tx pgx.Tx, key string,
 	}
 	_, err = tx.Exec(ctx, `update `+part.uncheckedSQL()+` set kind = $1, id = $2`, walk.kind, walk.id)
 	return checkMeaningVectors, err
+}
+
+const meaningVectorAsItsOwner = `exists (select from public.meaning_vectors_owner(v.kind, v.id) o
+			where (o.project_key, o.owner_id, o.author_kind) is not distinct from (v.project_key, v.owner_id, v.author_kind))`
+
+func queueMeaningVectorRepairs(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, rows, held string) error {
+	if _, err := tx.Exec(ctx, `insert into public.meaning_vectors_owner_repairs (kind, owner_id)
+		select distinct v.kind, `+meaningVectorRepairOwner+`
+		from `+part.sql()+` v where v.ctid = any($1::text::tid[]) and (v.ctid = any($2::text::tid[]) or not (`+meaningVectorHasSource+` and `+meaningVectorAsItsOwner+`))`, rows, held); err != nil {
+		return fmt.Errorf("queue the repairs of the vectors' owners: %w", err)
+	}
+	return nil
 }

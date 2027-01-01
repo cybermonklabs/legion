@@ -8,10 +8,14 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -19,7 +23,7 @@ import (
 
 const giveUpNoticeDelay = time.Minute
 
-const giveUpNoticeNames = 100
+const giveUpNoticeNames = 20
 
 const ConsumerMovedPastError = "the consumer moved past it without delivering it again"
 
@@ -44,16 +48,15 @@ const (
 )
 
 type IntakeMessage struct {
-	Project       string
-	Consumer      string
-	Subject       string
-	StreamSeq     uint64
-	StreamCreated time.Time
-	StoredAt      time.Time
-	Headers       []byte
-	Payload       []byte
-	EventSource   string
-	EventID       string
+	Project     string
+	Consumer    string
+	Subject     string
+	StreamSeq   uint64
+	StoredAt    time.Time
+	Headers     []byte
+	Payload     []byte
+	EventSource string
+	EventID     string
 }
 
 type IntakeFailure struct {
@@ -74,9 +77,13 @@ type IntakeFailure struct {
 	DiscardedAt     time.Time
 	DiscardedBy     string
 	DiscardReason   string
+	// Dropped says the give-up kept no record: no Legion issue owns its event.
+	Dropped bool
 }
 
 func (f IntakeFailure) GivenUp() bool { return !f.GivenUpAt.IsZero() }
+
+func (f IntakeFailure) OnRecord() bool { return f.ID != 0 }
 
 type OpenFailure struct {
 	ID        int64
@@ -166,7 +173,7 @@ func IntakeHeaders(headers map[string][]string) []byte {
 }
 
 const (
-	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, stream_created, `
+	intakeFailureKey  = `id, project, consumer, subject, stream_seq, stored_at, `
 	intakeFailureRest = `, coalesce(event_source, ''), coalesce(event_id, ''), first_failed_at, updated_at, deliveries,
 	ended_delivery, last_error, given_up_at, coalesce(give_up_reason, ''), coalesce(notice_id, 0), replay_claimed_at, closed_at,
 	coalesce(closed_how, ''), coalesce(closed_by, ''), discarded_at, coalesce(discarded_by, ''), coalesce(discard_reason, '')`
@@ -177,21 +184,23 @@ const (
 const (
 	openGiveUp     = `given_up_at is not null and closed_at is null`
 	replayClosable = `given_up_at is not null and (closed_at is null or closed_how = '` + string(IntakeDiscarded) + `')`
+	discardGiveUp  = `update intake_failures set closed_at = $3, closed_how = '` + string(IntakeDiscarded) + `', closed_by = $4,
+		discarded_at = $3, discarded_by = $4, discard_reason = $5, replay_claimed_at = null, updated_at = $3`
 )
 
 func scanIntakeFailure(row scanner) (IntakeFailure, error) {
 	var f IntakeFailure
 	var subject []byte
 	var seq int64
-	var givenUp, claimed, closed, discarded, streamCreated *time.Time
+	var givenUp, claimed, closed, discarded *time.Time
 	var reason, how string
-	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &streamCreated, &f.Headers, &f.Payload, &f.EventSource,
+	if err := row.Scan(&f.ID, &f.Project, &f.Consumer, &subject, &seq, &f.StoredAt, &f.Headers, &f.Payload, &f.EventSource,
 		&f.EventID, &f.FirstFailedAt, &f.UpdatedAt, &f.Deliveries, &f.EndedDelivery, &f.LastError, &givenUp, &reason, &f.NoticeID,
 		&claimed, &closed, &how, &f.ClosedBy, &discarded, &f.DiscardedBy, &f.DiscardReason); err != nil {
 		return IntakeFailure{}, err
 	}
 	f.Subject, f.StreamSeq = string(subject), uint64(seq)
-	f.StoredAt, f.FirstFailedAt, f.UpdatedAt, f.StreamCreated = f.StoredAt.UTC(), f.FirstFailedAt.UTC(), f.UpdatedAt.UTC(), utcOrZero(streamCreated)
+	f.StoredAt, f.FirstFailedAt, f.UpdatedAt = f.StoredAt.UTC(), f.FirstFailedAt.UTC(), f.UpdatedAt.UTC()
 	f.GivenUpAt, f.ReplayClaimedAt, f.ClosedAt, f.DiscardedAt = utcOrZero(givenUp), utcOrZero(claimed), utcOrZero(closed), utcOrZero(discarded)
 	f.GiveUpReason, f.ClosedHow = IntakeGiveUpReason(reason), IntakeClosedHow(how)
 	return f, nil
@@ -217,13 +226,6 @@ func messageArgs(message IntakeMessage) []any {
 		message.StoredAt.Truncate(time.Microsecond), message.Headers, payload}
 }
 
-func streamCreatedArg(message IntakeMessage) any {
-	if message.StreamCreated.IsZero() {
-		return nil
-	}
-	return message.StreamCreated.Truncate(time.Microsecond)
-}
-
 func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, statement string, args ...any) (IntakeFailure, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, statement, args...))
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -246,40 +248,40 @@ func noteIntakeFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, st
 
 func (s *Postgres) NoteRedelivery(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, stream_created)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $12)
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11)
 		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at, deliveries = excluded.deliveries
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, streamCreatedArg(message))...)
+		now, delivered)...)
 }
 
 func (s *Postgres) NoteFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, error) {
 	return noteIntakeFailure(ctx, tx, message, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error, stream_created)
-		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12, $13)
+		headers, payload, event_source, event_id, first_failed_at, updated_at, deliveries, ended_delivery, last_error)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, ''), nullif($9, ''), $10, $10, $11, $11, $12)
 		on conflict (consumer, stream_seq, stored_at) do update set updated_at = excluded.updated_at,
 			deliveries = excluded.deliveries, ended_delivery = excluded.ended_delivery, last_error = excluded.last_error
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns, append(messageArgs(message), storetext.Text(message.EventSource), storetext.Text(message.EventID),
-		now, delivered, storetext.FarSideError(lastError), streamCreatedArg(message))...)
+		now, delivered, storetext.FarSideError(lastError))...)
 }
 
-// NoteOpenFailure notes a later failure of a message whose failure is on record, and nothing where
-// no record of it stands: a second delivery of the message can have ended and deleted it.
-func (s *Postgres) NoteOpenFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, bool, error) {
+// NoteOpenFailure notes a later failure of a message whose failure is on record. Where no record of
+// it stands, it writes nothing and answers the zero IntakeFailure: a second delivery of the message
+// can have ended and deleted the record.
+func (s *Postgres) NoteOpenFailure(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, lastError string, now time.Time) (IntakeFailure, error) {
 	var id int64
 	err := tx.QueryRow(ctx, `select id from intake_failures
 		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 for update`,
 		message.Project, message.Consumer, int64(message.StreamSeq), message.StoredAt.Truncate(time.Microsecond)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return IntakeFailure{}, false, nil
+		return IntakeFailure{}, nil
 	}
 	if err != nil {
-		return IntakeFailure{}, false, fmt.Errorf("lock the record of %s's message %d: %w", message.Consumer, message.StreamSeq, err)
+		return IntakeFailure{}, fmt.Errorf("lock the record of %s's message %d: %w", message.Consumer, message.StreamSeq, err)
 	}
-	failure, err := s.NoteFailure(ctx, tx, message, delivered, lastError, now)
-	return failure, err == nil, err
+	return s.NoteFailure(ctx, tx, message, delivered, lastError, now)
 }
 
 func LockHeldReview(ctx context.Context, tx pgx.Tx, reviewID int64, project string) error {
@@ -335,14 +337,14 @@ func (s *Postgres) GiveUpIntakeMessage(ctx context.Context, tx pgx.Tx, project s
 
 func (s *Postgres) RecordUndecodable(ctx context.Context, tx pgx.Tx, message IntakeMessage, delivered int, decodeError string, now time.Time) (IntakeFailure, bool, error) {
 	failure, err := scanIntakeFailure(tx.QueryRow(ctx, `insert into intake_failures (project, consumer, subject, stream_seq, stored_at,
-		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason, stream_created)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $9, $10, $8, $11, $12)
+		headers, payload, first_failed_at, updated_at, deliveries, ended_delivery, last_error, given_up_at, give_up_reason)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $9, $10, $8, $11)
 		on conflict (consumer, stream_seq, stored_at) do update set given_up_at = excluded.given_up_at,
 			give_up_reason = excluded.give_up_reason, last_error = excluded.last_error, deliveries = excluded.deliveries,
 			ended_delivery = excluded.ended_delivery, updated_at = excluded.updated_at
 		where intake_failures.project = excluded.project and intake_failures.given_up_at is null
 		returning `+intakeGiveUpColumns,
-		append(messageArgs(message), now, delivered, storetext.FarSideError(decodeError), string(GiveUpUndecodable), streamCreatedArg(message))...))
+		append(messageArgs(message), now, delivered, storetext.FarSideError(decodeError), string(GiveUpUndecodable))...))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return IntakeFailure{}, false, nil
 	}
@@ -398,66 +400,138 @@ func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, f
 	return given[0], nil
 }
 
+// GiveUpIssue is the issue of project that the given-up message's subject is an event of. Only a
+// Dispatch issue event names one.
+func GiveUpIssue(project, subject string) (string, bool) {
+	if private, found := strings.CutPrefix(subject, "private."); found {
+		owner, plain, _ := strings.Cut(private, ".")
+		if owner != project {
+			return "", false
+		}
+		subject = plain
+	}
+	key, _, ok := subjectforms.IssueEventKey(subject)
+	return key, ok && claim.KeyOfProject(project, key)
+}
+
+// countGiveUps tells the architect of a Legion issue of each give-up of that issue's event. A
+// give-up of an event of an issue no Legion tree records is deleted: no Legion issue owns it, so the
+// give-up log line is all that is kept of it. A give-up of any other event keeps its record for an
+// operator.
 func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
-	if len(failures) == 0 {
-		return nil
-	}
-	session, err := s.ControllerSession(ctx, tx, project)
-	if err != nil || session == "" {
-		return err
-	}
 	for i := range failures {
 		failure := &failures[i]
-		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
-		notice, err := s.countIntakeGiveUp(ctx, tx, project, named, now)
+		key, ok := GiveUpIssue(project, failure.Subject)
+		if !ok {
+			continue
+		}
+		issue, err := s.Issue(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
+		}
+		if issue == nil {
+			if _, err := tx.Exec(ctx, `delete from intake_failures where id = $1`, failure.ID); err != nil {
+				return fmt.Errorf("delete the give-up %d of an event no Legion issue owns: %w", failure.ID, err)
+			}
+			failure.Dropped = true
+			continue
+		}
+		notice, err := s.tellGiveUp(ctx, tx, key, failure.ID, now)
 		if err != nil {
 			return err
-		}
-		if _, err := tx.Exec(ctx, `update intake_failures set notice_id = $2 where id = $1`, failure.ID, notice); err != nil {
-			return fmt.Errorf("keep notice %d on intake record %d: %w", notice, failure.ID, err)
 		}
 		failure.NoticeID = notice
 	}
 	return nil
 }
 
-func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
+// tellGiveUp names the give-up record in the notice not yet attempted that tells issue's architect of
+// give-ups, opened if there is none, and writes every give-up the notice names into its words. The
+// records name their notice, which sets these notices apart from the issue's other message-refused
+// notices.
+func (s *Postgres) tellGiveUp(ctx context.Context, tx pgx.Tx, issue string, record int64, now time.Time) (int64, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err
 	}
-	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
-		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
+	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, issue); err != nil {
+		return 0, fmt.Errorf("lock %s's give-up notice: %w", issue, err)
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-		order by id limit 1 for update`, project, string(IntakeGaveUpNotice)))
+	var notice int64
+	err := tx.QueryRow(ctx, `select id from outbox
+		where kind = '`+string(OutboxKindNotice)+`' and issue = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
+			and exists (select 1 from intake_failures told where told.notice_id = outbox.id)
+		order by id limit 1 for update`, issue, string(MessageRefusedNotice)).Scan(&notice)
 	if errors.Is(err, pgx.ErrNoRows) {
-		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
-		if err != nil {
-			return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
+		opened, openErr := NewOutboxRow(issue, giveUpsNotice(issue, 1, nil), now.Add(giveUpNoticeDelay))
+		if openErr != nil {
+			return 0, fmt.Errorf("open %s's give-up notice: %w", issue, openErr)
 		}
-		return s.EnqueueID(ctx, tx, opened)
+		notice, err = s.EnqueueID(ctx, tx, opened)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+		return 0, fmt.Errorf("find %s's give-up notice: %w", issue, err)
 	}
-	payload, err := DecodeOutboxPayload(row)
+	if _, err := tx.Exec(ctx, `update intake_failures set notice_id = $2 where id = $1`, record, notice); err != nil {
+		return 0, fmt.Errorf("keep notice %d on intake record %d: %w", notice, record, err)
+	}
+	rows, err := tx.Query(ctx, `select id, consumer, subject, count(*) over () from intake_failures
+		where notice_id = $1 order by id limit $2`, notice, giveUpNoticeNames)
 	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+		return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
 	}
-	notice, _ := payload.(ControllerNotice)
-	notice.Count++
-	if len(notice.GiveUps) < giveUpNoticeNames {
-		notice.GiveUps = append(notice.GiveUps, giveUp)
+	var named []namedGiveUp
+	count := 0
+	for rows.Next() {
+		var giveUp namedGiveUp
+		var subject []byte
+		if err := rows.Scan(&giveUp.id, &giveUp.consumer, &subject, &count); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
+		}
+		giveUp.subject = storetext.Text(string(subject))
+		named = append(named, giveUp)
 	}
-	counted, err := NewOutboxRow(row.Issue, notice, row.NextAt)
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
+	}
+	told, err := NewOutboxRow(issue, giveUpsNotice(issue, count, named), now)
 	if err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
+		return 0, fmt.Errorf("tell the give-ups of notice %d: %w", notice, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(counted.Payload)); err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
+	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, notice, string(told.Payload)); err != nil {
+		return 0, fmt.Errorf("tell the give-ups of notice %d: %w", notice, err)
 	}
-	return row.ID, nil
+	return notice, nil
+}
+
+type namedGiveUp struct {
+	id       int64
+	consumer string
+	subject  string
+}
+
+func giveUpsNotice(issue string, count int, named []namedGiveUp) Notice {
+	events := "an event"
+	if count != 1 {
+		events = fmt.Sprintf("%d events", count)
+	}
+	names := make([]string, len(named))
+	for i, giveUp := range named {
+		names[i] = fmt.Sprintf("%d (consumer %s, subject %s)", giveUp.id, giveUp.consumer, giveUp.subject)
+	}
+	list := strings.Join(names, "; ")
+	if more := count - len(named); more > 0 && len(named) > 0 {
+		list += fmt.Sprintf("; and %d more", more)
+	}
+	reason := fmt.Sprintf("Legion could not process %s of %s and gave up: it applies no given-up event unless an operator replays it, "+
+		"so what Legion holds of %s can be out of date.", events, issue, issue)
+	if list != "" {
+		reason += " The give-ups, by record: " + list + "."
+	}
+	reason += " An operator applies one again with `legion intake replay --give-up <id>`, or closes it with " +
+		"`legion intake discard --give-up <id> --reason <why>`."
+	return Notice{Kind: MessageRefusedNotice, Role: claim.RoleArchitect, Reason: reason}
 }
 
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {
@@ -466,7 +540,10 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 	err := tx.QueryRow(ctx, `select held_review_id from intake_failures
 		where project = $1 and consumer = $2 and stream_seq = $3 and stored_at = $4 and given_up_at is null`,
 		project, consumer, int64(streamSeq), storedAt).Scan(&held)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
 		return false, fmt.Errorf("read the hold of %s's message %d: %w", consumer, streamSeq, err)
 	}
 	if held != nil {
@@ -485,19 +562,16 @@ func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, c
 
 // MoveOpenIntakeFailures keeps pending retry records with the consumer that now
 // receives their subjects. Completed give-ups stay under the name that gave up.
-// A message that consumer already holds keeps its record, and the old one goes.
-func (s *Postgres) MoveOpenIntakeFailures(ctx context.Context, tx pgx.Tx, project, from, to, subjectPattern string, created time.Time) error {
-	created = created.Truncate(time.Microsecond)
-	if _, err := tx.Exec(ctx, `delete from intake_failures old using intake_failures held
+// Where that consumer already holds a record of the same message, the old one
+// stays open under its own name, so no record is lost. The time a stream stored
+// a message tells the message from one that an earlier stream held at the same
+// sequence.
+func (s *Postgres) MoveOpenIntakeFailures(ctx context.Context, tx pgx.Tx, project, from, to, subjectPattern string) error {
+	if _, err := tx.Exec(ctx, `update intake_failures old set consumer = $3
 		where old.project = $1 and old.consumer = $2 and old.given_up_at is null and encode(old.subject, 'escape') ~ $4
-		and old.stream_created = $5
-		and held.consumer = $3 and held.stream_seq = old.stream_seq and held.stored_at = old.stored_at`,
-		project, from, to, subjectPattern, created); err != nil {
-		return fmt.Errorf("drop the open failures of %s that %s already holds: %w", from, to, err)
-	}
-	if _, err := tx.Exec(ctx, `update intake_failures set consumer = $3
-		where project = $1 and consumer = $2 and given_up_at is null and encode(subject, 'escape') ~ $4
-		and stream_created = $5`, project, from, to, subjectPattern, created); err != nil {
+		and not exists (select from intake_failures held
+			where held.consumer = $3 and held.stream_seq = old.stream_seq and held.stored_at = old.stored_at)`,
+		project, from, to, subjectPattern); err != nil {
 		return fmt.Errorf("move open failures from %s to %s: %w", from, to, err)
 	}
 	return nil
@@ -705,6 +779,29 @@ func (s *Postgres) FailIntakeReplay(ctx context.Context, tx pgx.Tx, project stri
 	return tag.RowsAffected() == 1, nil
 }
 
+// EventEnd reads how an event of project ended: marked as processed, else the id of a give-up that
+// holds it and was discarded, 0 for none. A discard writes no processed mark, because a later replay
+// of the record would then apply nothing. The caller names the consumers that can hold the event,
+// since no index leads to a closed give-up by its event.
+func (s *Postgres) EventEnd(ctx context.Context, tx pgx.Tx, project string, consumers []string, source, eventID string) (processed bool, discarded int64, err error) {
+	if err := tx.QueryRow(ctx, `select marked, case when marked then 0 else coalesce((select id from intake_failures
+			where project = $1 and consumer = any($2) and closed_how = '`+string(IntakeDiscarded)+`' and event_source = $3 and event_id = $4 limit 1), 0) end
+		from (select exists (select 1 from processed_events where source = $3 and event_id = $4) as marked) event`,
+		project, consumers, source, eventID).Scan(&processed, &discarded); err != nil {
+		return false, 0, fmt.Errorf("read whether %s event %s is processed or discarded: %w", source, eventID, err)
+	}
+	return processed, discarded, nil
+}
+
+func (s *Postgres) FollowIntakeDiscard(ctx context.Context, tx pgx.Tx, project string, id, discarded int64, by string, now time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, discardGiveUp+` where id = $1 and project = $2 and `+openGiveUp,
+		id, project, now, by, fmt.Sprintf("another copy of this message was discarded with give-up %d", discarded))
+	if err != nil {
+		return false, fmt.Errorf("close give-up %d as discarded with give-up %d: %w", id, discarded, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, selector IntakeSelector, by, reason string, staleAfter time.Duration, now time.Time) ([]int64, error) {
 	if err := selector.Validate(); err != nil {
 		return nil, err
@@ -713,8 +810,6 @@ func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project 
 		return nil, errors.New("a discard names its reason")
 	}
 	live := now.Add(-staleAfter)
-	const discard = `update intake_failures set closed_at = $3, closed_how = '` + string(IntakeDiscarded) + `', closed_by = $4,
-		discarded_at = $3, discarded_by = $4, discard_reason = $5, replay_claimed_at = null, updated_at = $3`
 	if selector.ID > 0 {
 		failure, err := giveUpForUpdate(ctx, tx, project, selector.ID)
 		if err != nil {
@@ -726,12 +821,12 @@ func (s *Postgres) DiscardIntakeGiveUps(ctx context.Context, tx pgx.Tx, project 
 		if claimHolds(failure, live) {
 			return nil, ErrIntakeGiveUpBeingReplayed
 		}
-		if _, err := tx.Exec(ctx, discard+` where id = $1 and project = $2`, failure.ID, project, now, by, reason); err != nil {
+		if _, err := tx.Exec(ctx, discardGiveUp+` where id = $1 and project = $2`, failure.ID, project, now, by, reason); err != nil {
 			return nil, fmt.Errorf("discard give-up %d: %w", failure.ID, err)
 		}
 		return []int64{failure.ID}, nil
 	}
-	rows, err := tx.Query(ctx, discard+`
+	rows, err := tx.Query(ctx, discardGiveUp+`
 		where project = $1 and consumer = $2 and stream_seq <= $6 and `+openGiveUp+`
 		and (replay_claimed_at is null or replay_claimed_at < $7)
 		returning id, stream_seq, stored_at`, project, selector.Consumer, now, by, reason, throughSeqArg(selector.ThroughSeq), live)

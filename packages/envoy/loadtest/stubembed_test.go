@@ -181,6 +181,43 @@ func TestStubEmbedAnswersAQueryCallAfterADrawnDelayAndABatchAtOnce(t *testing.T)
 	t.Logf("a query call answered in %v after a drawn %v; the stub logged:\n%s", took, delay, logged.String())
 }
 
+func TestStubEmbedDelaysDocuments(t *testing.T) {
+	t.Parallel()
+	keyFile := credentialFileAt(t, "embed-key", "stub-key\n")
+	opts, err := stubEmbedArgs([]string{"-key-file", keyFile, "-query-delays", credentialFileAt(t, "query-us", "1000000\n"), "-delay-documents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := clocktest.New(time.Unix(0, 0))
+	opts.clock = c
+	endpoint, client, logged := serveStubEmbed(t, opts)
+	azure := azureClientFor(t, endpoint, "stub-key", client)
+
+	const text = "Which queue takes the nightly export?"
+	first := beginStubEmbedCall(t, azure, text, embed.InputDocument)
+	second := beginStubEmbedCall(t, azure, text, embed.InputDocument)
+	for _, due := range c.AwaitArmed(t, "both document calls' delays", 2) {
+		if delay := due.Sub(c.Now()); delay != time.Second {
+			t.Errorf("a document call waits %v, want the file's 1s", delay)
+		}
+	}
+	if early := logged.Lines("HTTP 200"); early != "" {
+		t.Errorf("the stub answered before the delay was over: %q", early)
+	}
+	c.Advance(time.Second)
+	first()
+	second()
+	want := fmt.Sprintf("1 texts, %d bytes, HTTP 200, document delay 1000000us\n", len(text))
+	if lines := logged.Lines("HTTP 200"); strings.Count(lines, want) != 2 {
+		t.Errorf("the stub logged the document calls as %q, want two lines ending %q", lines, want)
+	}
+
+	if _, err := stubEmbedArgs([]string{"-key-file", keyFile, "-delay-documents"}); err == nil ||
+		!strings.Contains(err.Error(), "-delay-documents needs -query-delays") {
+		t.Errorf("-delay-documents with no times: error %v, want a refusal naming -query-delays", err)
+	}
+}
+
 func TestStubEmbedAnswersAQueryCallAtOnceWithNoTimesGiven(t *testing.T) {
 	endpoint, client, logged := serveStubEmbed(t, stubEmbedOptions{key: "stub-key"})
 	azure := azureClientFor(t, endpoint, "stub-key", client)
@@ -245,11 +282,16 @@ func stubEmbedDrawOptions(t *testing.T, mode string) stubEmbedOptions {
 
 func beginStubEmbedQuery(t *testing.T, azure *embed.AzureClient, text string) func() {
 	t.Helper()
+	return beginStubEmbedCall(t, azure, text, embed.InputQuery)
+}
+
+func beginStubEmbedCall(t *testing.T, azure *embed.AzureClient, text string, as embed.InputType) func() {
+	t.Helper()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	t.Cleanup(cancel)
 	done := make(chan error, 1)
 	go func() {
-		vectors, err := azure.Embed(ctx, []string{text}, embed.InputQuery)
+		vectors, err := azure.Embed(ctx, []string{text}, as)
 		if err == nil && (len(vectors) != 1 || len(vectors[0]) != stubEmbedDimension) {
 			err = fmt.Errorf("got %d vectors, want one %d-wide vector", len(vectors), stubEmbedDimension)
 		}
@@ -257,8 +299,8 @@ func beginStubEmbedQuery(t *testing.T, azure *embed.AzureClient, text string) fu
 	}()
 	return func() {
 		t.Helper()
-		if err := testwait.Receive(t, "the query's answer", done); err != nil {
-			t.Fatalf("the query call was refused: %v", err)
+		if err := testwait.Receive(t, "the "+string(as)+" call's answer", done); err != nil {
+			t.Fatalf("the %s call was refused: %v", as, err)
 		}
 		cancel()
 	}

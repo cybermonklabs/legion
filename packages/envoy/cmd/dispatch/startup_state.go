@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -29,11 +31,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -50,45 +53,47 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals      context.Context
-	stopSignals  context.CancelFunc
-	lines        eventline.StopWindow
-	grace        time.Duration
-	marks        []eventline.Option
-	holdLines    bool
-	serveFailure bool
-	holdStop     bool
-	ctx          context.Context
-	cancel       context.CancelFunc
+	signals     context.Context
+	stopSignals context.CancelFunc
+	lines       eventline.StopWindow
+	grace       time.Duration
+	holds       testHolds
+	ctx         context.Context
+	cancel      context.CancelFunc
+	cancelWork  context.CancelCauseFunc
 
-	listener     net.Listener
-	server       *http.Server
-	serveErr     <-chan error
-	gate         *readinessGate
-	observer     *accesslog.Observer
-	accessLines  *accesslog.Lines
-	log          *switchedLines
-	diagnostics  *accesslog.Lines
-	stopReport   *accesslog.Lines
-	registration *processes.Registration
+	listener    net.Listener
+	server      *http.Server
+	serveErr    <-chan error
+	gate        *readinessGate
+	observer    *accesslog.Observer
+	accessLines *accesslog.Lines
+	log         *switchedLines
+	diagnostics *accesslog.Lines
+	stopReport  *accesslog.Lines
 
 	runner          jobRunner
 	leaseCallers    *store.LeaseCallers
 	leases          bootLeases
 	declaredCallers []string
 
+	natsTries        bus.StartTries
 	natsClient       *bus.Client
 	replyPath        *bus.ReplyPath
 	outboxLaneWindow int
 	presence         *streamPresence
 	agentStream      agentstream.Source
 	agentPublisher   core.AgentPublisher
+	natsAccess       natsAccesses
+	roleSender       rolesend.Sender
 
 	database                  *store.Store
 	mergeWindow               []string
 	approvalCheck             mergewindow.ApprovalCheck
 	mergeableReadSince        time.Time
 	attributor                *delivery.Attributor
+	intakeLimits              delivery.IntakeLimits
+	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string
@@ -111,9 +116,9 @@ type startupState struct {
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient
+	meaningVectorResidency *searchkit.MeaningVectorResidency
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
-	answersLatency         *sessionanswers.Latency
 	built                  routes.AppContextOptions
 	met                    *metrics.Registry
 	shares                 *accesslog.Shares
@@ -126,8 +131,10 @@ type startupState struct {
 	outboxStopped   <-chan struct{}
 
 	listenerHub             *pglisten.Hub
+	logWaker                *events.LogWaker
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
+	privateProjects         *privateprojects.Writer
 	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
@@ -142,20 +149,25 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes      func()
-	waitFill         func()
-	waitCounts       func()
-	waitPush         func()
-	waitKeepWarm     func()
-	waitCancel       func()
-	waitMergeReads   func()
-	stopGitHubRate   func()
-	exitAfterIntakes func()
-	announcer        *startup.Announcer
-	background       api.Background
-	routesHandler    http.Handler
-	serving          chan struct{}
-	exitDeadline     time.Time
+	intakes            *intakeJoin
+	waitFill           func()
+	countStops         []stopStep
+	waitPush           func()
+	waitKeepWarm       func()
+	waitCancel         func()
+	waitMergeReads     func()
+	waitMergeBot       func()
+	upkeepStopped      <-chan struct{}
+	testerWaitsStopped <-chan struct{}
+	embeddingStopped   <-chan struct{}
+	stopGitHubRate     func()
+	exitAfterIntakes   func()
+	announcer          *startup.Announcer
+	background         api.Background
+	routesHandler      http.Handler
+	serving            chan struct{}
+	exitDeadline       time.Time
+	stopping           stopProgress
 }
 
 type startupWakes struct {
@@ -174,7 +186,8 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsEvents                                 <-chan struct{}
+	searchItemsQueue, outboxEvents                    <-chan struct{}
+	fileText                                          documents.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

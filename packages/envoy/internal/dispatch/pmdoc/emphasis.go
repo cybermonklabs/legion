@@ -123,7 +123,7 @@ func (p tildeParser) Parse(parent ast.Node, block text.Reader, pc parser.Context
 	if node == nil {
 		return nil
 	}
-	scanWork.Add(uint64(node.OriginalLength))
+	countScanWork(node.OriginalLength)
 	if node.OriginalLength > 2 {
 		return nil
 	}

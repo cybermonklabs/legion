@@ -1,0 +1,14 @@
+# nats-relay-frames-deny-dropped: no login is denied the relay frames, so a session on a host's shared login can hand another session a message.
+# package: ./natsgrant/
+# must fail: TestEarlyFamilyExports
+# must fail: TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -104,7 +104,6 @@
+ 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
+ 		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
+ 		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", edge...),
+-		listenerWritten(bus.DeliverSubjectPrefix+">", edge...),
+ 		family(bus.RelayReplyPrefix+">", edge...),
+ 		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage, writerRoleMove),
+ 		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),

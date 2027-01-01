@@ -1,3 +1,5 @@
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentStreamPlanEntry } from "@legion/contracts/agent-stream";
 import {
   AGENT_STREAM_TOOL_LIMITS,
@@ -18,10 +20,37 @@ import {
 } from "@legion/pi-shared/agent-stream-tools";
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
+import { logger } from "@oh-my-pi/pi-utils";
 import { structuredPatch } from "diff";
 import { latestPlan } from "./agent-stream-work";
-import { askFormView } from "./ask-form-question";
 import { fields } from "./transcript-messages";
+
+type FormReader = (html: string) => AgentStreamToolCallView | undefined;
+
+const FORM_READER = join(dirname(fileURLToPath(import.meta.url)), "ask-form-question");
+const formReaders = new Map<string, FormReader | undefined>();
+
+function formReaderAt(location: string): FormReader | undefined {
+  if (formReaders.has(location)) return formReaders.get(location);
+  let reader: FormReader | undefined;
+  try {
+    const loaded: { readonly askFormView?: unknown } = require(location);
+    if (typeof loaded.askFormView !== "function") {
+      throw new Error(`${location} exports no askFormView`);
+    }
+    reader = loaded.askFormView as FormReader;
+  } catch (error) {
+    logger.warn(
+      "envoy: the ask form reader did not load; ask calls go out without their question",
+      {
+        error: error instanceof Error ? error.message : String(error),
+        location,
+      }
+    );
+  }
+  formReaders.set(location, reader);
+  return reader;
+}
 
 const KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   ask: "question",
@@ -130,7 +159,11 @@ function subagentView(args: Record<string, unknown>): AgentStreamToolCallView | 
   };
 }
 
-export function ompCallView(name: string, raw: unknown): AgentStreamToolCallView | undefined {
+export function ompCallView(
+  name: string,
+  raw: unknown,
+  formReader = FORM_READER
+): AgentStreamToolCallView | undefined {
   const args = fields(raw);
   if (args === undefined) return undefined;
   const path = text(args.path);
@@ -175,7 +208,7 @@ export function ompCallView(name: string, raw: unknown): AgentStreamToolCallView
     }
     case "question": {
       const html = text(args.html);
-      return html === undefined ? undefined : askFormView(html);
+      return html === undefined ? undefined : formReaderAt(formReader)?.(html);
     }
     case "subagent":
       return subagentView(args);
@@ -248,10 +281,9 @@ function numberedHunks(listing: string): readonly AgentStreamDiffHunk[] {
 
 function shownWhole(hunks: readonly AgentStreamDiffHunk[] | undefined): boolean {
   return (
-    hunks !== undefined &&
-    hunks.every(({ lines }) =>
+    hunks?.every(({ lines }) =>
       lines.every(({ text }) => text.length <= AGENT_STREAM_TOOL_LIMITS.lineChars)
-    )
+    ) ?? false
   );
 }
 
@@ -386,9 +418,14 @@ const recordedStarts = grownFold<Map<string, number>>(
   }
 );
 
+export async function readToolStartsAhead(entries: readonly unknown[]): Promise<void> {
+  await recordedStarts.advance(entries);
+}
+
 export function ompToolDescriber(deps: {
   readonly branch: () => readonly unknown[] | undefined;
   readonly now?: () => number;
+  readonly formReader?: string;
 }): AgentStreamToolDescriber {
   const now = deps.now ?? Date.now;
   let held: { readonly branch: readonly unknown[] | undefined } | undefined;
@@ -403,7 +440,7 @@ export function ompToolDescriber(deps: {
   };
   return {
     call: ({ arguments: args, name }) => {
-      const view = ompCallView(name, args);
+      const view = ompCallView(name, args, deps.formReader);
       return {
         kind: ompToolKind(name, args),
         ...(view !== undefined && { view }),

@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Everyone who has signed in, by lowercase email, each login: the assignee picker's options. Every authenticated caller reads it: it belongs to no project. limit 1 to 200 (default 50) and offset.",
+    "description": "Everyone who has signed in, by lowercase email, each {login, name}: the assignee picker's options, and the directory of people. name is null until a sign-in supplies a name claim. A stored name keeps at most 256 Unicode code points after control characters and invisible format characters other than the zero-width joiner and non-joiner are removed, and a later sign-in without a name keeps it for the same account. Every authenticated caller permitted to read the present reads the list: it belongs to no project. limit 1 to 200 (default 50) and offset.",
     "operationId": "getApiV2Users",
     "parameters": [
       {
@@ -33,7 +33,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -44,9 +44,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -65,7 +65,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/PageOfDispatchUser"
+              "$ref": "#/components/schemas/PageOfSignedInUserV2"
             }
           }
         }
@@ -94,14 +94,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -137,11 +137,13 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

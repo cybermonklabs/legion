@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's mark of one kind on one object, its target's default state where the caller has written none. A mark is the caller's own state on one object, a field that is null left out: issue (id an issue key), pinned_items the markers of the issue's pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; document (id a document); thread (id an ask, or the root of a comment or an issue message thread), a row only for a thread the caller wrote in; message (id the root of a direct conversation); ask snoozed_until. Needs the person scope. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND (an id that is no ask, root comment or root message), MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an agent mark's session is not held to exist.",
+    "description": "The caller's mark of one kind on one object, its target's default state where the caller has written none. A mark is the caller's own state on one object, a field that is null left out: issue (id an issue key), pinned_items the markers of the issue's pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; document (id a document); thread (id an ask, or the root of a comment or an issue message thread), a row only for a thread the caller wrote in or was mentioned in; message (id the root of a direct conversation); ask snoozed_until. Needs the person scope. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND (an id that is no ask, root comment or root message), MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an agent mark's session is not held to exist.",
     "operationId": "getApiV2MeMarksByKindById",
     "parameters": [
       {
@@ -30,7 +30,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -41,9 +41,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -91,14 +91,40 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -138,17 +164,19 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "THREAD_NOT_FOUND": 404,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   },
   "patch": {
-    "description": "Write the caller's mark of one kind on one object, the fields the body names under that kind's rules, and answer the mark. The body's fields are the path's kind's: issue: each field replaces the stored one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the stored one is 409 STATE_STALE with the stored mark as state; every write appends user_state.updated. agent, at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the caller's sidebar or unpins it. document read_version: replaces, from 0 to 2147483647 (the largest version number the store holds). thread, at least one of read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. message: dismissed true, which takes the newest session reply and the unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but an issue mark's actor naming a session other than the one the credential proved, or one that now acts for another person, 403 ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT. Needs the person scope, which a project-scoped session's token does not hold. A credential that proved a session, a token the secrets broker issued, writes the agent mark of that session alone: an agent mark of another session is 403 SESSION_SCOPE. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND, MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an agent mark's session is not held to exist.",
+    "description": "Write the caller's mark of one kind on one object, the fields the body names under that kind's rules, and answer the mark. The body's fields are the path's kind's: issue: each field replaces the stored one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the stored one is 409 STATE_STALE with the stored mark as state; every write appends user_state.updated. agent, at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the caller's sidebar or unpins it. While a project is private, only the person's own sign-in writes the mark of an agent session that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the session exists. document read_version: replaces, from 0 to 2147483647 (the largest version number the store holds). thread, at least one of read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. message: dismissed true, which takes the newest session reply and the unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but an issue mark's actor naming a session other than the one the credential proved, or one a secrets-broker token proved last for another person, 403 ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT. Needs the person scope, which a project-scoped session's token does not hold. A credential that proved a session, a token the secrets broker issued, writes the agent mark of that session alone: an agent mark of another session is 403 SESSION_SCOPE. The target must exist: 404 ISSUE_NOT_FOUND, ARTIFACT_NOT_FOUND, THREAD_NOT_FOUND, MESSAGE_NOT_FOUND or ASK_NOT_FOUND by kind; an agent mark's session is not held to exist.",
     "operationId": "patchApiV2MeMarksByKindById",
     "parameters": [
       {
@@ -249,7 +277,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -260,9 +288,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -283,6 +311,11 @@
             "schema": {
               "$ref": "#/components/schemas/MarkV2"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -298,14 +331,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -324,14 +357,40 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/MarkStaleV2WithInvocationSteps"
+                  "$ref": "#/components/schemas/MarkStaleV2ProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -397,6 +456,7 @@
       "THREAD_NOT_FOUND": 404,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     },
     "x-write-scope": "session"

@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -97,8 +96,7 @@ func (rig *delivererRig) serveOK(t *testing.T, path string, body any) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorder := httptest.NewRecorder()
-	rig.mux.ServeHTTP(recorder, postJSON(path, string(encoded)))
+	recorder := answeredByTheGiveUp(t, rig.mux, postJSON(path, string(encoded)))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("POST %s %s: status %d, body %s; want 200", path, encoded, recorder.Code, recorder.Body.String())
 	}
@@ -274,13 +272,9 @@ func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) 
 			}
 			before := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)))
 			relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
-			message := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
+			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
 				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
-			frame, err := roleframe.Read(message.Data)
-			if err != nil {
-				t.Fatalf("read the message's role mark: %v", err)
-			}
-			taken := relays.takeOverFrame(ctx, reader, "stream-1", message, frame, nil)
+			taken := relays.takeOverCheckedFrame(ctx, reader, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
 			if !taken.handled || taken.ended {
 				t.Fatalf("the relay handled the message %t and acknowledged it %t, want it handled and its acknowledgement refused", taken.handled, taken.ended)
 			}
@@ -724,7 +718,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
 		roleReceipts:        met.NewCounter("bench_role_receipts", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
-		publishDeadLetter:   client.PublishStoredAs,
+		publishDeadLetter:   client.PublishOwnNotice,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
 		keepPublish:         client.PublishStoredAckKeptFor,
 		deferredUnplaceable: newUnplaceableDeferrals(0),

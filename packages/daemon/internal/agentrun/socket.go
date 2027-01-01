@@ -20,8 +20,6 @@ const (
 	acceptAgain  = time.Second
 )
 
-// startReportsTimeout is how long start-task waits for the final answers to the agent's reports. The
-// daemon may take 25 seconds to say whether the agent may start, and both fit in DaemonTimeout.
 const startReportsTimeout = 5 * time.Second
 
 type line struct {
@@ -89,10 +87,12 @@ func (r *runner) converse(ctx context.Context, conn *line) {
 	}
 }
 
-func (r *runner) send(conn *line, answer any) {
-	if err := conn.send(answer); err != nil {
+func (r *runner) send(conn *line, answer any) (sent bool) {
+	err := conn.send(answer)
+	if err != nil {
 		r.log.Debug("an answer did not reach the agent", "error", err)
 	}
+	return err == nil
 }
 
 func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request, conn *line) {
@@ -110,8 +110,8 @@ func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request,
 			r.send(conn, r.identity(request.ID))
 		}
 	case launcherwire.StartTaskRequest:
-		if r.opened(ctx) {
-			r.send(conn, r.startTask(ctx, request.ID))
+		if r.opened(ctx) && !r.send(conn, r.startTask(ctx, request.ID)) {
+			r.stillWantsTask()
 		}
 	case launcherwire.DeclareWaitRequest:
 		r.send(conn, r.declareWait(ctx, request))
@@ -210,6 +210,27 @@ func (r *runner) identity(id string) launcherwire.AgentIdentity {
 	}
 }
 
+func (r *runner) saveQuestion() {
+	if err := r.failure(r.journal.SetWantsTask()); err != nil {
+		r.log.Error("the open question for a task is not saved yet, and the launcher tries again", "error", err)
+		r.poke()
+	}
+}
+
+func (r *runner) stillWantsTask() {
+	r.saveQuestion()
+	r.setWantsTask(true)
+}
+
+func (r *runner) setWantsTask(wants bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.wantsTask != wants {
+		r.wantsTask = wants
+		r.announce()
+	}
+}
+
 func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTaskAnswer {
 	ctx, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
 	defer done()
@@ -224,9 +245,16 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 	sent()
 	if left {
 		r.poke()
-		return wait("A report that you saved has no answer of Dispatch yet, or cannot be read. The launcher tries again until it has one. There is nothing to start until then.")
+		return wait("A report that you saved has no answer of Dispatch yet. The launcher tries again until it has one. There is nothing to start until then, so end your turn.")
 	}
+	if _, found := r.untold(); found {
+		return wait("A report that you saved was refused. A message about it comes when this turn has ended, so end your turn now.")
+	}
+	r.saveQuestion()
 	answer, err := r.daemon.StartTask(ctx)
+	if err != nil || answer.Launch == (journal.Launch{}) {
+		r.stillWantsTask()
+	}
 	switch {
 	case err != nil:
 		r.log.Warn("the daemon did not say whether the agent may start", "error", err)
@@ -234,8 +262,10 @@ func (r *runner) startTask(ctx context.Context, id string) launcherwire.StartTas
 	case answer.Launch != journal.Launch{}:
 		if err := r.failure(r.journal.SetLaunch(answer.Launch)); err != nil {
 			r.log.Error("the launch is not saved, so the agent does not start", "error", err)
+			r.stillWantsTask()
 			return wait("The start of the task could not be saved. You get a message again when a task waits for you.")
 		}
+		r.setWantsTask(false)
 		return launcherwire.MayStart{
 			ID:        id,
 			Issue:     answer.Launch.Issue,

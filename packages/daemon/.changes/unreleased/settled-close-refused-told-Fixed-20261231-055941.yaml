@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    When the selected tasks of an issue are finished and Dispatch refuses its verified close, for
+    example because the required inputs are not joined (`CLOSE_DELIVERY_MISSING`), the issue's
+    architect now gets a `close-refused` notice that gives Dispatch's code and cause. Before, the
+    daemon dropped the refusal and told no one, so the issue could stay open with nobody knowing
+    why. The architect is told once for each cause; the close requests that follow, at the same
+    revision or at a later one, add no second notice until Dispatch names another cause.
+time: 2026-12-31T05:59:41Z
+custom:
+    Issue: settled-close-refused-told

@@ -14,6 +14,20 @@ export function selectionOf(field: HTMLTextAreaElement): TextRange {
   return direction !== "none" && start < end ? { direction, end, start } : { end, start };
 }
 
+export function takeNormalized(
+  field: HTMLTextAreaElement,
+  normalize: (text: string) => string
+): string {
+  const { value } = field;
+  const text = normalize(value);
+  if (text === value) return text;
+  const { direction, end, start } = selectionOf(field);
+  const [from, to] = [start, end].map((offset) => normalize(value.slice(0, offset)).length);
+  field.value = text;
+  field.setSelectionRange(from, to, direction);
+  return text;
+}
+
 interface NativeEdit {
   readonly found: TextRange;
   readonly settled?: TextRange;
@@ -250,4 +264,60 @@ export function appendAsTypedInFocusedTextarea(
   if (!takesFocusedAppend(field, current, next)) return false;
   const end = field.value.length;
   return replaceInTextarea(field, end, end, next.slice(current.length)) === "made";
+}
+
+const TEXT_LAYOUT = [
+  "fontFamily",
+  "fontSize",
+  "fontStyle",
+  "fontWeight",
+  "letterSpacing",
+  "lineHeight",
+  "overflowWrap",
+  "paddingTop",
+  "tabSize",
+  "textIndent",
+  "textTransform",
+  "whiteSpace",
+  "wordBreak",
+  "wordSpacing",
+] as const;
+
+export function caretLine(
+  node: HTMLTextAreaElement
+): { readonly bottom: number; readonly top: number } | undefined {
+  const page = node.ownerDocument;
+  const layout = page.defaultView?.getComputedStyle(node);
+  if (layout === undefined) return undefined;
+  const caret = node.selectionDirection === "backward" ? node.selectionStart : node.selectionEnd;
+  const mirror = page.createElement("div");
+  for (const property of TEXT_LAYOUT) mirror.style[property] = layout[property];
+  const sides = Number.parseFloat(layout.paddingLeft) + Number.parseFloat(layout.paddingRight);
+  mirror.style.boxSizing = "content-box";
+  mirror.style.left = "-10000px";
+  mirror.style.position = "absolute";
+  mirror.style.top = "0";
+  mirror.style.visibility = "hidden";
+  mirror.style.width = `${Math.max(0, node.clientWidth - sides)}px`;
+  mirror.textContent = node.value.slice(0, caret);
+  const mark = page.createElement("span");
+  mark.style.display = "inline-block";
+  mark.style.height = "1lh";
+  mark.style.verticalAlign = "top";
+  mark.style.width = "0";
+  mirror.append(mark);
+  page.body.append(mirror);
+  const top = mark.offsetTop;
+  const bottom = top + mark.offsetHeight;
+  mirror.remove();
+  return { bottom, top };
+}
+
+export function revealCaret(node: HTMLTextAreaElement): void {
+  if (node.scrollHeight <= node.clientHeight) return;
+  const line = caretLine(node);
+  if (line === undefined) return;
+  const { bottom, top } = line;
+  const scroll = top < node.scrollTop ? top : Math.max(node.scrollTop, bottom - node.clientHeight);
+  if (scroll !== node.scrollTop) node.scrollTop = scroll;
 }

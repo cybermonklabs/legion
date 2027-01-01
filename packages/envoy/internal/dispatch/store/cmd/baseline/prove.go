@@ -75,21 +75,12 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
 		return exitNoAnswer
 	}
-	var findings []finding
-	for _, baseline := range baselines {
-		found, err := p.history(ctx, baseline)
-		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "prove: no answer: the history of %s: %v\n", baseline.Name, err)
-			return exitNoAnswer
-		}
-		findings = append(findings, found...)
-	}
-	found, err := p.upgrade(ctx, baselines[len(baselines)-1])
+	findings, err := p.prove(ctx, baselines)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "prove: no answer: the upgrade: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "prove: no answer: %v\n", err)
 		return exitNoAnswer
 	}
-	if findings = append(findings, found...); len(findings) > 0 {
+	if len(findings) > 0 {
 		_, _ = fmt.Fprintln(stdout, "prove: FAILED")
 		return exitFinding
 	}
@@ -105,6 +96,22 @@ type proof struct {
 	scratch string
 	sources *sourceBuilds
 	drivers string
+}
+
+func (p *proof) prove(ctx context.Context, baselines []pgmigrate.Migration) ([]finding, error) {
+	var findings []finding
+	for _, baseline := range baselines {
+		found, err := p.history(ctx, baseline)
+		if err != nil {
+			return nil, fmt.Errorf("the history of %s: %w", baseline.Name, err)
+		}
+		findings = append(findings, found...)
+	}
+	found, err := p.upgrade(ctx, baselines[len(baselines)-1])
+	if err != nil {
+		return nil, fmt.Errorf("the upgrade: %w", err)
+	}
+	return append(findings, found...), nil
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -225,7 +232,7 @@ func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]fi
 	}
 	defer drop()
 	bMigrated, err := p.migrate(ctx, b, "B, by this binary's runner over the set of "+from+" and "+baseline.Name, func(ctx context.Context, opened *store.Store) error {
-		return opened.MigrateSetWithAppliedTexts(ctx, files, built.applied)
+		return migrateSet(ctx, opened, files, built.applied)
 	})
 	if err != nil {
 		return nil, err
@@ -291,8 +298,8 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 }
 
 var (
-	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "versions"}
-	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "pending"}
+	historyChecks = []string{"coverage", "migration", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "versions"}
+	upgradeChecks = []string{"coverage", "plan", "migration", "versions", "varying", "kind", "assertion", "rows", "schema", "extensions", "indexes", "sequences", "settings", "version rights", "pending"}
 )
 
 func (p *proof) report(half string, checks []string, o outcome, err error) {

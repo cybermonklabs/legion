@@ -78,8 +78,16 @@ type GrantLogEvent struct {
 	Person string `json:"person,omitzero"`
 	// Service is the service the broker VERIFIED for the request, read from the request's own
 	// request.created audit row: the service account the enrollment proved still named this
-	// service when the request was decided. It is what the policy decided under.
+	// service when the request was decided. It is what the policy decided under, except for a
+	// google-session secret's list (GoogleSessionService).
 	Service string `json:"service,omitzero"`
+	// GoogleSessionService is the service the session's verified runtime proved, read from the
+	// same row, for a request that names a google-session secret, whatever was decided; empty for
+	// every other request. A session on a VM listed for a service proves it although its person
+	// acts for no service, so this can be set beside Person while Service is empty. Where the
+	// request was granted and the secret has a list that names neither that person nor a group of
+	// theirs, it is what admitted them.
+	GoogleSessionService string `json:"google_session_service,omitzero"`
 	// ClaimedService is the service the enrollment's launcher credential claims
 	// (launcher_credentials.service), which the policy does NOT trust: a credential may name a
 	// service whose account no longer proves it, and then Service is empty while this is not.
@@ -128,6 +136,7 @@ const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
 		coalesce(e.kind, ''), coalesce(e.session_id, ''), coalesce(e.runtime_id, ''),
 		coalesce(e.operator, ''), coalesce(c.service, ''), coalesce(created.detail->>'service', ''),
+		coalesce(created.detail->>'google_session_service', ''),
 		coalesce(r.state, ''), coalesce(r.allowed_approver, ''), coalesce(r.decided_by, ''),
 		coalesce(r.lifetime_seconds, 0), coalesce(r.reason, ''), coalesce(r.decision_detail, ''),
 		s.secrets, a.detail, coalesce(a.detail->>'policy_revision','')
@@ -162,7 +171,7 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 		if err := rows.Scan(&ev.ID, &ev.At, &ev.Kind, &ev.Actor,
 			&ev.EnrollmentID, &ev.RequestID, &ev.GrantID,
 			&ev.Session.Kind, &ev.Session.SessionID, &ev.Session.RuntimeID,
-			&ev.Person, &ev.ClaimedService, &ev.Service,
+			&ev.Person, &ev.ClaimedService, &ev.Service, &ev.GoogleSessionService,
 			&ev.State, &ev.Approver, &ev.DecidedBy, &ev.LifetimeSeconds, &ev.Reason, &ev.Detail,
 			&secrets, &raw, &ev.PolicyRevision); err != nil {
 			return nil, err
@@ -181,7 +190,7 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 const GrantLogMessage = "broker: grant log"
 
 func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
-	attrs := make([]any, 0, 19)
+	attrs := make([]any, 0, 20)
 	add := func(key string, value any) { attrs = append(attrs, slog.Any(key, value)) }
 	text := func(key, value string) {
 		if value != "" {
@@ -204,6 +213,7 @@ func LogGrantEvent(log *slog.Logger, ev GrantLogEvent) {
 	}
 	text("person", ev.Person)
 	text("service", ev.Service)
+	text("google_session_service", ev.GoogleSessionService)
 	text("claimed_service", ev.ClaimedService)
 	if len(ev.Secrets) > 0 {
 		add("secrets", ev.Secrets)

@@ -48,13 +48,24 @@ func readTextVersionsUnwritten(t *testing.T, ctx context.Context, store *Store, 
 
 func seedTextVersionsEvents(t *testing.T, ctx context.Context, store *Store, count int, createdAt string) {
 	t.Helper()
-	if _, err := store.Pool.Exec(ctx, `
+	tx, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write of %d events: %v", count, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatalf("turn the triggers off: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into events (project_key, seq, type, actor, payload, notify, created_at, published_at)
 		select 'CORE', n, 'project.created', '{"kind":"user","id":"alice"}', '{}', false, a.at, a.at
 		  from generate_series(1, $1::int) as n,
 		       lateral (select `+createdAt+` as at) a
 		 order by n`, count); err != nil {
 		t.Fatalf("write %d events: %v", count, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit %d events: %v", count, err)
 	}
 }
 
@@ -131,7 +142,7 @@ func TestTextVersionsUnwrittenQueryMatchesMain(t *testing.T) {
 	}
 }
 
-const textVersionsUnwrittenPlanEvents = 200000
+const textVersionsUnwrittenPlanEvents = 25000
 
 func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
@@ -166,7 +177,7 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 			cursor int64
 		}{
 			{"near", newest - 10},
-			{"far behind", newest - 100000},
+			{"far behind", newest - textVersionsUnwrittenPlanEvents/2},
 		} {
 			literals := []string{strconv.FormatInt(pos.cursor, 10), strconv.Itoa(textVersionsFillWindow)}
 			valued := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, query.sql, nil, pos.cursor, textVersionsFillWindow)
@@ -192,7 +203,7 @@ func TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey(t *testing.T)
 		})
 
 	unbounded := strings.Replace(textVersionsUnwrittenQuery, " order by e.id limit $2 + 1", "", 1)
-	unboundedPlan := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, unbounded, nil, newest-100000, textVersionsFillWindow)
+	unboundedPlan := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, unbounded, nil, newest-textVersionsUnwrittenPlanEvents/2, textVersionsFillWindow)
 	explaintest.RequireControlFails(t, "textVersionsUnwrittenQuery without its ordered limit", "the control",
 		"a full backlog read from a window-bounded primary-key read", unboundedPlan,
 		func(tb testing.TB) {

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,14 +26,14 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		place = sandbox.WorkspaceDir
+		place = rolestart.WorkspaceDir
 		if k := cfg.Runtime.Kubernetes; k != nil && k.Sandbox.Virtual != nil {
 			place = func(repo ghrepo.Repository, name string) (string, error) {
 				issue, _, task := strings.Cut(name, ".")
 				if !task && k.Sandbox.VirtualWorkspace(issue, repo.String()) {
 					return sandbox.VirtualWorkspaceDir(repo, name)
 				}
-				return sandbox.WorkspaceDir(repo, name)
+				return rolestart.WorkspaceDir(repo, name)
 			}
 		}
 	}
@@ -57,7 +58,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 		}
 		dir := func(name string, repo ghrepo.Repository) string {
 			_, _, task := strings.Cut(name, ".")
-			place := sandbox.WorkspaceDir
+			place := rolestart.WorkspaceDir
 			if virtual && !task {
 				place = sandbox.VirtualWorkspaceDir
 			}
@@ -176,6 +177,13 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 		return fmt.Errorf("provision the workspace of %s: the workflow's outbox is not attached yet", issue)
 	}
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
+}
+
+func (w *workflowRuntime) provisionTask(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string, task runtime.TaskWorktree) (string, error) {
+	if w.outbox == nil {
+		return "", fmt.Errorf("provision the task workspace of %s: the workflow's outbox is not attached", issue)
+	}
+	return w.outbox.provisionTask(ctx, issue, repo, defaultBranch, task)
 }
 
 func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {

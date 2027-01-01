@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -96,22 +97,22 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 		return id
 	}
 
-	document := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	document := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "notes.md", "content": "# Notes\n\nThe plan stands.\n",
 	}, "alice")
 	if document.Code != http.StatusCreated {
 		t.Fatalf("upload an issue document: status=%d body=%s", document.Code, document.Body.String())
 	}
-	issueDocument := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, document).Artifact
+	issueDocument := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, document).Artifact
 	requireObjectNode(t, database, graphstore.KindArtifact, refKeyOf(issueDocument.ID), graphstore.SupertagDocument,
 		"UPL", nil, createdEvent(issueDocument.ID))
 
-	file := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "shot.png"},
+	file := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "shot.png"},
 		"shot.png", "image/png", apitest.PngBytes("pixels"), "alice")
 	if file.Code != http.StatusCreated {
 		t.Fatalf("upload an issue file: status=%d body=%s", file.Code, file.Body.String())
 	}
-	issueFile := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, file).Artifact
+	issueFile := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, file).Artifact
 	requireObjectNode(t, database, graphstore.KindArtifact, refKeyOf(issueFile.ID), graphstore.SupertagDocument,
 		"UPL", nil, createdEvent(issueFile.ID))
 
@@ -124,12 +125,12 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 		{"photo.png", "image/png", string(apitest.PngBytes("conversation"))},
 		{"trace.bin", "application/octet-stream", "\x00\x01 a trace sent in the conversation"},
 	} {
-		sent := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": upload.name},
+		sent := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+session+"/artifacts", map[string]string{"name": upload.name},
 			upload.name, upload.contentType, []byte(upload.content), "alice")
 		if sent.Code != http.StatusCreated {
 			t.Fatalf("upload %s to a conversation: status=%d body=%s", upload.name, sent.Code, sent.Body.String())
 		}
-		conversationFile := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, sent).Artifact
+		conversationFile := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, sent).Artifact
 		requireObjectNode(t, database, graphstore.KindArtifact, refKeyOf(conversationFile.ID), graphstore.SupertagDocument,
 			"", []string{graphstore.PartySession(session)}, graphstore.NoEvent)
 	}
@@ -141,7 +142,7 @@ func TestABlockNodeCarriesItsDocumentsProject(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "BLK", "Blocks name their project", "First paragraph.\n\nSecond paragraph.\n")
 	runbook := testserver.CreateProjectDocument(t, handler, "BLK", "Runbook.md", "# Runbook\n\nStep one.\n")
 
-	revised := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	revised := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "spec.md", "content": "First paragraph, revised.\n\nA third paragraph.\n",
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")

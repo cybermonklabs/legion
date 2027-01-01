@@ -20,8 +20,15 @@ A tie any process writes is announced on `dispatch_session_access_changed`, and 
 The broker gives a session's name to another person once its holder has let it go, so a session can be tied to two persons in turn, and a token of the first one lives on.
 So before a request makes another person the newest, Dispatch asks the broker who holds the name now (`session_held_by_another`), and refuses the request when it gets no answer.
 A proof writes a row if its person is absent from the session's newest rows, or shares their time with another person: a new newest row, or, while another person holds the name of a session that has a row, one just before the newest, once for each person.
-The person rule (`refuseSessionOfAnotherPerson`) refuses everyone while the newest time names different persons, and otherwise every person but the one it names; the session content rule reads every row.
+The person rule (`refuseSessionOfAnotherPerson`) refuses everyone while the newest time names different persons, and otherwise every person but the one it names; the session content rule reads every row for a limited member.
+For a full member it does not ask who the person is: while a project is private, a member who may not see it finds each agent that Dispatch has a record of, unless a record names that project, such as the list of a credential that the agent used.
 Migration `20261227200614_session_owners_from_graph` tied each session the graph had recorded as proved (its `alias_of` tuple to a person) to its person, dated at its newest such tuple; a newer graph proof by a previous owner makes that owner the session's newest row again.
+
+### The agents of a private project
+
+Dispatch records each project that an agent worked in (`session_projects`).
+While a project is private, a member who may not see it finds no agent that worked there, also where the agent worked in other projects too.
+That member still finds the agents that worked only in projects that the member sees.
 
 ### The records of a project's issues, for a reader outside Dispatch
 

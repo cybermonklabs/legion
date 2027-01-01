@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"time"
 
 	"authelia.com/provider/oauth2"
 	"golang.org/x/sync/errgroup"
@@ -22,6 +23,8 @@ import (
 type IntrospectionResult struct {
 	Answer oauthwire.Introspection
 	Err    error
+
+	authorizedAt time.Time
 }
 
 // IntrospectBatch answers each token in order, including duplicates, for reader, the listed caller
@@ -90,14 +93,14 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 		}
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
-		answer, person, refused, err := introspectionAnswer(request, reader)
+		answer, person, refused, err := introspectionAnswer(request, reader, p.exchange.SessionMoveLegacyAccount)
 		if refused != nil {
 			if elsewhere == nil {
 				elsewhere = refused
 			}
 			boundCount++
 		}
-		results[at] = IntrospectionResult{Answer: answer, Err: err}
+		results[at] = IntrospectionResult{Answer: answer, Err: err, authorizedAt: request.GetRequestedAt()}
 		if err != nil || !answer.Active {
 			continue
 		}
@@ -147,6 +150,7 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 			results[i].Answer, results[i].Err = HoldAnswer(results[i].Answer, verdict)
 		}
 	}
+	p.mailProjects(ctx, results)
 	now := p.validityNow()
 	for i := range results {
 		results[i].Answer = withValidity(results[i].Answer, now)

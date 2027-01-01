@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // kept for one release: decisions-step
@@ -44,13 +45,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			close(stopped)
 		}()
 		defer func() { cancel(); <-stopped }()
-		deadline := time.Now().Add(10 * time.Second)
-		for step.Owed() == nil {
-			if time.Now().After(deadline) {
-				t.Fatal("the decisions step did not count its first tick")
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the decisions step to count its first tick", func() bool {
+			return step.Owed() != nil
+		})
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -68,13 +65,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		for deadline = time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			if owed := step.Owed(); owed != nil && owed.GatedStepsLists == 1 {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the decisions step did not count the project within 10s with the 100ms interval")
-			}
-		}
+		testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the decisions step to count the project within 10s with the 100ms interval", func() bool {
+			owed := step.Owed()
+			return owed != nil && owed.GatedStepsLists == 1
+		})
 	},
 })

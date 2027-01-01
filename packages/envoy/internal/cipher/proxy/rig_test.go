@@ -280,6 +280,11 @@ func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (r
 	if !ok {
 		return requests.AirlockConnection{}, requests.ErrGrantNotLive
 	}
+	if conn.Paused != nil {
+		// A paused grant (pauseGrant) opens no connection of its own: the broker's read refuses it
+		// with the pause, and answers the grant beside it, as requests' AirlockConnection does.
+		return conn, *conn.Paused
+	}
 	return conn, nil
 }
 
@@ -406,7 +411,7 @@ type logLine struct {
 // logCapture is the slog handler the rows install: logtest.Recorder keeps every record with the
 // attributes the proxy wrote it with, and the methods here are this package's own reading of
 // those records. Each record is also written as the broker writes it - the broker's JSON handler
-// (logging.NewCloudHandler) through its placeholder mask (logmask.Writer) - into written, the
+// through its placeholder mask (logging.NewCloudHandlerThrough, logmask.Writer) - into written, the
 // bytes a row that asks what reaches the broker's log reads (writtenLines).
 type logCapture struct {
 	logtest.Recorder
@@ -417,7 +422,7 @@ type logCapture struct {
 // newLogCapture is a logCapture with nothing written yet.
 func newLogCapture() *logCapture {
 	written := &logtest.Buffer{}
-	return &logCapture{written: written, broker: logging.NewCloudHandler(logmask.Writer(written))}
+	return &logCapture{written: written, broker: logging.NewCloudHandlerThrough(written, logmask.Writer)}
 }
 
 // Handle writes the line the broker writes before it keeps the record: a row waits on the records

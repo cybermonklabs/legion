@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
 const (
@@ -153,11 +154,10 @@ type ciAnswer struct {
 }
 
 func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) eventline.AckOutcome {
-	var envelope contracts.Envelope
-	err := json.Unmarshal(data, &envelope)
+	envelope, err := roleframe.DecodeEnvelope(data)
 	answer := ciAnswer{topic: subject, eventID: envelope.EventID}
 	if err != nil {
-		r.unread("the message is no envelope", answer, contracts.DecodeFault(err))
+		r.unread("the message is no envelope", answer, err)
 		return eventline.AckGiveUp
 	}
 	if laneControl(subject, envelope) {
@@ -252,7 +252,7 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation 
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
 	case contracts.VerdictNoVerdictApp, contracts.VerdictUntrusted, contracts.VerdictAppsOwnRun:
 		_, err := r.store.NoteDroppedRun(ctx, observation)
-		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound)) && answer.Attempt > 0 {
+		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject)) && answer.Attempt > 0 {
 			_, attemptErr := r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
 				SuiteID: observation.SuiteID, JobID: observation.CheckRunID, Attempt: answer.Attempt,

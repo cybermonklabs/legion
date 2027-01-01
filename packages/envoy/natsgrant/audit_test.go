@@ -52,7 +52,7 @@ func TestTheAuthServicesAnswerKeepsEachAuditDrillsOneDeleteAndNoOtherStreamCall(
 
 func TestNoOtherGrantMaySubscribeTheAuditSubject(t *testing.T) {
 	t.Parallel()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-machine"}, []string{"EXAMPLE"}, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	require.True(t, admits(grants["AuditRead()"].Subscribe, natsgrant.AuditSubject), "Grants lists no AuditRead()")
 	delete(grants, "AuditRead()")

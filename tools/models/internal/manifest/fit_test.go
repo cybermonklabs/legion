@@ -166,7 +166,14 @@ func TestFitReservesAnomalyAllowanceAtHardLimit(t *testing.T) {
 }
 
 func TestFitAllowanceCoversZeroGitOrderingAndReplay(t *testing.T) {
-	m := fitCatalogModel(t, "delivery-promise")
+	data, err := os.ReadFile("testdata/order-replay-fixture.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := ModelOf(data)
+	if err != nil {
+		t.Fatal(err)
+	}
 	stages, props, err := selected(m, "deep", "ordering-and-replay")
 	if err != nil {
 		t.Fatal(err)
