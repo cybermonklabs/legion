@@ -319,7 +319,7 @@ func takesAncestorReopen(recorded record.Issue, fact intake.DispatchIssue, proje
 	if recorded.Parent == nil {
 		return recorded.Readmittable() && fact.Parent == "" && fact.HandedOver
 	}
-	return !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Phase == phase.Done && *recorded.Parent == fact.Parent
+	return false && !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Phase == phase.Done && *recorded.Parent == fact.Parent
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no
