@@ -440,25 +440,31 @@ func TranscriptPath(configDir, directory, session string) string {
 	return filepath.Join(configDir, "projects", projectName.ReplaceAllString(directory, "-"), session+".jsonl")
 }
 
-// HoldsConversation is whether a transcript has a line that Claude Code resumes: one of the user, of Claude,
-// of the system or an attachment, and not of a subagent. Claude Code finds no conversation in a transcript
-// without one, and ends.
+// HoldsConversation is whether Claude Code resumes a transcript: it ends on one where it finds no
+// conversation. It needs a line of the user or of Claude that is not a subagent's. Where neither has a line,
+// an attachment or a line of the system is enough.
 func HoldsConversation(transcript io.Reader) (bool, error) {
 	lines := bufio.NewReader(transcript)
+	subagents, others := false, false
 	for {
 		line, err := lines.ReadBytes('\n')
 		var entry struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
 		}
-		if json.Unmarshal(line, &entry) == nil && !entry.IsSidechain {
+		if json.Unmarshal(line, &entry) == nil {
 			switch entry.Type {
-			case "user", "assistant", "attachment", "system":
-				return true, nil
+			case "user", "assistant":
+				if !entry.IsSidechain {
+					return true, nil
+				}
+				subagents = true
+			case "attachment", "system":
+				others = others || !entry.IsSidechain
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return false, nil
+			return others && !subagents, nil
 		}
 		if err != nil {
 			return false, err

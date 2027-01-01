@@ -214,20 +214,31 @@ func TestResolvedFollowsTheLinksOfADirectoryItCanRead(t *testing.T) {
 
 func TestATranscriptHoldsAConversationOnceItHasALineThatClaudeCodeResumes(t *testing.T) {
 	t.Parallel()
-	const queued, user = `{"type":"queue-operation","operation":"enqueue"}` + "\n", `{"type":"user","message":{"role":"user"}}` + "\n"
+	const (
+		queued     = `{"type":"queue-operation","operation":"enqueue"}` + "\n"
+		user       = `{"type":"user","message":{"role":"user"}}` + "\n"
+		assistant  = `{"type":"assistant","message":{"role":"assistant"}}` + "\n"
+		attachment = `{"type":"attachment","attachment":{"type":"queued_command"}}` + "\n"
+		system     = `{"type":"system","subtype":"compact_boundary"}` + "\n"
+		toSubagent = `{"type":"user","isSidechain":true,"message":{"role":"user"}}` + "\n"
+	)
 	for name, tc := range map[string]struct {
 		lines string
 		want  bool
 	}{
-		"no line":                          {"", false},
-		"a message of the user":            {queued + user, true},
-		"a message with no end of line":    {strings.TrimSuffix(user, "\n"), true},
-		"a message cut off":                {queued + user[:20], false},
-		"an answer after a line, no JSON":  {"x\n" + `{"type":"assistant","message":{"role":"assistant"}}` + "\n", true},
-		"a message that joined a turn":     {`{"type":"attachment","attachment":{"type":"queued_command"}}` + "\n", true},
-		"the start of a shortened history": {`{"type":"system","subtype":"compact_boundary"}` + "\n", true},
-		"a message with no person behind":  {`{"type":"user","isMeta":true,"message":{"role":"user"}}` + "\n", true},
-		"a message of a subagent":          {`{"type":"user","isSidechain":true,"message":{"role":"user"}}` + "\n", false},
+		"no line":                                      {"", false},
+		"a message of the user":                        {queued + user, true},
+		"a message with no end of line":                {strings.TrimSuffix(user, "\n"), true},
+		"a message cut off":                            {queued + user[:20], false},
+		"an answer after a line, no JSON":              {"x\n" + assistant, true},
+		"a message with no person behind":              {`{"type":"user","isMeta":true,"message":{"role":"user"}}` + "\n", true},
+		"a message that joined a turn":                 {attachment, true},
+		"the start of a compacted history":             {system, true},
+		"an attachment of a subagent":                  {`{"type":"attachment","isSidechain":true}` + "\n", false},
+		"a message to a subagent":                      {toSubagent, false},
+		"a message to a subagent, and one of the user": {toSubagent + user, true},
+		"a message to a subagent, and an attachment":   {toSubagent + attachment, false},
+		"an attachment, and a message to a subagent":   {attachment + toSubagent, false},
 		"lines that Claude Code keeps for itself": {queued + `{"type":"cost-state"}` + "\n" + `{"type":"mode"}` + "\n" + `{"type":"summary"}` + "\n" +
 			`{"type":"file-history-snapshot"}` + "\n" + `{"type":"last-prompt"}` + "\n", false},
 	} {
