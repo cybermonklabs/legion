@@ -23,8 +23,10 @@ import (
 // launch after, so for a while the task is closed and the merger's worker still runs. In that
 // window the verification's required check "CI / Startup" fails at that head. The failure starts
 // no separate fix of the work the merger merges, because the merger's worker can still write to
-// the pull request's branch. The hold ends when Dispatch retires the launch, by either of the
-// daemon's two writes: it retires the launch, or it opens the task with the launch's end proof.
+// the pull request's branch. A failure that came while the task was open and is published again
+// after the close is held the same way. The hold ends when Dispatch retires the launch, by either
+// of the daemon's two writes: it retires the launch, or it opens the task with the launch's end
+// proof.
 // A recorded end of the launch alone keeps the hold, so the merger's own failing report could still
 // return the work; the daemon then opens the task. Then the held failure starts its fix. The
 // control retires the launch before the check fails: nothing holds the work, and the failure
@@ -32,6 +34,7 @@ import (
 func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 	t.Parallel()
 	const before = "ended before the failure"
+	const again = "task opened, the failure published before the close and again after it"
 	for _, kind := range []struct {
 		name    string
 		fixture func(*testing.T) boundMergerFixture
@@ -39,11 +42,15 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 		{name: "generated", fixture: newBoundMergerFixture},
 		{name: "converted", fixture: func(t *testing.T) boundMergerFixture { m, _ := heldConvertedMerger(t, nil); return m }},
 	} {
-		for _, end := range []string{"retired", "end recorded", "task opened", before} {
+		for _, end := range []string{"retired", "end recorded", "task opened", again, before} {
 			t.Run(kind.name+" merger, launch "+end, func(t *testing.T) {
 				t.Parallel()
 				m := kind.fixture(t)
 				task := "/tasks/" + url.PathEscape(apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).TaskKey)
+				if end == again {
+					m.publish("no", "fail", "failure")
+					m.requireHeldFailure(t)
+				}
 				closed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "close the merger's task while its launch is live",
 					m.Call(t, http.MethodPost, task+"/release/close", m.Daemon, report.TaskCloseInput{TeamRun: m.Team, Attempt: m.merger}), http.StatusOK))
 				if closed.ClosedAt == nil || !slices.Equal(closed.Launches, []workflowstore.LaunchEnd{{Attempt: m.merger, Number: 1}}) {
@@ -62,7 +69,7 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 							}), http.StatusOK)
 						m.requireHeldFailure(t)
 						fallthrough
-					case "task opened":
+					case "task opened", again:
 						apitest.WantStatus(t, "the daemon opens the merger's task with the end proof of launch 1", m.Call(t, http.MethodPost,
 							task+"/release/open", m.Daemon, report.TaskOpenInput{TeamRun: m.Team, ReleaseID: closed.ReleaseID,
 								Ended: []report.LaunchEnd{{Attempt: m.merger, Number: 1, BindingID: m.binding}}}), http.StatusOK)
