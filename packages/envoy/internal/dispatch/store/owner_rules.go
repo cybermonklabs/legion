@@ -30,14 +30,6 @@ func WithOwnerRules(ctx context.Context, route string, rules []ownerrule.Rule) c
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
-// RouteOf is the route whose owner rules ctx declares, or "" for the work of no route.
-func RouteOf(ctx context.Context) string {
-	if declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules); declared != nil {
-		return declared.route
-	}
-	return ""
-}
-
 func checkOwnerRule(ctx context.Context, rule ownerrule.Rule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {
@@ -144,21 +136,6 @@ func stateOf(tx pgx.Tx) *transactionState {
 		return classed.state
 	}
 	return &transactionState{}
-}
-
-// TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
-func TransactionContext(tx pgx.Tx) context.Context { return stateOf(tx).viewerContext }
-
-// WithViewerOf returns ctx under which a transaction takes the viewer that tx resolved, and resolves none. It is for a
-// transaction that imports the snapshot of tx: the access lists of that snapshot are the ones tx read, so a resolve
-// there could answer nothing else. Where tx resolved no viewer, it returns ctx as it is.
-func WithViewerOf(ctx context.Context, tx pgx.Tx) context.Context {
-	viewer := stateOf(tx).viewer
-	if viewer == nil {
-		return ctx
-	}
-	ctx = context.WithValue(ctx, scopeKey{}, &scope{fixed: true, viewer: func(context.Context) (*PreparedViewer, error) { return viewer, nil }})
-	return WithTransactionViewerSource(ctx, nil)
 }
 
 func requestRoleOf(tx pgx.Tx) *txRole {

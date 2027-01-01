@@ -226,7 +226,7 @@ func laterHoldATake(ctx context.Context, t *testing.T, run *laterRaceRun) (map[s
 	ended := make(chan laterQueuedBehind, 1)
 	go func() {
 		var queued laterQueuedBehind
-		holder := int64(store.BackendPID(take))
+		holder := int64(storetest.ConnOf(take).PgConn().PID())
 		if err := testwait.InHelper("laterHoldATake", "the relay's locked read to queue behind the take, or the relay pass "+
 			"to end", func() bool {
 			seen, err := queued.read(ctx, t, db, take, holder, run.relayReads)

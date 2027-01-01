@@ -17,14 +17,7 @@ import { useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
-import {
-  dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
@@ -659,7 +652,6 @@ export function ComposeDialog({
             label="Recipients"
             onChange={changeRecipients}
             selected={recipients}
-            triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
             triggerRef={recipientsRef}
           />
           {recipients.length === 0 ? null : (

@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,18 +96,17 @@ func pageAfterTheRead(t *testing.T, seen []apitest.BackendStatement) (readAt, pa
 
 func lastBoundBefore(t *testing.T, seen []apitest.BackendStatement, readAt, pageAt int) int64 {
 	t.Helper()
-	const prefix = "set local statement_timeout = "
 	var left int64
 	for at := readAt + 1; at < pageAt; at++ {
 		if seen[at].Pid != seen[pageAt].Pid {
 			continue
 		}
 		for _, part := range strings.Split(seen[at].Sql, "; ") {
-			if part = strings.TrimSpace(part); strings.HasPrefix(part, prefix) {
-				value, err := strconv.ParseInt(strings.TrimPrefix(part, prefix), 10, 64)
-				if err != nil {
-					t.Fatalf("read the setting %q: %v", part, err)
-				}
+			value, sets, err := statementTimeoutOf(part)
+			if err != nil {
+				t.Fatalf("read the setting %q: %v", strings.TrimSpace(part), err)
+			}
+			if sets {
 				left = value
 			}
 		}
@@ -140,7 +138,7 @@ func requireWithinTheBound(t *testing.T, what string, seen []apitest.BackendStat
 	const setting = "set local "
 	boundAt := -1
 	for at := readAt + 1; at < pageAt; at++ {
-		if seen[at].Pid == seen[pageAt].Pid && strings.Contains(seen[at].Sql, "set local statement_timeout = ") {
+		if seen[at].Pid == seen[pageAt].Pid && strings.Contains(seen[at].Sql, statementTimeoutSet) {
 			boundAt = at
 		}
 	}

@@ -167,11 +167,11 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			running := w.prepare(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
 			(*searchkit.SearchParametersTextForTest(&running.parameters)) = changed.marker
 			(*searchkit.SearchParametersSinceForTest(&running.parameters)) = &since
-			w.served.MeaningVectorExactWindows = filteredAmpleRows
+			w.served.Hooks.MeaningVectorExactWindows = filteredAmpleRows
 			w.launch(t.Context(), running)
 			ran := testwait.Receive(t, "the search for the edited "+kind, running.answered)
 			api.ServerDetachedForTest(w.served).Wait()
-			w.served.MeaningVectorExactWindows = 1
+			w.served.Hooks.MeaningVectorExactWindows = 1
 			if ran.err != nil {
 				t.Fatal(ran.err)
 			}
@@ -294,7 +294,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 					apitest.SeedExec(t, w.database, "forget FFAR's document and comment graphs were read",
 						`delete from public.meaning_vectors_residency where graph_oid in (to_regclass($1), to_regclass($2))`, graph("document"), graph("comment"))
 				case searchkit.SearchCauseGraphHeld:
-					w.served.MeaningArmsInline = true
+					w.served.Hooks.MeaningArmsInline = true
 				}
 				author := filteredFilters[slices.IndexFunc(filteredFilters, func(filter filteredFilter) bool { return filter.name == "author" })]
 				eachFiltered(t, []filteredFilter{author}, every, func(t *testing.T, kind string, filter filteredFilter, project string) {

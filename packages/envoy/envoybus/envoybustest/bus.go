@@ -23,6 +23,7 @@ type (
 	Sender                  = bus.Sender
 	StoredMessage           = bus.StoredMessage
 	StoredAck               = bus.StoredAck
+	AcknowledgedSend        = bus.AcknowledgedSend
 	RequestOptions          = bus.RequestOptions
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
