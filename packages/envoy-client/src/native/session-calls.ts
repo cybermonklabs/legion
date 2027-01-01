@@ -43,7 +43,7 @@ import {
   storeOf,
 } from "./other-mailboxes";
 import { nextNameAt } from "./replaced-names";
-import { forgetFrom } from "./row";
+import { isInMemory, readAgain } from "./row";
 import { hasWaiting, isFreeToRead } from "./session-delivery";
 import { elsewhereUntil, named } from "./session-elsewhere";
 import { forgetMail } from "./session-moves";
@@ -117,15 +117,13 @@ const isReadHeld = ({ end, follows }: Session): boolean =>
 function readLeftOut(turn: Turn): void {
   const { end, follows, refusals, row } = turn.state;
   if (end !== undefined || isLossOpen(follows.projects)) return;
-  const held = new Set(
-    row.entries.filter(({ place }) => place.kind !== "gone").map(({ key }) => key)
-  );
+  const held = new Set(row.entries.filter(isInMemory).map(({ key }) => key));
   const isHeld = (id: string): boolean =>
     held.has(id) || refusals.pending.has(id) || knows(follows.projects, id);
   if (!allOf(turn.state).some((one) => hasLeftOut(one, isHeld))) return;
   update(turn, {
     ...inEach(turn.state, reread),
-    row: forgetFrom(row, 0, (item) => "mail" in item),
+    row: readAgain(row, (item) => "mail" in item),
   });
 }
 

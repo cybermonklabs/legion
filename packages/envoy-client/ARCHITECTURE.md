@@ -1064,6 +1064,7 @@ In the row that pause belongs to the copy: what stands before it goes to the hos
 Each item waits out the 5 seconds of its own "not now", and no answer to another item makes them longer.
 It then comes again once nothing behind it is open, so the host never has an earlier message start beside a later one that it still has.
 A copy that was put off under a mailbox that is left keeps no place in the row: the numbers of two mailboxes can't be compared, so it comes again where the new mailbox has it.
+Where the reading of its own mailbox begins anew on the same connection, the copy keeps its place and holds the receipt, but comes from memory only once a page has gone over it: until then the reading can still bring an earlier message (`readAgain`, `leaveOut`).
 A gap stands before each copy that is not at the host: the page that brought the gap can have brought that copy, and a copy that the library no longer holds may never come again.
 A lane that nothing asks for any more rests: its running wait goes on, and no silence is counted from it, so a lost answer to a needless repeat never looks like mail that stands still.
 A page ends a standstill of the reads only where it goes further or brings mail that the host was not asked about, because each new connection can bring back what the host put off, and nothing has moved then.
@@ -1071,7 +1072,7 @@ The modes of delivery that count are those of the presence last written, which t
 They count only for a message that has come live and by no page.
 One that a page has brought goes to the host in any mode, each time, because the host's record can have it from an earlier program, and only the host can say so (`ingestPage`).
 A message that the host puts off is judged by them once more, since a mode can go while the host has the message.
-A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would have to drop the copies that the host put off.
+A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would hold up the copies that the host put off until its page comes.
 A log that has begun a sign-in begins no other by a live copy until a list stands under it (`askedLogs`): copies of a log that was left can come late, and a heartbeat names a log that is back.
 A place that no receipt has named yet goes out at once, also in the pause before an older place is repeated.
 A place whose receipt an earlier connection has lost counts as such a place on the next one (`cut`), and only a wait that the service named or the pause after another mailbox holds it.
