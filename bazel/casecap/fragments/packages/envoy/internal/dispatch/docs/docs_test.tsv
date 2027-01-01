@@ -1086,7 +1086,7 @@
 ["TestReplacePlusInsertKeepsTheParagraphsBlockID"]	300
 ["TestReplaceTextAcceptsUnchangedEmptyDocument"]	300
 ["TestReplaceTextReanchorsOpenRows"]	300
-["TestReplaceTextTakesAReplacementNamingNoTokenAndChecksANamedOne"]	300
+["TestReplaceTextRefusesAReplacementThatNamesNoVersion"]	300
 ["TestReplaceTextUpdatesLiveDocumentAndSettlesVersion"]	300
 ["TestReplaceTextWithTransactionRollsBackUpdate"]	300
 ["TestReplacementBrokePassesAPanicOnAsAnError"]	300

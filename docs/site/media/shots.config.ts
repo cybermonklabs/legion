@@ -38,7 +38,7 @@ async function seedPendingMachineLogin(): Promise<void> {
 }
 
 async function machineLoginReady(page: Page): Promise<void> {
-  await expect(page.getByRole("heading", { name: "Enter machine login code" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Machine logins" })).toBeVisible();
 }
 
 async function lookUp(page: Page, code: string): Promise<void> {
