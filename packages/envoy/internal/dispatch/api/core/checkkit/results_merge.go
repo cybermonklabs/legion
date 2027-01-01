@@ -385,8 +385,10 @@ func (c *ComparisonReader) readMergeTarget(ctx context.Context, issueKey, repo s
 // the issue's name for the repository, or else for a name one of rows, which each carry id, is stored
 // under. GitHub answers an old name of a renamed repository with the repository it now names, under
 // its new name and with its id, and a name that another repository later took with that repository's
-// id, which no read takes for id's. The name is "" where no answer carries id; read is then how repo
-// was read, and RepositoryUnseen where GitHub answered for repo with another id.
+// id, which no read takes for id's. Each name is read from GitHub once per reader whatever the
+// metadata cache holds (repositoryNow): a cached answer can be one from before a rename. The name is
+// "" where no answer carries id; read is then how repo was read, and RepositoryUnseen where GitHub
+// answered for repo with another id.
 func (c *ComparisonReader) currentName(ctx context.Context, repo string, id int64, rows []delivery.MergedPullRequest) (string, string, delivery.RepositoryRead) {
 	names := []string{repo}
 	for _, row := range rows {
@@ -396,10 +398,11 @@ func (c *ComparisonReader) currentName(ctx context.Context, repo string, id int6
 	}
 	issueRead := delivery.RepositoryUnseen
 	for index, name := range names {
-		branch, read := c.defaultBranchIn(ctx, name)
+		answer := c.repositoryNow(ctx, name)
+		read := answer.read
 		if read == delivery.RepositoryReadable {
-			if facts := c.server.Branches.RepositoryFacts(c.branchCarry(), name); facts.ID == id && facts.FullName != "" {
-				return facts.FullName, branch, read
+			if answer.facts.ID == id && answer.facts.FullName != "" {
+				return answer.facts.FullName, answer.branch, read
 			}
 			read = delivery.RepositoryUnseen
 		}
@@ -408,6 +411,38 @@ func (c *ComparisonReader) currentName(ctx context.Context, repo string, id int6
 		}
 	}
 	return "", noDefaultBranchNamed, issueRead
+}
+
+// repositoryAnswer is a read of a repository's metadata that GitHub answered (repositoryNow).
+type repositoryAnswer struct {
+	branch string
+	read   delivery.RepositoryRead
+	facts  delivery.RepositoryFacts
+}
+
+// repositoryNow is GitHub's answer for repo, read once per reader whatever the metadata cache holds
+// (delivery.Branches.FreshRepositoryFacts). It keeps the answer as defaultBranchIn keeps one, so the
+// reader's later reads of repo, and a close's confirmation of the default branches a read used
+// (core.UsedAnswers.Defaults), see the same answer.
+func (c *ComparisonReader) repositoryNow(ctx context.Context, repo string) repositoryAnswer {
+	if answer, memoized := c.currentNames[repo]; memoized {
+		c.Used.Defaults[repo] = core.DefaultBranchAnswer{Branch: answer.branch, Read: answer.read}
+		return answer
+	}
+	carry, write := (*delivery.BranchCarry)(nil), Of(c.server).BranchWrite()
+	if c.ReadOnly {
+		carry, write = &c.Carried, nil
+	}
+	var answer repositoryAnswer
+	answer.branch, answer.read, answer.facts = c.server.Branches.FreshRepositoryFacts(ctx, c.server.Deps.ResultsGitHubForAPI(),
+		write, carry, repo, Of(c.server).ResultsNow())
+	c.Defaults[repo] = core.DefaultBranchAnswer{Branch: answer.branch, Read: answer.read}
+	c.Used.Defaults[repo] = c.Defaults[repo]
+	if c.currentNames == nil {
+		c.currentNames = map[string]repositoryAnswer{}
+	}
+	c.currentNames[repo] = answer
+	return answer
 }
 
 // sourcesOf is the merges a read of issueKey's merges in repo starts from, with the pull requests

@@ -317,6 +317,25 @@ func (c *Branches) branchOf(
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
 	}
+	return c.readBranch(ctx, client, write, carry, repoFull, now)
+}
+
+// FreshRepositoryFacts reads repoFull's metadata from GitHub whatever answer the cache holds, and
+// keeps the answer as branchOf keeps one (in carry for a read-only caller, where write is nil): the
+// default branch, how the read went, and what it learned (RepositoryFacts), which are GitHub's answer
+// now only where read is RepositoryReadable. A reader that must learn the name GitHub gives a
+// repository's id now asks it, since a cached answer can be one from before a rename.
+func (c *Branches) FreshRepositoryFacts(
+	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time,
+) (string, RepositoryRead, RepositoryFacts) {
+	branch, read := c.readBranch(ctx, client, write, carry, repoFull, now)
+	return branch, read, c.RepositoryFacts(carry, repoFull)
+}
+
+// readBranch is branchOf's read of repoFull from GitHub, which it keeps whatever the cache held.
+func (c *Branches) readBranch(
+	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time,
+) (string, RepositoryRead) {
 	var answer githubapp.RepositoryAnswer
 	read := RepositoryNoReader
 	if client != nil {

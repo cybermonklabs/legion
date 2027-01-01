@@ -95,6 +95,7 @@ type ComparisonReader struct {
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[mergeSetKey]mergeSet
 	mergeTargets      map[mergeTargetKey]mergeTargetRead
+	currentNames      map[string]repositoryAnswer
 	afterMerges       map[[2]string]afterMergeSelection
 	landingSets       map[landingKey]mergeSet
 	readThroughs      map[[3]string]struct{}
