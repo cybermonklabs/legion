@@ -360,12 +360,6 @@ func oneOf(err error, of []error) bool {
 	return slices.ContainsFunc(of, func(one error) bool { return errors.Is(err, one) })
 }
 
-// ask sends request within the client's limit. The reader's connection, which other senders share, keeps
-// one last error, and a refusal there names a subject alone, so the reader hears no refusal on it. Where
-// request goes unanswered and the reader has a dial, again sends the same request as the one publish of a
-// connection of its own (bus.DefiniteOn), and its outcome is the request's: an answer, a JetStream error, or
-// a refusal (bus.ErrPublishDenied, or the refusal of again's reply subscription), which ends the reading.
-// Where again answers nothing too, the request stays unanswered, and the reader asks again.
 func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), again func(context.Context, *nats.Conn) (T, error)) (T, error) {
 	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
 	if r.dial == nil || !unanswered.Is(err) {
