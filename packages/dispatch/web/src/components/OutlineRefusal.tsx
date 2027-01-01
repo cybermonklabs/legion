@@ -28,6 +28,7 @@ export function OutlineRefusal({
     >
       <p>{message}</p>
       {onRetry === undefined ? null : (
+        // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: the comment box's Retry, moved unchanged from features/conversation; the design check reads a moved control as new
         <button
           className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
           {...heldPress(retrying, onRetry)}
