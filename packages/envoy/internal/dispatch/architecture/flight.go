@@ -142,7 +142,7 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 		return flight, i.owner.Err()
 	}
 	defer i.running.Done()
-	detached := store.WithBeforeWrite(context.WithoutCancel(ctx), nil)
+	detached := store.WithoutBeforeWrite(context.WithoutCancel(ctx))
 	marked, err := poolguard.ForConcurrentRead(detached)
 	if err != nil {
 		i.endRead(claim, err)

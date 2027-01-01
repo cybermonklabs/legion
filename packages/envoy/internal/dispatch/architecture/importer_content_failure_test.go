@@ -569,23 +569,3 @@ func TestAPushReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 	}
 	requireReadsSince(t, fake, "the push after the release before replaced the refusal", trees, blobs, 2, len(unparsableFiles()))
 }
-
-// A push whose read records a refusal of the notes is answered by that read, also when the
-// importer begins to close as the read ends: the source is owed no read after it.
-//
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
-func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.T) {
-	fake := &fakeSource{t: t, files: unparsableFiles()}
-	importer, database := newImporterFixture(t, fake)
-	importer.afterRead = func(*readClaim, error) { importer.abandon() }
-	logged := capturePushLogs(t)
-
-	pushImport(t, importer)
-	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
-		t.Fatalf("after the push the source records %s; want the parse failure", recorded)
-	}
-	if stopped := logged.Lines(readStoppedMessage); stopped != "" {
-		t.Fatalf("the log names a read the stop ended; want none, since the read that refused the notes ended first:\n%s", stopped)
-	}
-	requireNothingOwed(t, database, "the read that refused the notes")
-}

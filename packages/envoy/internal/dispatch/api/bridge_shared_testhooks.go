@@ -124,8 +124,6 @@ type HubClockOfFieldsForTest struct {
 	Clock clock.Clock
 }
 
-const IssueContinuationWriteNoteForTest = core.IssueContinuationWriteNote
-
 const KeyedBodyInMemoryForTest = keyedBodyInMemory
 
 type LayerJudgementForTest = layerJudgement
@@ -253,15 +251,15 @@ var ServerActingPersonForTest = (*server).ActingPerson
 var ServerAddInvocationStepsToRefusalsForTest = (*server).addInvocationStepsToRefusals
 
 func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, string) error {
-	return &v.AdviceQueryHook
+	return &v.Hooks.AdviceQueryHook
 }
 
 func ServerAfterDeliveryCommitForTest(v *server) *func(ctx context.Context, write core.DeliveryWrite) {
-	return &v.AfterDeliveryCommit
+	return &v.Hooks.AfterDeliveryCommit
 }
 
 func ServerAfterIssueLoadForTest(v *server) *func(ctx context.Context, key string) {
-	return &v.AfterIssueLoad
+	return &v.Hooks.AfterIssueLoad
 }
 
 var ServerAppendEventForTest = (*server).AppendEvent
@@ -277,11 +275,11 @@ func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSec
 var ServerBackgroundForTest = (*server).background
 
 func ServerBeforeDeliveryCommitForTest(v *server) *func(ctx context.Context, tx pgx.Tx, write core.DeliveryWrite) error {
-	return &v.BeforeDeliveryCommit
+	return &v.Hooks.BeforeDeliveryCommit
 }
 
 func ServerBeforeDuplicateReadForTest(v *server) *func(ctx context.Context) error {
-	return &v.BeforeDuplicateRead
+	return &v.Hooks.BeforeDuplicateRead
 }
 
 var ServerBeginForTest = (*server).Begin
@@ -392,7 +390,7 @@ var ServerHandlerRefusalOfForTest = (*server).handlerRefusalOf
 
 var ServerGraphReaderForTest = (*server).GraphReader
 
-func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.HeartbeatChecks }
+func ServerHeartbeatChecksForTest(v *server) *atomic.Int64 { return &v.Hooks.HeartbeatChecks }
 
 var ServerHeldByTheHiddenTargetCheckForTest = func(apiMoveServer *server, arg0 apiMoveCore.ApiRoute) bool {
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).HeldByTheHiddenTargetCheck(arg0)
@@ -437,7 +435,7 @@ func ServerLiveSocketHandlerFuncForTest(v *server) func(open http.HandlerFunc) h
 func ServerLiveSocketsForTest(v *server) *core.LiveSocketSet { return &v.LiveSockets }
 
 func ServerLiveWriterBeforePickForTest(v *server) *func(socket *core.LiveSocket, takesStream bool) {
-	return &v.LiveWriterBeforePick
+	return &v.LiveSocketHooks.BeforePick
 }
 
 var ServerLoadArtifactForTest = (*server).LoadArtifact
@@ -452,7 +450,7 @@ func ServerNatsExitForTest(v *server) *core.NatsExitWait { return &v.NatsExit }
 
 var ServerOptionalActorForTest = (*server).OptionalActor
 
-func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.PrioritySide }
+func ServerPrioritySideForTest(v *server) *core.PrioritySide { return &v.Hooks.PrioritySide }
 
 func ServerProcessLiveWindowForTest(v *server) *time.Duration { return &v.ProcessLiveWindow }
 
@@ -518,7 +516,7 @@ var ServerRepairIssueAsksForTest = func(apiMoveServer *server, arg0 apiMoveConte
 	return (&usecases.Server{Server: apiMoveServer.Server}).RepairIssueAsks(arg0, arg1, arg2)
 }
 
-func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.RepeatFoundInFlight }
+func ServerRepeatFoundInFlightForTest(v *server) *func() { return &v.Hooks.RepeatFoundInFlight }
 
 func ServerRequestKeyLeaseForTest(v *server) *time.Duration { return &v.RequestKeyLease }
 
@@ -532,11 +530,11 @@ var ServerResolveDeliveryTargetForTest = func(apiMoveServer *server, arg0 apiMov
 	return (&conversations.Server{Server: apiMoveServer.Server}).ResolveDeliveryTarget(arg0, arg1, arg2)
 }
 
-func ServerResultsPrefetchedForTest(v *server) *func() { return &v.ResultsPrefetched }
+func ServerResultsPrefetchedForTest(v *server) *func() { return &v.Hooks.ResultsPrefetched }
 
-func ServerRoomReadsAnsweredForTest(v *server) *atomic.Int64 { return &v.RoomReadsAnswered }
+func ServerRoomReadsAnsweredForTest(v *server) *atomic.Int64 { return &v.Hooks.RoomReadsAnswered }
 
-func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.RoomReadsStarted }
+func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.RoomReadsStarted }
 
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
@@ -587,7 +585,7 @@ func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream
 }
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
-	return &v.StatusChangeAfterStep
+	return &v.Hooks.StatusChangeAfterStep
 }
 
 var ServerSubscribersOfForTest = (*server).SubscribersOf
@@ -634,7 +632,7 @@ type SuggestionScheduleForTest = suggestionSchedule
 func SuggestionScheduleMinGapForTest(v *suggestionSchedule) time.Duration { return v.minGap }
 
 func SuggestionScheduleWaitingForTest(v *suggestionSchedule) *func(at time.Time, ok bool) {
-	return &v.waiting
+	return &v.hooks.Waiting
 }
 
 const TaggedAnswerCacheControlForTest = core.TaggedAnswerCacheControl

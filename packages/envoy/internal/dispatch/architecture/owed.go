@@ -494,9 +494,7 @@ func (i *Importer) readClaimed(claim *readClaim) {
 	default:
 		log.Warn(readMessage, append(fields, "error", err)...)
 	}
-	if i.afterRead != nil {
-		i.afterRead(claim, err)
-	}
+	i.runAfterRead(claim, err)
 }
 
 // markStale marks, in the database's time, each enabled source with no owed read that no answer of

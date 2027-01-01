@@ -143,12 +143,7 @@ type Importer struct {
 
 	build string
 
-	afterFlightTaken func()
-	afterSyncRefusal func()
-	afterCalledAt    func()
-	afterRead        func(claim *readClaim, err error)
-
-	afterSourcesLocked func(tx pgx.Tx)
+	importerHooks
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
@@ -244,14 +239,10 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if calledAt.IsZero() {
 		calledAt = time.Now()
 	}
-	if i.afterCalledAt != nil {
-		i.afterCalledAt()
-	}
+	i.runAfterCalledAt()
 	for {
 		if read := i.ended.backgroundFor(key); read != nil {
-			if i.afterFlightTaken != nil {
-				i.afterFlightTaken()
-			}
+			i.runAfterFlightTaken()
 			select {
 			case <-ctx.Done():
 				return model.ArchitectureSource{}, time.Time{}, ctx.Err()
@@ -272,9 +263,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			i.ended.record(key, flight)
 			return flight, err
 		})
-		if i.afterFlightTaken != nil {
-			i.afterFlightTaken()
-		}
+		i.runAfterFlightTaken()
 		select {
 		case <-ctx.Done():
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
@@ -284,9 +273,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 				events.ObserveCommittedID(ctx, flight.eventID)
 				return flight.source, served, result.Err
 			}
-			if i.afterSyncRefusal != nil {
-				i.afterSyncRefusal()
-			}
+			i.runAfterSyncRefusal()
 		}
 	}
 }
@@ -588,9 +575,7 @@ func (i *Importer) project(
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	if i.afterSourcesLocked != nil {
-		i.afterSourcesLocked(tx)
-	}
+	i.runAfterSourcesLocked(tx)
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
