@@ -2957,7 +2957,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.Gates[issue.Tree].Open()
 			case record.LineFirstPhase:
 				// A child Dispatch's parent-status rule reopened keeps the rule's active status (R48).
-				activeReopen := issue.ActiveReadmission()
+				activeReopen := false
 				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved || activeReopen) && (takes || candidate.Holds) {
 					if !activeReopen {
 						issue.Status = "in_progress"
