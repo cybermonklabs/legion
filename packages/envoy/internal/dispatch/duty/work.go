@@ -145,8 +145,6 @@ func (w *Work) busy() <-chan struct{} {
 	return w.idle
 }
 
-// Idle returns a channel that closes once w counts nothing, and is closed already where it counts
-// nothing now. It never reopens for work that begins later.
 func (w *Work) Idle() <-chan struct{} {
 	if idle := w.busy(); idle != nil {
 		return idle
