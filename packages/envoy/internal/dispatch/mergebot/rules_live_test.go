@@ -555,13 +555,13 @@ func TestAMergeBotWithNoRulesReaderStartsAndLandsNothing(t *testing.T) {
 }
 
 // After a read of the rules of the default branch fails, the bot asks again only at the retry time
-// it stored for that failure, not at each step: each failure in a row stores a longer wait than the
-// one before, as the window's own read of the rules does, and a rate limit's answer sets the wait.
+// it stored for that failure, not at each step: each failure in a row stores twice the wait of the
+// one before, from five seconds up to a minute, and a rate limit's answer sets the wait.
 // Steps before the stored time make no request; the first step at that time makes one. Once a read
 // answers the judged rules, the bot keeps no retry time and starts the staging.
 //
-// Fails where the bot reads the rules again at each step after a failure, where the waits do not
-// grow, or where a rate limit's answer does not set the wait.
+// Fails where the bot reads the rules again at each step after a failure, where a wait is another
+// one, or where a rate limit's answer does not set the wait.
 func TestMergeBotAsksForFailedRulesAgainOnlyAtTheStoredRetryTime(t *testing.T) {
 	r := newStagingRig(t)
 	r.readiness.Snapshot.Rules = rulesAt("v1")
@@ -569,36 +569,37 @@ func TestMergeBotAsksForFailedRulesAgainOnlyAtTheStoredRetryTime(t *testing.T) {
 	r.b.Rules = live
 	now := time.Now().UTC()
 	r.b.Now = func() time.Time { return now }
-	failedAt, previous := now, time.Duration(0)
-	for failure := 1; failure <= 4; failure++ {
+	failures := 0
+	for _, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
+		failures++
 		r.step(t)
 		retryAt := mergebot.RulesRetryAtForTest(r.b, stagingRepo)
-		if reads, wait := live.count(), retryAt.Sub(failedAt); reads != failure || wait <= previous {
-			t.Fatalf("failure %d: %d reads, and the bot asks again %s after it; want %d reads and a wait longer than %s", failure, reads, wait, failure, previous)
+		if reads, wait := live.count(), retryAt.Sub(now); reads != failures || wait != want {
+			t.Fatalf("failure %d: %d reads, and the bot asks again %s after it; want %d reads and %s", failures, reads, wait, failures, want)
 		}
 		now = retryAt.Add(-time.Nanosecond)
 		r.step(t)
 		r.step(t)
-		if reads := live.count(); reads != failure {
-			t.Fatalf("after failure %d, two steps before its stored time %s made %d requests, want none", failure, retryAt, reads-failure)
+		if reads := live.count(); reads != failures {
+			t.Fatalf("after failure %d, two steps before its stored time %s made %d requests, want none", failures, retryAt, reads-failures)
 		}
-		now, failedAt, previous = retryAt, retryAt, retryAt.Sub(failedAt)
+		now = retryAt
 	}
 	live.answer(mergewindow.BranchRules{}, &githubapp.RateLimitError{Status: http.StatusForbidden, Wait: 7 * time.Minute})
 	r.step(t)
-	if reads, retryAt := live.count(), mergebot.RulesRetryAtForTest(r.b, stagingRepo); reads != 5 || !retryAt.Equal(now.Add(7*time.Minute)) {
-		t.Fatalf("a read GitHub's rate limit refused: %d reads and the retry time %s, want 5 and the limit's wait, %s", reads, retryAt, now.Add(7*time.Minute))
+	if reads, retryAt := live.count(), mergebot.RulesRetryAtForTest(r.b, stagingRepo); reads != failures+1 || !retryAt.Equal(now.Add(7*time.Minute)) {
+		t.Fatalf("a read GitHub's rate limit refused: %d reads and the retry time %s, want %d and the limit's wait, %s", reads, retryAt, failures+1, now.Add(7*time.Minute))
 	}
 	live.answer(rulesAt("v1"), nil)
 	now = now.Add(7*time.Minute - time.Nanosecond)
 	r.step(t)
-	if reads, all := live.count(), r.all(t); reads != 5 || len(all) != 0 {
-		t.Fatalf("before the rate limit's wait ended: %d reads and %d stagings, want 5 and none", reads, len(all))
+	if reads, all := live.count(), r.all(t); reads != failures+1 || len(all) != 0 {
+		t.Fatalf("before the rate limit's wait ended: %d reads and %d stagings, want %d and none", reads, len(all), failures+1)
 	}
 	now = now.Add(time.Nanosecond)
 	r.step(t)
-	if reads, all := live.count(), r.all(t); reads != 6 || len(all) != 1 {
-		t.Fatalf("at the rate limit's retry time: %d reads and %d stagings, want 6 and one: logs=%s", reads, len(all), r.logs.String())
+	if reads, all := live.count(), r.all(t); reads != failures+2 || len(all) != 1 {
+		t.Fatalf("at the rate limit's retry time: %d reads and %d stagings, want %d and one: logs=%s", reads, len(all), failures+2, r.logs.String())
 	}
 	if retryAt := mergebot.RulesRetryAtForTest(r.b, stagingRepo); !retryAt.IsZero() {
 		t.Fatalf("after a read that answered the bot keeps the retry time %s", retryAt)

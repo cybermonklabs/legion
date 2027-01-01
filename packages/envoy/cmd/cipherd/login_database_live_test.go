@@ -461,7 +461,7 @@ func TestACopyOpensThePoolsOfASignInWholeOnlyForAHub(t *testing.T) {
 
 		s.start(t, settings(slowToOpen))
 		var readEnds int
-		if err := connectTo(t, loginURL).QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and query ~ 'nats_(ended|cuts)'
+		if err := connectTo(t, loginURL).QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and query ~ 'nats_(ended|cuts|cut_looks)|^(select generation|update|delete from).*session_list_looks'
 			and pid <> pg_backend_pid()`).Scan(&readEnds); err != nil {
 			t.Fatal(err)
 		}

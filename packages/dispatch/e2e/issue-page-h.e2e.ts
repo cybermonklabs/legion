@@ -43,10 +43,12 @@ import {
   putIssueState,
   putProjectDefaultRepository,
 } from "./api";
-import { listOf } from "./filters";
+import { listOf, pickFromList } from "./filters";
+import { refuseChanges } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
   closeDetails,
+  detailsControl,
   filterRow,
   gotoIssue,
   issuePage,
@@ -93,8 +95,9 @@ import {
 } from "./issue-page-h";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { assigneeTrigger, expectHeaderDrawn } from "./issue-page-p";
+import { assigneeTrigger, expectHeaderDrawn, priorityTrigger } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
+import { pendingWrites } from "./keyed-writes";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -945,13 +948,13 @@ for (const width of [390, 1366]) {
         if (row === undefined || !sign) throw new Error("the heading lost its row or its sign");
         return [
           row.right - button.getBoundingClientRect().right,
-          row.right - sign.getBoundingClientRect().right,
+          sign.getBoundingClientRect().left - row.left,
         ];
       });
-      expect(gap, "the heading and its sign do not end where their row ends").toEqual([
-        expect.closeTo(0, 0),
-        expect.closeTo(0, 0),
-      ]);
+      expect(
+        gap,
+        "the heading does not end, or its sign does not start, where the row does"
+      ).toEqual([expect.closeTo(0, 0), expect.closeTo(0, 0)]);
       for (const across of [0.1, 0.98]) {
         for (const away of [-21, 21]) {
           await tap(heading, across, away);
@@ -2330,7 +2333,9 @@ test("the Legion block reads nothing while Details is shut", async ({ browser })
     const socketRoundTrip = await routeSocketRoundTrips(page);
     const legionReads: string[] = [];
     page.on("request", (request) => {
-      if (new URL(request.url()).pathname === `/api/v1/issues/${one}/legion`) {
+      const { pathname, searchParams } = new URL(request.url());
+      const included = searchParams.getAll("include").flatMap((names) => names.split(","));
+      if (pathname === `/api/v2/issues/${one}` && included.includes("legion")) {
         legionReads.push(request.url());
       }
     });
@@ -2533,7 +2538,56 @@ test("a marked card that reaches Details after the reader's first act leaves Det
   }
 });
 
-// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
+// SLOW(>=2s): the issue page loads at a phone's width and Details opens.
+test("at 390 px Add lists Assignee, which closes Details and opens the header's list of people @phone-only", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    await addControl(page).click();
+    await openMenu(page)
+      .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.assignee })
+      .click();
+    await expect(details, "Add's Assignee left Details open over the header").toBeHidden();
+    await expect(
+      listOf(assigneeTrigger(page, two)),
+      "Add's Assignee opened no list of the header's assignee control"
+    ).toBeVisible();
+  });
+});
+
+// SLOW(>=2s): two issue pages load at a phone's width, a write is refused and Details opens.
+test("at 390 px a refused change can be read and discarded in the corner while Details is open @phone-only", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { three, two } = seeded.keys;
+    await refuseChanges(page, two);
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await pickFromList(priorityTrigger(page, two), /^P2/);
+    await expect(page.getByRole("alert").filter({ hasText: "Move refused" })).toBeVisible();
+    await gotoIssue(page, `/issues/${three}/conversation`);
+    const refused = pendingWrites(page);
+    await expect(refused).toContainText(two);
+    await detailsControl(page).click();
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    await expect(assigneeTrigger(page, three), "the page behind Details is read").toHaveCount(0);
+    const discard = refused.getByRole("button", { exact: true, name: "Discard" });
+    await expect(discard, "a screen reader cannot reach the refused change").toBeVisible();
+    await discard.press("Enter");
+    await expect(refused).toHaveCount(0);
+    await expect(details, "the press in the corner closed Details").toBeVisible();
+  });
+});
+
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read fails.
 test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
   browser,
 }) => {
@@ -2541,10 +2595,7 @@ test("History says the comments could not be read, in the drawer at a narrow wid
     const { two } = seeded.keys;
     await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
       if (route.request().method() !== "GET") return route.fallback();
-      return route.fulfill({
-        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
-        status: 403,
-      });
+      return route.fulfill({ json: { code: "INTERNAL", error: "no answer" }, status: 500 });
     });
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${two}/conversation`);
