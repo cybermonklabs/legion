@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // DeregisteredChannel carries the registration ID after the process drains, even if pruning removed
@@ -27,23 +26,23 @@ type registrationHooks struct {
 // in the transaction of its delete. Only a process whose test hooks are on calls it.
 func (r *Registration) AnnounceDeregistration() { r.hooks.announce.Store(true) }
 
-func (h *registrationHooks) deletesOn(pool *pgxpool.Pool) execer {
+func (h *registrationHooks) deletesOn(r *Registration) execer {
 	if !h.announce.Load() {
-		return pool
+		return r.pool
 	}
-	return announcedDelete{pool}
+	return announcedDelete{r}
 }
 
-type announcedDelete struct{ pool *pgxpool.Pool }
+type announcedDelete struct{ *Registration }
 
-func (d announcedDelete) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (r announcedDelete) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	var deleted pgconn.CommandTag
-	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
 		var err error
 		if deleted, err = tx.Exec(ctx, sql, args...); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, DeregisteredChannel, args[0])
+		_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, DeregisteredChannel, r.ID)
 		return err
 	})
 	return deleted, err
