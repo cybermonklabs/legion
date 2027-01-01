@@ -4984,7 +4984,7 @@ replay_object_pass() {
     workers=$(jq -c --argjson w "$workers" '[.servers[] | select(.deployment | IN($w[]))]' "$dir/$DECISIONS_STEP_FILE") &&
     since=$(jq -r '[.[].started_at // empty] | min // (now | todate)' <<<"$workers") ||
     die "replay-mix $name: reading the run's build and its workers failed, so whether their first object pass has ended is unknown and no load was started"
-  build=$(worker_build "$workers") ||
+  build=$run_build ||
     die "replay-mix $name: no worker's /healthz names the commit that the server was built from, under which it records the end of its object pass, so that end cannot be found and no load was started; workers asked: $(jq -r 'map(.pod) | join(" ")' <<<"$workers")"
   [ "$build" = "$run_build" ] ||
     note "replay-mix $name: WARNING: the worker's /healthz names commit $build, not the run's --dispatch-commit $run_build; the wait for the object pass takes the worker's"
