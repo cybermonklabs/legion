@@ -5,10 +5,10 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { Result } from "../web/src/api/paths";
-import { getEndpoint } from "./stub/fixtures/endpoint";
-import { shellEndpoints } from "./stub/fixtures/endpoints/shell";
+import { getEndpoint } from "./fake/endpoint";
+import { shellEndpoints } from "./fake/endpoints/shell";
+import { project } from "./fake/world";
 import { fixtured } from "./stub/fixtures/fixtured";
-import { project } from "./stub/fixtures/world";
 
 type Access = Result<"/api/v2/projects/{key}/access", "get">;
 type Visibility = Access["visibility"];
