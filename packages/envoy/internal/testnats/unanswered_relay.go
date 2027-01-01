@@ -106,6 +106,7 @@ type UnansweredRelay struct {
 	writes                    sync.Mutex
 	shift                     func(time.Time) time.Time
 	answersAhead              time.Duration
+	delivered                 func(seq uint64, stored time.Time) time.Time
 	overcounts                bool
 	overcounted               int
 }

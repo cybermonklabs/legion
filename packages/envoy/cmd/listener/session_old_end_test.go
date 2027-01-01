@@ -121,7 +121,7 @@ func TestARelayGoesOnDeliveringOverAnOldEndAndRestartsOnceTheStreamLostMessages(
 		t.Fatalf("the consumer over the old end is %+v, %v; want the one created at %s", info, err, made.Created)
 	}
 
-	copies.StoreLaterFrom(seqs[0])
+	copies.StoreLaterFromEverywhere(seqs[0])
 	copies.NameEnd(seqs[0], testnats.PastServerClocks)
 	clk.askAgain(t)
 	again := standIn.receive(t, 4)
@@ -130,6 +130,42 @@ func TestARelayGoesOnDeliveringOverAnOldEndAndRestartsOnceTheStreamLostMessages(
 		requireFrameGap(t, frame, i == 0)
 	}
 	rig.requireOneLogLine(t, "WARN", clampedStartLine, sessionID, map[string]any{"asked_start": seq + 1, "stream_last_seq": seqs[0]})
+}
+
+func TestARelayThatRestartsOverALossAcksFromTheLedgerACopyWithTheStoredTimeTheSessionAnswered(t *testing.T) {
+	t.Parallel()
+	rig, copies, clk := relayRigOverThreeCopies(t)
+	const sessionID = "ses_old_end_same_message"
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	handled, seqs := handOverDirectly(t, rig, sessionID, 3)
+	awaitAcked(t, rig.consumers, sessionID, seqs[2])
+
+	copies.NameEnd(seqs[0], 0)
+	rig.relays.setOwned(endlessTerm())
+	clk.awaitQuestionArmed(t)
+	answered, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), answered)
+	awaitAcked(t, rig.consumers, sessionID, seq)
+	for _, in := range []time.Duration{time.Minute, 150 * time.Second} {
+		copies.NameEnd(seqs[0], in)
+		clk.askAgain(t)
+		clk.awaitQuestionArmed(t)
+	}
+
+	copies.StoreLaterFrom(seqs[0])
+	copies.NameEnd(seqs[0], testnats.PastServerClocks)
+	clk.askAgain(t)
+	again := standIn.receive(t, len(handled))
+	requireFrames(t, again, handled...)
+	for i, frame := range again {
+		requireFrameGap(t, frame, i == 0)
+	}
+	testwait.Eventually(t, "the relay to acknowledge from the delivery ledger the copy the session answered before the loss", func() bool {
+		logs, fields := rig.harness.logs.String(), map[string]any{"session_id": sessionID, "stream_seq": float64(seq)}
+		return len(linesIn(logs, relayAnsweredBeforeLine, fields))+len(linesIn(logs, relayAnsweredBeforeUnacked, fields)) > 0
+	})
+	rig.noneThroughMarker(t, standIn, sessionID)
 }
 
 func TestARelayAsksAgainByItselfUntilItIsKnownWhetherTheStreamLostMessages(t *testing.T) {
@@ -146,7 +182,7 @@ func TestARelayAsksAgainByItselfUntilItIsKnownWhetherTheStreamLostMessages(t *te
 			func(copies *testnats.ThreeCopies, _ []uint64) { copies.NameTrueEnd() }, false},
 		{"new messages come and the stream grew past the position after a loss", true,
 			func(copies *testnats.ThreeCopies, seqs []uint64) {
-				copies.StoreLaterFrom(seqs[1])
+				copies.StoreLaterFromEverywhere(seqs[1])
 				copies.NameTrueEnd()
 			}, true},
 	} {

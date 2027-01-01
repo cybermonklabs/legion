@@ -676,7 +676,7 @@ func TestADoneWaitsOnlyForItsOwnSessionsEarlierLedgerWrites(t *testing.T) {
 	t.Cleanup(release)
 	ledger := dedupe.NewKV(func() bus.KeyValue { return bus.NewKeyValue(held, state.WatchHandle(), state.Streams()) },
 		dedupe.KVConfig{Durable: bus.ListenerDurable("test-machine"), Boot: "0123456789abcdef", TakeoverAfter: time.Hour})
-	held.key = ledger.Key(relayAnswerKey("test-stream", 1), "ses_slow")
+	held.key = ledger.Key(relayAnswerKey("test-stream", 1, time.Time{}), "ses_slow")
 	relays := &sessionRelays{replyPrefix: "relay.reply.", frames: map[string]*relayFrame{}, logger: logging.New("test"), term: endlessTerm(),
 		cfg: listenerDeliveryHandlerConfig{ledger: ledger}}
 	acked := make(chan string, 3)
@@ -819,7 +819,7 @@ func TestALedgerThatFailsLeavesTheMessageToTheConsumerAndSaysWhy(t *testing.T) {
 		logged(t, relayAnswerUnreadLine, "WARN", 2)
 	})
 	t.Run("a repeat whose ledger record is not JSON goes to the session again", func(t *testing.T) {
-		if _, err := state.Put(working.Key(relayAnswerKey("test-stream", 3), sessionID), []byte("not json")); err != nil {
+		if _, err := state.Put(working.Key(relayAnswerKey("test-stream", 3, time.Time{}), sessionID), []byte("not json")); err != nil {
 			t.Fatalf("write a record that is not JSON: %v", err)
 		}
 		acker := &countingAcker{}
@@ -829,7 +829,7 @@ func TestALedgerThatFailsLeavesTheMessageToTheConsumerAndSaysWhy(t *testing.T) {
 		logged(t, relayAnswerUnreadLine, "WARN", 3)
 	})
 	t.Run("an answered repeat whose acknowledgement fails is not handed again and is a warning", func(t *testing.T) {
-		if err := working.Answered(relayAnswerKey("test-stream", 4), sessionID); err != nil {
+		if err := working.Answered(relayAnswerKey("test-stream", 4, time.Time{}), sessionID); err != nil {
 			t.Fatalf("Answered: %v", err)
 		}
 		acker := &failingAcker{}
@@ -883,6 +883,15 @@ func TestAWithheldDoneIsNotTakenAsAnsweredByALaterRelay(t *testing.T) {
 	}
 }
 
+func frameStoredAt(t *testing.T, frame relayedFrame) time.Time {
+	t.Helper()
+	storedAt, err := time.Parse(time.RFC3339Nano, frame.msg.Header.Get(bus.RelayHeaderStoredAt))
+	if err != nil {
+		t.Fatalf("the frame at %d carries %s %q: %v", frame.seq, bus.RelayHeaderStoredAt, frame.msg.Header.Get(bus.RelayHeaderStoredAt), err)
+	}
+	return storedAt
+}
+
 func TestARepeatTheLedgerHoldsAnsweredIsAcknowledgedWithTheServersConfirmation(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigPatient(t, func(m *sessionRelays) { m.nakDelay = 20 * time.Millisecond })
@@ -900,7 +909,7 @@ func TestARepeatTheLedgerHoldsAnsweredIsAcknowledgedWithTheServersConfirmation(t
 	stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, stored)
-	if err := rig.relays.answerLedger().Answered(relayAnswerKey(frame.msg.Header.Get(bus.RelayHeaderStreamID), seq), sessionID); err != nil {
+	if err := rig.relays.answerLedger().Answered(relayAnswerKey(frame.msg.Header.Get(bus.RelayHeaderStreamID), seq, frameStoredAt(t, frame)), sessionID); err != nil {
 		t.Fatalf("record in the ledger that %s answered message %d: %v", sessionID, seq, err)
 	}
 	standIn.reply(frame, bus.RelayReplyReceived)
@@ -955,7 +964,7 @@ func TestAProbesLedgerWriteLeavesTheSessionsDeliveryLockFree(t *testing.T) {
 			t.Fatalf("seq %d came again by a rewind, not by the relay's pause probe", probe.seq)
 		}
 	})
-	answerKey := relayAnswerKey(probe.msg.Header.Get(bus.RelayHeaderStreamID), probe.seq)
+	answerKey := relayAnswerKey(probe.msg.Header.Get(bus.RelayHeaderStreamID), probe.seq, frameStoredAt(t, probe))
 	ledgerKey := ledger.Key(answerKey, sessionID)
 	held.key.Store(&ledgerKey)
 	standIn.reply(probe, bus.RelayReplyDone)

@@ -17,6 +17,11 @@ const PastServerClocks = 10 * time.Second
 // server's own answer after change.
 func ChangeAnswersOn(t testing.TB, target, subject string, change func(request []byte, answer map[string]any) error) (url string) {
 	t.Helper()
+	return changeAnswersOn(t, target, subject, change).URL()
+}
+
+func changeAnswersOn(t testing.TB, target, subject string, change func(request []byte, answer map[string]any) error) *UnansweredRelay {
+	t.Helper()
 	conn, ctx := Connect(t, target), Context(t)
 	t.Cleanup(conn.Close)
 	asked := natsgo.NewInbox()
@@ -48,13 +53,14 @@ func ChangeAnswersOn(t testing.TB, target, subject string, change func(request [
 	}
 	relay := StartUnansweredRelayOn(t, target, subject)
 	relay.Misdirect(0, math.MaxInt, asked)
-	return relay.URL()
+	return relay
 }
 
 // ThreeCopies answers about a stream of a one-copy server as a stream of three copies would, whose
 // leader can hold an old state of it.
 type ThreeCopies struct {
-	url string
+	url   string
+	front *UnansweredRelay
 
 	mu         sync.Mutex
 	replicas   int
@@ -71,7 +77,8 @@ func StartThreeCopies(t testing.TB, target, stream string) *ThreeCopies {
 	t.Helper()
 	c := &ThreeCopies{replicas: 3, laterFrom: math.MaxUint64}
 	c.url = ChangeAnswersOn(t, target, "$JS.API.STREAM.INFO."+stream, c.state)
-	c.url = ChangeAnswersOn(t, c.url, "$JS.API.STREAM.MSG.GET."+stream, c.message)
+	c.front = changeAnswersOn(t, c.url, "$JS.API.STREAM.MSG.GET."+stream, c.message)
+	c.url = c.front.URL()
 	return c
 }
 
@@ -107,6 +114,21 @@ func (c *ThreeCopies) StoreLaterFrom(seq uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.laterFrom, c.laterAt = seq, time.Now().Add(PastServerClocks)
+}
+
+// StoreLaterFromEverywhere dates the messages at seq and above as StoreLaterFrom does, in the copies the server
+// delivers as well as in its answers: the stream lost them and stored new messages at their sequences.
+func (c *ThreeCopies) StoreLaterFromEverywhere(seq uint64) {
+	c.StoreLaterFrom(seq)
+	c.mu.Lock()
+	later := c.laterAt
+	c.mu.Unlock()
+	c.front.ShiftDeliveredTimes(func(delivered uint64, stored time.Time) time.Time {
+		if delivered < seq {
+			return stored
+		}
+		return later
+	})
 }
 
 // BeforeEachMessageRead runs hook before each answer about one message.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -18,8 +19,8 @@ const (
 	relayAnsweredBeforeUnacked = "session relay did not hand the session again a message it answered through an earlier relay, but the server did not confirm the acknowledgement; the consumer sends the message again once its ack wait passes, and the relay reads the delivery ledger for it again"
 )
 
-func relayAnswerKey(streamID string, sequence uint64) string {
-	return contracts.RelayAnswerKeyPrefix + streamID + "." + strconv.FormatUint(sequence, 10)
+func relayAnswerKey(streamID string, sequence uint64, storedAt time.Time) string {
+	return contracts.RelayAnswerKeyPrefix + streamID + "." + strconv.FormatUint(sequence, 10) + "." + strconv.FormatInt(storedAt.UnixNano(), 10)
 }
 
 func (m *sessionRelays) answerLedger() *dedupe.KV {
@@ -37,7 +38,7 @@ func (m *sessionRelays) recordAnswer(frame *relayFrame) {
 	if ledger == nil || frame.withheld != nil {
 		return
 	}
-	if err := ledger.Answered(relayAnswerKey(frame.streamID, frame.streamSeq), frame.run.sessionID); err != nil {
+	if err := ledger.Answered(relayAnswerKey(frame.streamID, frame.streamSeq, frame.storedAt), frame.run.sessionID); err != nil {
 		m.logger.Warn(relayAnswerNotRecordedLine, slog.String("session_id", frame.run.sessionID),
 			slog.Uint64("stream_seq", frame.streamSeq), slog.String("error", err.Error()))
 	}
@@ -68,7 +69,7 @@ func (m *sessionRelays) answeredBefore(run *relayRun, held relayHeldMessage, msg
 		return false
 	}
 	streamID := held.key.streamID
-	answered, err := ledger.WasAnswered(relayAnswerKey(streamID, msg.StreamSeq), run.sessionID)
+	answered, err := ledger.WasAnswered(relayAnswerKey(streamID, msg.StreamSeq, msg.StoredAt), run.sessionID)
 	if err != nil {
 		m.logger.Warn(relayAnswerUnreadLine, slog.String("session_id", run.sessionID),
 			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
