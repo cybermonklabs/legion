@@ -2356,7 +2356,9 @@ function startCodexThreadRuntime(
         configFile,
         connection,
         dispatch: sessionDispatch,
-        ...(legacy === undefined || podSession !== undefined ? {} : { handoffPid: codexPid }),
+        ...(legacy === undefined || podSession !== undefined
+          ? {}
+          : { handoffPid: codexPid, waitsForLeftRole: true }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),

@@ -8,6 +8,7 @@ import type {
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { HandledIdentity } from "@legion/envoy-client/host/identity";
+import { place } from "@legion/envoy-client/host/placed";
 import type { BeginCommand } from "@legion/envoy-client/host/record-delivery";
 import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
 import type { DurableEffect } from "@legion/envoy-client/host/records";
@@ -19,18 +20,15 @@ import {
   type PersonMessage,
   type Placed,
   type SessionMailHarness,
-  type TakenBack,
 } from "@legion/envoy-client/host/session-mail-host";
 import type { AcceptedUserTurnDelivery } from "@legion/pi-shared/accept-user-turn";
 import type { AcceptedUserTurn } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock, SideTurn } from "@legion/pi-shared/pi-types";
 import {
+  findAnswer,
   OMP_STOP_NOT_KNOWN,
-  readAttempt,
   STOP_WITHDREW,
   type StoppedUserTurn,
-  StopUnreadError,
-  stopOutcome,
 } from "@legion/pi-shared/stop-told";
 import type { CardDelivery, TurnClaim, UnwrittenFrames } from "./unwritten-frames";
 
@@ -86,50 +84,6 @@ export interface MailHarnessHost {
   readonly sendBeside: (delivery: DispatchDelivery, reply: DeliveryReplyArgs) => Promise<void>;
 }
 
-interface Work<Effect> {
-  isTaken(): boolean;
-  hand(): void;
-  end(effect: Effect): void;
-  fail(error: unknown): void;
-}
-
-function place<Effect>(
-  run: (work: Work<Effect>) => Promise<void>,
-  takeOut: (forStop: boolean) => TakenBack
-): Placed<Effect> {
-  const admitted = Promise.withResolvers<void>();
-  const effect = Promise.withResolvers<Effect>();
-  admitted.promise.catch(() => undefined);
-  effect.promise.catch(() => undefined);
-  let state: "made" | "handed" | "taken" = "made";
-  const hand = (): void => {
-    if (state === "made") state = "handed";
-    admitted.resolve();
-  };
-  const work: Work<Effect> = {
-    isTaken: () => state === "taken",
-    hand,
-    end(value) {
-      hand();
-      effect.resolve(value);
-    },
-    fail(error) {
-      admitted.reject(error);
-      effect.reject(error);
-    },
-  };
-  run(work).catch(work.fail);
-  return {
-    admitted: admitted.promise,
-    effect: effect.promise,
-    async takeBack(forStop = false) {
-      const word = state === "handed" ? takeOut(forStop) : "taken";
-      if (word === "taken") state = "taken";
-      return word;
-    },
-  };
-}
-
 function lineClaim(
   ended: (effect: DurableEffect) => void,
   fail: (error: unknown) => void
@@ -180,7 +134,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         work.hand();
         host.picturesShown(pictures);
       },
-      (forStop) => unwritten.takeBackTagged(tag, forStop)
+      async (forStop) => unwritten.takeBackTagged(tag, forStop)
     );
   };
 
@@ -227,7 +181,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
                 );
         work.end({ kind: "answered-side-question", result });
       },
-      () => "seen"
+      async () => "seen"
     );
 
   const runShell = ({ delivery }: PersonMessage, begin: BeginCommand): Placed<PersonEnd> =>
@@ -240,7 +194,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         });
         work.end({ kind: "answered-command", result });
       },
-      () => "seen"
+      async () => "seen"
     );
 
   const typeInput = (
@@ -256,6 +210,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         if (work.isTaken()) return;
         const isCommand = host.commandKind(body) !== undefined;
         if (isCommand) {
+          host.requireHere();
           await begin(body);
           if (work.isTaken()) return;
         }
@@ -285,7 +240,7 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
           throw new NeverShownError(`Oh My Pi handled the input as ${handled ?? "nothing"}`);
         work.end({ kind: "answered-command", result: reply });
       },
-      (forStop) => unwritten.takeBackTagged(id, forStop)
+      async (forStop) => unwritten.takeBackTagged(id, forStop)
     );
   };
 
@@ -323,22 +278,10 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
         ? runShell(message, begin)
         : typeInput(message, mode, begin);
     },
-    async findAnswer(delivery) {
-      try {
-        const shown = await readAttempt(host.dispatch, sessionId, delivery);
-        if (shown === undefined) return undefined;
-        const stopped = stopOutcome(shown, sessionId, delivery);
-        if (stopped !== undefined) return stopped;
-        if (shown.delivery.reply_id == null) return undefined;
-        return { kind: "answered-command", shown: false, answer: records.answered(delivery) };
-      } catch (error) {
-        if (error instanceof StopUnreadError && error.refused) return undefined;
-        throw error;
-      }
-    },
+    findAnswer: (delivery) =>
+      findAnswer(host.dispatch, sessionId, delivery, () => records.answered(delivery)),
     post: host.post,
     mayHaveSeen: (identity) => records.mayOwnLine(identity),
     stillHandling: host.stillHandling,
-    wasRead: async () => true,
   };
 }

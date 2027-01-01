@@ -110,13 +110,12 @@ fi
 if [[ ,$selected_hosts, == *,pi,* ]]; then
   omp_build=$(<"$root/.omp-pin")
   omp_build=${omp_build##*@}
-  omp_release=${omp_build%%-*}
-  [[ $omp_release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse ".omp-pin names no Oh My Pi build: $omp_build"
+  [[ $omp_build =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[^[:space:]]+)?$ ]] || refuse ".omp-pin names no Oh My Pi build: $omp_build"
   [ "$(label dev.legion.omp-version)" = "$omp_build" ] ||
     refuse "the candidate image's dev.legion.omp-version label is '$(label dev.legion.omp-version)', not the Oh My Pi build .omp-pin pins, $omp_build"
   image_read omp-version.txt /opt/omp/bin/omp --version
-  [ "$(<"$evidence/images/omp-version.txt")" = "omp/$omp_release" ] ||
-    refuse "the candidate image's /opt/omp/bin/omp --version is not omp/$omp_release, the release of the build .omp-pin pins"
+  [ "$(<"$evidence/images/omp-version.txt")" = "omp/$omp_build" ] ||
+    refuse "the candidate image's /opt/omp/bin/omp --version is not omp/$omp_build, the build .omp-pin pins"
   compared+=(omp-version.txt)
   image_read pi-envoy-dist-build-commit cat /opt/legion/pi-envoy/dist/build-commit
   built_from_head pi-envoy-dist-build-commit 'the Pi plugin'

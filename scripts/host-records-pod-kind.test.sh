@@ -240,7 +240,7 @@ setup() {
   lockfile "$claude_pin" "$claude_pin" >"$fx/reads/claude-code-package-lock.json"
   printf '%s\n' "$head" >"$fx/reads/claude-envoy-dist-build-commit"
   printf '%s\n' "$head" >"$fx/reads/pi-envoy-dist-build-commit"
-  printf 'omp/%s\n' "${omp_build%%-*}" >"$fx/reads/omp-version.txt"
+  printf 'omp/%s\n' "$omp_build" >"$fx/reads/omp-version.txt"
   short=30
   image_env=(LEGION_E2E_LOCAL_IMAGE="host-records-worker:$head")
   extra_env=()
@@ -464,6 +464,12 @@ part_omp_build() {
   run_case --host pi
   check "another Oh My Pi build of the release: refused" "$(is "$status" 2)"
   check "another Oh My Pi build of the release: named" "$(contains "$(<"$fx/err")" 'dev.legion.omp-version label')"
+  setup omp-build-printed
+  extra_env=(HOST_RECORDS_PREFLIGHT_ONLY=1)
+  printf 'omp/%s\n' "${omp_build%%-*}-sami.20261228-000000" >"$fx/reads/omp-version.txt"
+  run_case --host pi
+  check "another Oh My Pi build in the image: refused" "$(is "$status" 2)"
+  check "another Oh My Pi build in the image: named" "$(contains "$(<"$fx/err")" "--version is not omp/$omp_build")"
 }
 
 part_read_hang() {
