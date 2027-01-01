@@ -824,11 +824,17 @@ export async function* sqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: num
     yield passed("scope-summaries");
 
     const scope = { ...sqlCut, previous: at, previousTo: to - 1, issueKeys: ["DEMO-1"] };
-    assert(
-      !(await Array.fromAsync(sources.memberships(scope, signal))).some(
-        ({ host, sessionId }) => host === "" || sessionId === hostlessSession
-      ),
-      "Hostless claim was accepted as a membership"
+    // The answer for DEMO-1 holds a hostless claim, which is no membership; its other links are.
+    assert.deepEqual(
+      (await Array.fromAsync(sources.memberships(scope, signal)))
+        .map(({ host, sessionId }) => [host, sessionId])
+        .sort(([a, b], [c, d]) => `${a}\t${b}`.localeCompare(`${c}\t${d}`)),
+      [
+        [h, s],
+        [other, s],
+        ["uncovered", "farm"],
+      ],
+      "Hostless claim was accepted as a membership, or a DEMO-1 membership is missing"
     );
     assert.deepEqual(
       await Array.fromAsync(sources.memberships({ ...scope, issueKeys: ["NOT-1"] }, signal)),
