@@ -496,6 +496,7 @@ go_library(
         "role_file.go",
         "role_route_reply.go",
         "route_callers_requests.go",
+        "route_callers_world.go",
         "routes_query_keys.go",
         "routes_table.go",
         "routes_v2_shape.go",

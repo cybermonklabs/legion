@@ -431,10 +431,6 @@ const SearchOneProjectForTest = searchOneProject
 
 var SearchOriginLateralForTest = searchOriginLateral
 
-const SearchOutcomeCanceledForTest = SearchOutcomeCanceled
-
-const SearchOutcomeFailedForTest = SearchOutcomeFailed
-
 var SearchOutcomeOfForTest = searchOutcome
 
 var SearchOwnIssueKeysForTest = searchOwnIssueKeys

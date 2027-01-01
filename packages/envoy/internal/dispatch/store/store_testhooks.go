@@ -247,6 +247,24 @@ func afterUndeclaredRule(ctx context.Context, route string, rule ownerrule.Rule)
 	}
 }
 
+type stepsObserverKey struct{}
+
+// WithStepsObserverForTest runs observe after the last step of each transaction that takes a request's
+// steps under ctx, inside that transaction, so it sees what the steps wrote, such as the mark of the
+// request's Idempotency-Key. Its error refuses the COMMIT. A write beside the request
+// (AsideFromRequest) takes no step and is not observed.
+func WithStepsObserverForTest(ctx context.Context, observe BeforeCommit) context.Context {
+	return context.WithValue(ctx, stepsObserverKey{}, observe)
+}
+
+func observedSteps(ctx context.Context, steps BeforeCommit) BeforeCommit {
+	observe, _ := ctx.Value(stepsObserverKey{}).(BeforeCommit)
+	if steps == nil {
+		return nil
+	}
+	return chainBeforeCommit(steps, observe)
+}
+
 type sessionStepRowsKey struct{}
 
 type sessionStepObserverKey struct{}
