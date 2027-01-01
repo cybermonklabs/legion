@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -116,13 +117,16 @@ func (s *Service) EndService(ctx context.Context, tx pgx.Tx, end serviceends.End
 			done.Logins++
 		}
 	}
-	enrollments, err := s.lockEndedEnrollments(ctx, tx, end, at)
+	enrollments, dormant, err := s.lockEndedEnrollments(ctx, tx, end, at)
 	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: find the enrollments of an ended %s: %w", end.Kind, err)
 	}
 	reason, mode := "the operator ended its pod", endTerminal
 	if end.Kind == serviceends.KindAccount {
 		reason, mode = "the operator ended the account of its machine login", endMayCarry
+		if err := deleteAirlockPasswords(ctx, tx, slices.Concat(enrollments, dormant)); err != nil {
+			return Ended{}, fmt.Errorf("enroll: delete the airlock passwords of an ended account: %w", err)
+		}
 	}
 	for _, id := range enrollments {
 		if _, err := s.endEnrollment(ctx, tx, id.String(), end.By, "enrollment.revoked", reason, mode); err != nil {
@@ -161,26 +165,57 @@ func (s *Service) lockEndedLogins(ctx context.Context, tx pgx.Tx, end serviceend
 	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }
 
-func (s *Service) lockEndedEnrollments(ctx context.Context, tx pgx.Tx, end serviceends.End, at time.Time) ([]uuid.UUID, error) {
+// lockEndedEnrollments answers the enrollments that the end ends. Of an account it answers the dormant sessions
+// apart: they have ended before, and a second end would let them carry what they hold for longer.
+func (s *Service) lockEndedEnrollments(ctx context.Context, tx pgx.Tx, end serviceends.End, at time.Time) (enrollments, dormant []uuid.UUID, err error) {
 	if end.Kind == serviceends.KindPod {
 		rows, err := tx.Query(ctx, `select id from enrollments where kind = 'pod' and runtime_id = $1
 			and (revoked_at is null or dormant_since is not null) order by id for update`, end.Record)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		enrollments, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		return enrollments, nil, err
 	}
 	ids, err := s.ofEndedAccount(ctx, tx, end, at, `select e.id, c.subject, c.expires_at from enrollments e
 		join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.kind = 'session' and e.revoked_at is null and c.subject is not null and c.pod_uid is null`)
+		where e.kind = 'session' and (e.revoked_at is null or e.dormant_since is not null) and c.subject is not null and c.pod_uid is null`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	rows, err := tx.Query(ctx, `select id from enrollments where id = any($1) and revoked_at is null order by id for update`, ids)
+	rows, err := tx.Query(ctx, `select id, revoked_at is null from enrollments
+		where id = any($1) and (revoked_at is null or dormant_since is not null) order by id for update`, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	var id uuid.UUID
+	var live bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &live}, func() error {
+		if live {
+			enrollments = append(enrollments, id)
+		} else {
+			dormant = append(dormant, id)
+		}
+		return nil
+	})
+	return enrollments, dormant, err
+}
+
+// deleteAirlockPasswords takes the airlock's passwords from each grant that one of the sessions holds. A grant
+// moves to the same session once that enrolls again, and a password that somebody else has read would open it
+// again. Whoever gives out a password holds its grant for share until then (requests' lockHeldGrant), so once
+// these locks are taken the deletion, whose snapshot is its own, finds each one that was given out.
+func deleteAirlockPasswords(ctx context.Context, tx pgx.Tx, sessions []uuid.UUID) error {
+	rows, err := tx.Query(ctx, `select id from grants where enrollment_id = any($1) and revoked_at is null order by id for no key update`, sessions)
+	if err != nil {
+		return err
+	}
+	grants, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `delete from airlock_placeholders where grant_id = any($1)`, grants)
+	return err
 }
 
 func (s *Service) ofEndedAccount(ctx context.Context, tx pgx.Tx, end serviceends.End, at time.Time, candidates string) ([]uuid.UUID, error) {

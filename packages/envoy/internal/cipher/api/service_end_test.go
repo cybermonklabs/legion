@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -332,5 +334,47 @@ func tokensWithoutAnOriginEnd(t *testing.T) {
 	unbound := f.Broker.MintSubjectToken(t, ciphertest.DelegationDaemonAccount, "")
 	if refused := ciphertest.TokenForm(t, f.Broker.URL, newSigningKey(t), ciphertest.PodExchangeForm(unbound, "")); refused.Status != http.StatusBadRequest || refused.AccessToken != "" {
 		t.Errorf("a trade of a token that is bound to no pod = %d %s, want 400", refused.Status, refused.Body)
+	}
+}
+
+func TestADaemonsMintWaitsForAnEndBeforeItHoldsItsProject(t *testing.T) {
+	t.Parallel()
+	const daemonsPod = "daemons-pod"
+	f := ciphertest.NewDelegationRig(t)
+	pool, ctx := f.Broker.Store.Pool, testwait.Context(t)
+	daemon := ciphertest.DelegationClient{Key: newSigningKey(t)}
+	daemon.AccessToken = ciphertest.TokenForm(t, f.Broker.URL, daemon.Key,
+		ciphertest.PodExchangeForm(f.Broker.MintSubjectToken(t, ciphertest.DelegationDaemonAccount, daemonsPod), "")).AccessToken
+	ending, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ending.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := serviceends.StoreEnd(ctx, ending, serviceends.End{Kind: serviceends.KindPod, Record: daemonsPod, Reason: "its token leaked", By: "operator@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	minted := make(chan error, 1)
+	go func() {
+		_, err := ciphertest.PostTokenForm(ctx, f.Broker.URL, daemon.Key, ciphertest.DelegationForm(f.Subject.Session, daemon.AccessToken))
+		minted <- err
+	}()
+	pid := ending.Conn().PgConn().PID()
+	testwait.UntilBeforeAnswer(t, "it waits for the end of its daemon's pod", "the mint", minted, func() ([]int32, bool) {
+		waiting := storetest.LockWaitersBehind(t, pool, pid)
+		return waiting, len(waiting) == 1
+	})
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
+			return err
+		}
+		return accesscount.Raise(ctx, tx, []accesscount.Name{accesscount.Project(f.Subject.Project)})
+	}); err != nil {
+		t.Errorf("a loss of the project waits for a mint that waits for an end: %v", err)
+	}
+	if err := ending.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the mint to be answered once the end is gone", minted); err != nil {
+		t.Error(err)
 	}
 }

@@ -97,8 +97,9 @@ type GrantSource interface {
 	// AirlockAccessPlaceholder is the placeholder that stands for one access token the proxy
 	// exchanged a grant's federated token for (azure.go): minted on the first exchange of that
 	// name and slot and answered again after, so a command that asks for one scope twice - and
-	// a second pod that exchanges that scope for itself - reads back the same string.
-	AirlockAccessPlaceholder(ctx context.Context, grantID, name, slot string) (string, error)
+	// a second pod that exchanges that scope for itself - reads back the same string. It is
+	// requests.ErrGrantNotLive where enrollment enrollmentID no longer holds the grant.
+	AirlockAccessPlaceholder(ctx context.Context, grantID, enrollmentID, name, slot string) (string, error)
 	// ProxyGrantsOfEnrollment is the live grants of enrollment enrollmentID, but exceptGrantID,
 	// that hold a placeholder of one of names - the secrets whose entries bind the host the proxy
 	// decides for (boundEntries) - each as AirlockConnection answers a connection opened with one

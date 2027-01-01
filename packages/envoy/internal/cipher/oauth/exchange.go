@@ -620,7 +620,8 @@ func (p *Provider) limitedSignIn(ctx context.Context, subjectTokenType string, d
 	return errors.Is(err, projectaccess.ErrListRequired) || errors.Is(err, projectaccess.ErrKeptLimited), nil
 }
 
-// holdAccess is the first statement of a trade's transaction (oauthstore.Store.HoldAccess).
+// holdAccess is the first statement of a trade's transaction after the lock of the ends
+// (oauthstore.Store.HoldAccess).
 func (p *Provider) holdAccess(tx context.Context, claims oauthwire.Claims) error {
 	err := p.store.HoldAccess(tx, claims)
 	if errors.Is(err, accesscount.ErrMoved) {

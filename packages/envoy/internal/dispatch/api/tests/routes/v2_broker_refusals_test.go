@@ -28,9 +28,30 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
+var routesTheBrokersOperatorCallsToo = []string{
+	"GET /v1/launcher-credentials",
+	"GET /v1/person-signins",
+	"POST /v1/launcher-credentials/{id}/revoke-by-approver",
+	"POST /v1/person-signins/{id}/revoke",
+}
+
+func (r brokerReference) leaveOutWhatOnlyTheOperatorGets(t *testing.T) {
+	t.Helper()
+	for _, route := range routesTheBrokersOperatorCallsToo {
+		for _, member := range []string{"current", "hold_id", "message", "restore_gen"} {
+			carried := "service_ended " + member
+			if !r.Members[route][carried] {
+				t.Errorf("%s no longer answers the broker's operator %s: take it out of this list", route, carried)
+			}
+			delete(r.Members[route], carried)
+		}
+	}
+}
+
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
+	reference.leaveOutWhatOnlyTheOperatorGets(t)
 	var calls []access.BrokerCallForTest
 	for _, route := range slices.Sorted(maps.Keys(testserver.V2BrokerCalls)) {
 		for _, call := range testserver.V2BrokerCalls[route] {

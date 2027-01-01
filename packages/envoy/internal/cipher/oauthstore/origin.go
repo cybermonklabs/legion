@@ -110,28 +110,29 @@ func originSQL(request string) string {
 			offset 0) read)`
 }
 
-func admitToken(ctx context.Context, tx pgx.Tx, signature string) error {
-	read := func(lock string) (origin *Origin, err error) {
-		var live bool
-		err = tx.QueryRow(ctx, `select token.active and token.expires_at > clock_timestamp() and origin.live, origin.origin
-			from oauth_access_tokens token cross join lateral `+originSQL("token.request")+` origin
-			where token.signature = $1`+lock, signature).Scan(&live, &origin)
-		if err != nil {
-			return nil, err
-		}
-		if !live {
-			return nil, oauth2.ErrNotFound
-		}
-		return origin, nil
+func tokenOrigin(ctx context.Context, tx pgx.Tx, signature, lock string) (origin *Origin, err error) {
+	var live bool
+	err = tx.QueryRow(ctx, `select token.active and token.expires_at > clock_timestamp() and origin.live, origin.origin
+		from oauth_access_tokens token cross join lateral `+originSQL("token.request")+` origin
+		where token.signature = $1`+lock, signature).Scan(&live, &origin)
+	if err != nil {
+		return nil, err
 	}
-	before, err := read("")
+	if !live {
+		return nil, oauth2.ErrNotFound
+	}
+	return origin, nil
+}
+
+func admitToken(ctx context.Context, tx pgx.Tx, signature string) error {
+	before, err := tokenOrigin(ctx, tx, signature, "")
 	if err != nil {
 		return err
 	}
 	if err := serviceends.Admit(ctx, tx, before.Platform()); err != nil {
 		return err
 	}
-	locked, err := read(" for share of token")
+	locked, err := tokenOrigin(ctx, tx, signature, " for share of token")
 	if err != nil {
 		return err
 	}

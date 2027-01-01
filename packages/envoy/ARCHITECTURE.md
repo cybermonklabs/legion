@@ -5344,6 +5344,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The broker's half takes with it, in its own transaction, what the ended pod or account was given: its machine logins with their tokens, and each enrollment of the pod or each session that the account's logins enrolled.
   A pod's enrollments end for ever, since the pod does.
   An account's sessions end as if their leases had run out, since the account goes on with newer tokens: the same session, enrolled again, gets back what it held.
+  The airlock's passwords of its grants do not come back: the end deletes them, also those of a session that was dormant before, since a password opens its grant without any token.
   A token says in its stored request where it comes from (`oauthstore.Origin`): the pod, the account with the second in which Google made its token, or a word for an authority that no end can name, such as a person's sign-in.
   Each read of a token puts that beside the stored ends, so an end writes to no token that hangs on no login.
   The end and each write of a new right from a pod or an account take one advisory lock, before every other lock, so a right is there before the end and ends with it, or is refused.

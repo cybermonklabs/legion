@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"authelia.com/provider/oauth2"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
@@ -99,6 +100,20 @@ func (r endRig) session(t *testing.T, cred Credential, runtime string) Enrollmen
 	enrolled, err := r.svc.Create(t.Context(), cred, Enrollment{Kind: "session", RuntimeID: runtime, Thumbprint: "tp-" + runtime, SessionID: &name})
 	require.NoError(t, err)
 	return enrolled
+}
+
+func (r endRig) grantWithAPassword(t *testing.T, of Enrollment) uuid.UUID {
+	t.Helper()
+	grant := insertLiveGrant(t, r.svc, of.ID)
+	r.givePassword(t, grant)
+	return grant
+}
+
+func (r endRig) givePassword(t *testing.T, grant uuid.UUID) {
+	t.Helper()
+	_, err := r.svc.Store.Pool.Exec(t.Context(), `insert into airlock_placeholders (placeholder_sha256, placeholder, grant_id, name, slot)
+		values ($1, $1, $2, 'EXAMPLE_TOKEN', 'value')`, "password-of-"+grant.String(), grant)
+	require.NoError(t, err)
 }
 
 func (r endRig) worker(t *testing.T, cred Credential, runtime, slot, session string) Enrollment {
@@ -407,6 +422,31 @@ func TestWhatAnEndEnds(t *testing.T) {
 			require.NoError(t, err, "%s does not renew after the end of another pod", uid)
 		}
 	})
+	t.Run("an airlock password that is given out meanwhile", func(t *testing.T) {
+		t.Parallel()
+		r := newEndRig(t)
+		ctx := testwait.Context(t)
+		grant := insertLiveGrant(t, r.svc, r.session(t, r.machine(t), "box").ID)
+		release, err := r.svc.Store.Pool.Begin(ctx)
+		require.NoError(t, err)
+		defer func() { _ = release.Rollback(context.WithoutCancel(ctx)) }()
+		_, err = release.Exec(ctx, `select 1 from grants where id = $1 for share`, grant)
+		require.NoError(t, err)
+		ended := make(chan error, 1)
+		go func() {
+			_, err := r.endIn(ctx, accountEnd())
+			ended <- err
+		}()
+		pid := release.Conn().PgConn().PID()
+		testwait.UntilBeforeAnswer(t, "it waits for the release", "the end", ended, func() ([]int32, bool) {
+			waiting := storetest.LockWaitersBehind(t, r.svc.Store.Pool, pid)
+			return waiting, len(waiting) == 1
+		})
+		r.givePassword(t, grant)
+		require.NoError(t, release.Commit(ctx))
+		require.NoError(t, testwait.Receive(t, "the end to be stored", ended))
+		require.Zero(t, r.count(t, `select count(*) from airlock_placeholders`), "a password that was given out just before the end is still stored")
+	})
 	t.Run("an account", func(t *testing.T) {
 		t.Parallel()
 		r := newEndRig(t)
@@ -436,7 +476,22 @@ func TestWhatAnEndEnds(t *testing.T) {
 			}
 		}
 		own, started := r.session(t, ending["a login"], "box"), r.worker(t, ending["a login"], "started-pod", "", "")
-		approved := insertLiveGrant(t, r.svc, own.ID)
+		approved := r.grantWithAPassword(t, own)
+		dormant := r.session(t, ending["a login"], "dormant-box")
+		kept := r.grantWithAPassword(t, dormant)
+		lapseLease(t, r.svc, dormant.ID)
+		slept, err := r.svc.EndLapsed(t.Context())
+		require.NoError(t, err)
+		require.Len(t, slept, 1)
+		require.True(t, slept[0].Dormant, "the session whose lease ran out is not dormant")
+		dormantSince := func() (since time.Time) {
+			require.NoError(t, r.svc.Store.Pool.QueryRow(t.Context(), `select dormant_since from enrollments where id = $1`, dormant.ID).Scan(&since))
+			return since
+		}
+		since := dormantSince()
+		passwords := func(grants ...uuid.UUID) int {
+			return r.count(t, `select count(*) from airlock_placeholders where grant_id = any($1)`, grants)
+		}
 		loggedOut := r.machine(t)
 		left := r.session(t, loggedOut, "logged-out-box")
 		require.NoError(t, r.svc.RetireCredential(t.Context(), loggedOut.ID.String(), "broker"))
@@ -444,6 +499,7 @@ func TestWhatAnEndEnds(t *testing.T) {
 		for name, cred := range staying {
 			goOn["a session of "+name] = r.session(t, cred, "box-"+cred.ID.String())
 		}
+		goingOn := r.grantWithAPassword(t, goOn["a session of the account with a newer token"])
 		machine := r.svc.Subjects.MachinePrincipal(machineAccountEmail)
 		for session, registrar := range map[string]string{
 			"second-pane": machine, "first-pane": machine, "released-pane": machine, "neighbours-pane": r.svc.Subjects.MachinePrincipal(neighbourAccount),
@@ -470,6 +526,10 @@ func TestWhatAnEndEnds(t *testing.T) {
 		for name, enrolled := range goOn {
 			require.True(t, r.isLive(t, enrolled), "%s was ended", name)
 		}
+		require.Equal(t, since, dormantSince(), "a session that was dormant before the end was ended once more")
+		require.Zero(t, passwords(approved), "an airlock password of an ended session is still stored")
+		require.Zero(t, passwords(kept), "an airlock password of a session that was dormant before the end is still stored")
+		require.Equal(t, 1, passwords(goingOn), "a session that goes on lost its airlock password")
 		_, err = r.svc.Renew(t.Context(), started.ID.String(), r.token(t, workerPodAccount, "started-pod"))
 		require.NoError(t, err, "a pod that the ended account started does not renew")
 		_, err = r.svc.IssueTokenLogin(t.Context(), machineLoginOf(newLoginKey(t), issued, now.Add(time.Hour)))
@@ -480,5 +540,7 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.NotEqual(t, own.ID, again.ID, "the ended enrollment is live again")
 		require.Equal(t, again.ID, grantHolder(t, r.svc, approved), "the session has lost its approved secret")
 		require.Equal(t, 1, readCarryState(t, r.svc, again.ID).LiveGrants, "the session's approved secret was revoked")
+		require.Equal(t, r.session(t, newer, "dormant-box").ID, grantHolder(t, r.svc, kept), "the dormant session has lost its approved secret")
+		require.Zero(t, passwords(approved, kept), "an airlock password came back with the session")
 	})
 }

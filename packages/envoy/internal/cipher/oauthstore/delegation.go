@@ -47,6 +47,24 @@ func scanDelegationEvidence(row pgx.Row) (*PodEvidence, bool, error) {
 	return &PodEvidence{Account: *account, Issuer: *issuer}, true, nil
 }
 
+// HoldDelegationActor keeps each end of the pod or the account that the actor's token comes from waiting until
+// the transaction of ctx ends. It comes before HoldAccess, as the lock of an end comes before every other, and
+// judges nothing: LockDelegationActor does, whose lock on the token comes after those of HoldAccess.
+func (s *Store) HoldDelegationActor(ctx context.Context, signature string) error {
+	state, err := txOf(ctx)
+	if err != nil {
+		return err
+	}
+	origin, err := tokenOrigin(ctx, state.tx, signature, "")
+	if err == nil {
+		err = serviceends.Admit(ctx, state.tx, origin.Platform())
+	}
+	if err == nil || errors.Is(err, pgx.ErrNoRows) || errors.Is(err, oauth2.ErrNotFound) || errors.Is(err, serviceends.ErrEnded) {
+		return nil
+	}
+	return fmt.Errorf("hold the ends of the delegation actor: %w", err)
+}
+
 func (s *Store) LockDelegationActor(ctx context.Context, signature string) error {
 	state, err := txOf(ctx)
 	if err != nil {

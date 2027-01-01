@@ -484,11 +484,17 @@ Within 10 seconds, this ends too:
 - **Each enrollment that runs in the ended pod**, with its approved secrets. That pod cannot enroll again.
 - **Each session that a machine of the ended account enrolled** with such a machine login. Once the same
   session enrolls again under a newer login of the account, it has its approved secrets back.
+- **The airlock's passwords** that such a session was given. They stay refused after it has enrolled again,
+  so start each command again that still runs with one: its next release gets new ones.
 - **The open connections** at the hub, and each stream, WebSocket, tunnel and forward through the
   airlock.
 
 A request that the broker is already answering runs on, for 60 seconds at most. It gets no secret, no
 token and no new right. What another service has received stays done.
+
+**In the first 15 minutes after each copy of the broker runs the release that brought this**, the end of a
+pod can miss two things, since an older copy did not store their pod: a token that a daemon got for a
+session, which runs out after 15 minutes at most, and a connection at the hub, which ends after 10.
 
 This goes on:
 
@@ -525,7 +531,7 @@ and `service_ended` at the hub, which `broker_nats_callout_decisions_total` coun
 still runs goes on getting tokens from Kubernetes, so delete it as well: the one that replaces it has another uid.
 There is no request that lets an ended pod in again.
 Where the ended one is Dispatch itself, its pages and routes for approvals, grants and sign-ins answer
-502 `SERVICE_ENDED`.
+`SERVICE_ENDED`: 502 on `/api/v2`, and 403 on `/api/v1`.
 
 **After the end of an account**, its machines log in again with a newer token. A machine login with a
 token that was made in the first `BROKER_PROOF_SKEW_SECONDS` after the end is refused too, 60 seconds

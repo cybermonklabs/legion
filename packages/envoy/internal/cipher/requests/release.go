@@ -801,6 +801,23 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 }
 
+// lockHeldGrant holds grant grantID for share until tx, which is READ COMMITTED, ends, and answers
+// ErrGrantNotLive unless the grant is live and the live enrollment enrollmentID holds it then. Each writer
+// that ends or moves the grant, or takes its placeholders away, waits for tx.
+func lockHeldGrant(ctx context.Context, tx pgx.Tx, grantID, enrollmentID string) error {
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	var live bool
+	err := tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	return err
+}
+
 // commitGrantUsed is auditGrantUsed's transaction, which writes detail as the grant.used row and
 // answers errCheckAged, with nothing written, where the release's check began too long before the
 // commit.
@@ -821,17 +838,7 @@ func (m *Machine) commitGrantUsed(ctx context.Context, grantID string, checked g
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
-		return err
-	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
-	}
-	if err != nil {
+	if err := lockHeldGrant(ctx, tx.Tx, grantID, checked.enrollmentID); err != nil {
 		return err
 	}
 	for _, released := range read {
