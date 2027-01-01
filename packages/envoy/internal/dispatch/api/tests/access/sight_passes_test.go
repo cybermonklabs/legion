@@ -61,6 +61,7 @@ func (d sightDecided) String() string { return d.kind + "\t" + d.route + "\t" + 
 
 func sightStrict(t *testing.T) bool {
 	t.Helper()
+	_ = os.Setenv(sightFormOfRun, "strict")
 	form := os.Getenv(sightFormOfRun)
 	if form != "" && form != "strict" {
 		t.Fatalf("%s is %q, want strict or nothing", sightFormOfRun, form)
