@@ -21,7 +21,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AnswerResultDrawn } from "../ask-body/answer-result-drawn";
-import { issuePriority } from "../issue/issue-priority";
+import { issuePriority } from "../../components/list/issue-priority";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";

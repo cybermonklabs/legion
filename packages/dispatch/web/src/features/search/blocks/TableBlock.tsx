@@ -13,7 +13,7 @@ import {
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { borderDefault } from "../../../theme/shell-classes";
 import { PriorityValue } from "../../going/PriorityValue";
-import { issuePriorityOf } from "../../issue/issue-priority";
+import { issuePriorityOf } from "../../../components/list/issue-priority";
 import { ItemChip } from "../../refs/ItemChip";
 import { buildReferencePath } from "../../refs/routes";
 import { type BlockOf, cellText, columnText, columnWords } from "./block-cells";

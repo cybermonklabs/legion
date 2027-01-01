@@ -5,7 +5,7 @@ import {
   dueDateControlName,
   dueDateTextControlName,
 } from "../web/src/features/issue/DueDateControl";
-import { labelsControlName } from "../web/src/features/issue/IssueLabels";
+import { labelsControlName } from "../web/src/features/refs/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import {
   blockedByControlName,

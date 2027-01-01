@@ -52,7 +52,6 @@ import { linkText, pageInkText } from "../../theme/shell-classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsLine";
-import { labelsControlName } from "../issue/IssueLabels";
 import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { type DocumentBridge, MarginProvider, useMargin } from "../margin/margin-context";
@@ -62,6 +61,7 @@ import {
   priorityTriggerName,
   savingPriorityTriggerName,
 } from "../priorities/IssuePriorityLine";
+import { labelsControlName } from "../refs/IssueLabels";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, parseIssuePath } from "../refs/page-routes";

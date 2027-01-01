@@ -4,7 +4,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { isPlainClick } from "../../lib/plain-click";
 import { badgeMed, textMutedOnCanvas } from "../../theme/classes";
-import { issuePriority } from "../issue/issue-priority";
+import { issuePriority } from "../../components/list/issue-priority";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";

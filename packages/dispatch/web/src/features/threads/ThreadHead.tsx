@@ -12,7 +12,7 @@ import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { useAskSnoozeState } from "../inbox/useAskSnooze";
 import { useControlName } from "../inbox/useControlName";
 import { useWithinIssue } from "../inbox/within-issue";
-import { issuePriority, type PriorityView } from "../issue/issue-priority";
+import { issuePriority, type PriorityView } from "../../components/list/issue-priority";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 
 type ThreadHeadOwner = OpenAskOwner | { session: { id: string; name: string } } | null;

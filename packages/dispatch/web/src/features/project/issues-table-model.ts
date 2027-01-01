@@ -5,7 +5,7 @@ import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { issuePriority } from "../issue/issue-priority";
+import { issuePriority } from "../../components/list/issue-priority";
 import type { IssueListQuery } from "../refs/routes";
 import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 

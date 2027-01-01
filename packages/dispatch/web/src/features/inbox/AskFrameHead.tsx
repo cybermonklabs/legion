@@ -5,7 +5,7 @@ import { issueQuery } from "../../api/queries";
 import { askUrgency } from "../../components/list/urgency-words";
 import { approvalDocuments } from "../doc/approval-documents";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
-import { issuePriority } from "../issue/issue-priority";
+import { issuePriority } from "../../components/list/issue-priority";
 import { askResolutionBadge } from "../refs/actor";
 import {
   buildDispatchReference,
