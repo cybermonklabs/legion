@@ -39,7 +39,7 @@ type landing struct {
 	s      Staging
 	merged map[string]bool
 	// now is the database's time at the step, against which a wait for a check is measured.
-	now    time.Time
+	now time.Time
 }
 
 func (b *Bot) landStaging(ctx context.Context, s Staging, now time.Time) (bool, error) {

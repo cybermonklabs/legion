@@ -617,6 +617,7 @@ func TestMergeBotStagingTakesOnlyTheRunOnItsOwnRef(t *testing.T) {
 		t.Fatalf("wrong run %+v", got)
 	}
 }
+
 // The run-level end of a later attempt does not decide a staging: the checks of its list at the
 // staging commit do, the newest of each name, of whichever attempt made it (spec R21). Each case
 // holds a check run of ci-ok from each attempt of the push run, whose attempt 2 GitHub ended

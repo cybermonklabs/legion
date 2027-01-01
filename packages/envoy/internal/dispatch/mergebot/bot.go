@@ -121,9 +121,9 @@ const GitHubCaller = "merge_bot"
 // request's own ci beside those results (OwnCIReader, R16); where it is nil, the bot reads no such
 // fact. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes         Modes
-	GroupSizes    GroupSizes
-	Stacks        Stacks
+	Modes      Modes
+	GroupSizes GroupSizes
+	Stacks     Stacks
 	// StagingChecks is the deployment's own list of the checks that must pass at a GitHub-tested
 	// staging commit, by repository; a repository it names no list for takes the checks its rules
 	// require (stagingChecks, spec R21).
