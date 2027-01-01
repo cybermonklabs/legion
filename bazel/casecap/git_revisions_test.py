@@ -17,7 +17,7 @@ from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
 from casecap import capture_bun_registrations
-from casecap.bun_timeouts import check, git_files, recorder_digest, source_candidates, worktree_files
+from casecap.bun_timeouts import check, git_files, recorder_digest, source_candidates, tracked_files, worktree_files
 from casecap.capture_bun_registrations import GitProcessError, GitRevisions
 from casecap.git_fixture_test_helper import Repository
 
@@ -581,8 +581,8 @@ class DriverReadParityTest(TestCase):
 class WorkingTreeParityTest(TestCase):
     """The source check's reads of the working tree against git's own commands, on one working tree that holds
     each kind of change: worktree_files against `git diff --name-only --no-renames <base> --` and against `git
-    ls-files` less `git ls-files --deleted`, and source_candidates against `git grep -l -F -e bun:test` over the
-    source suffixes."""
+    ls-files` less `git ls-files --deleted`, tracked_files against `git ls-files`, and source_candidates against
+    `git grep -l -F -e bun:test` over the source suffixes."""
 
     SUFFIXES = ("*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs")
 
@@ -620,6 +620,11 @@ class WorkingTreeParityTest(TestCase):
                 changed, head_files = worktree_files(base, git.tracked(base))
             self.assertEqual(changed, names("diff", "--name-only", "--no-renames", "-z", base, "--"))
             self.assertEqual(head_files, names("ls-files", "-z") - names("ls-files", "-z", "--deleted"))
+            # tools/inventory/cli.py lists a tree's files with tracked_files, which keeps a file that the working
+            # tree deleted and the index holds.
+            listed = tracked_files()
+            self.assertEqual(listed, names("ls-files", "-z"))
+            self.assertIn("src/unstaged-gone.ts", listed - head_files)
             grep = subprocess.run(["git", "grep", "-l", "-z", "-F", "-e", "bun:test", "--", *self.SUFFIXES],
                                   capture_output=True, check=True)
             self.assertEqual(source_candidates(head_files),

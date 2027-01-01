@@ -264,6 +264,12 @@ def timeout_compiler():
     return Path(output) / "bazel/bun/typescript.cjs"
 
 
+def tracked_files():
+    """The files that `git ls-files` lists: those in the index, also one that the working tree no longer has. The
+    check reads its files through worktree_files; tools/inventory/cli.py lists a tree's files with this."""
+    return set(subprocess.check_output(["git", "ls-files", "-z"], text=True).rstrip("\0").split("\0")) - {""}
+
+
 def worktree_files(base, old_files):
     """The paths where the working tree differs from `base`, the paths that `git diff --name-only --no-renames
     <base> --` lists, and the files of the working tree that git tracks: those that `git ls-files` lists, less
