@@ -1808,7 +1808,7 @@ func workspaceMadeAfter(written time.Time, env []string, file string, log io.Wri
 	if err != nil && log != nil {
 		fmt.Fprintf(log, "legion launcher: resume session %q: %v; the workspace is taken as not recreated\n", file, err)
 	}
-	if err != nil || !ok || !written.Before(created) {
+	if err != nil || !ok || written.After(created) {
 		return time.Time{}
 	}
 	return created
