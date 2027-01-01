@@ -395,13 +395,18 @@ bun_test(
 
 bun_test(
     name = "bun_test_role_topics",
-    size = "small",
+    size = "large",
     srcs = ["extensions/role-topics.test.ts"],
-    bun_args = _TIMEOUT,
-    data = _STACK_DATA,
-    env = _STACK_ENV,
+    bun_args = _TIMEOUT + ["-t", "' 6[efgj] '"],
+    data = _STACK_DATA + [":omp_test_cache"],
+    env = _STACK_ENV | {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+    },
+    overlay = API_GENERATED,
     script = None,
-    tools = ["envoy_stack"],
+    tags = ["cpu:4", "x86_64"],
+    tools = ["envoy_stack", "omp"],
 )
 
 [bun_script_test(
