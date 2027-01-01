@@ -684,7 +684,7 @@ func lookupPathDestinations(t *testing.T, database *store.Store, ids []int64) ma
 	for _, item := range items {
 		_, _ = eventDestinations(item, want)
 	}
-	found, err := loadLookups(t.Context(), database.Pool, want)
+	found, err := loadLookups(t.Context(), database.Pool, nil, want)
 	if err != nil {
 		t.Fatalf("read the lookups of %d events: %v", len(items), err)
 	}

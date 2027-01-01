@@ -313,6 +313,7 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 		return nil, fmt.Errorf("resolve the unsent events' destinations: %w", err)
 	}
 	comments := map[string]struct{}{}
+	var lostIntents []string
 	for _, event := range events {
 		if event.unread {
 			return nil, fmt.Errorf("resolve the destinations of event %d: %w", event.event.ID, event.resolveErr)
@@ -323,6 +324,7 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 			}
 			if dest.postIntentComment != "" {
 				comments[dest.postIntentComment] = struct{}{}
+				lostIntents = append(lostIntents, dest.postIntentLost...)
 			}
 		}
 	}
@@ -330,7 +332,7 @@ func (r *owedReader) resolve(ctx context.Context, events []*batchEvent) ([]owedE
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("resolve the unsent events' role holders: %w", err)
 	}
-	attempts, err := loadMentionAttempts(ctx, r.tx, slices.Sorted(maps.Keys(comments)))
+	attempts, err := loadMentionAttempts(ctx, r.tx, deps.RoleSender != nil, slices.Sorted(maps.Keys(comments)), lostIntents)
 	if err != nil {
 		return nil, err
 	}

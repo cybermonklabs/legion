@@ -891,14 +891,9 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if intentNamesActor {
-		if _, err := tx.Exec(r.Context(), `
-			update message_deliveries set session_id = $3 where message_id = $1 and attempt = $2
-		`, message.ID, input.Attempt, actor.ID); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		attempt.SessionID = actor.ID
 	}
+	session := s.answeredBy(core.MessageTarget(message.Target), attempt.SessionID, attempt.State, actor.ID)
 	if err := CommandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -958,9 +953,9 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 		updated, err := core.ScanMessageDelivery(tx.QueryRow(r.Context(), `
-			update message_deliveries set state = 'failed', error = $3, error_author = $4 where message_id = $1 and attempt = $2
+			update message_deliveries set state = 'failed', error = $3, error_author = $4, session_id = $5 where message_id = $1 and attempt = $2
 			returning `+core.MessageDeliveryColumns,
-			message.ID, input.Attempt, *input.Error, errorAuthor,
+			message.ID, input.Attempt, *input.Error, errorAuthor, session,
 		))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -989,26 +984,26 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		receipted := replyOwesReceipt(attempt.State, pinnedKept)
 		title := ""
 		if receipted {
-			if actor.Origin != nil && actor.ID == attempt.SessionID {
+			if actor.Origin != nil && actor.ID == session {
 				title = actor.Origin.SessionTitle
 			}
-			if title == "" && attempt.SessionID != "" {
-				titles, err := delivery.ResolveSessionTitles(r.Context(), tx, []string{attempt.SessionID})
+			if title == "" && session != "" {
+				titles, err := delivery.ResolveSessionTitles(r.Context(), tx, []string{session})
 				if err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}
-				title = titles[attempt.SessionID]
+				title = titles[session]
 			}
 		}
 		events = append(events, answered)
 		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 			b.Queue("", `
-				update message_deliveries set reply_id = $3, state = 'sent', error = null
+				update message_deliveries set reply_id = $3, state = 'sent', error = null, session_id = $4
 				where message_id = $1 and attempt = $2
-			`, message.ID, input.Attempt, reply.ID)
+			`, message.ID, input.Attempt, reply.ID, session)
 			if err := queueAnsweredDelivery(b, answeredDelivery{
-				session: attempt.SessionID, was: attempt.State,
+				session: session, was: attempt.State,
 			}, actor, answered.CreatedAt, answered.ID); err != nil {
 				return err
 			}
@@ -1016,7 +1011,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				return nil
 			}
 			sent := attempt
-			sent.State, sent.Error = model.DeliveryStateSent, nil
+			sent.SessionID, sent.State, sent.Error = session, model.DeliveryStateSent, nil
 			receipt := messageDeliveryReceipt(message, replyReceiptActor(attempt.RequestedBy, message.Author), sent, title)
 			return s.queueReplyReceipt(b, receipt, messageIntentPostKind(message), message.ID, core.MessageTarget(message.Target), attempt.Attempt,
 				func(written model.Event) { receipts = append(receipts, written) })

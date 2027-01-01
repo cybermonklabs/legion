@@ -33,7 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -283,8 +283,9 @@ type Deps struct {
 	// listRouteRoster's read of the listener's session list (routeRosterTimeout, or
 	// rosterCache.timeout where a test sets one), the budget of a broadcast's resolution of its
 	// recipients (resolveBroadcastSessions, broadcastResolveAllowance), the listener client's
-	// window, the related-item check's allowance (relatedBounds), an agent view's wait for its
-	// replay (agentStreamReplayTimeout), its re-arm
+	// window, the related-item check's allowance (relatedBounds), an agent view's wait before it asks
+	// for its replay again (agentStreamReplayTimeout), how long each such request stays open
+	// (agentStreamReplayBound), its re-arm
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
@@ -432,11 +433,38 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return store.WithoutBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))))
 }
 
-// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
-// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
-// stopped counter.
-func (s *Server) GoReadWorker(work func()) {
-	s.ReadWorkers.Go(work)
+func OnContextEnd(ctx context.Context, callback func()) func() {
+	return joinedCallback(func(run func()) func() bool { return context.AfterFunc(ctx, run) }, callback)
+}
+
+func joinedCallback(schedule func(run func()) (stop func() bool), callback func()) func() {
+	var running duty.Work
+	running.Begin(1)
+	stop := schedule(func() {
+		defer running.Done()
+		callback()
+	})
+	return func() {
+		running.Stop()
+		if stop() {
+			running.Done()
+		}
+		running.Wait()
+	}
+}
+
+// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
+// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
+func (s *Server) GoReadWorker(work func()) bool {
+	s.ReadWorkers.Begin(1)
+	if !s.ReadWork.Go(func() {
+		defer s.ReadWorkers.Done()
+		work()
+	}) {
+		s.ReadWorkers.Done()
+		return false
+	}
+	return true
 }
 
 // DefaultMeaningSlots is how many meaning slots a process has where SearchDepsInput.MeaningSlots
@@ -655,6 +683,8 @@ func (s *Server) SignInLogin(r *http.Request) (string, error) {
 func Errorf(code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.Refuse(code, format, args...)
 }
+
+var ErrShuttingDown = Errorf(apicode.ShuttingDown, "the server is shutting down")
 
 func InputErrorf(input string, code apicode.Code, format string, args ...any) *apicode.Refused {
 	return apicode.RefuseInput(input, code, format, args...)
@@ -1084,6 +1114,17 @@ func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.WriteHandlerError(w, r, err)
+}
+
+// WriteSignInRefusal answers a request whose signed-in person could not be read, in form. A failure of the server is
+// logged with its cause, unless the request's own client left.
+func WriteSignInRefusal(w http.ResponseWriter, r *http.Request, form apirefusal.Form, err error) {
+	if !accesslog.ClosedByClient(w, err) {
+		if code, _ := identity.Refusal(err); code.V1Status() >= http.StatusInternalServerError {
+			slog.Warn("dispatch: caller lookup failed", append([]any{"route", accesslog.RouteOf(r.Context()), "code", code.V1Name()}, apirefusal.LogFields(err)...)...)
+		}
+	}
+	identity.WriteError(w, r, form, err)
 }
 
 func writeSignInUnavailable(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -1667,8 +1708,12 @@ type ErrorBody = apirefusal.ErrorBody
 // with the site that wrote it logged (apirefusal.RenderCode). So a v2-only code written on a
 // /api/v1 route answers 500: a handler or helper both versions share must never return or write a
 // v2-only code (one /api/v1 alone answers likewise on /api/v2); a refusal only /api/v2 gives is
-// decided on a path only /api/v2 takes.
+// decided on a path only /api/v2 takes. Where the Legion fence refused a transaction of the
+// request's write (FenceRefusal), it answers that refusal in place of any other code.
 func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.Write(w, r, RequestRefusalForm(r), code, message)
 }
 
@@ -1676,10 +1721,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, code apicode.Code, messa
 // the status of the first answer a keyed write could not keep): it answers that code at status,
 // and any other code as writeError answers a code the version does not answer.
 func writeErrorAt(w http.ResponseWriter, r *http.Request, code apicode.Code, status int, message string) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteAt(w, r, RequestRefusalForm(r), code, status, message)
 }
 
 func WriteBody(w http.ResponseWriter, r *http.Request, code apicode.Code, callStatus int, build func(name string) any) {
+	if writeFenceRefusal(w, r, code) {
+		return
+	}
 	apirefusal.WriteBody(w, r, RequestRefusalForm(r), code, callStatus, build)
 }
 

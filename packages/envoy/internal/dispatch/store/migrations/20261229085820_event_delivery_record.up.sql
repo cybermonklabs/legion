@@ -36,13 +36,15 @@ begin
     if refused is not null then
         result.refused_destinations := coalesce(previous.refused_destinations, '{}'::jsonb) || refused;
     end if;
+    if mine then
+        result.attempt_count := coalesce(attempts, previous.attempt_count);
+    end if;
     if marked then
         result.published_at := now();
         result.publish_error := null;
         result.next_attempt_at := null;
     elsif mine then
         if outcome = 'backed_off' then
-            result.attempt_count := attempts;
             result.publish_error := failure;
             result.next_attempt_at := now() + make_interval(secs => delay_seconds);
         elsif outcome = 'blocked' then

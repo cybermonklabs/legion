@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -16,6 +17,8 @@ import (
 )
 
 type bootConfig struct {
+	RoleDelivery string
+	RoleCaller   dispatchenvoy.RoleCaller
 	bootTestSettings
 	DatabaseURL                string
 	Roles                      dispatchroles.Set
@@ -66,6 +69,7 @@ type bootConfig struct {
 	IndexBuildOverdue          time.Duration
 	IndexBuildOverdueEvery     time.Duration
 	HTTPDrain                  time.Duration
+	HTTPWholeAnswerBound       time.Duration
 	ShutdownProbe              time.Duration
 	BootProbe                  time.Duration
 	SearchFillReleaseTimeout   time.Duration

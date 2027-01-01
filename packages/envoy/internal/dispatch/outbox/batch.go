@@ -49,10 +49,13 @@ type destination struct {
 	// or as the batch read it (destinations.keepsForMention), names the comment too, and the
 	// attempts to reach the session up to the edit's own decide it (decideUndecidedCopy): the copy is
 	// skipped where one was taken, held while one can still reach the session, and sent under the
-	// edit's own key where none did.
+	// edit's own key where none did, or under that of the edit's own mention of a role whose answer was lost.
 	postIntentComment string
 	postIntentTargets []string
 	undecided         bool
+	// postIntentLost are the ids of those of these intents whose answer was lost before the batch
+	// read them (eventIntent.answerLost).
+	postIntentLost []string
 	// Owner subjects and relay intents carry no reason.
 	reason string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
@@ -414,6 +417,9 @@ type chain struct {
 func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, sender bus.Sender, chains []*chain, settled func(owners []string)) {
 	if hold != nil {
 		deps.holdDeadline = hold.Deadline
+	}
+	if deps.RoleSender != nil {
+		deps.copyHolders = map[string]roleResolution{}
 	}
 	handed := newKeptHandovers()
 	stopped := false
