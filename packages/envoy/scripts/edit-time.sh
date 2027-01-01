@@ -15,7 +15,7 @@ usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   processor   a part of the processor's model name, such as 8481C, or any for a trial
   shapes      with commas: table, blocks, prose (these three by default), each with -spec for
               the spec of an issue, and then with -no-statistics for a database that has none,
-              history,
+              history for fifty rewrites through the edits route, which are counted and not timed,
               or the name of an archive of stored states in \$RT_INPUTS
   runs        3 by default. An edit counts when the control writes right before and right after it
               are quiet; the run takes up to four more to have that many that count, and else

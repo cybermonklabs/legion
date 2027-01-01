@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -43,7 +43,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	listener := apitest.NewListenerCIRig(t)
 	hold := testnats.StartReplyHold(t, listener.Uri)
 	testcleanup.Add(t, hold.Restore)
-	client, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.Held(t, envoybustest.WithReconnectWait(10*time.Millisecond))...)
+	client, err := envoybustest.Connect([]string{hold.URL()}, envoybustest.Held(t, envoybustest.WithReconnectWait(10*time.Millisecond), envoybustest.WithLogger(envoybustest.Logger(t)))...)
 	if err != nil {
 		t.Fatalf("connect through the hold: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	schedule := testserver.CheckStatesTestSchedule
 	(*core.CheckStatesScheduleRetryForTest(&schedule)) = 100 * time.Millisecond
 	(*core.CheckStatesScheduleRoundsForTest(&schedule)) = 1
-	settler := apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, schedule, core.CheckStatesHooksForTest{})
+	settler := apidelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(served)), leases, schedule, core.CheckStatesHooksForTest{})
 	eventsOfK3 := func(events []apitest.CheckStatesEvent) []apitest.CheckStatesEvent {
 		return slices.DeleteFunc(apitest.EventsOfCheck(events, "k3", apitest.EachHeadH1), func(event apitest.CheckStatesEvent) bool {
 			return event.Issue != rig.Issue || event.Payload.Repo != apitest.CiJobRepository
@@ -67,9 +67,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "failure", apitest.CiRunCompletedAt)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	// The reader behind the hold must still need to fetch MaxAge for the first time.
-	(*apiMoveDelivery.CheckStatesSettlerCiRecordsForTest(settler)) = listener.Reader
+	(*apidelivery.CheckStatesSettlerCiRecordsForTest(settler)) = listener.Reader
 	before := eventsOfK3(testserver.SettleOwedBy(t, rig.Database, settler))
-	(*apiMoveDelivery.CheckStatesSettlerCiRecordsForTest(settler)) = records
+	(*apidelivery.CheckStatesSettlerCiRecordsForTest(settler)) = records
 	apitest.WantEvents(t, "the first completed CI run", before, apitest.StateWant{Check: "k3", Head: apitest.EachHeadH1, State: "no", Reason: "fail"})
 	prior := before[0]
 	if !slices.Equal(prior.Payload.Results, []string{"ci-run:901"}) {
@@ -84,7 +84,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	began := testserver.DatabaseNow(t, rig.Database.Pool)
 	settled := make(chan [3]bool, 1)
 	go func() {
-		ran, failed, owed := apiMoveDelivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
+		ran, failed, owed := apidelivery.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(t.Context()), rig.Issue)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	testwait.Receive(t, "the hold to withhold the reply of the settle's MaxAge read", held.Withheld())
@@ -124,7 +124,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	})
 
 	retried := apitest.LastEventID(t, rig.Database)
-	apitest.RunCheckStatesLoop(t, apiMoveDelivery.CheckStatesSettlerRunFuncForTest(settler), make(chan struct{}))
+	apitest.RunCheckStatesLoop(t, apidelivery.CheckStatesSettlerRunFuncForTest(settler), make(chan struct{}))
 	recovered := testwait.Until(t, "the settler's loop to settle the retry mark and publish k3 at H1 yes", func() ([]apitest.CheckStatesEvent, bool) {
 		events := eventsOfK3(apitest.CheckStateEventsAfter(t, rig.Database, retried))
 		return events, len(events) == 1 && events[0].State() == "yes"

@@ -4,7 +4,7 @@ import { focusLost, ownStopOf } from "../../components/focus-place";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { ENTRY_CONTROLS } from "../shell/roving";
-import { bringOnScreen } from "./identity-block";
+import { bringOnScreen, inRoom } from "./identity-block";
 
 export function controlOrRow(row: HTMLElement): HTMLElement {
   return row.querySelector<HTMLElement>(ENTRY_CONTROLS) ?? ownStopOf(row);
@@ -34,13 +34,19 @@ function watchScroll(): () => boolean {
 
 function watchSight(control: HTMLElement): () => boolean {
   let inSight = true;
-  const observer = new IntersectionObserver((entries) => {
-    for (const { isIntersecting } of entries) inSight = isIntersecting;
-  });
-  const watch = () => observer.observe(control);
-  control.addEventListener("focus", watch, { once: true });
+  const read = () => {
+    inSight = inRoom(control);
+  };
+  const observer = new IntersectionObserver(read);
+  const watching = new AbortController();
+  const { signal } = watching;
+  const watch = () => {
+    observer.observe(control);
+    window.addEventListener("scroll", read, { capture: true, passive: true, signal });
+  };
+  control.addEventListener("focus", watch, { once: true, signal });
   return () => {
-    control.removeEventListener("focus", watch);
+    watching.abort();
     observer.disconnect();
     return inSight;
   };
@@ -70,6 +76,7 @@ export function useFirstNewRow<List extends HTMLElement>({
   const drawnSincePress = useRef(new Set(rows));
   const scrolledSincePress = useRef<(() => boolean) | undefined>(undefined);
   const pageMoves = useRef(true);
+  const pressOut = useRef(false);
   const endPress = useCallback(() => {
     const scrolled = scrolledSincePress.current?.();
     scrolledSincePress.current = undefined;
@@ -85,8 +92,18 @@ export function useFirstNewRow<List extends HTMLElement>({
     return landing === row ? stopOf(landing) : landing;
   });
   useLayoutEffect(() => {
-    for (const row of rows) drawnSincePress.current.add(row);
-    if (!busy) endPress();
+    const seen = drawnSincePress.current;
+    let upTo = rows.length;
+    if (busy && pressOut.current) {
+      upTo = 0;
+      rows.forEach((row, index) => {
+        if (seen.has(row)) upTo = index + 1;
+      });
+    }
+    for (const row of rows.slice(0, upTo)) seen.add(row);
+    if (busy) return;
+    pressOut.current = false;
+    endPress();
   });
   const ref = useCallback(
     (button: HTMLElement | null) => {
@@ -106,6 +123,7 @@ export function useFirstNewRow<List extends HTMLElement>({
     endPress();
     scrolledSincePress.current = watchScroll();
     drawnSincePress.current = new Set(rows);
+    pressOut.current = true;
     onShow();
   };
   return { control: { busy, onShow: press, ref }, list };

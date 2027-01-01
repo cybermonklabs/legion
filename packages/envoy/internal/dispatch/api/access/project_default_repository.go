@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type projectDefaultRepository struct {
@@ -47,13 +46,14 @@ func (s *Server) putProjectDefaultRepository(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	tx, err := s.Begin(r.Context())
+	key := r.PathValue("key")
+	tx, err := s.BeginProjectWrite(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, r.PathValue("key"), repo)
+	project, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -85,9 +85,6 @@ func (s *Server) recordProjectRepository(ctx context.Context, repo *string) {
 }
 
 func (s *Server) writeProjectDefaultRepository(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, repo *string) (model.Project, *model.Event, error) {
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(key)); err != nil {
-		return model.Project{}, nil, err
-	}
 	written, err := tx.Exec(ctx, `
 		update projects set default_repo = $2
 		where key = $1 and default_repo is distinct from $2

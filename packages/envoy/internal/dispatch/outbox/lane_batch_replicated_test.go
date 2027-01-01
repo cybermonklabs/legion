@@ -28,6 +28,12 @@ func newReplicatedLaneScene(t *testing.T) (*testnats.Cluster, *laneScene, *clock
 	return cluster, scene, acknowledgements
 }
 
+func moveLaneLeader(t *testing.T, cluster *testnats.Cluster, member int) {
+	t.Helper()
+	cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, member)
+	cluster.AwaitLeaderInterest(t, testnatsstream.NotificationsStream, 0)
+}
+
 func (s *laneScene) sendTheRest(t *testing.T) {
 	t.Helper()
 	waitFor(t, "the client's connection", s.client.Connected)
@@ -90,7 +96,7 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 		{"the leader stops with the outbox's connection", 0, true, 0, copied, envoybustest.ErrUnavailable},
 	} {
 		if !t.Run(row.name, func(t *testing.T) {
-			cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, row.leader)
+			moveLaneLeader(t, cluster, row.leader)
 			first, before := len(written), scene.mark()
 			stored := uint64(2*first + copied)
 			written = append(written, scene.append(t, events, first, 0, 0)...)
@@ -107,7 +113,7 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 				testnats.AwaitStreamLeader(t, js, testnatsstream.NotificationsStream, cluster.Name(row.leader))
 				cluster.AwaitInterest(t, laneSubjects()[0])
 			} else {
-				cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, 2)
+				moveLaneLeader(t, cluster, 2)
 				next.Release()
 			}
 			behind.Release()
@@ -143,7 +149,7 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 func TestABatchThatItsLeaderAloneHoldsMarksNoEvent(t *testing.T) {
 	t.Parallel()
 	cluster, scene, acknowledgements := newReplicatedLaneScene(t)
-	cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, 0)
+	moveLaneLeader(t, cluster, 0)
 	written := scene.append(t, 10, 0, 0, 0)
 	commit := scene.proxy.Withhold(laneSubjects()[1], "lane-event-010-only")
 	defer commit.Drop()

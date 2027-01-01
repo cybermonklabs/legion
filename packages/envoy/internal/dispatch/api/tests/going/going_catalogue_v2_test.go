@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 )
 
 func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
@@ -28,69 +31,62 @@ func TestAGoingCarryRefusesFieldsItsRouteDoesNotTake(t *testing.T) {
 	rig := testserver.NewCarryRig(t, apitest.TwoChecks)
 	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
 	contract := testserver.NewTourContract(t)
-	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
-		catalogue, err := api.BuildGoingCatalogueForTest(routes, version)
+	catalogue := goingCatalogue(t)
+	for _, input := range []struct {
+		name  string
+		value any
+	}{
+		{"project", "ACME"}, {"verdict", "fail"}, {"verdict", "pass"}, {"observed", "a new observation"},
+		{"run", "go test"}, {"surface", "cli"}, {"negative_control", "a new control"}, {"role", "tester"},
+		{"failed", float64(0)}, {"skipped", float64(0)}, {"excluded", float64(0)},
+	} {
+		arguments := map[string]any{
+			"issue": apitest.CarryIssue, "check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason,
+			input.name: input.value,
+		}
+		sent, err := testserver.GoingCallOf(catalogue, "dispatch_result", arguments, "")
 		if err != nil {
+			t.Fatalf("carry naming %s=%v: %v", input.name, input.value, err)
+		}
+		if sent.Body[input.name] != input.value {
+			t.Fatalf("carry naming %s sends %v, want the supplied field, which its route refuses", input.name, sent.Body)
+		}
+		response := apitest.DispatchRequest(t, rig.Handler, sent.Route.Method, sent.Path, sent.Body, "alice")
+		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "RESULT_INPUT" ||
+			!strings.Contains(refusal.Error, input.name) {
+			t.Fatalf("carry naming %s=%v answered %d %+v, want 400 RESULT_INPUT naming the field",
+				input.name, input.value, response.Code, refusal)
+		}
+		contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: sent.Route.Method, Pattern: sent.Route.Pattern}}, response)
+		entry, _ := catalogue.Lookup("dispatch_result")
+		steps, gaps, err := usecases.GoingStepsForTest(routes, entry, apitest.GoingArguments(t, arguments), "")
+		if err != nil || len(steps) != 1 || (*requestkit.PlannedStepPathForTest(&steps[0])) != "/api/v2/issues/"+apitest.CarryIssue+"/result-carries" {
+			t.Fatalf("plan a carry naming %s: steps=%v error=%v", input.name, steps, err)
+		}
+		if len(gaps) != 1 || gaps[0].Reason != requestkit.GapInputNotDeclaredForTest || gaps[0].Input != input.name {
+			t.Fatalf("a carry naming %s has gaps %+v, want its INPUT_NOT_DECLARED gap", input.name, gaps)
+		}
+		var body map[string]any
+		if err := json.Unmarshal((*requestkit.PlannedStepBodyForTest(&steps[0])), &body); err != nil {
 			t.Fatal(err)
 		}
-		for _, input := range []struct {
-			name  string
-			value any
-		}{
-			{"project", "ACME"}, {"verdict", "fail"}, {"verdict", "pass"}, {"observed", "a new observation"},
-			{"run", "go test"}, {"surface", "cli"}, {"negative_control", "a new control"}, {"role", "tester"},
-			{"failed", float64(0)}, {"skipped", float64(0)}, {"excluded", float64(0)},
-		} {
-			arguments := map[string]any{
-				"issue": apitest.CarryIssue, "check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason,
-				input.name: input.value,
-			}
-			sent, err := testserver.GoingCallOf(catalogue, "dispatch_result", arguments, "")
-			if err != nil {
-				t.Fatalf("v%d carry naming %s=%v: %v", version, input.name, input.value, err)
-			}
-			if sent.Body[input.name] != input.value {
-				t.Fatalf("v%d carry naming %s sends %v, want the supplied field, which its route refuses", version, input.name, sent.Body)
-			}
-			response := apitest.DispatchRequest(t, rig.Handler, sent.Route.Method, sent.Path, sent.Body, "alice")
-			refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
-			if response.Code != http.StatusBadRequest || refusal.Code != "RESULT_INPUT" ||
-				!strings.Contains(refusal.Error, input.name) {
-				t.Fatalf("v%d carry naming %s=%v answered %d %+v, want 400 RESULT_INPUT naming the field",
-					version, input.name, input.value, response.Code, refusal)
-			}
-			if version == core.ApiV2ForTest {
-				contract.Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: sent.Route.Method, Pattern: sent.Route.Pattern}}, response)
-				entry, _ := catalogue.Lookup("dispatch_result")
-				steps, gaps, err := api.GoingStepsForTest(routes, entry, apitest.GoingArguments(t, arguments), "")
-				if err != nil || len(steps) != 1 || (*api.PlannedStepPathForTest(&steps[0])) != "/api/v2/issues/"+apitest.CarryIssue+"/result-carries" {
-					t.Fatalf("plan a carry naming %s: steps=%v error=%v", input.name, steps, err)
-				}
-				if len(gaps) != 1 || gaps[0].Reason != api.GapInputNotDeclaredForTest || gaps[0].Input != input.name {
-					t.Fatalf("a carry naming %s has gaps %+v, want its INPUT_NOT_DECLARED gap", input.name, gaps)
-				}
-				var body map[string]any
-				if err := json.Unmarshal((*api.PlannedStepBodyForTest(&steps[0])), &body); err != nil {
-					t.Fatal(err)
-				}
-				want := map[string]any{"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason, input.name: input.value}
-				if input.name == "role" {
-					delete(want, "role")
-				}
-				if !reflect.DeepEqual(body, want) {
-					t.Fatalf("a carry naming %s planned %v, want %v", input.name, body, want)
-				}
-			}
-			rig.RequireNoCarryWrite(t)
+		want := map[string]any{"check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason, input.name: input.value}
+		if input.name == "role" {
+			delete(want, "role")
 		}
-		for _, refused := range []struct{ action, argument string }{
-			{"dispatch_result", "colour"}, {"dispatch_issue_update", "colour"}, {"dispatch_issue_update", "carried_from"},
-		} {
-			entry, _ := catalogue.Lookup(refused.action)
-			reason := core.CheckGoingArgumentsForTest(entry.Request, apitest.GoingArguments(t, map[string]any{"issue": apitest.CarryIssue, refused.argument: apitest.FormerA}))
-			if !strings.Contains(reason, "takes no argument "+strconv.Quote(refused.argument)) {
-				t.Fatalf("v%d %s naming %s is refused %q, want it named as no argument", version, refused.action, refused.argument, reason)
-			}
+		if !reflect.DeepEqual(body, want) {
+			t.Fatalf("a carry naming %s planned %v, want %v", input.name, body, want)
+		}
+		rig.RequireNoCarryWrite(t)
+	}
+	for _, refused := range []struct{ action, argument string }{
+		{"dispatch_result", "colour"}, {"dispatch_issue_update", "colour"}, {"dispatch_issue_update", "carried_from"},
+	} {
+		entry, _ := catalogue.Lookup(refused.action)
+		reason := core.CheckGoingArgumentsForTest(entry.Request, apitest.GoingArguments(t, map[string]any{"issue": apitest.CarryIssue, refused.argument: apitest.FormerA}))
+		if !strings.Contains(reason, "takes no argument "+strconv.Quote(refused.argument)) {
+			t.Fatalf("%s naming %s is refused %q, want it named as no argument", refused.action, refused.argument, reason)
 		}
 	}
 }
@@ -102,23 +98,20 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	rig.WriteHead(t, apitest.MarksOwnRepo, 70, apitest.CarryIssue, apitest.PushOf(apitest.FormerA, apitest.FormerB, 10))
 	screenshot := "dispatch://" + apitest.CarryIssue + "/artifact/" + apitest.UploadImage(t, rig.Handler, apitest.CarryIssue, "carry.png", "pixels").Artifact.Slug
 	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	catalogue := goingCatalogue(t)
 	entry, _ := catalogue.Lookup("dispatch_result")
-	steps, gaps, err := api.GoingStepsForTest(routes, entry, apitest.GoingArguments(t, map[string]any{
+	steps, gaps, err := usecases.GoingStepsForTest(routes, entry, apitest.GoingArguments(t, map[string]any{
 		"issue": apitest.CarryIssue, "check": "k1", "commit": apitest.FormerB, "carried_from": apitest.FormerA, "reason": apitest.CarryReason,
 		"screenshots": []any{screenshot},
 	}), "")
 	if err != nil || len(steps) != 1 || len(gaps) != 0 {
 		t.Fatalf("plan a carry: steps=%v gaps=%v error=%v", steps, gaps, err)
 	}
-	data, err := api.WithStepActorForTest(steps[0], apitest.GoingArguments(t, map[string]any{"kind": "session", "id": apitest.CarrySession}).JSON())
+	data, err := usecases.WithStepActorForTest(steps[0], apitest.GoingArguments(t, map[string]any{"kind": "session", "id": apitest.CarrySession}).JSON())
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(t.Context(), api.PlannedStepRouteForTest(&steps[0]).Method, "https://dispatch.invalid"+(*api.PlannedStepPathForTest(&steps[0])), bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(t.Context(), requestkit.PlannedStepRouteForTest(&steps[0]).Method, "https://dispatch.invalid"+(*requestkit.PlannedStepPathForTest(&steps[0])), bytes.NewReader(data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +119,7 @@ func TestAGoingCarryPreservesActorAndScreenshots(t *testing.T) {
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	rig.Handler.ServeHTTP(response, request)
-	testserver.NewTourContract(t).Hold(t, *api.PlannedStepRouteForTest(&steps[0]), response)
+	testserver.NewTourContract(t).Hold(t, *requestkit.PlannedStepRouteForTest(&steps[0]), response)
 	stored := apitest.DecodeBody[issues.CheckResultRecordedForTest](t, response)
 	if response.Code != http.StatusCreated || stored.Result.Verdict != "pass" || stored.Result.Session != apitest.CarrySession ||
 		!slices.Equal(stored.Result.Screenshots, []string{screenshot}) {
@@ -152,10 +145,7 @@ var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	served := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	catalogue, err := api.BuildGoingCatalogueForTest(served, core.ApiV2ForTest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	catalogue := goingCatalogue(t)
 	routes := map[string]*core.ApiRouteForTest{}
 	for index := range served {
 		if route := &served[index]; route.Version == core.ApiV2ForTest {
@@ -169,14 +159,14 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 			route := routes[row.Method+" "+row.Pattern]
 			arguments := map[string]any{}
 			for _, field := range action.Request {
-				if !taken[field.Name] && (action.Action != core.GoingCLIOnlyForTest.Action || field.Name != core.GoingCLIOnlyForTest.Argument) {
+				if !taken[field.Name] && (action.Action != going.GoingCLIOnlyForTest.Action || field.Name != going.GoingCLIOnlyForTest.Argument) {
 					arguments[field.Name] = field.Name
 				}
 			}
 			for _, argument := range core.GoingRoutePathForTest(&row) {
 				taken[argument] = true
 			}
-			if set := core.GoingOneOfArgumentsForTest[action.Action]; set != nil {
+			if set := going.GoingOneOfArgumentsForTest[action.Action]; set != nil {
 				for _, argument := range set {
 					if !slices.Contains(slices.Collect(maps.Values(core.GoingRoutePathForTest(&row))), argument) {
 						delete(arguments, argument)
@@ -186,8 +176,8 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 			if route == nil || !core.ApiRouteDecodedForTest(*route) || route.Body.Kind == core.BodyUploadForTest {
 				continue
 			}
-			encoded := core.GoingRequestBodyForTest(action, row, apitest.GoingArguments(t, arguments)).JSON()
-			arm, err := api.V2DecoderArmOfForTest(api.MustV2DecoderForTest(*route), core.StepPathForTest{}, encoded)
+			encoded := going.GoingRequestBodyForTest(action, row, apitest.GoingArguments(t, arguments)).JSON()
+			arm, err := usecases.V2DecoderArmOfForTest(usecases.MustV2DecoderForTest(*route), core.StepPathForTest{}, encoded)
 			if err != nil {
 				t.Fatalf("%s %s %s: %v", action.Action, row.Method, row.Pattern, err)
 			}
@@ -235,10 +225,7 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 	t.Parallel()
 	routes := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
-	catalogue, err := api.BuildGoingCatalogueForTest(routes, core.ApiV2ForTest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	catalogue := goingCatalogue(t)
 	for _, call := range []struct {
 		name      string
 		action    string
@@ -337,12 +324,12 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 			}
 			arguments := apitest.GoingArguments(t, call.arguments)
 			given := arguments.JSON()
-			steps, gaps, err := api.GoingStepsForTest(routes, entry, arguments, "")
+			steps, gaps, err := usecases.GoingStepsForTest(routes, entry, arguments, "")
 			if err != nil || len(steps) != 1 {
 				t.Fatalf("the check planned %d steps and %v, want one step", len(steps), err)
 			}
 			var planned map[string]any
-			if err := json.Unmarshal(api.PlannedStepBodyOfForTest(testserver.WithKnownIDs(steps[0])), &planned); err != nil {
+			if err := json.Unmarshal(requestkit.PlannedStepBodyOfForTest(testserver.WithKnownIDs(steps[0])), &planned); err != nil {
 				t.Fatal(err)
 			}
 			if !reflect.DeepEqual(planned, call.sent) {
@@ -350,7 +337,7 @@ func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 			}
 			var inputs []string
 			for _, gap := range gaps {
-				if gap.Reason != api.GapInputNotDeclaredForTest {
+				if gap.Reason != requestkit.GapInputNotDeclaredForTest {
 					t.Errorf("the check answered the gap %+v, want only INPUT_NOT_DECLARED gaps", gap)
 				}
 				inputs = append(inputs, gap.Input)

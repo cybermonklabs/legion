@@ -10,6 +10,7 @@ import type {
 import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
+import { fileAtVersion } from "../refs/file-address";
 import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { needsSpecSlug } from "../refs/reference-target";
@@ -67,9 +68,10 @@ export const createEditor: CreateEditor = async (root, options) => {
     );
   const construction = await constructProofEditor(root, {
     scrollerLabels: SCROLLER_LABELS,
-    nativeLinkPath: (reference) => {
-      const route = parseNodeReference(reference);
-      return route === undefined || needsSpecSlug(route) ? undefined : referenceHref(route);
+    nativeLinkPath: (address) => {
+      const route = parseNodeReference(address);
+      if (route === undefined) return fileAtVersion(address)?.link;
+      return needsSpecSlug(route) ? undefined : referenceHref(route);
     },
     webLinkReference: (href) => {
       const route = nodeRouteFromHref(href);

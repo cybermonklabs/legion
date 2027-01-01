@@ -7,6 +7,7 @@ import { longestUntil } from "./waits";
 
 const PAUSES_MS = [5_000, 10_000, 20_000, 30_000];
 const MOST_LATE = 1.25;
+const LEAST_IN_ROW = 3;
 
 /** @internal */
 export const LATE =
@@ -22,6 +23,15 @@ export interface Row {
   readonly isOnce: boolean;
 }
 
+/** @internal The answered lists of one row, whatever each answer was, and how many of them have gone so late that a pause can have
+ * held them. Only an answer that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last
+ * answer. */
+export interface ListsInRow {
+  readonly answers: number;
+  readonly rests: number;
+  readonly since: number | undefined;
+}
+
 /** @internal The tries that have heard `changed`, and those that have heard `no_list`, whose pauses begin when the whole list after it
  * is stored: `isUnstored` holds from such a `no_list` until then. A change that is not among the `known` ones was made since, and may take what waits with it at once. `isFree` says
  * that at the last rest only these pauses held the list. */
@@ -31,6 +41,7 @@ export interface Overtaken {
   readonly isUnstored: boolean;
   readonly known: ReadonlySet<string>;
   readonly isFree: boolean;
+  readonly inRow: ListsInRow;
 }
 
 const NO_ROW: Row = { tries: 0, least: 0, since: undefined, isOnce: false };
@@ -42,10 +53,13 @@ export const NOT_OVERTAKEN: Overtaken = {
   isUnstored: false,
   known: new Set(),
   isFree: false,
+  inRow: { answers: 0, rests: 0, since: undefined },
 };
 
 const pauseOf = (tries: number): number =>
   tries < 2 ? 0 : (PAUSES_MS[Math.min(tries - 1, PAUSES_MS.length) - 1] ?? 0);
+
+const rowPauseOf = (rests: number): number => PAUSES_MS[Math.min(rests, PAUSES_MS.length - 1)] ?? 0;
 
 const waits = ({ since }: Row, now: number, ms: number): boolean =>
   since !== undefined && now < since + ms;
@@ -77,13 +91,32 @@ export function pauseFaults(
   return faults;
 }
 
+/** @internal The first one goes at once, but where something else has held it for as long as a pause, it may count as one that has
+ * waited. */
+const waited = ({ since, tries }: Row, now: number): number =>
+  tries === 1 && since !== undefined && now >= since + pauseOf(2) ? 2 : tries;
+
+/** @internal A list that is refused as too long has had an answer as well. */
+export const answeredRow = ({ inRow, ...rest }: Overtaken, now: number): Overtaken => ({
+  ...rest,
+  inRow: { ...inRow, answers: inRow.answers + 1, since: now },
+});
+
+const sentInRow = (row: ListsInRow, now: number): ListsInRow => ({
+  ...row,
+  rests: row.since !== undefined && now >= row.since + rowPauseOf(0) ? row.rests + 1 : row.rests,
+  since: undefined,
+});
+
 /** @internal No pause of these lists runs any more once one has gone out. One that carries no change may leave the pause of the change. */
 export const sentRow = (
-  { changed, lost, ...rest }: Overtaken,
-  request: ListRequest
+  { changed, inRow, lost, ...rest }: Overtaken,
+  request: ListRequest,
+  now: number
 ): Overtaken => ({
   ...rest,
-  changed: { ...changed, since: undefined, isOnce: false },
+  inRow: sentInRow(inRow, now),
+  changed: { ...changed, tries: waited(changed, now), since: undefined, isOnce: false },
   lost: isChange(request)
     ? { ...lost, since: undefined, isOnce: false }
     : { ...lost, isOnce: lost.isOnce || lost.since !== undefined },
@@ -98,10 +131,16 @@ export const connectedRows = ({ changed, lost, ...rest }: Overtaken): Overtaken 
   lost: connectedRow(lost),
 });
 
-/** @internal A sign-in for new rights may wait for such a pause too, since the new connection need not end it. */
-export const mayWait = (facts: Facts, now: number): boolean =>
-  [facts.overtaken.changed, facts.overtaken.lost].some((row) =>
-    waits(row, now, pauseOf(row.tries) * MOST_LATE)
+const mayWaitInRow = ({ answers, rests, since }: ListsInRow, now: number): boolean =>
+  answers >= LEAST_IN_ROW && since !== undefined && now < since + rowPauseOf(rests) * MOST_LATE;
+
+/** @internal A sign-in for new rights may wait for such a pause too, since the new connection need not end it. The first answer of
+ * each kind lets its list go at once, and after that the pause may grow with both kinds, which one row of lists can join. From the
+ * third answer of a row on, the next list may have to wait, whatever the answers were. */
+export const mayWait = ({ overtaken: { changed, inRow, lost } }: Facts, now: number): boolean =>
+  mayWaitInRow(inRow, now) ||
+  [changed, lost].some((row) =>
+    waits(row, now, row.tries < 2 ? 0 : pauseOf(changed.tries + lost.tries) * MOST_LATE)
   );
 
 function isOver(facts: Facts, now: number): boolean {
@@ -157,8 +196,10 @@ export function rowsAfter(
   const { add, start, whole } = request;
   const { status } = answer;
   const { changed, lost } = overtaken;
+  const { inRow } = answeredRow(overtaken, now);
   const rows = {
     ...overtaken,
+    inRow,
     changed: { ...changed, since: undefined },
     isFree: false,
   };
@@ -187,7 +228,7 @@ export function rowsAfter(
   if (status !== "stored") return rows;
   const waiting = host.changes.filter(({ id }) => !refusals.settled.has(id));
   const isLeft = waiting.length > 0 || (status === "stored" && answer.later !== undefined);
-  if (!isLeft || isChange(request)) return NOT_OVERTAKEN;
+  if (!isLeft || isChange(request)) return { ...NOT_OVERTAKEN, inRow };
   const isRecovery = (noList ?? 0) > (storedList?.call ?? 0);
   const isCarried =
     whole && waiting.some(({ kind, topic }) => (kind === "follow") === add.includes(topic));
@@ -219,10 +260,14 @@ const isHeldBack = ({ listObservations, question, removals, waitingList }: Facts
 
 /** @internal An answer after which nothing is left to send, but for what a save still has to bring, may end the row, however soon that
  * save comes. */
-export function mayEndRow(facts: Facts, seen: Pick<Seen, "host">): Facts {
-  return hasListToSend(facts, seen)
-    ? facts
-    : { ...facts, overtaken: mayHaveEnded(facts.overtaken) };
+export function mayEndRow(before: Facts, facts: Facts, seen: Pick<Seen, "host">): Facts {
+  if (hasListToSend(facts, seen)) return facts;
+  const { expected, overtaken } = facts;
+  const isOfList = overtaken.inRow.answers > before.overtaken.inRow.answers;
+  const isUnsaved = expected.length > 1 || expected.some(({ gap }) => gap !== undefined);
+  const inRow =
+    isOfList && !isHeldBack(facts) && !isUnsaved ? NOT_OVERTAKEN.inRow : overtaken.inRow;
+  return { ...facts, overtaken: { ...mayHaveEnded(overtaken), inRow } };
 }
 
 const mayHaveEnded = ({ changed, lost, ...rest }: Overtaken): Overtaken => ({
@@ -238,7 +283,9 @@ export function restsFrom(facts: Facts, seen: Seen): Facts {
     return { ...facts, overtaken: { ...overtaken, isFree: isFree(facts, seen) } };
   return {
     ...facts,
-    overtaken: isHeldBack(facts) ? { ...mayHaveEnded(overtaken), isFree: false } : NOT_OVERTAKEN,
+    overtaken: isHeldBack(facts)
+      ? { ...mayHaveEnded(overtaken), isFree: false }
+      : { ...NOT_OVERTAKEN, inRow: overtaken.inRow },
   };
 }
 

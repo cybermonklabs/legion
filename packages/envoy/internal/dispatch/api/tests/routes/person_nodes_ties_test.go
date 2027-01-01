@@ -9,7 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -49,6 +50,8 @@ func newTiedPerson(t *testing.T, sessions, deliveries, written int) tiedPerson {
 		       case when n <= $1::int * $2::int then 'tied-' || (1 + n % $1::int) else 'bob' end,
 		       now(), '{"kind":"user","id":"alice"}', 0, true
 		from generate_series(1, $3::int) n`, sessions, deliveries, person.comments)
+	apitest.SeedExec(t, database, "the owner of each session", `
+		insert into session_owners (session_id, login) select 'tied-' || n, 'bob' from generate_series(1, $1::int) n`, sessions)
 	person.tieEachSession(t, sessions, 1)
 	return person
 }
@@ -66,7 +69,7 @@ func (p tiedPerson) plans(t *testing.T, reader string, settings ...string) []jso
 	apitest.VacuumUntilAllVisible(t, p.database, "graph_tuples")
 	before := len(p.recorder.Matching("graph_tuples"))
 	listed := apitest.DispatchRequest(t, p.handler, http.MethodGet, "/api/v1/people/bob/nodes", nil, reader)
-	if page := apitest.DecodeBody[core.PersonNodesForTest](t, listed); listed.Code != http.StatusOK || page.Total != p.comments {
+	if page := apitest.DecodeBody[graph.PersonNodesForTest](t, listed); listed.Code != http.StatusOK || page.Total != p.comments {
 		t.Fatalf("%s reads bob's list: status=%d total=%d, want %d", reader, listed.Code, page.Total, p.comments)
 	}
 	statements := p.recorder.Matching("graph_tuples")[before:]

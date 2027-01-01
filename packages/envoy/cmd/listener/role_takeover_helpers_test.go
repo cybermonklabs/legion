@@ -594,7 +594,7 @@ func holdDeliveryBounds(cfg *listenerDeliveryHandlerConfig) *heldBounds {
 	held := newHeldBounds()
 	cfg.clock = held
 	if cfg.client != nil {
-		cfg.forwardRole = startRoleForward(cfg.client, held)
+		cfg.forwardRole = startRoleForward(cfg.client, held, servesEachRole)
 	}
 	return held
 }

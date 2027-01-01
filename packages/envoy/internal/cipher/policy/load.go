@@ -461,9 +461,19 @@ type Loader struct {
 	// GitHub's GET /app answer the App the value names, at the pod's first load and at each new
 	// binding after it. An error wrapping secrets.ErrMintStoredValue or secrets.ErrMintNotBound
 	// refuses the value as a decode does; any other is a read that failed, and the next load or
-	// reread checks again. name is the secret's policy name. Nil checks each value by its decode
-	// alone, as agent-secrets and every Loader a test builds that is not about the check do.
+	// reread checks again, until 3 checks in a row of the App and Cloud KMS key version a
+	// github-app-kms value names have failed: Current then parks that check and runs it at most
+	// once an hour, at once at each new policy version in the 24 hours after the park, at
+	// activation, and at once when ValueChecked reports a check of that App and key version passed
+	// (ValueCheckParkedMessage). name is the secret's policy name. Nil checks each value by its
+	// decode alone, as agent-secrets and every Loader a test builds that is not about the check do.
 	CheckValue func(ctx context.Context, name, secretType, value string) error
+	// ValueChecked, where it is set, reports, with no call to any upstream, whether the check
+	// CheckValue makes of a type secret's value has passed in this process, made by any caller, a
+	// mint among them: the broker's GitHub App minter (secrets.GitHubApp.ValueChecked), for the App
+	// and Cloud KMS key version a github-app-kms value names. A parked check of such a value is due
+	// at once then (mayCheck), and CheckValue answers it with no request. Nil answers false.
+	ValueChecked func(secretType, value string) bool
 	// now is the clock the loader weighs a secret waiting for its value by (pendingAt): Current's
 	// own, which NewCurrent sets, and time.Now while it is nil, for a Loader no Current holds.
 	now func() time.Time
@@ -725,6 +735,39 @@ func refusalOf(ls secretstore.Listing, reason, detail string) Refusal {
 // the store created it, and its superseded-by tag.
 func pendingOf(ls secretstore.Listing) Pending {
 	return Pending{Owner: ls.Tags[TagOwner], Created: ls.Created, SupersededBy: ls.Tags[TagSupersededBy]}
+}
+
+// BrokerCredentialFault says what keeps the secret ls lists from the shape of the broker's own
+// GitHub App credential (the ordinary grades' App secret, which the broker reads itself and
+// never serves), and is "" for a secret of that shape. Such a secret is the one secret of its
+// name (ReasonNameDuplicated); it carries no owner tag and no tier tag, so no rule of the policy
+// serves it to a caller; its type tag names a GitHub App type (ActsAsGitHubApp); the store names
+// its source; and it holds a current value. A tag counts by its presence, an empty one included.
+// It reads the listing's metadata alone and never calls ls.OnKey: whether the secret is on the
+// agent-secrets key is the store's answer to a call, which the credential's reader makes beside
+// this check, and whether its value decodes only a read of the value tells. The policy refuses a
+// secret of this shape ReasonOwnerTagMissing, and broker_unservable_secrets leaves a private
+// secret out only while it has this shape (NewUnservableSecrets).
+func BrokerCredentialFault(ls secretstore.Listing) string {
+	if len(ls.Duplicates) > 1 {
+		return "more than one secret holds its name"
+	}
+	if _, tagged := ls.Tags[TagOwner]; tagged {
+		return "it carries an owner tag"
+	}
+	if _, tagged := ls.Tags[TagTier]; tagged {
+		return "it carries a tier tag"
+	}
+	if !ActsAsGitHubApp(ls.Tags[TagType]) {
+		return "its type tag names no GitHub App type"
+	}
+	if ls.Source == "" {
+		return "the store names no source for it"
+	}
+	if !ls.HasCurrentValue {
+		return "it holds no current value"
+	}
+	return ""
 }
 
 // Lookup is LoadOne's answer: Served with the Secret; or Reason, a Reason* refusal constant, with

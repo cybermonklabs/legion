@@ -18,11 +18,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type apiTestTransport func(*http.Request) (*http.Response, error)
-
-func (fn apiTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func refusedTestDial() *api {
 	return &api{base: "http://dispatch.example", client: &http.Client{Transport: &http.Transport{
@@ -111,7 +109,7 @@ func TestCallReadsTheRefusalCodeAndClassifiesConnectionFailures(t *testing.T) {
 	}
 	t.Run("timeout after receiving a connection", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			client := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+			client := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{})
 				<-r.Context().Done()
 				return nil, r.Context().Err()
@@ -147,7 +145,7 @@ func TestEachRequestRecordsTheConnectionItRode(t *testing.T) {
 		t.Fatalf("the second request's connection = %+v (%s), want the first's, taken out of the idle pool", second.conn, second.conn)
 	}
 	const idle = 87 * time.Millisecond
-	traced := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+	traced := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		httptrace.ContextClientTrace(r.Context()).GotConn(httptrace.GotConnInfo{Reused: true, WasIdle: true, IdleTime: idle})
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})}}
@@ -217,7 +215,7 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 			w.WriteHeader(http.StatusCreated)
 			return
 		}
-		a, ok := answers[strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/text")]
+		a, ok := answers[strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/")]
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -272,7 +270,7 @@ func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
 		t.Run(fmt.Sprint(tc.first), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				attempts := 0
-				client := &api{base: "http://dispatch.example", client: &http.Client{Transport: apiTestTransport(func(*http.Request) (*http.Response, error) {
+				client := &api{base: "http://dispatch.example", client: &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) {
 					attempts++
 					status := http.StatusCreated
 					if attempts == 1 {
@@ -280,7 +278,7 @@ func TestCallRetryAsksAgainAfterAnOutage(t *testing.T) {
 					}
 					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
 				})}}
-				res := client.callRetry(t.Context(), "POST", "/api/v1/issues", who{}, map[string]any{})
+				res := client.callRetry(t.Context(), "POST", "/api/v2/issues", who{}, map[string]any{})
 				if res.status != tc.want || attempts != tc.attempts {
 					t.Fatalf("callRetry after a %d = %d in %d attempts, want %d in %d", tc.first, res.status, attempts, tc.want, tc.attempts)
 				}
@@ -294,9 +292,9 @@ func TestRouteRequestsKeepWindowCostAndTreeHeaders(t *testing.T) {
 	for _, tc := range []struct {
 		line, path, person, agent string
 	}{
-		{"1 browser person GET /api/v1/references?to={key_ref} trees", "/api/v1/references?to=dispatch%3A%2F%2FLGA-1", "seed-reader", "loadgen/1 measured 7 loadgen-route-cost/references-to"},
-		{"1 cli agent GET /api/v1/references?from={key_ref}", "/api/v1/references?from=dispatch%3A%2F%2FLGA-1", "", "loadgen/1 measured 7 loadgen-route-cost/references-from"},
-		{"1 browser person GET /api/v1/issues/{key} trees", "/api/v1/issues/LGA-1", "seed-reader", "loadgen/1 measured 7"},
+		{"1 browser person GET /api/v2/references?to={key_ref} trees", "/api/v2/references?to=dispatch%3A%2F%2FLGA-1", "seed-reader", "loadgen/1 measured 7 loadgen-route-cost/references-to"},
+		{"1 cli agent GET /api/v2/references?from={key_ref}", "/api/v2/references?from=dispatch%3A%2F%2FLGA-1", "", "loadgen/1 measured 7 loadgen-route-cost/references-from"},
+		{"1 browser person GET /api/v2/issues/{key} trees", "/api/v2/issues/LGA-1", "seed-reader", "loadgen/1 measured 7"},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
 			mix, err := parseRouteMix("test", tc.line)
@@ -304,7 +302,7 @@ func TestRouteRequestsKeepWindowCostAndTreeHeaders(t *testing.T) {
 				t.Fatal(err)
 			}
 			rt := mix.Routes[0]
-			client := &api{base: "http://dispatch.example", token: "synthetic-token", client: &http.Client{Transport: apiTestTransport(func(r *http.Request) (*http.Response, error) {
+			client := &api{base: "http://dispatch.example", token: "synthetic-token", client: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodGet || r.URL.RequestURI() != tc.path || r.UserAgent() != tc.agent || r.Header.Get("X-Dispatch-User") != tc.person {
 					t.Errorf("request %s %s: headers %v", r.Method, r.URL, r.Header)
 				}

@@ -110,6 +110,9 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	if err := l.Observe(context.Background(), "push", push); err != nil {
 		t.Fatal(err)
 	}
+	if err := l.WorkPushes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {
 		r, _ := readRecord(t, b, p)
 		if due := r.Due(l.now()); due != want {
@@ -521,7 +524,7 @@ func TestACopyOnItsFormIsTheAgentSubjectsCopy(t *testing.T) {
 // in one ERROR line and leaves the queue, so the copies behind it are stored, each once.
 func TestTheQueueGoesOnBehindACopyItsFormCannotName(t *testing.T) {
 	t.Parallel()
-	unnamed := PullRequest{Owner: "acme", Repo: "widgets\x00", Number: "7"}
+	unnamed := PullRequest{Owner: "acme", Repo: "widgets", Number: "07"}
 	const session = "ses:unnameable"
 	l, b, agent := newTestListener(staticSubscribers{testPR: {"s1", session, "s3"}, unnamed: {"s4"}})
 	logs, forms := &logtest.Buffer{}, &formStream{}
@@ -555,7 +558,7 @@ func TestTheQueueGoesOnBehindACopyItsFormCannotName(t *testing.T) {
 			ended[[2]any{record["pull_request"], record["session_id"]}]++
 		}
 	}
-	if want := map[[2]any]int{{"cybermonklabs/legion#6058", session}: 1, {"acme/widgets\x00#7", "s4"}: 1}; !maps.Equal(ended, want) {
+	if want := map[[2]any]int{{"cybermonklabs/legion#6058", session}: 1, {"acme/widgets#07", "s4"}: 1}; !maps.Equal(ended, want) {
 		t.Errorf("the ERROR lines name %v, want %v:\n%s", ended, want, logs.String())
 	}
 	for _, p := range []PullRequest{testPR, unnamed} {

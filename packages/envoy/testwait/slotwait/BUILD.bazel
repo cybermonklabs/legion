@@ -7,5 +7,6 @@ go_library(
     visibility = [
         "//bazel/go/testdata/wrapped:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/store/storetest:__pkg__",
     ],
 )

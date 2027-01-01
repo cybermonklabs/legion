@@ -3,8 +3,12 @@
 # must fail: TestNotedLossRangesNeedEveryNumberAndJoinOnlyAtTheirBound
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -210,3 +210,3 @@
- 		if a.From < b.From {
--			return -1
-+			return 1
- 		}
+@@ -276,7 +276,7 @@
+ }
+ 
+ func joinTouchingRanges(ranges []NumberRange) []NumberRange {
+-	slices.SortFunc(ranges, func(a, b NumberRange) int { return cmp.Compare(a.From, b.From) })
++	slices.SortFunc(ranges, func(a, b NumberRange) int { return cmp.Compare(b.From, a.From) })
+ 	n := 0
+ 	for _, next := range ranges {
+ 		if n != 0 && (next.From <= ranges[n-1].To || next.From-1 == ranges[n-1].To) {

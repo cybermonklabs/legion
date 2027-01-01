@@ -4,7 +4,7 @@
 # must fail: TestTheVerifierRefuses/reader-purge-import
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -367,7 +367,7 @@
+@@ -353,7 +353,7 @@
  			j.refuse(RuleReaderAccount, o.account, occupantName(o.Occupant), "a diagnostic reader sits in a store account")
  		}
  	}
@@ -13,8 +13,8 @@
  	notificationsReader := natslayout.ReaderAccount(j.holder(bus.Stream))
  	readers := j.readerAccounts()
  	names := make([]string, 0, len(readers))
-@@ -384,8 +384,6 @@
- 				j.refuse(RuleReaderAccount, name, i.Subject, "a reader imports it under %s: no reader import carries a mapping", i.Alias)
+@@ -368,8 +368,6 @@
+ 			switch {
  			case slices.Contains(stepDowns, i.Subject) && name != notificationsReader:
  				j.refuse(RuleReaderAccount, name, i.Subject, "a step-down pattern in a reader other than %s", notificationsReader)
 -			case !slices.Contains(reads, i.Subject) && !slices.Contains(stepDowns, i.Subject):

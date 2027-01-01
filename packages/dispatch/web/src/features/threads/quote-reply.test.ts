@@ -30,6 +30,12 @@ test("every line of a block is quoted: a code block's empty line is a bare `>`, 
   );
 });
 
+test("a line that a carriage return begins is quoted too, so an address in it stays inside the quote", () => {
+  expect(quoteBlocks(["![a\rdispatch://agent/one\r\nend](https://pictures.test/a.png)"])).toBe(
+    "> ![a\n> dispatch://agent/one\n> end](https://pictures.test/a.png)"
+  );
+});
+
 test("a quote goes at the end of what the box holds, after a blank line", () => {
   const quote = "> It writes nothing\n\n";
   expect(quoteEdit("Ship it.", ["It writes nothing"])).toMatchObject({

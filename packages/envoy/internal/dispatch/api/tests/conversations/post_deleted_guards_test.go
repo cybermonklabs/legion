@@ -4,15 +4,18 @@ package conversations_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -151,7 +154,7 @@ func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *te
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An answer that goes again", "before")
-	session := apitest.SessionActor()
+	session, another := apitest.SessionActor(), map[string]any{"kind": "session", "id": "session-another"}
 	target := "session:" + session["id"].(string)
 	exec := func(statement string, args ...any) {
 		t.Helper()
@@ -206,10 +209,7 @@ func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *te
 			if again["id"] != stored["id"] || again["body"] != "The second one." {
 				t.Errorf("the answer that went again got %v, want the stored %v", again, stored)
 			}
-			another := send(t, id, "", "body", "The second one.", map[string]any{"kind": "session", "id": "session-another"})
-			if code, _ := testserver.RefusalOf(t, another); another.Code != http.StatusForbidden || code != "REPLY_FORBIDDEN" {
-				t.Errorf("another session's answer: status=%d body=%s, want 403 REPLY_FORBIDDEN", another.Code, another.Body.String())
-			}
+			refusedAsDeleted(t, "another session's answer", send(t, id, "", "body", "The second one.", another))
 		})
 		t.Run("an error report on "+route.path, func(t *testing.T) {
 			id := route.sent(t)
@@ -220,6 +220,7 @@ func TestAStoredAnswerThatGoesAgainAfterItsPostIsDeletedIsAnsweredAsStored(t *te
 				t.Errorf("the error report that went again got %v, want the failed attempt", again)
 			}
 			refusedAsDeleted(t, "a first answer after the error report", send(t, id, "", "body", "The second one.", session))
+			refusedAsDeleted(t, "another session's error report", send(t, id, "", "error", "the host is gone", another))
 		})
 		t.Run("a first answer on "+route.path, func(t *testing.T) {
 			id := route.sent(t)
@@ -263,6 +264,25 @@ func TestAReplyIsRefusedByADeleteThatCommitsWhileItWaitsForTheOwnerLock(t *testi
 			}
 		})
 	apitest.HoldWriterBehindOwnerLock(t, "POST /api/v1/messages/{id}/reply (replyMessage)", write)
+}
+
+func TestAReplyWhoseSessionUseOutlastsItsLimitIsFoundBehindTheOwnerLock(t *testing.T) {
+	t.Parallel()
+	write := testserver.SessionReplyWrite(t,
+		func(t *testing.T, answer *httptest.ResponseRecorder, _ testserver.ItemRowFixture, _ string) {
+			apitest.WantStatus(t, "the reply once the owner lock was released", answer, http.StatusCreated)
+		}, nil)
+	apitest.SeedExec(t, write.Database, "a use of a session that outlasts its limit", fmt.Sprintf(`
+		create function test_slow_use() returns trigger language plpgsql as
+			$$ begin perform pg_sleep(%f); return new; end $$;
+		create trigger test_slow_use before insert on agent_sessions
+			for each row execute function test_slow_use();
+	`, (core.SessionUseTimeoutForTest+time.Second/2).Seconds()))
+	before := write.Pid()
+	apitest.HoldWriterBehindOwnerLock(t, "POST /api/v1/messages/{id}/reply (replyMessage)", write)
+	if write.Pid() == before {
+		t.Fatalf("the use of the session closed no connection: the reply stayed on backend %d, so this shows nothing", before)
+	}
 }
 
 func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {

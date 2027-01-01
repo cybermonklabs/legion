@@ -1,7 +1,9 @@
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import type { HostRecord } from "@legion/envoy-client/host/records";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { savedLists, takenRemovals } from "@legion/envoy-client/test/harness-invariants";
 import {
   createScheduler,
   currentProcess,
@@ -9,7 +11,11 @@ import {
   type ScheduledProcess,
   type Scheduler,
 } from "@legion/envoy-client/test/harness-scheduler";
-import type { ListenerModel } from "@legion/envoy-client/test/listener-model";
+import {
+  createRelayedMail,
+  type ListenerModel,
+  type RelayedMail,
+} from "@legion/envoy-client/test/listener-model";
 import { TEST_STREAM_ID } from "@legion/envoy-client/test/subscribe-answer";
 import { hostRecordsFromEntry } from "@legion/pi-shared/dispatch-user-turn";
 import { ENVOY_PLUGIN_INTERFACE_KEY, envoyPluginInterface } from "@legion/pi-shared/interface";
@@ -19,24 +25,30 @@ import type { EnvoyModule } from "./envoy-module";
 import {
   createPi,
   followedTopics,
+  letPlainTimersRun,
   type PiFixture,
   rowShutdown,
   sessionContext,
   setNatsConnectForTests,
 } from "./extension-harness";
 import { responseWithRegistration, rowFetch, standInFetch } from "./listener-stand-in";
-import { createProcessNats, type ProcessNats } from "./process-nats";
+import { createProcessNats, type ProcessNats, pushTo, type RelayedFrame } from "./process-nats";
 import type { SessionContext, TestPi, ToolResult } from "./stand-in-host";
 
+function recordsIn(entries: readonly unknown[]): readonly HostRecord[] {
+  return entries.flatMap((entry) => (hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]);
+}
+
 export function savedIn(entries: readonly unknown[]): SavedFollows {
-  return savedFollows({
-    records: entries.flatMap((entry) =>
-      ((hostRecordsFromEntry(entry) ?? []) as readonly HostRecord[]).map((record) => ({
-        raw: "",
-        record,
-      }))
-    ),
-  });
+  return savedFollows({ records: recordsIn(entries).map((record) => ({ raw: "", record })) });
+}
+
+export function savedListsIn(entries: readonly unknown[]): readonly LedgerState[] {
+  return savedLists(recordsIn(entries));
+}
+
+export function takenRemovalsIn(entries: readonly unknown[]): readonly string[] {
+  return takenRemovals(recordsIn(entries));
 }
 
 function writtenLine(event: unknown): object {
@@ -53,25 +65,29 @@ function relay(
   frame: Readonly<Record<string, unknown>>
 ): void {
   const sessionID = host.context.sessionManager.getSessionId();
-  const subscription = host.process.nats.subscription(deliverSubject(sessionID));
+  const subject = deliverSubject(sessionID);
+  const subscription = host.process.nats.subscription(subject);
   if (subscription === undefined) throw new Error(`${host.process.name} has no relay`);
-  subscription.push(
-    JSON.stringify({
-      event_id: label,
-      source_event_id: label,
-      issued_at: 1,
-      payload_summary: label,
-      trace_id: `trace-${label}`,
-      ...frame,
-    }),
-    `_INBOX.${label}`,
+  host.process.mail.send(
+    subject,
     {
-      [RelayHeader.subject]: String(frame.topic),
-      [RelayHeader.streamSeq]: String(seq),
-      [RelayHeader.streamID]: TEST_STREAM_ID,
-      [RelayHeader.delivered]: "1",
-      [RelayHeader.storedAt]: new Date(storedAt).toISOString(),
-    }
+      data: JSON.stringify({
+        event_id: label,
+        source_event_id: label,
+        issued_at: 1,
+        payload_summary: label,
+        trace_id: `trace-${label}`,
+        ...frame,
+      }),
+      reply: `_INBOX.${label}`,
+      headers: {
+        [RelayHeader.subject]: String(frame.topic),
+        [RelayHeader.streamSeq]: String(seq),
+        [RelayHeader.streamID]: TEST_STREAM_ID,
+        [RelayHeader.storedAt]: new Date(storedAt).toISOString(),
+      },
+    },
+    pushTo(subscription)
   );
 }
 
@@ -139,6 +155,16 @@ export async function takeFrame(scheduler: Scheduler, { process }: PiHost): Prom
   await scheduler.take(frame?.id ?? `no queued frame of ${process.name}`);
 }
 
+export async function takeEveryFrame(scheduler: Scheduler, { process }: PiHost): Promise<void> {
+  for (;;) {
+    const frame = scheduler
+      .choices()
+      .find((choice) => choice.kind === "frame" && choice.process === process.name);
+    if (frame === undefined) return;
+    await scheduler.take(frame.id);
+  }
+}
+
 export async function takeDueTimers(scheduler: Scheduler, process: string): Promise<string[]> {
   const fired: string[] = [];
   for (;;) {
@@ -166,6 +192,7 @@ type GlobalStores = Record<symbol, unknown>;
 
 interface SimProcess extends ScheduledProcess {
   readonly nats: ProcessNats;
+  readonly mail: RelayedMail<RelayedFrame>;
 }
 
 export interface PiHost {
@@ -174,9 +201,14 @@ export interface PiHost {
   readonly pi: TestPi;
   readonly context: SessionContext;
   readonly handle: (event: string, payload?: unknown) => Promise<unknown>;
-  readonly tool: (name: string, params: Record<string, unknown>) => Promise<ToolResult>;
+  readonly tool: (
+    name: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal
+  ) => Promise<ToolResult>;
   readonly followed: () => Promise<readonly string[]>;
-  readonly visit: (sessionID: string, reason: "new" | "resume") => Promise<unknown>;
+  readonly session: () => string;
+  readonly visit: (sessionID: string, reason: "new" | "resume" | "fork") => Promise<unknown>;
   readonly shutdown: () => Promise<unknown>;
 }
 
@@ -222,6 +254,7 @@ export function useSimProcesses(
   options: { readonly seed: number }
 ): SimProcesses {
   const scheduler = createScheduler({ seed: options.seed, listener });
+  letPlainTimersRun();
   const globals = globalThis as unknown as GlobalStores;
   const outside: Stores = new Map(ROUTED_STORES.map((key) => [key, globals[key]]));
   const simulated = new Map<
@@ -242,6 +275,7 @@ export function useSimProcesses(
       },
     });
   }
+  const mail = createRelayedMail<RelayedFrame>();
   const outsideFetch = rowFetch();
   globalThis.fetch = standInFetch((input, init) => {
     const own = running();
@@ -269,7 +303,7 @@ export function useSimProcesses(
 
   const start: SimProcesses["start"] = (name, started) => {
     const scheduled = scheduler.start(name, started);
-    const process: SimProcess = { ...scheduled, nats: createProcessNats(scheduled) };
+    const process: SimProcess = { ...scheduled, nats: createProcessNats(scheduled, mail), mail };
     simulated.set(name, {
       process,
       stores: new Map(),
@@ -285,17 +319,19 @@ export function useSimProcesses(
     { sessionID, entries, controller, sessionFile }
   ) => {
     const fixture = createPi();
-    const transcripts = new Map<string, unknown[]>([[sessionID, entries]]);
+    const transcripts = new Map<string, unknown[]>([[sessionID, [...entries]]]);
     const contexts = new Map<string, SessionContext>();
     let current = sessionID;
     const write = (entry: object): void => {
       const own = transcripts.get(current);
       if (!process.alive() || own === undefined) return;
-      own.push({
-        id: `line-${current}-${own.length}`,
+      const line = {
+        id: `line-${current}-${current === sessionID ? entries.length : own.length}`,
         timestamp: new Date().toISOString(),
         ...entry,
-      });
+      };
+      own.push(line);
+      if (current === sessionID) entries.push(line);
     };
     const pi: TestPi = {
       ...fixture.pi,
@@ -353,12 +389,13 @@ export function useSimProcesses(
       pi,
       context: contextOf(sessionID),
       handle,
-      tool: (name, params) =>
+      tool: (name, params, signal) =>
         process.run(() => {
           const found = fixture.tools.find((tool) => tool.name === name);
           if (found === undefined) throw new Error(`${process.name} registered no tool ${name}`);
-          return found.execute("", params, undefined, undefined, contextOf(current));
+          return found.execute("", params, signal, undefined, contextOf(current));
         }),
+      session: () => current,
       followed: () => process.run(() => followedTopics(fixture.tools, contextOf(current))),
       visit: async (session, reason) => {
         await handle("session_before_switch", { reason });

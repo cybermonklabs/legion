@@ -7,19 +7,21 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Sight: routing.SightOpenOnly,
 		Description: "Stop the turn named by turn_id under the same caller rules as sending the session a message. " +
 			"Answers 200 with the turn_id and outcome. A stopped answer includes withdrawn, the IDs of the recorded " +
 			"withdrawals, possibly empty. A cannot_stop answer includes the session's reason. A session with no " +
 			"responder, a timed-out answer or an invalid answer is 409 AGENT_NO_ANSWER with cause no_responder, " +
-			"timeout or unreadable, respectively: no_responder when no session listened or the caller may not see the session, so nothing stopped, " +
+			"timeout or unreadable, respectively: no_responder when no session listened or the caller may not see the session when the stop is sent, so nothing stopped, " +
 			"timeout when the session did not answer in time, and unreadable when it answered with a frame the " +
-			"route cannot read. On timeout, the turn may still stop, and the live view says so for timeout and " +
+			"route cannot read. Dispatch asks again after the wait whether the caller may see the session. A caller who " +
+			"no longer may gets no_responder, and there the turn may have stopped. On timeout, the turn may still stop, and the live view says so for timeout and " +
 			"unreadable alike. While serving, Dispatch " +
 			"accepts valid late answers for up to one minute after the timeout, without changing the HTTP answer, " +
 			"and records their withdrawals. Shutdown cancels late collection and recording. An unconfigured or " +
@@ -52,13 +54,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"HTTP result.",
 		Handler:     (&Server{Server: s}).createAgentInterrupt,
 		GoingExempt: "the stop belongs to the live view, not the command bar's graph operations",
-		Resource:    "interrupts", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: agentInterruptInput{}},
+		Resource:    "interrupts", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: agentInterruptInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentInterruptResponse{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: agentInterruptNoAnswerResponse{}}},
 		},
-		Scope: core.ScopeSessionForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeSession, SessionPath: "session_id",
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.InterruptSessionNotUUID, Code: apicode.SessionIDInput},

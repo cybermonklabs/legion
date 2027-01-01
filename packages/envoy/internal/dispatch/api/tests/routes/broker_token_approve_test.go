@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -28,7 +29,7 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 	"POST /api/v2/machine-login-lookups":              nil,
-	"POST /api/v2/members/{email}/passkey-links":      nil,
+	"PATCH /api/v2/people/{email}":                    nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
@@ -84,8 +85,8 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 						}
 					}
 					var payload any = body
-					if strings.HasSuffix(target, "/passkey-links") {
-						payload = nil
+					if route.Pattern == "/api/v2/people/{email}" {
+						payload = map[string]any{"passkey_link": map[string]any{}}
 					}
 					kind.record.RecordID, kind.record.State = kind.id, "pending"
 					broker.BodyByRoute["POST /v1/machine-logins/lookup"] = apitest.AsJSON(t, kind.record)
@@ -133,7 +134,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 		if _, listed := credentialCreationRows[name]; listed {
 			continue
 		}
-		if api.CallerRuleAuthForTest(route.Caller) == "sign-in" {
+		if requestkit.CallerRuleAuthForTest(route.Caller) == "sign-in" {
 			t.Run("sign-in only "+name, func(t *testing.T) {
 				response := rig.Serve(caller.Presenting(t, route.Method, apitest.RouteProbePath(route.Pattern), token, testserver.ApproveProbeBody(t, route)))
 				if refused, code := testserver.AuthRefusal(response, route.Caller); !refused || code != "403 "+apicode.OAuthScopeRequired.V1Name() {

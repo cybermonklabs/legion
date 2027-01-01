@@ -6,7 +6,8 @@ import { CopyButton } from "../../components/CopyButton";
 import { heldField } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedNote } from "../writes/keyed-write";
+import { useKeyedWrite } from "../writes/useKeyedWrite";
 
 export function PasskeyLinkForm(): ReactNode {
   const queryClient = useQueryClient();
@@ -20,7 +21,7 @@ export function PasskeyLinkForm(): ReactNode {
     inline: true,
     mutationKey,
     label: (recipient: string) => `Passkey link for ${recipient}`,
-    method: "POST",
+    method: "PATCH",
     write: (recipient, bounds) => api.createPasskeyLink(recipient, bounds),
     onSettled: () => guard.release(),
   });

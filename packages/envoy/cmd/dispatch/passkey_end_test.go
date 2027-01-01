@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +23,8 @@ const passkeyMaintenanceSweepInterval = 2 * time.Second
 
 const passkeyRecheckOnlySweepInterval = time.Hour
 
-var maintenancePassRow = "suggestion-outcomes/" + strconv.FormatInt(passkeyMaintenanceSweepInterval.Nanoseconds(), 10)
+// passkeySweepPassRow is the duty pass of the delivery-resume loop, whose passes run the passkey sweep.
+var passkeySweepPassRow = duty.PassKey(conversations.DeliveryResumeLease, passkeyMaintenanceSweepInterval)
 
 func sweepEvery(interval time.Duration) map[string]string {
 	return map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": interval.String()}
@@ -36,7 +38,7 @@ func TestAWorkspaceAddressGetsNoPasskeyLink(t *testing.T) {
 			h.createProject(t, "INVITED", passkeyAdmin)
 			const email = "listed@example.com"
 			h.invite(t, "INVITED", email)
-			answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPost, passkeyLinkPath(email), "{}", h.admin, "", uuid.NewString())
+			answer := passkeyRequest(t, h.process, passkeyOrigin, http.MethodPatch, personPath(email), passkeyLinkBody, h.admin, "", uuid.NewString())
 			requirePasskeyStatus(t, answer, http.StatusConflict, "PASSKEY_LINK_WORKSPACE_EMAIL")
 			if links := h.count(t, "passkey_links", email); links != 0 {
 				t.Fatalf("the refusal wrote %d links, want none", links)
@@ -169,7 +171,7 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		requirePasskeyStatus(t, answer, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE")
 		answer = passkeyRequest(t, h.process, passkeyOrigin, http.MethodGet, "/api/v2/me", "", session, "", "")
 		requirePasskeyStatus(t, answer, http.StatusServiceUnavailable, "MEMBERSHIP_UNREADABLE")
-		h.awaitMaintenancePasses(t, 3)
+		h.awaitPasskeySweepPasses(t, 3)
 		passkeys, confirmed, got := h.count(t, "passkeys", email), h.confirmedAt(t, email), h.generation(t, email)
 		if passkeys != 1 || confirmed != lapsed || got != generation {
 			t.Fatalf("while the invitations could not be read the account went to %d passkeys, confirmation %q (was %q) and generation %d (was %d); want each unchanged",
@@ -193,7 +195,7 @@ func TestRemovingThePersonFromTheListEndsTheirPasskeySessionWithinAnHour(t *test
 		h.awaitPasskeysDeleted(t, email)
 		h.requireEnded(t, email, generation)
 		ended := h.endedAccount(t, email)
-		h.awaitMaintenancePasses(t, 3)
+		h.awaitPasskeySweepPasses(t, 3)
 		if after := h.endedAccount(t, email); after != ended {
 			t.Fatalf("later sweep passes changed the ended account:\nbefore %+v\nafter  %+v", ended, after)
 		}
@@ -256,7 +258,7 @@ func TestNoPasskeySignInForAWorkspaceEmail(t *testing.T) {
 		h.awaitPasskeysDeleted(t, joinedEmail)
 		google := signInWithGoogle(t, h.process, h.issuer, joinedEmail, "joined.example")
 		generation := h.generation(t, joinedEmail)
-		h.awaitMaintenancePasses(t, 3)
+		h.awaitPasskeySweepPasses(t, 3)
 		if person := readPasskeyWhoami(t, h.process, passkeyOrigin, google); person.Login != joinedEmail {
 			t.Fatalf("the Google session after later sweeps is %+v, want %s", person, joinedEmail)
 		}
@@ -282,7 +284,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		generation := h.generation(t, email)
 		for _, caller := range h.refusedAdminCallers(t, "INVITED") {
 			t.Run(caller.name, func(t *testing.T) {
-				answer := caller.send(t, http.MethodDelete, passkeysPath(email))
+				answer := caller.send(t, http.MethodPatch, personPath(email))
 				requirePasskeyStatus(t, answer, caller.status, caller.code)
 				if passkeys, got := h.count(t, "passkeys", email), h.generation(t, email); passkeys != 1 || got != generation {
 					t.Fatalf("the refused deletion left %d passkeys and generation %d, want 1 and %d", passkeys, got, generation)
@@ -290,7 +292,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 			})
 		}
 		h.requireMember(t, session, email, "restricted")
-		h.write(t, http.MethodDelete, passkeysPath(email), nil, http.StatusNoContent)
+		h.deletePasskeys(t, email)
 		if passkeys := h.count(t, "passkeys", email); passkeys != 0 {
 			t.Fatalf("the admin's deletion left %d passkeys", passkeys)
 		}
@@ -301,7 +303,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		const email = "deleted@outside.example"
 		invited(t, h, email)
 		device, _ := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
-		h.write(t, http.MethodDelete, passkeysPath(email), nil, http.StatusNoContent)
+		h.deletePasskeys(t, email)
 		begin, ceremony := beginPasskey(t, h.process, passkeyOrigin, "login", "{}")
 		requirePasskeyRefusal(t, finishPasskey(t, h.process, passkeyOrigin, "login", device.assert(t, begin.body), ceremony),
 			http.StatusUnauthorized, "PASSKEY_UNKNOWN")
@@ -333,7 +335,9 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		if who := readPasskeyWhoami(t, other, passkeyOrigin, signedIn); who.Login != email {
 			t.Fatalf("the second process identified %q before deletion, want %q", who.Login, email)
 		}
-		h.write(t, http.MethodDelete, passkeysPath(email), nil, http.StatusNoContent)
+		if !h.deletePasskeys(t, email) {
+			t.Fatal("the deletion answered logins_ended false, and it ended the person's sessions")
+		}
 		for _, session := range []*http.Cookie{enrolled, signedIn} {
 			answer := passkeyRequest(t, other, passkeyOrigin, http.MethodGet, "/auth/whoami", "", session, "", "")
 			requirePasskeyStatus(t, answer, http.StatusUnauthorized, "NO_IDENTITY")
@@ -350,7 +354,7 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		const email = "lost@outside.example"
 		invited(t, h, email)
 		lost, _ := h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
-		h.write(t, http.MethodDelete, passkeysPath(email), nil, http.StatusNoContent)
+		h.deletePasskeys(t, email)
 		link := h.makeLink(t, email, passkeyOrigin)
 		begin, _ := beginPasskey(t, h.process, passkeyOrigin, "register", enrollmentBody(t, link))
 		if options := readCeremonyOptions(t, begin.body); len(options.PublicKey.ExcludeCredentials) != 0 {
@@ -377,10 +381,26 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		if keys := h.count(t, "passkeys", counted); keys != 2 {
 			t.Fatalf("before deletion: stored %d keys, want 2", keys)
 		}
-		h.write(t, http.MethodDelete, passkeysPath(counted), nil, http.StatusNoContent)
+		h.deletePasskeys(t, counted)
 		if keys := h.count(t, "passkeys", counted); keys != 0 {
 			t.Fatalf("after deletion: stored %d keys, want 0", keys)
 		}
+	})
+
+	t.Run("unused_links_stay", func(t *testing.T) {
+		h := newPasskeyHarness(t)
+		const email = "pending@outside.example"
+		invited(t, h, email)
+		h.enroll(t, email, h.makeLink(t, email, passkeyOrigin), passkeyOrigin)
+		pending := h.makeLink(t, email, passkeyOrigin)
+		if !h.deletePasskeys(t, email) {
+			t.Fatal("the deletion of a confirmed passkey account answered logins_ended false")
+		}
+		if links := h.unusedLinks(t, email); links != 1 {
+			t.Fatalf("the deletion left %d unused links, want the pending one", links)
+		}
+		_, session := h.enroll(t, email, pending, passkeyOrigin)
+		h.requireMember(t, session, email, "restricted")
 	})
 
 	t.Run("member_kind_writes_keep_the_passkeys", func(t *testing.T) {
@@ -447,24 +467,40 @@ func TestAnAdminDeletesAnEmailsPasskeys(t *testing.T) {
 		h.invite(t, "INVITED", again)
 		session := signInWithGoogle(t, h.process, h.issuer, google, "example.com")
 		generation := h.generation(t, google)
-		h.write(t, http.MethodDelete, passkeysPath(google), nil, http.StatusNoContent)
+		if h.deletePasskeys(t, google) {
+			t.Error("deleting the passkeys of an email that holds none answered logins_ended true")
+		}
 		if got := h.generation(t, google); got != generation {
 			t.Fatalf("deleting the passkeys of an email that holds none moved its generation from %d to %d", generation, got)
 		}
 		h.requireMember(t, session, google, "full")
 
 		h.enroll(t, again, h.makeLink(t, again, passkeyOrigin), passkeyOrigin)
-		h.write(t, http.MethodDelete, passkeysPath(again), nil, http.StatusNoContent)
+		h.deletePasskeys(t, again)
 		deleted := h.generation(t, again)
-		h.write(t, http.MethodDelete, passkeysPath(again), nil, http.StatusNoContent)
+		if h.deletePasskeys(t, again) {
+			t.Error("a second deletion answered logins_ended true")
+		}
 		if got := h.generation(t, again); got != deleted {
 			t.Fatalf("a second deletion moved the generation from %d to %d, want it kept", deleted, got)
 		}
 	})
 }
 
-func passkeysPath(email string) string {
-	return "/api/v2/members/" + url.PathEscape(email) + "/passkey-set"
+// deletePasskeys sends passkeys null, which deletes the email's passkeys, and answers whether its
+// sessions ended.
+func (h *passkeyHarness) deletePasskeys(t *testing.T, email string) bool {
+	t.Helper()
+	answer := h.write(t, http.MethodPatch, personPath(email), map[string]any{"passkeys": nil}, http.StatusOK)
+	var person struct {
+		Email       string          `json:"email"`
+		LoginsEnded bool            `json:"logins_ended"`
+		PasskeyLink json.RawMessage `json:"passkey_link"`
+	}
+	if err := json.Unmarshal(answer.body, &person); err != nil || person.Email != email || person.PasskeyLink != nil {
+		t.Fatalf("passkeys null answered %s, want the email %s and no link (%v)", answer, email, err)
+	}
+	return person.LoginsEnded
 }
 
 func (h *passkeyHarness) requireEnded(t *testing.T, email string, generation int64) {
@@ -512,25 +548,25 @@ func (h *passkeyHarness) endedAccount(t *testing.T, email string) endedAccount {
 	return ended
 }
 
-func (h *passkeyHarness) maintenanceBoundary(t *testing.T) time.Time {
+func (h *passkeyHarness) passkeySweepBoundary(t *testing.T) time.Time {
 	t.Helper()
 	var boundary time.Time
 	err := h.database.Pool.QueryRow(testwait.Context(t), `select boundary from duty_passes where lease = $1 and period_ns = $2`,
-		maintenancePassRow, passkeyMaintenanceSweepInterval.Nanoseconds()).Scan(&boundary)
+		passkeySweepPassRow, passkeyMaintenanceSweepInterval.Nanoseconds()).Scan(&boundary)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}
 	}
 	if err != nil {
-		t.Fatalf("read the maintenance loop's recorded pass: %v", err)
+		t.Fatalf("read the passkey sweep loop's recorded pass: %v", err)
 	}
 	return boundary
 }
 
-func (h *passkeyHarness) awaitMaintenancePasses(t *testing.T, advances int) {
+func (h *passkeyHarness) awaitPasskeySweepPasses(t *testing.T, advances int) {
 	t.Helper()
-	last, seen := h.maintenanceBoundary(t), 0
-	testwait.Until(t, fmt.Sprintf("%d recorded maintenance passes", advances), func() (string, bool) {
-		if boundary := h.maintenanceBoundary(t); boundary.After(last) {
+	last, seen := h.passkeySweepBoundary(t), 0
+	testwait.Until(t, fmt.Sprintf("%d recorded passkey sweep passes", advances), func() (string, bool) {
+		if boundary := h.passkeySweepBoundary(t); boundary.After(last) {
 			last, seen = boundary, seen+1
 		}
 		return fmt.Sprintf("%d of %d advances, the last to %s", seen, advances, last), seen >= advances
