@@ -32,7 +32,7 @@ func retiredMergeBotCISetting(t *testing.T) {
 
 func retiredMergeBotStacksSetting(t *testing.T) {
 	requireRetiredSettingWarning(t, "DISPATCH_MERGE_BOT_STACKS", "widgets,ACME/Widgets,acme/widgets",
-		"the merge bot takes every stack, and right before it merges a chain of pull requests made by hand, it makes the chain a GitHub stack")
+		"the merge bot takes every stack, and in land mode it makes a chain of pull requests made by hand a GitHub stack before it merges the chain")
 }
 
 func requireRetiredSettingWarning(t *testing.T, name, value, replacement string) {
