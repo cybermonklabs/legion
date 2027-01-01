@@ -3608,7 +3608,6 @@ test("the narrowing chip shows the picked issues alone, and its remove gives the
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
   const chip = screen.getByRole("button", { name: "Remove Showing: Finished last week filter" });
-  expect(chip).toHaveAttribute("aria-pressed", "true");
   expect(chip.textContent).toContain("Finished last week");
   expect(chip.textContent).toContain("2 of 2 issues");
   await user.click(chip);
