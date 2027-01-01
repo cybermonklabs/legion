@@ -47,7 +47,7 @@ type versionWrite struct {
 	settlement       bool
 	places           settledPlaces
 	removals         func(tree *pmdoc.Node) error
-	deferBlockIndex  bool
+	index            indexPart
 	keptEditor       *model.Actor
 	staged           *stagedVersion
 	// kept for one release: decisions-step
@@ -462,24 +462,37 @@ func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID s
 			return nil, err
 		}
 	}
-	checks := checkBlockNodes(written.tree)
-	introduced := introducedCIChecks(checks, prior)
-	if err := refuseCICheckText(introduced); err != nil {
-		return nil, err
-	}
-	if err := refuseCheckBranches(checks, prior); err != nil {
-		return nil, err
-	}
-	if err := refuseBlockPointers(ctx, tx, artifactID, written.tree, prior, written.offsets); err != nil {
-		return nil, err
-	}
-	if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
-		return nil, err
-	}
-	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, written.tree, prior); err != nil {
+	if err := refuseWrittenBlocks(ctx, tx, artifactID, written.tree, prior, written.offsets); err != nil {
 		return nil, err
 	}
 	return excused, nil
+}
+
+// refuseWrittenBlocks holds the blocks that a write introduces to each rule for them. An owed index is answered
+// after every other refusal, since that answer asks for the same write again.
+func refuseWrittenBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
+	checks := checkBlockNodes(tree)
+	introduced := introducedCIChecks(checks, prior)
+	if err := refuseCICheckText(introduced); err != nil {
+		return err
+	}
+	if err := refuseCheckBranches(checks, prior); err != nil {
+		return err
+	}
+	owed, err := refuseBlockPointers(ctx, tx, artifactID, tree, prior, offsets)
+	if err != nil {
+		return err
+	}
+	if err := refuseCICheckBlocks(ctx, tx, artifactID, introduced); err != nil {
+		return err
+	}
+	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, tree, prior); err != nil {
+		return err
+	}
+	if owed != nil {
+		return owed
+	}
+	return nil
 }
 
 func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifactID string, before *pmdoc.Node, write *batchWrite, actor model.Actor, previous func() (string, error), fork func() (*crdt.Doc, error), err error) error {
@@ -581,9 +594,11 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			var invalidPrecondition *ErrInvalidPrecondition
 			var failedPrecondition *ErrPreconditionFailed
 			var answeredAsk *ErrAnsweredAskKept
+			var indexOwed *BlockIndexOwedError
 			if !isEditRefusal(checkErr) && !errors.Is(checkErr, pmdoc.ErrBlockPointer) && !errors.Is(checkErr, ErrDocSchema) &&
 				!errors.As(checkErr, &invalidAsk) && !errors.As(checkErr, &invalidPrecondition) &&
-				!errors.As(checkErr, &failedPrecondition) && !errors.As(checkErr, &answeredAsk) {
+				!errors.As(checkErr, &failedPrecondition) && !errors.As(checkErr, &answeredAsk) &&
+				!errors.As(checkErr, &indexOwed) {
 				return checkErr
 			}
 			*candidate.cause = checkErr
@@ -708,20 +723,59 @@ func joinedSchemaError(err error, start func() error) error {
 
 type pointerCallerKey struct{}
 
-func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context {
-	return context.WithValue(ctx, pointerCallerKey{}, caller)
+type pointerCaller struct {
+	actor  model.Actor
+	reader func(context.Context) (model.Actor, error)
 }
 
-func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
-	if err := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
+// Resolve the viewer only when an owed index could admit the pointer so malformed requests fail first.
+func WithPointerCaller(ctx context.Context, caller model.Actor, reader func(context.Context) (model.Actor, error)) context.Context {
+	return context.WithValue(ctx, pointerCallerKey{}, pointerCaller{actor: caller, reader: reader})
+}
+
+// BlockIndexOwedError refuses a new pointer that the block index does not admit, at a block of a
+// document whose newest version is not indexed. That version can hold the block, or hold it with
+// another type, so the same write can land later.
+type BlockIndexOwedError struct {
+	Document, Block string
+	Version         int
+}
+
+func (e *BlockIndexOwedError) Error() string {
+	return fmt.Sprintf("the server cannot check %s: version %d of %s is not in the block index", e.Block, e.Version, e.Document)
+}
+
+// refuseBlockPointers refuses each pointer that no index can make valid. owed is a pointer that an owed index can
+// still make valid.
+func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) (owed *BlockIndexOwedError, err error) {
+	refused := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsets, pointers, caller)
-	}); err != nil {
-		return err
+		caller, _ := ctx.Value(pointerCallerKey{}).(pointerCaller)
+		writing, found, err := refs.BlockTargets(ctx, tx, artifactID, address, offsets, pointers, caller.actor)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		indexed, err := markOwedTargets(ctx, tx, writing.Document, pointers, found, caller.reader)
+		if err != nil || !indexed {
+			return writing, found, err
+		}
+		// The pass can index a document between the read of its types and that of what it owes.
+		_, again, err := refs.BlockTargets(ctx, tx, artifactID, address, offsets, pointers, caller.actor)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		for nodeID, target := range found {
+			if target.Unsettled != nil {
+				again[nodeID] = target
+			}
+		}
+		return writing, again, nil
+	})
+	if refused != nil && !errors.As(refused, &owed) {
+		return nil, refused
 	}
 	if err := pmdoc.CheckRequirementNodes(tree, prior, func(ids []string) (string, map[string]bool, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
@@ -732,23 +786,66 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if err != nil {
 			return "", nil, err
 		}
-		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
-		readable, err := refs.ReadableIssues(ctx, tx, caller, ancestors)
+		caller, _ := ctx.Value(pointerCallerKey{}).(pointerCaller)
+		readable, err := refs.ReadableIssues(ctx, tx, caller.actor, ancestors)
 		if err != nil {
 			return "", nil, err
 		}
 		held, err := graphstore.RequirementsOfIssues(ctx, tx, append([]string{address.IssueKey}, readable...), ids)
 		return address.IssueKey, held, err
 	}); err != nil {
-		return err
+		return nil, err
 	}
-	return pmdoc.CheckIssueTies(tree, prior, func() (string, error) {
+	if err := pmdoc.CheckIssueTies(tree, prior, func() (string, error) {
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
 			return "", err
 		}
 		return address.IssueKey, nil
-	})
+	}); err != nil {
+		return nil, err
+	}
+	return owed, nil
+}
+
+// markOwedTargets marks each target that found does not admit and that an owed index can still give
+// its type. indexed says that such a target stands in a document that owes no index.
+func markOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, readerOf func(context.Context) (model.Actor, error)) (indexed bool, err error) {
+	if readerOf == nil {
+		// A write that the server makes for itself carries no caller, and nobody sends it again.
+		return false, nil
+	}
+	documents := map[string]refs.OwedBlock{}
+	for _, pointer := range pointers {
+		nodeID := text.TargetID(pointer.Target)
+		target, stands := found[nodeID]
+		// The written document's blocks are the write's own, so a type found there is final.
+		if !stands || target.Document == written || pointer.Admits(target) {
+			continue
+		}
+		owed, asked := documents[target.Document]
+		if !asked {
+			reader, err := readerOf(ctx)
+			if err != nil {
+				return false, err
+			}
+			var owes bool
+			if owed, owes, err = refs.OwedBlockNode(ctx, tx, reader, nodeID); err != nil {
+				return false, err
+			}
+			documents[target.Document] = owed
+			indexed = indexed || !owes
+		}
+		// A document that the caller may not see answers as one that does not exist. A retired one
+		// gets no index, so a retry would be refused for ever.
+		if owed.Seen && !owed.Retired {
+			target.Unsettled = &BlockIndexOwedError{
+				Document: owed.Node.Document, Block: refs.BlockRef(owed.Node.Document, pointer.Target.Block), Version: owed.Version,
+			}
+			found[nodeID] = target
+		}
+	}
+	return indexed, nil
 }
 
 func addressOfDocument(ctx context.Context, tx pgx.Tx, artifactID string) (refs.DocumentAddress, error) {
@@ -856,13 +953,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		if err != nil {
 			return seedWrite{}, err
 		}
-		if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
-			return seedWrite{}, err
-		}
-		if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(checkBlockNodes(seeded.tree), nil)); err != nil {
-			return seedWrite{}, err
-		}
-		if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
+		if err := refuseWrittenBlocks(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
 			return seedWrite{}, err
 		}
 		update, err := encodeDocumentTree(seeded.tree)
@@ -1615,13 +1706,19 @@ func documentBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, error) {
 
 func ReadStoredVersion(stored versions.Stored) (*pmdoc.Node, error) {
 	tree, err := stored.Tree()
-	if errors.Is(err, pmdoc.ErrUnknownElement) {
-		return nil, newerContent(err)
-	}
 	if err != nil {
-		return nil, err
+		return nil, StoredVersionError(err)
 	}
 	return tree, nil
+}
+
+// StoredVersionError is why a stored version does not read back. Where a newer build wrote the version, that is
+// ErrDocNewerContent.
+func StoredVersionError(err error) error {
+	if errors.Is(err, pmdoc.ErrUnknownElement) {
+		return newerContent(err)
+	}
+	return err
 }
 
 var versionBlockIDNamespace = uuid.MustParse("3bd9c1cc-463e-4926-b80f-547a64560898")
@@ -1840,6 +1937,10 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		return VersionResult{}, ErrIssueClosed
 	}
 	closedIssue := settles && !open
+	index := indexUnlessMuchChanged
+	if steps.restore || steps.wholeIndex { // kept for one release: decisions-step
+		index = indexWhole
+	}
 	result, err := s.writeVersionTx(ctx, tx, artifactID, rendered, actor, &versionWrite{
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
@@ -1847,6 +1948,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		steps:            steps, // kept for one release: decisions-step
 		closedIssue:      closedIssue,
 		settlement:       settles,
+		index:            index,
 		removals: func(tree *pmdoc.Node) error {
 			return holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, tree), capture.roomAuthors())
 		},
@@ -2443,6 +2545,7 @@ func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, 
 		authors:          actorSlice(capture.authors),
 		capture:          &capture,
 		docUpdateVersion: rendered.head,
+		index:            indexUnlessMuchChanged,
 		removals: func(tree *pmdoc.Node) error {
 			return holdRoomRemovals(ctx, tx, artifactID, roomReadTree(ctx, artifactID, tree), capture.roomAuthors())
 		},
@@ -2856,9 +2959,10 @@ func (s *Service) editedSinceVersion(ctx context.Context, artifactID string) (bo
 }
 
 type versionWriteResult struct {
-	version model.Version
-	changes model.ReferenceChanges
-	blocks  graphstore.Uncaused
+	version    model.Version
+	changes    model.ReferenceChanges
+	blocks     graphstore.Uncaused
+	leftBlocks bool // to the block-index pass
 }
 
 type stagedVersion struct {
@@ -2896,6 +3000,16 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return versionWriteResult{}, err
 	}
+	part := spec.index
+	if part == indexUnlessMuchChanged {
+		// The insert of a version owes the index too, so what the document owed is read before it.
+		ofEdit, err := s.indexPartOfEdit(ctx, tx, artifactID, rendered.offsets)
+		if err != nil {
+			return versionWriteResult{}, err
+		}
+		part = ofEdit
+	}
+
 	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs)
 	if err != nil {
 		return versionWriteResult{}, err
@@ -2903,7 +3017,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
+	index, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, part)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -2929,7 +3043,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 			ledger.recordVersion(artifactID, version, *spec.capture)
 		}
 	}
-	return versionWriteResult{version: version, changes: changes, blocks: blocks}, nil
+	return versionWriteResult{version: version, changes: index.changes, blocks: index.stated, leftBlocks: index.left}, nil
 }
 
 func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func(tree *pmdoc.Node) error) (stagedVersion, error) {
