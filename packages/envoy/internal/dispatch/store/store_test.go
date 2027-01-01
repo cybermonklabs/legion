@@ -402,6 +402,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"user_threads_login_thread_part",
 		"artifact_versions_without_words",
 		"comments_artifact_created",
+		"comments_check_in_report_due",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
