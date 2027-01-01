@@ -1,5 +1,6 @@
 import type { SessionListResult } from "@legion/contracts/envoy-native";
 import type { Facts } from "./facts";
+import type { Host } from "./host";
 import type { Seen } from "./judge";
 import { restoredTopics, startOwed } from "./restoration";
 import type { ListRequest } from "./types";
@@ -24,9 +25,10 @@ export interface Row {
 }
 
 /** @internal The answered lists of one row, whatever each answer was, and how many of them have gone so late that a pause can have
- * held them. Only an answer that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last
- * answer. */
+ * held them. No pause holds a list for a topic that none of the row has `asked` for, so its delay has another cause. Only an answer
+ * that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last answer. */
 export interface ListsInRow {
+  readonly asked: ReadonlySet<string>;
   readonly answers: number;
   readonly rests: number;
   readonly since: number | undefined;
@@ -53,7 +55,7 @@ export const NOT_OVERTAKEN: Overtaken = {
   isUnstored: false,
   known: new Set(),
   isFree: false,
-  inRow: { answers: 0, rests: 0, since: undefined },
+  inRow: { asked: new Set(), answers: 0, rests: 0, since: undefined },
 };
 
 const pauseOf = (tries: number): number =>
@@ -69,8 +71,13 @@ const hasToWait = (row: Row, now: number): boolean =>
 
 type Answered = Exclude<ListRequest, { readonly end: true }>;
 
+const isWhole = (request: ListRequest): boolean => !("end" in request) && request.whole;
+
+const topicsOf = (request: ListRequest): readonly string[] =>
+  "end" in request ? [] : [...request.add, ...request.remove];
+
 const isChange = (request: ListRequest): boolean =>
-  !("end" in request) && !request.whole && request.add.length + request.remove.length > 0;
+  !isWhole(request) && topicsOf(request).length > 0;
 
 const isQuestion = ({ add, remove, saved, start, whole }: Answered): boolean =>
   !start && !whole && add.length + remove.length + saved.length === 0;
@@ -102,10 +109,22 @@ export const answeredRow = ({ inRow, ...rest }: Overtaken, now: number): Overtak
   inRow: { ...inRow, answers: inRow.answers + 1, since: now },
 });
 
-const sentInRow = (row: ListsInRow, now: number): ListsInRow => ({
-  ...row,
-  rests: row.since !== undefined && now >= row.since + rowPauseOf(0) ? row.rests + 1 : row.rests,
-  since: undefined,
+const sentInRow = (row: ListsInRow, request: ListRequest, now: number): ListsInRow => {
+  const topics = topicsOf(request);
+  const isNew = !isWhole(request) && topics.some((topic) => !row.asked.has(topic));
+  const isLate = row.since !== undefined && now >= row.since + rowPauseOf(0);
+  return {
+    ...row,
+    asked: new Set([...row.asked, ...topics]),
+    rests: isLate && !isNew ? row.rests + 1 : row.rests,
+    since: undefined,
+  };
+};
+
+/** @internal What the host names for a whole list counts as asked for, also where no whole list goes out after it. */
+export const namedRow = ({ inRow, ...rest }: Overtaken, { changes }: Host): Overtaken => ({
+  ...rest,
+  inRow: { ...inRow, asked: new Set([...inRow.asked, ...changes.map(({ topic }) => topic)]) },
 });
 
 /** @internal No pause of these lists runs any more once one has gone out. One that carries no change may leave the pause of the change. */
@@ -115,7 +134,7 @@ export const sentRow = (
   now: number
 ): Overtaken => ({
   ...rest,
-  inRow: sentInRow(inRow, now),
+  inRow: sentInRow(inRow, request, now),
   changed: { ...changed, tries: waited(changed, now), since: undefined, isOnce: false },
   lost: isChange(request)
     ? { ...lost, since: undefined, isOnce: false }
