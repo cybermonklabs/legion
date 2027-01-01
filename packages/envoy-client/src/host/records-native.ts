@@ -18,6 +18,7 @@ export type NativeList = {
     readonly listSeq: string;
     readonly write: string;
     readonly cameBy?: string | undefined;
+    readonly untold?: readonly string[] | undefined;
   };
 };
 export type SessionPath = "native" | "relay";
@@ -109,7 +110,13 @@ const NativeListSchema = /* @__PURE__ */ lazySchema("NativeListSchema", () =>
       topics: z.array(text),
       leavesOut: z.array(z.object({ topic: text, what: z.array(text) }).passthrough()).optional(),
       at: z
-        .object({ logId: text, listSeq: digits, write: text, cameBy: digits.optional() })
+        .object({
+          logId: text,
+          listSeq: digits,
+          write: text,
+          cameBy: digits.optional(),
+          untold: z.array(text).optional(),
+        })
         .passthrough(),
     })
     .passthrough()
