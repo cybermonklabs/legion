@@ -40,8 +40,9 @@ tests end, and runs alone when it is the group's only parallel test.
 Such a scenario is medium, and the pull request's CI runs small tests, so the macro also writes
 `<name less _test>_groups_test`, a small test of the runner's checks alone (--guard): the same
 tagged-tests, the package's _test.go files, the groups and shard_count. It fails where a test
-that does not begin with t.Parallel is in no group, with a list or without one, so such a change
-fails the pull request, not the next run of the scenario on main.
+that does not begin with t.Parallel is in no group, with a list or without one, and where a group
+names a test that tagged-tests does not list for the tag, so such a change fails the pull
+request, not the next run of the scenario on main.
 
 No test depends on another having run, and no two write one directory.
 

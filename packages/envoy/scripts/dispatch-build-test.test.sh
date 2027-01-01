@@ -26,6 +26,11 @@ done
 EOF
 cat > "$work/tagged-tests" <<'EOF'
 #!/usr/bin/env bash
+if [[ $# == 3 && $1 == --tag && $2 == twobuild && $3 == packages/envoy/cmd/dispatch ]]; then
+  [[ -z ${TAGGED_REFUSED-} ]] || exit 1
+  echo "^(TestDedicated|TestLoneA|TestOther|TestPartner|TestSkipped)\$"
+  exit 0
+fi
 [[ $# == 4 && $1 == --tag && $2 == twobuild && $3 == --sequential && $4 == packages/envoy/cmd/dispatch ]] || exit 3
 [[ -z ${SEQUENTIAL_REFUSED-} ]] || exit 1
 printf '%s\n' ${SEQUENTIAL-}
@@ -250,7 +255,7 @@ guard_passes() {
 }
 
 guard_passes a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip \
-  "is in a group or the skip, and 3 shards leave 2 to the pool" \
+  "is in a group or the skip, each grouped name is one of its tests, and 3 shards leave 2 to the pool" \
   DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated+TestPartner SEQUENTIAL="TestDedicated TestPartner TestSkipped" \
   --guard 3 "${tagged[@]}" -- --test.skip '^(TestSkipped)$'
 
@@ -274,6 +279,17 @@ for unset_or_empty in "" DISPATCH_TWOBUILD_DEDICATED_TESTS=; do
   guard_passes "a-guard-with-$label-group-list-passes-when-no-test-is-sequential" "and 3 shards leave 3 to the pool" \
     ${unset_or_empty:+"$unset_or_empty"} --guard 3 "${tagged[@]}" --
 done
+
+code=0
+guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated,TestNeverBuilt SEQUENTIAL="TestDedicated" \
+  --guard 3 "${tagged[@]}" -- || code=$?
+expect_refusal a-guard-refuses-a-group-name-the-tag-does-not-declare 1 \
+  "DISPATCH_TWOBUILD_DEDICATED_TESTS names TestNeverBuilt, which no test of packages/envoy/cmd/dispatch tagged twobuild declares" "$code"
+
+code=0
+guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated TAGGED_REFUSED=1 --guard 3 "${tagged[@]}" -- || code=$?
+expect_refusal a-guard-refuses-when-tagged-tests-cannot-list-the-tag 1 \
+  "tagged-tests could not name the tests of packages/envoy/cmd/dispatch tagged twobuild" "$code"
 
 usage="usage: dispatch-build-test.sh"
 refuse() {

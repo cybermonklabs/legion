@@ -164,7 +164,25 @@ if [[ -n "$checked" ]]; then
     exit 1
   fi
   if [[ -n "$guard" ]]; then
-    echo "dispatch-build-test.sh: each test of $package tagged $tag that does not begin with t.Parallel is in a group or the skip, and $total shards leave $((total - count)) to the pool"
+    tag_tests=$("$tagged_tests" --tag "$tag" "$package") || {
+      echo "dispatch-build-test.sh: tagged-tests could not name the tests of $package tagged $tag" >&2
+      exit 1
+    }
+    tag_tests=${tag_tests#^(}
+    tag_tests=${tag_tests%)\$}
+    declare -A known=()
+    for name in ${tag_tests//|/ }; do
+      known[$name]=1
+    done
+    unknown=()
+    for name in ${dedicated//[,+]/ }; do
+      [[ -v known[$name] ]] || unknown+=("$name")
+    done
+    if ((${#unknown[@]} > 0)); then
+      echo "dispatch-build-test.sh: DISPATCH_TWOBUILD_DEDICATED_TESTS names ${unknown[*]}, which no test of $package tagged $tag declares, so the shard of that group would fail: follow the rename, or take the name out of its group" >&2
+      exit 1
+    fi
+    echo "dispatch-build-test.sh: each test of $package tagged $tag that does not begin with t.Parallel is in a group or the skip, each grouped name is one of its tests, and $total shards leave $((total - count)) to the pool"
     exit 0
   fi
   if ((index < count)); then
