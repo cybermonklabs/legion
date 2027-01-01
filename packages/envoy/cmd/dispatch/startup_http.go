@@ -323,7 +323,6 @@ func (state *startupState) serve() {
 	})
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
-		state.observer.Mount(routes.TimedRoutes())
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			cancel()
 			waitForJob(state.embeddingStopped)

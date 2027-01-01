@@ -65,7 +65,6 @@ func TimedRoutes() []accesslog.TimedRoute {
 	sourceMap := platform.SourceMapRoute(&core.Server{})
 	timed := []accesslog.TimedRoute{
 		{Pattern: unmatchedRoute},
-		{Pattern: accesslog.RefusedRoute},
 		{Pattern: retainedAssetRoute},
 		{Method: sourceMap.Method, Pattern: sourceMap.Pattern},
 	}

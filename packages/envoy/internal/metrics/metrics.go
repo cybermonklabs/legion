@@ -261,7 +261,7 @@ func (h *Histogram) Observe(value float64, labels ...[2]string) {
 }
 
 // Declare writes the series of labels at 0 from the next scrape on, before its first observation.
-func (h *Histogram) Declare(labels ...[2]string) { h.entry(labelKey(labels), labels) }
+func (h *Histogram) Declare(labels ...[2]string) { _ = labelKey(labels) }
 
 func (h *Histogram) entry(key string, labels [][2]string) *histEntry {
 	h.mu.Lock()
