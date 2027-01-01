@@ -1015,7 +1015,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A publish pass ends at the first failure so announcements reach the stream in their order.
   A process that freezes while publishing keeps the session lock until its connection ends; the idle-transaction limit does not release it.
 
-- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
+- A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/core/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/core/requestkit/request_keys.go`).
 
 - Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `OfINFRA979` marks and on the test hooks.
   The router's refusals that write through `apirefusal` follow the version of the path.
@@ -3604,7 +3604,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The text of an error of either question can hold the person's address, so the auth service's log and the error of a refused trade hold the fixed words of `projectaccess.UnreadKindError` in its place.
 
 - The secrets broker uses Dispatch's answer about a person before it has stored it (`projectaccess`, `keepPerson`) only where the answer takes nothing away: a full member, not held, whose answer the hold gate accepts by its deadline.
-  The gate and this decision ask one function, `NotHeldDeadline`, so an answer that the gate refuses is always stored first: one that has passed its deadline.
+  The gate and this decision ask one function, `NotHeldDeadline`, so an answer that the gate refuses is always stored first: one that has passed its deadline, or one without a deadline where `BROKER_HOLD_REQUIRES_DEADLINE` is on.
   So a sign-in of a person whose rights stand waits for no write, also when many programs sign in at the same time.
   Every other answer is stored first, because another copy of the broker, or this one after a restart, serves a person by the stored answer while Dispatch cannot be asked, and must not give back what Dispatch has refused.
   A late write has the same time limit as each other write, and its failure leaves the same marks.

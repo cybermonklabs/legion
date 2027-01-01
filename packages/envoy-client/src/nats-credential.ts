@@ -23,7 +23,6 @@ import type { Auth, NatsConnection, Status } from "@nats-io/nats-core";
 import {
   type BrokerSessionName,
   brokerTokenFor,
-  discardTradedToken,
   dropTradedToken,
   heldTokenFor,
   sessionName,
@@ -130,16 +129,9 @@ export interface NatsTokenFunctions {
   readonly trade: (signal?: AbortSignal, waitForReady?: boolean) => Promise<NatsToken>;
   readonly held: (session: string) => NatsToken | undefined;
   readonly drop: (token: NatsToken) => void;
-  readonly discard?: ((token: NatsToken) => void) | undefined;
   readonly tradeBeforeRedial?: boolean | undefined;
   readonly stood?: ((token: NatsToken) => void) | undefined;
   readonly refused?: ((token: NatsToken) => void) | undefined;
-}
-
-/** @internal */
-export function discardNatsToken(tokens: NatsTokenFunctions, token: NatsToken): void {
-  if (tokens.discard === undefined) tokens.drop(token);
-  else tokens.discard(token);
 }
 
 /** @internal */
@@ -151,7 +143,6 @@ export function sharedTokenFunctions(
     trade: brokerTokenFor(env, session),
     held: (name) => heldTokenFor(env, name),
     drop: (token) => dropTradedToken(env, token),
-    discard: (token) => discardTradedToken(env, token),
   };
 }
 
@@ -289,11 +280,7 @@ export function brokerNatsCredential(
     authenticator(nonce?: string): Auth {
       if (nonce === undefined || nonce === "") throw new LoggableError(noAuthService(source));
       if (tokens.tradeBeforeRedial === true) {
-        const admitted = presented.isAdmitted() && presentsHeld() ? held : undefined;
-        if (admitted !== undefined) {
-          held = undefined;
-          discardNatsToken(tokens, admitted);
-        }
+        if (presented.isAdmitted() && presentsHeld()) drop();
         if (!adopt()) held = undefined;
       } else if (!live() || refusedNow()) {
         adopt();

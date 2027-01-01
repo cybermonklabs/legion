@@ -3,12 +3,7 @@ import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
 import { brokerRedialWaitMs } from "../nats-connection";
-import {
-  discardNatsToken,
-  type NatsToken,
-  type NatsTokenFunctions,
-  untilReplaced,
-} from "../nats-credential";
+import { type NatsToken, type NatsTokenFunctions, untilReplaced } from "../nats-credential";
 
 export type TransportPath = "relay" | "native";
 
@@ -318,7 +313,7 @@ export function createTransportPath<Context>(
     waitForReady: boolean | undefined
   ): Promise<NatsToken> {
     if (!isUp(active)) {
-      for (const token of stood.values()) discardNatsToken(broker, token);
+      for (const token of stood.values()) broker.drop(token);
       stood.clear();
     }
     return broker.trade(signal, waitForReady);
@@ -353,11 +348,6 @@ export function createTransportPath<Context>(
         if (ended.aborted) return;
         broker.drop(token);
         if (newest !== undefined && !selects(newest, current.path)) broker.drop(newest);
-      },
-      discard: (token) => {
-        if (ended.aborted) return;
-        discardNatsToken(broker, token);
-        if (newest !== undefined && !selects(newest, current.path)) discardNatsToken(broker, newest);
       },
       stood: (token) => {
         for (const [accessToken, previous] of stood) {

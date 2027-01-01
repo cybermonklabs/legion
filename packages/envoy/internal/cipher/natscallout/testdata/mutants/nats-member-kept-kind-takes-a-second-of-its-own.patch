@@ -6,10 +6,13 @@
 # must fail: TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -146,6 +146,3 @@
- func keptKindContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+@@ -127,9 +127,6 @@
+ }
+ 
+ func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) {
 -	if whole, ok := ctx.Value(keptKindWithinKey{}).(context.Context); ok {
 -		return whole, func() {}
 -	}
- 	return context.WithTimeout(context.WithoutCancel(ctx), timeout)
+ 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
  }
+ 

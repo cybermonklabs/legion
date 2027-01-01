@@ -122,7 +122,6 @@ export function tokenFunctionsOf(client: BrokerTokenClient, session: string): Na
       return token === undefined ? undefined : given(token);
     },
     drop: ({ token }) => client.drop(token.accessToken),
-    discard: ({ token }) => client.discard(token.accessToken),
   };
 }
 

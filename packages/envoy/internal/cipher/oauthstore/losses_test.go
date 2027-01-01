@@ -118,11 +118,7 @@ func TestALossIsKeptAsTheNoteTellsIt(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		kept, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (wire.AccessLoss, error) {
-			var loss wire.AccessLoss
-			err := row.Scan(&loss.ID, &loss.Person, &loss.Project, &loss.Limited, &loss.RecordedAt)
-			return loss, err
-		})
+		kept, err := pgx.CollectRows(rows, pgx.RowToStructByPos[wire.AccessLoss])
 		if err != nil {
 			t.Fatal(err)
 		}

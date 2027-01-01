@@ -41,7 +41,6 @@ type (
 	MachineLookupRequest        = wire.MachineLookupRequest
 	PendingEntry                = wire.PendingEntry
 	PendingResponse             = wire.PendingResponse
-	PersonAccessResponse        = wire.PersonAccessResponse
 	PersonSignInResp            = wire.PersonSignInResp
 	PersonSignInRevokedResponse = wire.PersonSignInRevokedResponse
 	PersonSignInsResponse       = wire.PersonSignInsResponse
