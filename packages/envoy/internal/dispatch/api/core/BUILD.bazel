@@ -493,6 +493,7 @@ go_library(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/roleframe",
+        "//packages/envoy/internal/workloadsession",
         "//packages/envoy/listenerwire",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",

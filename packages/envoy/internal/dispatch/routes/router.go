@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -468,6 +469,35 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
 	}
+	off := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		apirefusal.Write(w, req, apirefusal.V1, apicode.FeatureOff, "workload sessions are off: DISPATCH_WORKLOAD_ISSUERS names no issuer")
+	})
+	register, release := off, off
+	if deps.Workloads != nil {
+		assignments := &workloadsession.Routes{Config: deps.Workloads.Config(), Store: deps.Workloads.Store(), Logger: slog.Default(),
+			Caller: func(w http.ResponseWriter, req *http.Request) (string, bool) {
+				token, present := auth.BearerToken(req)
+				if !present || token == "" || deps.OIDC == nil {
+					apirefusal.Write(w, req, apirefusal.V1, apicode.Unauthorized, "send the owner's own service-account token as a bearer")
+					return "", false
+				}
+				issuer, claims, err := deps.OIDC.VerifyClaims(req.Context(), token)
+				switch {
+				case errors.Is(err, oidc.ErrIssuerUnavailable):
+					apirefusal.Write(w, req, apirefusal.V1, apicode.OIDCIssuerUnavailable, "the service-account token issuer cannot be reached; try again in a minute")
+					return "", false
+				case err != nil:
+					apirefusal.Write(w, req, apirefusal.V1, apicode.OIDCTokenInvalid, "service-account token rejected ("+oidc.Reason(err)+")")
+					return "", false
+				case issuer == "":
+					return claims.Subject, true
+				}
+				return issuer + "/" + claims.Subject, true
+			}}
+		register, release = assignments.Register, assignments.Release
+	}
+	sessionAssignmentsPath.HandleFunc(mux, accesslog.HandlerFunc(sessionAssignmentsPath.Pattern(), register, shares))
+	sessionAssignmentsReleasePath.HandleFunc(mux, accesslog.HandlerFunc(sessionAssignmentsReleasePath.Pattern(), release, shares))
 	return r, background
 }
 

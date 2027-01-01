@@ -124,6 +124,7 @@ type Caller struct {
 	// under (Introspection.Workload): person:<login> or project:<KEY>. It is "" for every caller of
 	// a broker token.
 	WorkloadPrincipal string
+	WorkloadRecord    string
 }
 
 // Options are what New makes a Verifier with. AsksStoredPath has each of its introspections ask for

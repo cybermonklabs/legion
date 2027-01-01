@@ -756,7 +756,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		}
 		serverURL := envoyConfig.Dispatch.ServerURL
 		giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
-		verifier, err := brokerTokenVerifier(boot, storetest.Open(t), serverURL)
+		verifier, err := brokerTokenVerifier(boot, storetest.Open(t), serverURL, nil)
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
 		}

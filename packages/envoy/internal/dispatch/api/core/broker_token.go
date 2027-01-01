@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 )
 
 type borrowedTokenKey struct{}
@@ -215,7 +217,7 @@ func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *h
 	if err != nil {
 		return s.VerifyRefusal(r, err)
 	}
-	if err := CheckBrokerSessionAssignment(ctx, q, caller); err != nil {
+	if err := s.SessionAssignmentStands(ctx, r, q, caller); err != nil {
 		return err
 	}
 	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r); err != nil {
@@ -259,6 +261,20 @@ func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphert
 	}
 	return Errorf(apicode.BrokerTokenNotASession,
 		"the secrets broker did not register this instance's token for the session's current owner and workload")
+}
+
+func (s *Server) SessionAssignmentStands(ctx context.Context, r *http.Request, q Queryer, caller ciphertoken.Caller) error {
+	if err := CheckBrokerSessionAssignment(ctx, q, caller); err != nil {
+		return err
+	}
+	if s.Deps.Workloads == nil {
+		return nil
+	}
+	_, share := q.(pgx.Tx)
+	if _, err := s.Deps.Workloads.Store().Holds(ctx, q, workloadsession.ClaimOfCaller(caller), share); err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	return nil
 }
 
 // CheckBrokerAuthority refuses a token whose fresh answer from the broker attests another authority
@@ -341,6 +357,9 @@ func notedSession(session string, credential *model.Credential) string {
 }
 
 func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refused, bool) {
+	if refusal, refused := s.workloadRefusal(r, err); refused {
+		return refusal, true
+	}
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return Errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
@@ -362,6 +381,39 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 		return refusal, true
 	}
 	return nil, false
+}
+
+func (s *Server) workloadRefusal(r *http.Request, err error) (*apicode.Refused, bool) {
+	var refusal *apicode.Refused
+	switch {
+	case !ciphertoken.IsWorkloadRefusal(err):
+		return nil, false
+	case errors.Is(err, ciphertoken.ErrWorkloadToken):
+		refusal = Errorf(apicode.WorkloadTokenInvalid, "the workload token does not verify against an issuer DISPATCH_WORKLOAD_ISSUERS lists, at this service's audience")
+	case errors.Is(err, ciphertoken.ErrWorkloadAccount):
+		refusal = Errorf(apicode.WorkloadAccountNotListed, "no entry of DISPATCH_WORKLOAD_ACCOUNTS lists the workload token's account")
+	case errors.Is(err, ciphertoken.ErrWorkloadSession):
+		refusal = Errorf(apicode.WorkloadSessionNotNamed, "the request names no session for the workload token: send its name in the %s header", ciphertoken.WorkloadSessionHeader)
+	case errors.Is(err, ciphertoken.ErrAssignmentMissing):
+		refusal = Errorf(apicode.AssignmentMissing, "the session has no registered assignment that stands: its owner registers it at POST /api/session-assignments")
+	case errors.Is(err, ciphertoken.ErrAssignmentMismatch):
+		refusal = Errorf(apicode.AssignmentMismatch, "the session's registered assignment names another runtime, workload, principal or key than this request's")
+	case errors.Is(err, ciphertoken.ErrAssignmentFencing):
+		refusal = Errorf(apicode.AssignmentFencing, "the session's move is recorded, and its new assignment is not yet in force; try again after Retry-After")
+	case errors.Is(err, ciphertoken.ErrWorkloadIssuerDown):
+		refusal = Errorf(apicode.WorkloadIssuerUnavailable, "the workload token's issuer could not be read for its keys; try again after Retry-After")
+	default:
+		refusal = Errorf(apicode.AssignmentsUnavailable, "Dispatch's record of the sessions' assignments could not be read; try again after Retry-After")
+	}
+	if refusal.Code.Status() == http.StatusServiceUnavailable {
+		s.Log().WarnContext(r.Context(), "dispatch: a workload session's request was not judged",
+			RefusalConversionFields(r, err, refusal.Code.Name(), refusal.Code.Status())...)
+		refusal.RetryAfter = 1
+		if wait, named := ciphertoken.RetryAfter(err); named {
+			refusal.RetryAfter = ratelimit.RetryAfterSeconds(wait)
+		}
+	}
+	return refusal, true
 }
 
 func (s *Server) VerifyRefusal(r *http.Request, err error) error {

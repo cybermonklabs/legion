@@ -45,7 +45,7 @@ func TestDispatchNeverAsksTheBrokerForTheEffectiveProjects(t *testing.T) {
 	verifier, err := brokerTokenVerifier(bootConfig{
 		AgentSecretsURL:       front.URL,
 		AgentSecretsTokenFile: writeFile(t, "dispatch-account-token", "dispatchs-own-account-token"),
-	}, storetest.Open(t), origin)
+	}, storetest.Open(t), origin, nil)
 	if err != nil {
 		t.Fatalf("build the shipped broker token verifier: %v", err)
 	}

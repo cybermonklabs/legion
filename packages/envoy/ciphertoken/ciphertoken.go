@@ -66,6 +66,8 @@ func Exhausted(answer Introspection) error { return internal.Exhausted(answer) }
 
 func RetryAfter(err error) (time.Duration, bool) { return internal.RetryAfter(err) }
 
+func IsWorkloadRefusal(err error) bool { return internal.IsWorkloadRefusal(err) }
+
 func RegisterGauges(met *metrics.Registry, prefix, holder string, verifier func() *Verifier) {
 	internal.RegisterGauges(met, prefix, holder, verifier)
 }

@@ -126,7 +126,7 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	boot.AgentSecretsTokenFile = writeFile(t, "account-token", "dispatch-account-token\n")
 	giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	database := storetest.Open(t)
-	verifier, err := brokerTokenVerifier(boot, database, brokerOrigin)
+	verifier, err := brokerTokenVerifier(boot, database, brokerOrigin, nil)
 	if err != nil {
 		t.Fatalf("build the broker-token check: %v", err)
 	}

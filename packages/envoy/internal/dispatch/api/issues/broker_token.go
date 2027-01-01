@@ -27,7 +27,7 @@ func (s *Server) RecheckBrokerWriter(r *http.Request, q core.Queryer, prior mode
 	if err := core.RequireSameBrokerActor(caller, prior); err != nil {
 		return err
 	}
-	return core.CheckBrokerSessionAssignment(r.Context(), q, caller)
+	return s.SessionAssignmentStands(r.Context(), r, q, caller)
 }
 
 // HoldJudgeToQueries refuses a request of the Dispatch judge whose query is none of admission's

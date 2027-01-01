@@ -58,7 +58,7 @@ func TestOutsideTaskArchitectSessionRollout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		verifier, err := brokerTokenVerifier(boot, database, origin)
+		verifier, err := brokerTokenVerifier(boot, database, origin, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

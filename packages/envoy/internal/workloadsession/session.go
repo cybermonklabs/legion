@@ -40,6 +40,8 @@ func New(config Config, store *Store, arm oidc.WaitArm, clk clock.Clock) *Sessio
 // Store is the store the sessions are held to.
 func (s *Sessions) Store() *Store { return s.store }
 
+func (s *Sessions) Config() Config { return s.config }
+
 // Takes reports whether token names one of the listed issuers as its iss. It reads the token's
 // text only, verifies nothing, and takes no broker token, which is opaque.
 func (s *Sessions) Takes(token string) bool {
@@ -167,6 +169,11 @@ func ClaimOf(answer oauthwire.Introspection) Claim {
 		claim.Record = answer.Workload.Record
 	}
 	return claim
+}
+
+func ClaimOfCaller(caller ciphertoken.Caller) Claim {
+	return Claim{Session: caller.Session, Record: caller.WorkloadRecord, PersonPod: caller.PersonPod, SandboxUID: caller.SandboxUID,
+		Person: caller.Person, Thumbprint: caller.KeyThumbprint}
 }
 
 // Holds holds claim to its session's row on q, and answers the record of the assignment the
