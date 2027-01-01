@@ -14,8 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -27,7 +25,8 @@ import (
 
 type keywordListReadsAhead struct {
 	*storetest.StatementRecorder
-	by, ahead atomic.Int64
+	clockAhead
+	by atomic.Int64
 }
 
 func readsKeywordList(statement string) bool {
@@ -51,9 +50,10 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 	ahead := &keywordListReadsAhead{StatementRecorder: &storetest.StatementRecorder{}}
 	options := serverOnLists(oneList)
 	options.Tracer = ahead
-	options.Clock = clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(ahead.ahead.Load())) })
+	options.Clock = ahead.clock()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "")
+	withoutListsAndThreads(t, database)
 	apitest.SeedExec(t, database, "comments of one score", `
 		insert into comments (issue_key, author, body, created_at)
 		select 'HOME-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $1::timestamptz + n * interval '1 minute' from generate_series(1, $2::int) n`,
