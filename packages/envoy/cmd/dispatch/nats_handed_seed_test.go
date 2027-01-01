@@ -138,11 +138,13 @@ func TestTheServerStartHandsEveryConnectionTheSeedItReadOnce(t *testing.T) {
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 			NATSURL:       natsURL,
 			SkipProvision: true,
-			Env:           map[string]string{"NATS_NKEY_SEED_FILE": fifoPath},
+			Env: map[string]string{
+				"NATS_NKEY_SEED_FILE": fifoPath, roleDeliverySetting: roleDeliveryService, machineIDSetting: "example-dispatch",
+			},
 		})
 		written()
 		for _, name := range []string{clientConnectionName, outboxConnectionName, agentStreamConnectionName, roomsConnectionName,
-			delivery.CIIntakeConnectionName, delivery.CIRecordWatchConnectionName, legion.IntakeConnectionName} {
+			delivery.CIIntakeConnectionName, delivery.CIRecordWatchConnectionName, legion.IntakeConnectionName, roleServiceConnection} {
 			process.awaitLoggedLine(t, logLine("envoy nats connected", "name", name))
 		}
 		process.awaitLoggedLine(t, logLine("dispatch: listening"))

@@ -82,7 +82,7 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 // The ask's count read (QueueAskBacklinkCounts) holds the live count wherever no stored count is
 // exact, so it runs under backlinkCountStatementTimeout, not the role's default, and the statement
 // a caller queues after it in the batch reads the caller's own bound. The kept-count worker's reads
-// run under its own transaction's bounds (keptCountBegin) and never take the live count's: an ask's
+// run under its own transaction's bounds (keptCountSettings) and never take the live count's: an ask's
 // reader keys and its count (keptAskParts) and the expansion of the pending rows (expand) each run
 // at keptCountStatementBound, so a unit held past it ends at that bound with an error of its own,
 // before keptCountTransactionBound closes its connection. The read's count is read where it runs,
