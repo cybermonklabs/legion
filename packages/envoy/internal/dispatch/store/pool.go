@@ -126,8 +126,10 @@ type Pool struct {
 // record. BeginRead opens a read-only transaction of the same type on the pgx pool the Pool wraps, never
 // the delivery relay's, that marks no hold and takes no BeforeCommit step. On a request pool a
 // transaction carries the reader and the role that its context names, and the server's own work opens it
-// on the system pool. CheckContext refuses method, by which the pool is about to hand out a connection
-// that sends what its holder writes, under a context the decorator does not let such a connection serve.
+// on the system pool. PlanTxStatement takes a transaction of this pool, so a decorator that binds the
+// text of a transaction's statements binds its text too. CheckContext refuses method, by which the pool
+// is about to hand out a connection that sends what its holder writes, under a context the decorator
+// does not let such a connection serve.
 type Conn interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -136,6 +138,7 @@ type Conn interface {
 	SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
 	SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults
+	PlanTxStatement(ctx context.Context, tx pgx.Tx, bound time.Duration, sql string, args []any, open ...int) (*PlannedStatement, error)
 	BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error)
 	BeginRead(ctx context.Context) (pgx.Tx, error)
 	CheckContext(ctx context.Context, method string) error
@@ -361,7 +364,7 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 	if err != nil {
 		return nil, err
 	}
-	state.forget = watchOpened(conn.Conn().PgConn())
+	state.forget = watchOpened(ctx, conn.Conn(), state.readOnly)
 	state.release = poolguard.Hold(ctx)
 	state.record(options.Settings, class)
 	if viewer == nil {
