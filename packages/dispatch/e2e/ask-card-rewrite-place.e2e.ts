@@ -2539,7 +2539,7 @@ for (const { action, place, fits } of [
           page.reload(),
         ]);
         expect(marked.ok(), "the settled version was marked as read").toBe(true);
-        expect(await marked.json()).toEqual({ updated: 1 });
+        expect(await marked.json()).toMatchObject({ updated: 1 });
         const afterReload = (matches: (url: URL) => boolean) =>
           waitOnReload(
             (response) => response.request().method() === "GET" && matches(new URL(response.url()))

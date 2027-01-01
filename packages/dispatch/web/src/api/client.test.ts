@@ -708,6 +708,17 @@ test("dismissals of nine threads, one of them gone, are sent apart four at a tim
   expect(mostOut()).toBe(4);
 });
 
+test("a list of dismissals that a reload kept is sent whole once more, and then each thread under the key it had", async () => {
+  const { client, sent } = marksServer({ b: 404 });
+  const beforeReload = threadsPutAway(["a", "b"]);
+  expect(await client.send(beforeReload, { key: "key" })).toEqual({ updated: 1 });
+  const first = [...sent];
+  sent.length = 0;
+  expect(await client.send(structuredClone(beforeReload), { key: "key" })).toEqual({ updated: 1 });
+  expect(first).toHaveLength(3);
+  expect(sent).toEqual(first);
+});
+
 test("a second send of dismissals names only the thread that was not written, under the same key", async () => {
   const refused: Record<string, 404 | 500> = { b: 404, c: 500 };
   const { client, sent } = marksServer(refused);
