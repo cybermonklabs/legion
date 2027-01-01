@@ -164,9 +164,6 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	if kept != keptRestricted && !Unanswered(cause) {
 		return "", cause
 	}
-	if kept == keptFull && member.AsOf.IsZero() {
-		kept = keptUnreadable
-	}
 	if noted(c, c.kept.kindNoted, person, kept) {
 		c.kept.kindUnchecked.Inc([2]string{"kept", kept})
 		if kept == keptFull {
