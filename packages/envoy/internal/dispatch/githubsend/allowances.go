@@ -10,10 +10,11 @@
 //
 // Each write runs in the caller's own transaction and first takes the advisory lock of each of its
 // shares, held to the end of that transaction, so the writes of one share are ordered across
-// processes. Lock takes the locks of a set in one order in every process, so two takes of sets that
-// share a key do not wait on each other in a cycle. A caller that reads the database's minute
-// (Minute) takes the locks first, with one Lock of every share it will write, so a take that waited
-// charges the minute it was granted in.
+// processes. Lock takes the locks of a set in one order in every process, so two transactions that
+// each take all their locks in one call do not wait on each other in a cycle. A caller that writes
+// more than once in a transaction, or reads the database's minute (Minute), first passes Lock every
+// share it will write, in one call: a take that waited then charges the minute it was granted in, and
+// a later write asks no lock the transaction does not hold.
 package githubsend
 
 import (
@@ -26,9 +27,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Share is one allowance of requests to GitHub. Key names it. Take adds a use only where the minutes
-// of Window up to the use's minute leave room for it under Limit; Count adds a use whatever they
-// hold. Window is a whole number of minutes, at least one.
+// Share is one allowance of requests to GitHub. Key names it. Take adds a use only where the share's
+// minutes from the first minute of the Window that ends in the use's minute on leave room for it
+// under Limit; Count adds a use whatever they hold. Window is a whole number of minutes, at least one.
 type Share struct {
 	Key    string
 	Limit  int64
@@ -81,7 +82,7 @@ func check(uses []Use) error {
 }
 
 // Lock takes the locks of keys in tx, held until tx ends, in the order of their hashes, the same in
-// every process.
+// every process. A transaction that writes more than once passes every key it will write in one call.
 func Lock(ctx context.Context, tx pgx.Tx, keys ...string) error {
 	if _, err := tx.Exec(ctx, `
 		select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
@@ -114,7 +115,8 @@ func Minute(ctx context.Context, tx pgx.Tx, at time.Time) (time.Time, error) {
 }
 
 // Take adds every use in minute where each use's share has room for it: where the share's minutes
-// of its window up to minute hold at most its Limit less the use's quantity. Where a share has no
+// from the first minute of its window that ends in minute on, a later minute too (as after a backward
+// step of the database's clock), hold at most its Limit less the use's quantity. Where a share has no
 // room, Take answers the shares that have none, in the order of uses, and adds nothing to any share
 // of the set; it reads and does not write, so tx stays usable. Each use it adds also deletes its
 // share's minutes before that window. After an error, the caller rolls tx back.
@@ -127,13 +129,15 @@ func Take(ctx context.Context, tx pgx.Tx, minute time.Time, uses ...Use) ([]Shar
 	}
 	var refused []Share
 	for _, use := range uses {
-		var used int64
+		// The database compares the sum, so a window that Count has filled past any int64 still
+		// answers a refusal; Limit less a quantity of at least one does not overflow.
+		var full bool
 		if err := tx.QueryRow(ctx, `
-			select coalesce(sum(used), 0) from github_send_allowances where share = $1 and minute >= $2
-		`, use.Share.Key, use.Share.since(minute)).Scan(&used); err != nil {
+			select coalesce(sum(used), 0) > $3::bigint from github_send_allowances where share = $1 and minute >= $2
+		`, use.Share.Key, use.Share.since(minute), use.Share.Limit-use.quantity()).Scan(&full); err != nil {
 			return nil, fmt.Errorf("read the GitHub send share %s: %w", use.Share.Key, err)
 		}
-		if use.quantity() > use.Share.Limit-used {
+		if full {
 			refused = append(refused, use.Share)
 		}
 	}

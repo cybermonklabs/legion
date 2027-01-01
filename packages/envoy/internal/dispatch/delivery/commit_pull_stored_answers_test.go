@@ -296,7 +296,8 @@ func TestAGitHubSendShareCountsOnlyItsOwnKeyInItsOwnWindow(t *testing.T) {
 // for each installation. A set with room in each share takes its quantities. A set where a share has
 // no room answers that share, takes nothing from any share of the set, and leaves the transaction
 // usable: a take after it in the same transaction commits. Each share keeps its own window in a set.
-// A give-back of a quantity takes back that many uses, or what the minute holds.
+// A give-back of a quantity takes back that many uses, or what the minute holds. A transaction that
+// writes more than once locks its shares first, in one Lock.
 func TestASetOfGitHubSendSharesTakesItsQuantitiesFromEachShareOrFromNone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -375,6 +376,9 @@ func TestASetOfGitHubSendSharesTakesItsQuantitiesFromEachShareOrFromNone(t *test
 	})
 
 	write("take a set that does not fit, then go on in the same transaction", func(tx pgx.Tx) error {
+		if err := githubsend.Lock(ctx, tx, repairs.Key, loops.Key, loopBursts.Key, passes.Key); err != nil {
+			return err
+		}
 		refused := take(tx, time.Minute, githubsend.Use{Share: repairs, N: 100}, githubsend.Use{Share: loops, N: 30}, githubsend.Use{Share: loopBursts, N: 11})
 		if !slices.Equal(refused, []string{loopBursts.Key}) {
 			return fmt.Errorf("a set asking 11 more of the 40 loops in 5 minutes that hold 30 refused %v, want %s alone", refused, loopBursts.Key)
@@ -395,11 +399,17 @@ func TestASetOfGitHubSendSharesTakesItsQuantitiesFromEachShareOrFromNone(t *test
 	})
 
 	write("take the room left, then past it", func(tx pgx.Tx) error {
+		if err := githubsend.Lock(ctx, tx, loops.Key, loopBursts.Key); err != nil {
+			return err
+		}
 		if refused := take(tx, time.Minute, githubsend.Use{Share: loopBursts, N: 10}); len(refused) != 0 {
 			return fmt.Errorf("the last 10 of 40 loops in 5 minutes refused %v, want taken", refused)
 		}
 		if refused := take(tx, 4*time.Minute, githubsend.Use{Share: loops}, githubsend.Use{Share: loopBursts}); !slices.Equal(refused, []string{loopBursts.Key}) {
 			return fmt.Errorf("a loop 4 minutes later, in a 5-minute window that holds 40 of 40, refused %v, want %s", refused, loopBursts.Key)
+		}
+		if refused := take(tx, 6*time.Minute, githubsend.Use{Share: loops, N: 271}, githubsend.Use{Share: loopBursts, N: 40}); !slices.Equal(refused, []string{loops.Key}) {
+			return fmt.Errorf("271 loops 6 minutes later, where the 65-minute window holds 30 of 300, refused %v, want %s alone: each share reads its own window", refused, loops.Key)
 		}
 		if refused := take(tx, 6*time.Minute, githubsend.Use{Share: loops, N: 40}, githubsend.Use{Share: loopBursts, N: 40}); len(refused) != 0 {
 			return fmt.Errorf("40 loops 6 minutes later refused %v, want taken: the 5-minute window has emptied, the 65-minute one holds 30 of 300", refused)
@@ -423,6 +433,9 @@ func TestASetOfGitHubSendSharesTakesItsQuantitiesFromEachShareOrFromNone(t *test
 		loops.Key: {at(6 * time.Minute): 40}, loopBursts.Key: {at(6 * time.Minute): 40}, passes.Key: {at(time.Minute): 4},
 	})
 	write("take the whole repair share, and count loops past their limit", func(tx pgx.Tx) error {
+		if err := githubsend.Lock(ctx, tx, repairs.Key, loopBursts.Key); err != nil {
+			return err
+		}
 		if refused := take(tx, 7*time.Minute, githubsend.Use{Share: repairs, N: 1700}); len(refused) != 0 {
 			return fmt.Errorf("1,700 repairs after the give-backs refused %v, want taken", refused)
 		}
