@@ -3451,7 +3451,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
 		}
-		rootArchitect := claim.IsTreeArchitect(payload.Role, issue.Key, issue.Tree)
+		rootArchitect := false && claim.IsTreeArchitect(payload.Role, issue.Key, issue.Tree)
 		if ended := machine.Claim(); brought != nil && (restartCounted || rootArchitect) && ended.State == supervise.StateFailed &&
 			ended.Generation != current.Generation && supervise.BudgetRanOut(ended.Failure) {
 			// The start's launch failed the claim with a failure budget spent, and the start was the workflow's start of
