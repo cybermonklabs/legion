@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -82,7 +82,7 @@ func tokenForResults(t *testing.T, rig *switchRig) repeatSender {
 }
 
 func readsAlone(says *ciphertoken.Introspection) {
-	says.ProjectScope, says.Scope = oauthwire.ProjectScopeReadPerson, ciphertoken.ScopeRead+" "+oauthwire.ScopePerson
+	says.ProjectScope, says.Scope = cipheroauth.ProjectScopeReadPerson, cipheroauth.ScopeRead+" "+cipheroauth.ScopePerson
 }
 
 // A try writes nothing, whether the query or a case's own body asks for it. A kind that can only
