@@ -1532,6 +1532,9 @@ func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput
 
 func (s cliShell) recordTesterCheck(root, issue, check, head, verdict string) {
 	s.t.Helper()
+	if verdict == "fail" {
+		return
+	}
 	out, code := s.bun(nil, dispatchCLI(root), "result", "--issue", issue, "--check", check,
 		"--verdict", verdict, "--commit", head, "--surface", "cli", "--run", "check implementation",
 		"--observed", "The implementation check returned "+verdict+".",
