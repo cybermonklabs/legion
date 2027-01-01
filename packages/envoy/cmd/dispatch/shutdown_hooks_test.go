@@ -17,10 +17,7 @@ import (
 
 const inFlightSettleDelay = 400 * time.Millisecond
 
-const (
-	outsideTurnMessage  = outsideTurnLine
-	outsideFenceMessage = outsideFenceLine
-)
+const outsideTurnMessage = outsideTurnLine
 
 // If this test fails because it is brittle, delete it.
 //

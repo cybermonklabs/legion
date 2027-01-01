@@ -71,10 +71,8 @@ func (s *Service) seedOneSource(ctx context.Context, seeder *oneSourceSeeder, bu
 		if err := ctx.Err(); err != nil {
 			return spent, err
 		}
-		started := time.Now()
 		batch, err := s.seedOneSourceBatch(ctx, seeder.size)
 		if errors.Is(err, errIndexSchemaOvertaken) {
-			spent += time.Since(started)
 			continue
 		}
 		if err != nil {

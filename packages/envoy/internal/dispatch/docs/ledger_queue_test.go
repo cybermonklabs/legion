@@ -281,9 +281,6 @@ func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
 		{name: "its client left before its COMMIT", step: func(context.Context, pgx.Tx) error { return nil }, wrap: unwrapped, commit: commitAfterItsClientLeft, answered: func(err error) bool {
 			return errors.As(err, new(*store.CommitNotSentError)) && !pgconn.SafeToRetry(err)
 		}},
-		{name: "an install overtook it", wrap: func(tx pgx.Tx) pgx.Tx {
-			return &schemaTransaction{Tx: tx, state: new(transactionSchema), root: true}
-		}, commit: commit, answered: IsTransactionSchemaChanged},
 		{name: "its COMMIT's answer was lost", wrap: func(tx pgx.Tx) pgx.Tx { return lostCommitAnswerTx{Tx: tx} }, commit: commit, answered: func(err error) bool {
 			return errors.Is(err, errCommitAnswerLost)
 		}, keeps: true},

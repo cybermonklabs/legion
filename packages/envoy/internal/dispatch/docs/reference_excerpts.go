@@ -545,7 +545,7 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 		switch {
 		case ctx.Err() != nil:
 			return documents, false, undeferred, overtaken, ctx.Err()
-		case err != nil && pmdoc.ServedSchema() != schema:
+		case errors.Is(err, ErrSchemaChangedDuringRead), err != nil && pmdoc.ServedSchema() != schema:
 			overtaken = true
 			continue
 		case errors.Is(err, ErrDocNewerContent):

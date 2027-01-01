@@ -39,6 +39,7 @@ type Ledger struct {
 	schemas         map[string]pmdoc.Schema
 	pinned          bool
 	stepping        bool
+	fixed           bool
 	staged          stagedWrites
 	events          []model.Event
 	afterPublish    []func()
@@ -581,12 +582,14 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // Join opens a request's write on tx, under the block schema served now. Each schema-dependent
 // step of the write stages everything it decides and changes nothing shared before its check
 // (UnderWriteSchema); where the served schema is no longer the one the step's document was last
-// written under, the whole step runs again under the served schema, as often as an install
-// overtakes it, and only its last run is kept, so no step stores what it read or decided under
-// two schemas. Across steps, the write stores its rows in the order its steps made them, each
-// spelled whole under the one schema its step ran under, and the commit refuses no install on its
-// own: a row made before an install keeps its spelling, and the next writer that meets it runs
-// whole. A read inside the write runs under its own schema (underOneSchema).
+// written under, the whole step runs once more under the served schema and its second result
+// replaces the first, so no step stores what it read or decided under two schemas. A second
+// install during that run answers ErrSchemaChangedDuringWrite, and so does one install that moved a
+// default under a version (pmdoc.KeptDefaultsSince), except in an issue close, which reads its
+// document again. Across steps, each row the write
+// stores is spelled whole under the one schema its step ran under, and the commit refuses no
+// install on its own: a row made before an install keeps its spelling, and the next writer that
+// meets it runs whole once. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
 	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
@@ -705,7 +708,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	}()
 	l.takeRoomCursors()
 	err := l.service.commitConsuming(ctx, commit, captures, func(err error) {
-		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) || IsTransactionSchemaChanged(err) {
+		if store.CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback) {
 			l.forgetOwnerTakes()
 		}
 		l.ownerTakes = nil

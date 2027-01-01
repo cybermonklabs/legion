@@ -523,14 +523,21 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 			return nil
 		}
 	}
-	owed, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) (DecisionStepOwed, error) {
-		return countDecisionStepOwed(ctx, s.database.Pool)
+	type counted struct {
+		owed   DecisionStepOwed
+		schema pmdoc.Schema
+	}
+	made, err := UnderTransactionSchema(ctx, func(ctx context.Context) (counted, error) {
+		schema := pmdoc.ServedSchema()
+		owed, err := countDecisionStepOwed(ctx, s.database.Pool)
+		return counted{owed: owed, schema: schema}, err
 	})
 	if err != nil {
 		return err
 	}
+	owed := made.owed
 	s.owed.Store(&owed)
-	s.countedSchema = schema
+	s.countedSchema = made.schema
 	s.log().Info("dispatch: decisions step counted what it owes",
 		"owed", owed.Total, "decisions_documents", owed.DecisionsDocuments,
 		"answers_left_spec", owed.AnswersLeftSpec, "gated_steps_lists", owed.GatedStepsLists,

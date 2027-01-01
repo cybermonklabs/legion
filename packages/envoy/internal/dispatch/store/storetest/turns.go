@@ -17,14 +17,6 @@ var outsideTurnList string
 // function, or sees one of these open a transaction with BeginInTurn.
 func OutsideTurn() []string { return strings.Fields(outsideTurnList) }
 
-//go:embed outside_fence.txt
-var outsideFenceList string
-
-// OutsideFence answers each function that commits a transaction of its own, whatever the step does
-// later, in a step that a block schema install repeats. A test fails whose database sees another
-// function commit in such a step without docs.FenceTransactionSchema.
-func OutsideFence() []string { return strings.Fields(outsideFenceList) }
-
 var turnFaults = struct {
 	sync.Mutex
 	byDatabase map[string]map[string]string

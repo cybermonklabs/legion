@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,18 +20,23 @@ import (
 )
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestMergeBotTellRepeatsItsWholeGeneratedCommentUntilNoInstallOvertakesIt(t *testing.T) {
+func TestMergeBotTellRepeatsItsWholeGeneratedCommentOrCommitsNothing(t *testing.T) {
 	for _, moves := range []int{1, 2} {
-		t.Run(map[int]string{1: "one install", 2: "two installs"}[moves], func(t *testing.T) {
+		t.Run(map[int]string{1: "retry", 2: "refuse"}[moves], func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 			teller, database, left := newTellerCase(t, mergebot.ModeStage)
+			schema := pmdoc.ServedSchema()
 			installs := []pmdoc.BlockSchema{pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2)}
-			checks := apitest.InstallAtDirectCommit(t, installs[:moves]...)
-			if told, err := teller.Tell(t.Context(), left); !told || err != nil {
-				t.Fatalf("Tell=%t error=%v, want one accepted tell after the installs", told, err)
-			}
-			if got := int(checks.Load()); got <= moves {
-				t.Fatalf("the tell reached %d commit checks, want one more attempt after each of %d installs", got, moves)
+			apitest.InstallAtDirectCommit(t, installs[:moves]...)
+			told, err := teller.Tell(t.Context(), left)
+			want := 1
+			if moves == 2 {
+				want = 0
+				if told || !errors.Is(err, docs.ErrSchemaChangedDuringWrite) {
+					t.Fatalf("Tell=%t error=%v, want retryable refusal", told, err)
+				}
+			} else if !told || err != nil || pmdoc.ServedSchema() == schema {
+				t.Fatalf("Tell=%t error=%v, want one accepted tell after an install", told, err)
 			}
 			var tells, comments, events, indexed int
 			if err := database.Pool.QueryRow(t.Context(), `select
@@ -40,10 +46,15 @@ func TestMergeBotTellRepeatsItsWholeGeneratedCommentUntilNoInstallOvertakesIt(t 
 				(select count(distinct comment_id) from comment_blocks)`).Scan(&tells, &comments, &events, &indexed); err != nil {
 				t.Fatal(err)
 			}
-			if tells != 1 || comments != 1 || events != 1 || indexed != 1 {
-				t.Fatalf("tells=%d comments=%d events=%d indexed=%d, want one of each", tells, comments, events, indexed)
+			if tells != want || comments != want || events != want || indexed != want {
+				t.Fatalf("tells=%d comments=%d events=%d indexed=%d, want each %d", tells, comments, events, indexed, want)
 			}
 			docs.OnTransactionSchemaCheckForTest(nil)
+			if moves == 2 {
+				if told, err := teller.Tell(t.Context(), left); !told || err != nil {
+					t.Fatalf("same tell on the next pass=%t error=%v", told, err)
+				}
+			}
 			if told, err := teller.Tell(t.Context(), left); told || err != nil {
 				t.Fatalf("duplicate tell=%t error=%v, want no second comment", told, err)
 			}

@@ -20,10 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -497,45 +494,5 @@ func TestAMissedSessionRecordIsCountedByItsReason(t *testing.T) {
 		if count := core.SessionRecordsMissForTest(&records, missed.what, reason); reason != missed.reason || count != missed.count {
 			t.Errorf("a %s missed by %v has the reason %s and the count %d, want %s and %d", missed.what, missed.err, reason, count, missed.reason, missed.count)
 		}
-	}
-}
-
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestASessionsUseRecordedInsideAWriteLeavesTheWriteItsRepeat(t *testing.T) {
-	const session = "ses_recorded_in_a_write"
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	apitest.SeedExec(t, database, "limit a person", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
-	apitest.SeedExec(t, database, "refuse a use that is not recorded under the transaction bound", `
-		create function test_brief_use_refused() returns trigger language plpgsql as $$
-		begin
-			if current_setting('lock_timeout') = '200ms' then raise exception 'the brief record is refused'; end if;
-			return new;
-		end $$;
-		create trigger test_brief_use_refused before insert on agent_sessions
-			for each row execute function test_brief_use_refused();
-	`)
-	attempts := 0
-	_, err := docs.UnderTransactionSchema(t.Context(), func(ctx context.Context) (struct{}, error) {
-		attempts++
-		request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/comments", nil)
-		if _, err := served.BearerSessionActor(request, model.Actor{Kind: "service", ID: "shared-agent"}, &model.Actor{Kind: "session", ID: session}); err != nil {
-			return struct{}{}, fmt.Errorf("name the session: %w", err)
-		}
-		if rows := apitest.CountRows(t, database, `select count(*) from agent_sessions where id = $1`, session); rows != 1 {
-			t.Errorf("attempt %d holds %d records of the session, want one", attempts, rows)
-		}
-		tx, err := served.Begin(ctx)
-		if err != nil {
-			return struct{}{}, err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if attempts == 1 {
-			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, 1))
-		}
-		return struct{}{}, tx.Commit(ctx)
-	})
-	if err != nil || attempts != 2 {
-		t.Fatalf("a write whose session was recorded inside it ran %d times and answered %v, want two runs and no error", attempts, err)
 	}
 }

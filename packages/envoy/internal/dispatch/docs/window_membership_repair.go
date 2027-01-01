@@ -138,6 +138,9 @@ func (s *Service) repairWindowOwner(ctx context.Context, kind, id string) (bool,
 // kept for one release: window-membership-repair
 func (s *Service) repairDocumentWindowMembership(ctx context.Context, id string) (bool, error) {
 	source, err := s.lockWindowSource(ctx, id, refs.WindowMembershipSettings)
+	if errors.Is(err, ErrSchemaChangedDuringRead) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}

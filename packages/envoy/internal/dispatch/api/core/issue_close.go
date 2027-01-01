@@ -274,7 +274,6 @@ func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest,
 	read *VerifiedCloseCheckRead, writer IssueWriter,
 ) (bool, error) {
-	c.cancelled = false
 	held, found, err := c.readHeld(ctx, tx, before.Key)
 	if err != nil {
 		return false, err

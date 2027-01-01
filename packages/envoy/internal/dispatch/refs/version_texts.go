@@ -41,7 +41,7 @@ type VersionTexts struct {
 func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
 	generation := c.generation.Load()
 	var stored *versions.Stored
-	texts, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) (map[string]string, error) {
+	texts, _, err := pmdoc.UnderOneSchema(func(schema pmdoc.Schema) (map[string]string, error) {
 		key := versionKey{artifactID: artifactID, version: version, schema: schema, generation: generation}
 		if texts, found := c.get(key); found {
 			return texts, nil

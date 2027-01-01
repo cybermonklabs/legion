@@ -207,9 +207,9 @@ func (s *Service) stampClose(ctx context.Context, op *liveOperation, mint func()
 	return made, err
 }
 
-func renderBeforeClose(stamp closeStamp, schema pmdoc.Schema) (string, error) {
-	markdown, _, err := renderTreeWithOffsets(stamp.read)
-	if err != nil && (stamp.schema != schema || pmdoc.BlockIDRepairCount(stamp.read) > 0) {
+func renderBeforeClose(tree *pmdoc.Node) (string, error) {
+	markdown, _, err := renderTreeWithOffsets(tree)
+	if err != nil && pmdoc.BlockIDRepairCount(tree) > 0 {
 		return "", nil
 	}
 	return markdown, err
@@ -234,7 +234,7 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	}
 	if len(op.updates) > 0 {
 		var err error
-		if made.before, err = renderBeforeClose(stamp, schema); err != nil {
+		if made.before, err = renderBeforeClose(stamp.read); err != nil {
 			return closeVersion{}, err
 		}
 	}
@@ -242,7 +242,11 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	if err != nil {
 		return closeVersion{}, err
 	}
-	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets, schema: schema})
+	made.staged = stagedVersion{
+		rendered: renderedTree{tree: tree, markdown: markdown, offsets: offsets},
+		stamp:    renderStampOf(s.logger, op.write.artifactID, tree),
+		since:    pmdoc.DocumentSince(tree),
+	}
 	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
 	return made, nil
 }
@@ -258,8 +262,9 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	}
 	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}
 	defer op.abandon()
-	stamp, err := repeatUnderDocumentSchema(ctx, room, func(overtaken bool) (closeStamp, error) {
-		if overtaken {
+	restamp := false
+	stamp, err := underDocumentSchema(ctx, room, func() (closeStamp, error) {
+		if restamp {
 			if err := s.reforkLiveOperation(ctx, &op); err != nil {
 				return closeStamp{}, err
 			}
@@ -268,6 +273,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 			}
 			snapshot.takeContent(op.fork)
 		}
+		restamp = true
 		return s.stampClose(ctx, &op, snapshot.blockIDs())
 	})
 	write.forkRendering = nil

@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -35,9 +36,9 @@ func TestARelaySettleAnInstallOvertakesTellsOfItsUndeliveredSendOnceWithoutSendi
 				checks := apitest.InstallAtDirectCommit(t, installs[:moves]...)
 				relayed := testserver.RelayOnce(t, rig.server, rig.database, post.ID)
 				docs.OnTransactionSchemaCheckForTest(nil)
-				if got := int(checks.Load()); got != moves+1 || pmdoc.ServedSchema() == schema {
-					t.Fatalf("the settle reached %d commit checks, schema moved=%t; want one attempt and one more after each of %d installs",
-						got, pmdoc.ServedSchema() != schema, moves)
+				if *checks != 2 || pmdoc.ServedSchema() == schema {
+					t.Fatalf("the settle reached %d commit checks, schema moved=%t; want both attempts checked after an install",
+						*checks, pmdoc.ServedSchema() != schema)
 				}
 				requests := rig.sender.requests()
 				if len(requests) != 1 || requests[0].PublicationID == "" || requests[0].PublicationID != requests[0].Envelope.DedupeKey {
@@ -47,6 +48,16 @@ func TestARelaySettleAnInstallOvertakesTellsOfItsUndeliveredSendOnceWithoutSendi
 				receipts := relayReceiptCount(t, rig, kind) - receiptsBefore
 				attempt := attemptOfPost(t, rig.database, post, 1)
 				intent := testserver.IntentOfPost(t, rig.database, post.ID)
+				if moves == 2 {
+					if !errors.Is(relayed, docs.ErrSchemaChangedDuringWrite) {
+						t.Fatalf("relay error=%v, want the retryable schema refusal", relayed)
+					}
+					if len(comments) != 0 || receipts != 0 || attempt.state != model.DeliveryStatePending || intent.State != model.IntentPending {
+						t.Fatalf("two installs stored comments %q, %d receipts, attempt %+v and intent %+v; want none and both still pending",
+							comments, receipts, attempt, intent)
+					}
+					return
+				}
 				if relayed != nil {
 					t.Fatalf("relay the intent of %s: %v", post.ID, relayed)
 				}

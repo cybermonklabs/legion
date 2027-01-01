@@ -26,8 +26,7 @@ type BeforeWrite func(ctx context.Context) (committed func(), err error)
 // a transaction of the pool, since nothing checks a statement that the pool commits by itself.
 // A write that takes its turn (Pool.BeginInTurn) runs check once, before it waits: check can ask
 // another service, and a write whose turn is up holds up each later write of its owner. What ends
-// during that wait is for step to find too. A repeat that finds the place its step kept in line
-// (KeepPlaceForRepeat) goes on with the first attempt's answer and runs check no second time.
+// during that wait is for step to find too.
 func WithBeforeWrite(ctx context.Context, check BeforeWrite, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeWriteKey{}, writeCheck{begin: check, commit: step})
 }

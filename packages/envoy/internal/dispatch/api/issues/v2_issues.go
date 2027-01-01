@@ -623,7 +623,8 @@ func (s *Server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.putDecisionStateV2) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.putDecisionStateV2)
 		return
 	}
 	actor, ok := s.ActingPerson(w, r)

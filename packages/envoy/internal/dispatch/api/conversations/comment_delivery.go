@@ -852,9 +852,10 @@ func (s *Server) replyComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, input commentReplyInput) {
-	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.answerCommentDelivery(w, r, input)
-	}) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerCommentDelivery(w, r, input)
+		})
 		return
 	}
 	actor, ok := s.RequireActor(w, r, input.Actor)

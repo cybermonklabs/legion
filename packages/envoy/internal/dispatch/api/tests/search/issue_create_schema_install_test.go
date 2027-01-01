@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -100,104 +99,51 @@ func TestAnIssueCreatesDuplicateGateAndSeedRepeatTogetherAfterOneInstall(t *test
 	}
 }
 
-// An issue create that two installs overtake runs its duplicate gate and its seed a third time,
-// and stores what the same create made after both installs stores on another server.
-//
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
-func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t *testing.T) {
+func TestAnIssueCreateTwoInstallsOvertakeAnswers503AndStoresNothing(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	type stored struct {
-		rows     map[string]int64
-		spec     string
-		version  string
-		versions int
-		key      string
-	}
-	create := func(route string, installs ...pmdoc.BlockSchema) (stored, int) {
-		t.Helper()
-		handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
-		apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
-		before := apitest.IssueCreateRowCounts(t, database)
-		gateRuns, checks := 0, 0
-		served.Hooks.NearCopyGateRun = func() { gateRuns++ }
-		service := deps.Docs.(*docs.Service)
-		service.OnWriteSchemaCheckForTest(func() {
-			if checks++; checks <= len(installs) {
-				if err := pmdoc.Install(installs[checks-1]); err != nil {
-					t.Errorf("install during seed check %d: %v", checks, err)
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run(path, func(t *testing.T) {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+				t.Fatal(err)
+			}
+			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
+			apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
+			before := apitest.IssueCreateRowCounts(t, database)
+			gateRuns, checks := 0, 0
+			served.Hooks.NearCopyGateRun = func() { gateRuns++ }
+			service := deps.Docs.(*docs.Service)
+			service.OnWriteSchemaCheckForTest(func() {
+				checks++
+				since := 1
+				if checks == 2 {
+					since = pmdoc.BuiltSchemaVersion() + 1
 				}
+				if checks <= 2 {
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, since)); err != nil {
+						t.Errorf("install during seed check %d: %v", checks, err)
+					}
+				}
+			})
+			testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
+			input := map[string]any{
+				"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat",
+				"spec": apitest.DuplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
 			}
+			create := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return apitest.DispatchRequest(t, handler, http.MethodPost, path, input, "alice")
+			}
+			apitest.RequireSchemaOvertook(t, "the create", create(), docs.ErrSchemaChangedDuringWrite)
+			if gateRuns != 2 || checks != 2 {
+				t.Errorf("the refused create ran %d gates and %d seed checks, want two of each", gateRuns, checks)
+			}
+			if after := apitest.IssueCreateRowCounts(t, database); !reflect.DeepEqual(after, before) {
+				t.Errorf("the refused create changed issues, events or related rows from %v to %v", before, after)
+			}
+			service.OnWriteSchemaCheckForTest(nil)
+			testserver.RequireAnsweredCreate(t, create())
 		})
-		testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
-		issue := testserver.RequireAnsweredCreate(t, apitest.DispatchRequest(t, handler, http.MethodPost, route, map[string]any{
-			"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat",
-			"spec": apitest.DuplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
-		}, "alice"))
-		rows := apitest.IssueCreateRowCounts(t, database)
-		for table := range rows {
-			rows[table] -= before[table]
-		}
-		return stored{
-			rows: rows, spec: testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
-			version:  apitest.LatestVersionText(t, database, issue.PrimaryArtifactID),
-			versions: len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)), key: issue.Key,
-		}, gateRuns
-	}
-	for _, route := range []string{"/api/v1/issues", "/api/v2/issues"} {
-		if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, pmdoc.BuiltSchemaVersion()+1, "note")); err != nil {
-			t.Fatalf("install the schema that the create starts under: %v", err)
-		}
-		got, gates := create(route, pmdoctest.CalloutKindDefault(t, 1, "note"), pmdoctest.CalloutKindDefault(t, 1, "warning"))
-		if gates != 3 {
-			t.Errorf("POST %s that two installs overtook ran its duplicate gate %d times, want 3", route, gates)
-		}
-		want, undisturbed := create(route)
-		if undisturbed != 1 || want.rows["issues"] != 1 || want.rows["near_copy_checks"] != 1 || want.versions != 1 || want.version != want.spec || !strings.Contains(want.version, `kind="warning"`) {
-			t.Fatalf("POST %s after the installs ran %d gates and stored %+v, want one gate, issue, near-copy check and version", route, undisturbed, want)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Errorf("POST %s that two installs overtook stored\n  %+v\nwant what the create after them stores\n  %+v", route, got, want)
-		}
-	}
-}
-
-// Once its client has gone, an issue create that an install overtakes ends with its request's
-// context error, runs no further duplicate gate and stores nothing.
-//
-//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
-func TestAnOvertakenIssueCreateEndsWithItsClient(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.NearCopyVerdictOptions(t))
-	apitest.CreateDuplicateTestProject(t, handler, "SCHEMA")
-	before := apitest.IssueCreateRowCounts(t, database)
-	gateRuns, checks := 0, 0
-	served.Hooks.NearCopyGateRun = func() { gateRuns++ }
-	ctx, leave := context.WithCancel(context.Background())
-	defer leave()
-	service := deps.Docs.(*docs.Service)
-	service.OnWriteSchemaCheckForTest(func() {
-		if checks++; checks == 1 {
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
-				t.Errorf("install during the seed's check: %v", err)
-			}
-			leave()
-		}
-	})
-	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
-	logged := apitest.CaptureDebugLog(t)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "SCHEMA", "title": "Astrolabe calibration drifts after a reseat",
-		"spec": apitest.DuplicateSpecAstrolabe + "\n\n:::callout{#c1}\nRecord each offset.\n:::\n",
-	}, "alice").WithContext(ctx))
-	if lines := apitest.RouteLines(t, logged, http.MethodPost, "/api/v1/issues"); !apitest.OneLineReads(lines, accesslog.StatusClientClosed) {
-		t.Errorf("request lines %q, want one with status %d, which the request's own context error alone gives", lines, accesslog.StatusClientClosed)
-	}
-	if response.Code < http.StatusBadRequest || gateRuns != 1 || checks != 1 {
-		t.Errorf("the create whose client left answered %d after %d gates and %d seed checks, want a refusal after one of each", response.Code, gateRuns, checks)
-	}
-	if after := apitest.IssueCreateRowCounts(t, database); !reflect.DeepEqual(after, before) {
-		t.Errorf("the create whose client left changed issues, events or related rows from %v to %v", before, after)
 	}
 }
 
@@ -332,19 +278,15 @@ func TestAnIssueCreatesRepeatedDuplicateGateRefusesOrRecordsItsExistingFallback(
 					t.Errorf("the unrecorded refusal left %d issues, want the original and %s", count, created.Key)
 				}
 				var outcome string
-				var reason, issue, spec, stage *string
-				var timed bool
+				var reason, issue, spec *string
 				if err := database.Pool.QueryRow(t.Context(), `
-					select outcome, reason, issue_key, spec, read_ms is not null, read_stage from near_copy_checks where id = $1::uuid
-				`, rowID).Scan(&outcome, &reason, &issue, &spec, &timed, &stage); err != nil {
+					select outcome, reason, issue_key, spec from near_copy_checks where id = $1::uuid
+				`, rowID).Scan(&outcome, &reason, &issue, &spec); err != nil {
 					t.Fatalf("read the repeated gate's replacement record: %v", err)
 				}
 				if outcome != core.NearCopyNotMade || core.Deref(reason) != core.NearCopyNotMadeUnrecorded || core.Deref(issue) != created.Key || spec != nil {
 					t.Errorf("the repeated gate's replacement record = %s, %q, %q, spec %v; want not_made/unrecorded for %s and no spec",
 						outcome, core.Deref(reason), core.Deref(issue), spec, created.Key)
-				}
-				if !timed || core.Deref(stage) != core.NearCopyStageScore {
-					t.Errorf("the replacement record holds a read time: %t, and read_stage %q; want those of the repeated gate", timed, core.Deref(stage))
 				}
 				if versions := apitest.DocumentVersions(t, handler, created.PrimaryArtifactID); len(versions) != 1 {
 					t.Errorf("the fallback create stored %d versions, want one", len(versions))

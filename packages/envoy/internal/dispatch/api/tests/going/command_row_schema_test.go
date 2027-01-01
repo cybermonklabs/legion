@@ -4,16 +4,17 @@ package going_test
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
@@ -38,7 +39,7 @@ func TestARefusedRepeatOfACommandRowKeepsNoEffectOfItsFirstAttempt(t *testing.T)
 	if err != nil || answer.Status != http.StatusBadRequest || !strings.Contains(string(answer.Body), "DECISION_BLOCK_IN_BODY") {
 		t.Fatalf("the row = %d %s, %v; want 400 DECISION_BLOCK_IN_BODY", answer.Status, answer.Body, err)
 	}
-	if checks.Load() == 0 {
+	if *checks == 0 {
 		t.Fatal("the row reached no commit, so no install overtook it")
 	}
 	landings, err := goingplan.Landings(t.Context(), f.Db.Pool, plan.Run)
@@ -52,7 +53,7 @@ func TestARefusedRepeatOfACommandRowKeepsNoEffectOfItsFirstAttempt(t *testing.T)
 }
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestAReversalWhoseWriteInstallsOvertakeReversesTheRowOnce(t *testing.T) {
+func TestAReversalWhoseWriteInstallsOvertakeAnswersThatWritesRefusal(t *testing.T) {
 	first, second := pmdoctest.WaitingCopySchema("poll"), pmdoctest.BothWaitingSchema("poll")
 	pmdoctest.UseBlockSchema(t, first)
 	w := testserver.NewCommandWitness(t)
@@ -62,60 +63,34 @@ func TestAReversalWhoseWriteInstallsOvertakeReversesTheRowOnce(t *testing.T) {
 	apitest.RequireCommandStatus(t, "approve the row", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
 	applied := w.Issues(t)[0].Seq
-
-	checks := apitest.InstallAtDirectCommit(t, second, first)
-	reversed := apitest.ReverseCommand(w.Alice, path)
-	docs.OnTransactionSchemaCheckForTest(nil)
-	apitest.RequireCommandStatus(t, "reverse the run across two installs", reversed, http.StatusOK)
-	if checks.Load() < 3 {
-		t.Fatalf("the reversal reached %d commits, want a repeat after each install", checks.Load())
+	events := func() int64 {
+		return apitest.CountRows(t, w.Db, `select count(*) from events where issue_key = $1 and seq > $2`, issue, applied)
 	}
-	if got := apitest.CountRows(t, w.Db, `select count(*) from events where issue_key = $1 and seq > $2`, issue, applied); got != 1 {
-		t.Errorf("the reversal left %d events, want one", got)
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+		req.Header.Set(contracts.IdempotencyKeyHeader, "reverse-across-two-installs")
+		res := httptest.NewRecorder()
+		w.Alice.ServeHTTP(res, req)
+		return res
+	}
+
+	apitest.InstallAtDirectCommit(t, second, first)
+	refused := send()
+	docs.OnTransactionSchemaCheckForTest(nil)
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != apicode.DocServiceUnavailable.Name() {
+		t.Fatalf("the overtaken reversal: HTTP %d %s, want 503 %s", refused.Code, refused.Body, apicode.DocServiceUnavailable.Name())
+	}
+	if got := events(); got != 0 {
+		t.Fatalf("the refused reversal left %d events, want none", got)
+	}
+	apitest.E4IssueTitle(t, w.Alice, issue, "", "Published chart")
+
+	again := send()
+	if again.Code != http.StatusOK || apitest.Replayed(again) {
+		t.Fatalf("the same reversal sent again under its key: HTTP %d %s (replayed=%t), want 200 run", again.Code, again.Body, apitest.Replayed(again))
+	}
+	if got := events(); got != 1 {
+		t.Errorf("both tries left %d events, want the one of the reversal", got)
 	}
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Unpublished chart")
-}
-
-// A plan's own issues are no copies of each other. An install between the duplicate check of a
-// row's create and its seed runs both again, and the second check knows the plan's issues too.
-//
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestACreateOfAPlanThatAnInstallOvertakesIsCheckedAgainAsOneOfThePlansIssues(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindDefault(t, pmdoc.BuiltSchemaVersion()+1, "note"))
-	w := testserver.NewCommandWitness(t)
-	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
-	const title = "Test the emergency navigation beacon"
-	add := agentwire.PlanChange{Tool: "dispatch_issue", Arguments: apitest.CommandJSON(t, map[string]string{
-		"project": apitest.CommandWitnessProject, "parent": parent, "title": title,
-	})}
-	var checks atomic.Int32
-	w.Server.Hooks.NearCopyGateRun = func() {
-		if checks.Add(1) == 2 {
-			if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, "note")); err != nil {
-				t.Errorf("install a schema after the second create's duplicate check: %v", err)
-			}
-		}
-	}
-	path, client := w.Propose(t, "Create a beacon test for each pier", add, add)
-	plan := w.ReadPlan(t, path)
-	apitest.RequireCommandStatus(t, "approve both creates",
-		w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
-
-	apitest.ApplyCommandRows(t, client, plan.Run, []int{0, 1})
-
-	if ran := checks.Load(); ran != 3 {
-		t.Errorf("the two creates ran %d duplicate checks, want one for the first and two for the second", ran)
-	}
-	landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
-	if err != nil || len(landings) != 2 || landings[0].Effect == nil || landings[1].Effect == nil {
-		t.Fatalf("the plan's landings are %+v (%v), want one for each create with its effect", landings, err)
-	}
-	for what, query := range map[string]string{
-		"issues":           `select count(*) from issues where project_key = $1 and title = $2`,
-		"duplicate checks": `select count(*) from near_copy_checks where project_key = $1 and title = $2 and issue_key is not null`,
-	} {
-		if got := apitest.CountRows(t, w.Db, query, apitest.CommandWitnessProject, title); got != 2 {
-			t.Errorf("the plan's two creates left %d %s, want 2", got, what)
-		}
-	}
 }

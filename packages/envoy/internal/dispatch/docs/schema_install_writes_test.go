@@ -55,7 +55,6 @@ func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalled
 func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument)
-	placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
 	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
@@ -78,10 +77,6 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 	}
 	if stored := latestVersionMarkdown(t, service, id); stored != answered {
 		t.Errorf("the version queued after the upload holds %q, want the %q the upload answered", stored, answered)
-	}
-	number := latestVersionNumber(t, service, id)
-	if stored, held := versionTokens(t, service, id, number); stored != held {
-		t.Errorf("version %d holds the token %q, want the one of the document at that version, %s", number, stored, held)
 	}
 }
 
@@ -281,16 +276,6 @@ func TestANamedVersionAcrossAWaitingTypesInstallJudgesTheRoomsRemovalsInItsStep(
 	}
 }
 
-func renderedLive(ctx context.Context, t *testing.T, tx pgx.Tx, service *Service, id string) (renderedTree, error) {
-	t.Helper()
-	render := func() (renderedTree, error) {
-		return renderStorable(ctx, tx, id, func() (*pmdoc.Node, error) { return liveTree(t, service, id), nil })
-	}
-	rendered, err := render()
-	rendered.again = render
-	return rendered, err
-}
-
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	useCalloutKindUncreatable(t)
@@ -321,11 +306,12 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
 	var made stagedVersion
 	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		rendered, err := renderedLive(ctx, t, tx, service, id)
+		tree := liveTree(t, service, id)
+		markdown, offsets, err := renderTreeWithOffsets(tree)
 		if err != nil {
 			return err
 		}
-		made, err = service.stageVersion(ctx, id, rendered, nil)
+		made, err = service.stageVersion(ctx, id, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil)
 		if err != nil {
 			return err
 		}
@@ -339,8 +325,8 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the checked version after the next install: %v", err)
 	}
-	if checks != 2 || made.since != pmdoc.SchemaVersion() || made.stamp.Token == nil || made.stamp.Renderer == nil {
-		t.Fatalf("the version step made since %d, stamp %+v after %d checks, want the minimum of the kind that its text names, and a token with the renderer, after two checks", made.since, made.stamp, checks)
+	if checks != 2 || made.since != pmdoc.SchemaVersion() || made.stamp.Token != nil || made.stamp.Renderer == nil {
+		t.Fatalf("the version step made since %d, stamp %+v after %d checks, want the minimum of the kind that its text names, and the renderer with no token, after two checks", made.since, made.stamp, checks)
 	}
 	var declared int
 	var token *string
@@ -351,13 +337,13 @@ func TestAVersionStoresOnlyTheMetadataItsCheckedStepMade(t *testing.T) {
 	`, id).Scan(&declared, &token, &renderer); err != nil {
 		t.Fatalf("read the stored version's checked metadata: %v", err)
 	}
-	if declared != made.since || token == nil || *token != *made.stamp.Token || renderer == nil || *renderer != *made.stamp.Renderer {
+	if declared != made.since || token != nil || renderer == nil || *renderer != *made.stamp.Renderer {
 		t.Errorf("the version stored since %d, token %v, renderer %v, want checked since %d and stamp %+v", declared, token, renderer, made.since, made.stamp)
 	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
+func TestAnUploadTwoInstallsOvertakeHoldsNoRemovalItDecided(t *testing.T) {
 	const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	agent := model.Actor{Kind: "session", ID: "session-overtaken-removal"}
@@ -378,26 +364,23 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 				browserReplaceText(t, issue.service, issue.spec, head, alice)
 			}
 			checks := 0
-			var leave context.CancelFunc
 			issue.service.OnWriteSchemaCheckForTest(func() {
 				checks++
 				switch checks {
 				case 1:
 					installRespellingSchema(t)
 				case 2:
-					installEarlierSchemaAgain(t)
-					leave()
+					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+						t.Errorf("install the first schema again: %v", err)
+					}
 				}
 			})
 			testcleanup.Add(t, func() { issue.service.OnWriteSchemaCheckForTest(nil) })
 			var between time.Time
 			if err := joinedWrite(issue.service, func(ctx context.Context) error {
 				upload := strings.Replace(head, "holds the corpus", "holds the whole corpus", 1)
-				uploading, end := context.WithCancel(ctx)
-				defer end()
-				leave = end
-				if _, err := issue.service.ReplaceText(uploading, issue.spec, upload, row.actor, nil); !errors.Is(err, context.Canceled) || checks != 2 {
-					t.Fatalf("the upload whose caller left in its second overtaken run answered %v after %d checks, want %v after 2", err, checks, context.Canceled)
+				if _, err := issue.service.ReplaceText(ctx, issue.spec, upload, row.actor, nil); !errors.Is(err, ErrSchemaChangedDuringWrite) || checks != 2 {
+					t.Fatalf("the upload two installs overtook answered %v after %d checks, want %v after 2", err, checks, ErrSchemaChangedDuringWrite)
 				}
 				between = time.Now()
 				if _, err := issue.service.ApplyOps(ctx, issue.spec, []model.EditOp{{Op: "replace", Find: "The store holds the corpus.", With: "The store holds the whole corpus."}}, alice, nil); err != nil {

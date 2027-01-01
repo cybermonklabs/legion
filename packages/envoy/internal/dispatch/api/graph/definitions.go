@@ -46,7 +46,8 @@ var (
 )
 
 func (s *Server) createDefinition(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.createDefinition) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.createDefinition)
 		return
 	}
 	started := s.Clock().Now()

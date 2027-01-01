@@ -72,7 +72,6 @@ go_library(
         "write_oracle_testhooks.go",
     ],
     embedsrcs = [
-        "outside_fence.txt",
         "outside_turn.txt",
         "testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",
     ],

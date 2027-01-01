@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -16,12 +15,8 @@ import (
 var errIndexSchemaOvertaken = errors.New("a block schema install overtook the index, which wrote nothing")
 
 func underIndexSchema[T any](ctx context.Context, step func(context.Context) (T, error)) (T, error) {
-	if transactionSchemaOf(ctx) != nil {
-		return step(ctx)
-	}
-	state := &transactionSchema{schema: pmdoc.ServedSchema()}
-	made, err := step(context.WithValue(ctx, transactionSchemaKey{}, state))
-	if state.overtaken() {
+	made, err := underTransactionSchema(ctx, 1, step)
+	if errors.Is(err, ErrSchemaChangedDuringWrite) {
 		var zero T
 		return zero, errIndexSchemaOvertaken
 	}

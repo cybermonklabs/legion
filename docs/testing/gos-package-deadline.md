@@ -137,7 +137,7 @@ To run the store's Go tests with the same targets as CI, use the remote runner f
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_30` each run one of the other shards.
 Set `shard_count` to the `shards` value in `packages/envoy/internal/dispatch/store/BUILD.bazel`.
 Each target starts its own PostgreSQL server, except `store_calibration_test`, which needs none.
-`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; `store_down_files_1_test` to `store_down_files_8_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
+`store_builtin_ranker_test` runs a plain build on PostgreSQL 17; `store_down_files_1_test` to `store_down_files_6_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
 The other targets run under the race detector on PostgreSQL 18.
 To rerun a test in a separate part, use that part's Bazel label.
 For example, use `store_generated_sql_test` for `TestContentRowSecurityMigrationMatchesRegistry` because the shards skip it even when given a test name.
@@ -158,7 +158,7 @@ Set `owner` to the login or team responsible for the run.
     set -- "$@" "store_test_shard_$shard"
     shard=$((shard + 1))
   done
-  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_down_files_7_test store_down_files_8_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
+  for target in "$@" store_down_files_1_test store_down_files_2_test store_down_files_3_test store_down_files_4_test store_down_files_5_test store_down_files_6_test store_drop_index_wait_test store_bm25_ranker_test store_builtin_ranker_test \
     store_table_classes_test store_generated_sql_test store_calibration_test store_reads_rest_on_test store_issue_policy_test; do
     "$LEGION_REMOTE_TEST" --project "$project" --owner "$owner" --ref "$sha" --arch arm64 \
       --bazel "//packages/envoy/internal/dispatch/store:$target"

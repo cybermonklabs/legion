@@ -121,7 +121,8 @@ type nodeOperationsInput struct {
 }
 
 func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.writeNodeOperations) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, s.writeNodeOperations)
 		return
 	}
 	key := r.PathValue("key")

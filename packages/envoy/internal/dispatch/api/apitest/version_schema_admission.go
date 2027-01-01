@@ -49,29 +49,6 @@ func StoreDeclaredVersion(t *testing.T, database *store.Store, artifactID string
 	return stored
 }
 
-type newerElementWriter interface {
-	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
-}
-
-// StoreNewerElement gives the open document of a declared version the element that its text names,
-// as an edit whose version is stored.
-func StoreNewerElement(t *testing.T, documents newerElementWriter, database *store.Store, artifactID string, number int, v DeclaredVariant) {
-	t.Helper()
-	if !v.Unknown {
-		return
-	}
-	before := StoredUpdateCount(t, database, artifactID)
-	if err := documents.InjectUnknownElementForTest(t.Context(), artifactID); err != nil {
-		t.Fatalf("write %s into %s: %v", v.Name, artifactID, err)
-	}
-	AwaitStoredUpdates(t, database, artifactID, before+1)
-	SeedExec(t, database, "store the newer element's version", `
-		update artifact_versions stored
-		set head_version = head.version, doc_update_version = head.version, doc_update_row = head.xmin::text
-		from (select version, xmin from doc_updates where artifact_id = $1::uuid order by version desc limit 1) head
-		where stored.artifact_id = $1::uuid and stored.number = $2`, artifactID, number)
-}
-
 func InsertDeclaredVersion(t *testing.T, database *store.Store, artifactID string, number int, markdown string, v DeclaredVariant) {
 	t.Helper()
 	AddVersionFormTable(t, database)

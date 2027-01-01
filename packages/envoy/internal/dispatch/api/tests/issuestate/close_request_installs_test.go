@@ -263,32 +263,6 @@ func TestAVerifiedCloseConfirmsAnExactBranchThatItReadsOnlyAfterAnInstall(t *tes
 	apitest.CloseCheckStatus(t, rig.database, rig.issue, "triage", false)
 }
 
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestACloseThatInstallsMeetAtItsConfirmationsCloses(t *testing.T) {
-	const installs = 8
-	schemas := [2]pmdoc.BlockSchema{pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1), pmdoctest.CalloutKindCreatableSince(t, 1)}
-	for _, path := range closeRequestPaths {
-		t.Run(path.name, func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, schemas[0])
-			rig := newExactCloseRig(t)
-			var confirmations atomic.Int64
-			(*api.ServerCloseConfirmingForTest(rig.served)) = func(context.Context, string) func() {
-				if at := confirmations.Add(1); at <= installs {
-					if err := pmdoc.Install(schemas[at%2]); err != nil {
-						t.Errorf("install a schema while the close confirms its read: %v", err)
-					}
-				}
-				return nil
-			}
-			apitest.RequireTaken(t, "the close", closeRequestClose(t, rig.handler, rig.issue, path), http.StatusOK)
-			if got := confirmations.Load(); got <= installs {
-				t.Errorf("the close confirmed %d reads, want one after each of its %d installs", got, installs)
-			}
-			apitest.CloseCheckStatus(t, rig.database, rig.issue, "done", true)
-		})
-	}
-}
-
 // A stale attempt of a state write ends the answers that GitHub gave it, also where a schema install
 // comes before the next attempt.
 //

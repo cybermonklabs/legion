@@ -103,9 +103,10 @@ func (s *Server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 }
 
 func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
-	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.recordReview(w, r, actor, input, readVersion)
-	}) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.recordReview(w, r, actor, input, readVersion)
+		})
 		return
 	}
 	state := strings.TrimSpace(input.State)

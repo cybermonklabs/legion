@@ -475,6 +475,9 @@ func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
 	source, err := s.lockWindowSource(ctx, artifactID, "")
+	if errors.Is(err, ErrSchemaChangedDuringRead) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -793,6 +796,8 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
+	case errors.Is(err, ErrSchemaChangedDuringRead):
+		return false, false, nil
 	case err != nil:
 		return false, false, err
 	}

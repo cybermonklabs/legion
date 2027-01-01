@@ -67,7 +67,7 @@ func (*serviceSeams) runBeforeIndexCheck(string) {}
 
 func (*serviceSeams) runAfterLiveChange() {}
 
-func (*serviceSeams) runAfterDocumentRead(string) {}
+func (*serviceSeams) runAfterAskedRead(string) {}
 
 func (*serviceSeams) runBeforeSettleCommit(string) {}
 

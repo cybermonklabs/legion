@@ -124,7 +124,7 @@ func (s *IssueTreeTextSource) blockTree(ctx context.Context, node *displaymodel.
 		if err != nil {
 			return nil, false, err
 		}
-		called, placed, err := core.DocumentFootnoteContext(ctx, stored, map[int]core.DrawnText{
+		called, placed, err := core.DocumentFootnoteContext(stored, map[int]core.DrawnText{
 			0: {Block: block, Text: node.Text, Ambiguous: placement.Ambiguous, Unplaced: placement.Unplaced},
 		}, true)
 		if err != nil {

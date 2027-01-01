@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,49 +63,24 @@ func (s *pendingPatchStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, 
 	return first, stored, err
 }
 
-const (
-	pendingPatchOriginal = "Which transport?"
-	pendingPatchAsked    = "Which transport should we ship next?"
-)
-
-type pendingPatch struct {
-	name        string
-	refuse      bool
-	rollback    bool
-	installs    int
-	status      int
-	urgencyOnly bool
-	stored      string
-}
-
 func TestAPatchMatchingAPendingBrowserEditWaitsForStorage(t *testing.T) {
 	t.Parallel()
-	patchPendingBrowserEdits(t, []pendingPatch{
-		{name: "store accepts the edit", status: http.StatusOK, stored: pendingPatchAsked},
-		{name: "store refuses the edit", refuse: true, status: http.StatusConflict, stored: pendingPatchOriginal},
-		{name: "rolls back the append on refusal", refuse: true, rollback: true, status: http.StatusConflict, stored: pendingPatchOriginal},
-		{name: "unchanged urgency saves the browser edit", urgencyOnly: true, status: http.StatusOK, stored: pendingPatchAsked},
-	})
-}
-
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestAPatchMatchingAPendingBrowserEditThatInstallsOvertakeStoresItOnce(t *testing.T) {
-	patchPendingBrowserEdits(t, []pendingPatch{
-		{name: "the wording, one install", installs: 1, status: http.StatusOK, stored: pendingPatchAsked},
-		{name: "the wording, two installs", installs: 2, status: http.StatusOK, stored: pendingPatchAsked},
-		{name: "the urgency, one install", installs: 1, urgencyOnly: true, status: http.StatusOK, stored: pendingPatchAsked},
-		{name: "the urgency, two installs", installs: 2, urgencyOnly: true, status: http.StatusOK, stored: pendingPatchAsked},
-	})
-}
-
-func patchPendingBrowserEdits(t *testing.T, rows []pendingPatch) {
-	t.Helper()
-	const original, asked = pendingPatchOriginal, pendingPatchAsked
-	for _, row := range rows {
+	const original = "Which transport?"
+	const asked = "Which transport should we ship next?"
+	for _, row := range []struct {
+		name        string
+		refuse      bool
+		rollback    bool
+		status      int
+		urgencyOnly bool
+		stored      string
+	}{
+		{name: "store accepts the edit", status: http.StatusOK, stored: asked},
+		{name: "store refuses the edit", refuse: true, status: http.StatusConflict, stored: original},
+		{name: "rolls back the append on refusal", refuse: true, rollback: true, status: http.StatusConflict, stored: original},
+		{name: "unchanged urgency saves the browser edit", urgencyOnly: true, status: http.StatusOK, stored: asked},
+	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.installs > 0 {
-				pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-			}
 			pending := &pendingPatchStore{queued: make(chan string, 1), release: make(chan struct{}), finished: make(chan struct{}), refuse: row.refuse}
 			if row.rollback {
 				pending.appended = make(chan int, 1)
@@ -193,16 +167,7 @@ func patchPendingBrowserEdits(t *testing.T, rows []pendingPatch) {
 				t.Fatalf("the stored ask before PATCH has %q, want %q", initialQuestion, original)
 			}
 			priorUpdates := apitest.StoredUpdateCount(t, database, artifact)
-			var checks *atomic.Int32
-			if row.installs > 0 {
-				checks = apitest.InstallAtDirectCommit(t, []pmdoc.BlockSchema{
-					pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1),
-				}[:row.installs]...)
-			}
 			response := apitest.SessionRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+id, input)
-			if checks != nil && int(checks.Load()) != row.installs+1 {
-				t.Errorf("the PATCH compared the schema %d times before its COMMIT, want one more than the %d installs", checks.Load(), row.installs)
-			}
 			beforeRelease, version := stored()
 			updates := apitest.StoredUpdateCount(t, database, artifact)
 			if response.Code != row.status {

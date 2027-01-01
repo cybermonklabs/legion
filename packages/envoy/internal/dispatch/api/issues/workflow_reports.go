@@ -63,18 +63,21 @@ var (
 )
 
 type runReportWrite struct {
-	core.RunReportTarget `dispatch:"private"`
-	request              *http.Request
-	tx                   pgx.Tx
-	writer               core.IssueWriter
-	project              string
-	teamProject          string
-	teamIssue            string
-	open                 bool
-	events               []model.Event
-	defaultHead          taskLaunchHead
-	readGitHub           bool
-	review               reviewLaunchProof
+	core.RunReportTarget      `dispatch:"private"`
+	request                   *http.Request
+	tx                        pgx.Tx
+	writer                    core.IssueWriter
+	project                   string
+	teamProject               string
+	teamIssue                 string
+	open                      bool
+	events                    []model.Event
+	defaultHead               taskLaunchHead
+	readGitHub                bool
+	reviewPullProof           *report.Placement
+	reviewComparison          *report.ReviewComparison
+	reviewComparisonPullID    int64
+	reviewComparisonSupported bool
 }
 
 func (s *Server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonOnly bool, run func(*runReportWrite) (any, error)) {
@@ -82,9 +85,10 @@ func (s *Server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 }
 
 func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request, daemonOnly bool, prepare func(*runReportWrite) error, run func(*runReportWrite) (any, error)) {
-	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
-	}) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
+		})
 		return
 	}
 	writer, err := s.RequestWriter(r, nil)

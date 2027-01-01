@@ -776,9 +776,10 @@ func (s *Server) replyMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input MessageReplyInput, followUp bool, followUpErr error) {
-	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.answerMessageDelivery(w, r, input, followUp, followUpErr)
-	}) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.answerMessageDelivery(w, r, input, followUp, followUpErr)
+		})
 		return
 	}
 	actor, ok := s.RequireActor(w, r, input.Actor)

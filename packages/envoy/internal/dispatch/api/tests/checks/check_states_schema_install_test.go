@@ -4,7 +4,6 @@ package checks_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,36 +22,57 @@ import (
 )
 
 //nolint:paralleltest // it installs a process-wide block schema.
-func TestACheckStateRoundInstallsOvertakeRecomputesUntilNoneDoesBeforePublishing(t *testing.T) {
-	for _, installs := range []int{1, 2} {
-		t.Run(fmt.Sprintf("%d installs", installs), func(t *testing.T) {
-			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-			rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
-			apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
-			before := apitest.LastEventID(t, rig.Database)
-			computed := 0
-			(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
-				computed++
-				if events := apitest.CheckStateEventsAfter(t, rig.Database, before); len(events) != 0 {
-					t.Errorf("round %d found %v already published, want none before the round no install overtakes", computed, apitest.EventLines(events))
-				}
-				if computed <= installs {
-					if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, computed)); err != nil {
-						t.Errorf("install during check-state computation: %v", err)
-					}
-				}
+func TestACheckStateRoundAnInstallOvertakesRecomputesBeforePublishing(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	before := apitest.LastEventID(t, rig.Database)
+	computed := 0
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
+		computed++
+		if computed == 1 {
+			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+				t.Errorf("install during check-state computation: %v", err)
 			}
-			ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
-			if !ran || failed || owed {
-				t.Fatalf("settle ran=%t failed=%t owed=%t", ran, failed, owed)
-			}
-			if computed != installs+1 {
-				t.Fatalf("computed %d rounds, want the whole round repeated after each of %d installs", computed, installs)
-			}
-			apitest.WantEvents(t, "the recomputed round", apitest.CheckStateEventsAfter(t, rig.Database, before),
-				apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
-			wantPublishedIsComputed(t, "after the installs", rig, "k1", apitest.EachHeadH1)
-		})
+		}
+	}
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
+	if !ran || failed || owed {
+		t.Fatalf("settle ran=%t failed=%t owed=%t", ran, failed, owed)
+	}
+	if computed != 2 {
+		t.Fatalf("computed %d rounds, want the whole round repeated under the install", computed)
+	}
+	apitest.WantEvents(t, "the recomputed round", apitest.CheckStateEventsAfter(t, rig.Database, before),
+		apitest.StateWant{Check: "k1", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"}, apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "no", Reason: "no_result"})
+	wantPublishedIsComputed(t, "after install", rig, "k1", apitest.EachHeadH1)
+}
+
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestTwoInstallsLeaveCheckStateDebtAndPublishNothing(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	rig := testserver.NewCheckStatesRig(t, apitest.CheckStatesTwoChecks)
+	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
+	before := apitest.LastEventID(t, rig.Database)
+	computed := 0
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
+		computed++
+		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, computed)); err != nil {
+			t.Errorf("install during check-state computation: %v", err)
+		}
+	}
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
+	if !ran || failed || !owed {
+		t.Fatalf("settle ran=%t failed=%t owed=%t, want pending work without a failure", ran, failed, owed)
+	}
+	if events := apitest.CheckStateEventsAfter(t, rig.Database, before); len(events) != 0 {
+		t.Fatalf("the overtaken round published %v, want none", apitest.EventLines(events))
+	}
+	if marks := apitest.MarksOf(t, rig.Database, rig.Issue); marks == 0 {
+		t.Fatal("the overtaken round cleared its debt")
+	}
+	if _, held := apitest.PublishedRow(t, rig.Database, rig.Issue, apitest.CiJobRepository, apitest.EachHeadH1, "k1"); held {
+		t.Fatal("the overtaken round stored a check-state row")
 	}
 }
 

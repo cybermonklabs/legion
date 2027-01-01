@@ -1,11 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -79,10 +81,26 @@ func answerAsUnheldID(w http.ResponseWriter, r *http.Request, requested string, 
 	unheld := unheldIDLike(requested)
 	missing := r.Clone(r.Context())
 	missing.SetPathValue("id", unheld)
-	answer := core.HoldAnswer(w)
+	answer := &heldAnswer{outer: w, header: w.Header().Clone()}
 	handler(answer, missing)
-	answer.Rename(unheld, requested)
-	answer.Send()
+	header := w.Header()
+	clear(header)
+	for name, values := range answer.header {
+		for index, value := range values {
+			values[index] = strings.ReplaceAll(value, unheld, requested)
+		}
+		header[name] = values
+	}
+	body := bytes.ReplaceAll(answer.body.Bytes(), []byte(unheld), []byte(requested))
+	if header.Get("Content-Length") != "" {
+		header.Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	if answer.status == 0 {
+		answer.status = http.StatusOK
+	}
+	answer.NoteRefusal(w)
+	w.WriteHeader(answer.status)
+	_, _ = w.Write(body)
 }
 
 func unheldIDLike(requested string) string {
@@ -102,4 +120,27 @@ func unheldIDLike(requested string) string {
 		}
 	}
 	return string(unheld)
+}
+
+type heldAnswer struct {
+	core.HeldRefusal `dispatch:"private"`
+	outer            http.ResponseWriter
+	header           http.Header
+	status           int
+	body             bytes.Buffer
+}
+
+func (a *heldAnswer) Header() http.Header { return a.header }
+
+func (a *heldAnswer) Unwrap() http.ResponseWriter { return a.outer }
+
+func (a *heldAnswer) WriteHeader(status int) {
+	if a.status == 0 {
+		a.status = status
+	}
+}
+
+func (a *heldAnswer) Write(p []byte) (int, error) {
+	a.WriteHeader(http.StatusOK)
+	return a.body.Write(p)
 }

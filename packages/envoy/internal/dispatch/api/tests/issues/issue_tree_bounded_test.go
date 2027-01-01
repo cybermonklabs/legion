@@ -93,7 +93,7 @@ func TestBoundedBlockTreeKeepsFootnotesAtTheFinalTreeBudget(t *testing.T) {
 		{name: "written", document: "Read the note[^aaaaa]." + definitions.String(), markdown: "Read the note[^aaaaa].", blockID: "absent", wantLabels: labels},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			parsed, err := core.ReadFootnoteParseForTest(t.Context(), test.document, true, true)
+			parsed, err := core.ReadFootnoteParseForTest(test.document, true, true)
 			if err != nil {
 				t.Fatal(err)
 			}

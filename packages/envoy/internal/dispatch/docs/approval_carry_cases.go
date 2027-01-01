@@ -487,14 +487,14 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 var turnCases = []carryCase{attributeRemovalCase}
 
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
-	logger := ledgerFrom(ctx).logger()
+	logger, served := ledgerFrom(ctx).logger(), pmdoc.ServedSchema()
 	if tree == nil {
 		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
 		tree, overtaken = parsed, false
-	} else if !provedByItsText(overtaken, stored.Text, tree) {
+	} else if overtaken && !textSaysTree(stored.Text, tree) {
 		return false, nil
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
@@ -506,16 +506,16 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 		return false, err
 	}
 	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	if overtaken && pmdoc.ServedSchema() != served {
+		return false, nil
+	}
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	return alone, nil
 }
 
-func provedByItsText(overtaken bool, markdown string, tree *pmdoc.Node) bool {
-	if !overtaken {
-		return true
-	}
+func textSaysTree(markdown string, tree *pmdoc.Node) bool {
 	parsed, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return false

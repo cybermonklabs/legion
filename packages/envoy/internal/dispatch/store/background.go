@@ -97,7 +97,6 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 		return err
 	}
 	watchInTurn(p)
-	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step}}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	tx, err := w.begin(ctx)
@@ -225,7 +224,7 @@ func (w *turnWriter) giveWay(ctx context.Context) time.Duration {
 func (w *turnWriter) joinStep(ctx context.Context) *turn {
 	w.step.began, w.step.gives = time.Now(), w.giveWay(ctx)
 	w.step.tries = w.step.began
-	t := w.queue.join(nil, 0, nil)
+	t := w.queue.join(nil, nil)
 	t.step, t.outside = true, w.step.step.OutsidePlaces
 	if w.step.gives > 0 {
 		w.queue.withoutNumber(t)

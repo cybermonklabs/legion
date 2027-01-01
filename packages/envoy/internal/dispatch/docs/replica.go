@@ -27,16 +27,17 @@ type roomRendering struct {
 	instance  *roomInstance
 	sizeHolds *heldSizes
 
-	rendering *layoutRendering
-	fragment  *crdt.YXmlFragment
-	blocks    []roomBlock
-	asks      map[string]struct{}
-	seq       uint64
-	lastTaken takenRendering
-	scratch   noteScratch
-	notes     commitNotes
-	resident  residentRendering
-	verdict   atomic.Uint64
+	rendering   *layoutRendering
+	fragment    *crdt.YXmlFragment
+	blocks      []roomBlock
+	asks        map[string]struct{}
+	loadedUnder pmdoc.Schema
+	seq         uint64
+	lastTaken   takenRendering
+	scratch     noteScratch
+	notes       commitNotes
+	resident    residentRendering
+	verdict     atomic.Uint64
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
@@ -735,7 +736,7 @@ type pointRead struct {
 
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, blocks []roomBlock, renderErr error, schema pmdoc.Schema) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
-	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
+	rendering := &roomRendering{room: room, log: log, fragment: fragment, loadedUnder: schema, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
 	rendering.rendering, rendering.resident.rendering = loaded, loaded
 	switch {
 	case loaded != nil:
