@@ -87,6 +87,7 @@ var loadgenCommands = []struct {
 	{"production-flags", "Read a Cloud SQL instance's database flags from the Admin API into one file, to which cluster.sh holds a scratch instance before any load", runProductionFlags},
 	{"pod-cpu", "Write db-cpu.json from the Postgres pod's cgroup samples", runPodCPU},
 	{"scrape-processes", "Scrape metrics from each Dispatch pod", runScrapeProcesses},
+	{"start-tables", "Hold a run's load until the search worker has cleared search_items_unwritten, and count the documents without a row in document_scope_questions", runStartTables},
 	{"fleet-peers", "Record Dispatch processes from the copy's database", runFleetPeers},
 	{"judge-input", "Assemble the inputs for loadgen judge", runJudgeInput},
 	{"job-files", "Write framed step files to stdout for Cloud Logging", runJobFiles},

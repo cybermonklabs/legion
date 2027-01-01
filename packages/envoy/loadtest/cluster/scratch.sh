@@ -697,7 +697,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -710,6 +710,8 @@ cmd_prepare() {
   [ -n "${OPT[guard-sql]:-}" ] ||
     die "prepare: --guard-sql FILE is required: the copy's guard, which refuses the restored copy before the mark and passes it after"
   [ -f "${OPT[guard-sql]}" ] || die "prepare: --guard-sql '${OPT[guard-sql]}' is not a file"
+  [ -z "${OPT[scope-questions-sql]+set}" ] || [ -f "${OPT[scope-questions-sql]}" ] ||
+    die "prepare: --scope-questions-sql '${OPT[scope-questions-sql]}' is not a file"
   PREPARE_NEIGHBOUR_PREFIX=${OPT[neighbour-prefix]:-}
   [ -n "$PREPARE_NEIGHBOUR_PREFIX" ] ||
     die "prepare: --neighbour-prefix P is required: the name prefix of the neighbour databases, which the guard admits beside dispatch on a copy of an instance under --instance-prefix"
@@ -807,9 +809,12 @@ prepare_run() {
   prepare_hnsw_count "database dispatch" "$multiple" "$COPY_DIR/hnsw-m10.json" "$COPY_DIR/hnsw-m1.json"
   scratch_step hnsw-m10 "$started"
   prepare_largest_graph
+  PREPARE_SCOPE_QUESTIONS=null
+  [ -z "${OPT[scope-questions-sql]:-}" ] || prepare_scope_questions "${OPT[scope-questions-sql]}"
   prepare_databases
   [ -z "${OPT[neighbour-profile]:-}" ] || neighbour_seed "$name" dispatch "$COPY_DIR"
   copy_visibility_check prepare public "nothing was frozen"
+  prepare_unwritten_wait
   scratch_freeze
   prepare_ready
   prepare_ship
@@ -1362,6 +1367,42 @@ prepare_before_multiply() {
   esac
 }
 
+prepare_scope_questions() {
+  local file=$1 what="prepare --scope-questions-sql" log=$RUN_DIR/logs/sql-scope-questions.log started ended counts rows documents with_row rc=0
+  copy_guard "$what" ", so the SQL did not run; its message is above"
+  sql_pod_up "$what"
+  if ! copy_is_ours "the SQL pod $RESTORE_POD" || ! kube cp "$file" "$RESTORE_POD:/work/scope-questions.sql" -c restore >/dev/null; then
+    restore_delete
+    die "$what: copying $file into the SQL pod $RESTORE_POD failed"
+  fi
+  note "$what: psql -f scope-questions.sql on database dispatch in the SQL pod $RESTORE_POD; log $log"
+  started=$(utc_ms)
+  sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -v VERBOSITY=sqlstate -q -o /dev/null -f /work/scope-questions.sql >"$log" 2>&1 || rc=$?
+  ended=$(utc_ms)
+  ((rc == 0)) || {
+    restore_delete
+    die "$what: psql -f scope-questions.sql on database dispatch ended with $rc, so the copy is not ready: $(tail -n 1 -- "$log"); log $log"
+  }
+  counts=$(sql_pod_psql 3600 dispatch -c "$PREPARE_SCOPE_COUNTS_SQL" 2>>"$log") || rc=$?
+  restore_delete
+  [[ $rc == 0 && $counts =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]] ||
+    die "$what: counting the rows of document_scope_questions ended with $rc ('$counts'), so the copy is not ready; $log says why"
+  rows=${BASH_REMATCH[1]} documents=${BASH_REMATCH[2]} with_row=${BASH_REMATCH[3]}
+  scratch_step scope-questions "$started" "$ended"
+  # shellcheck disable=SC2016 # $s and the others are jq's variables
+  PREPARE_SCOPE_QUESTIONS=$(jq -cn --arg s "$(sha256sum <"$file" | cut -d' ' -f1)" --arg a "$started" --arg b "$ended" \
+    --argjson r "$rows" --argjson d "$documents" --argjson w "$with_row" '{sha256: $s, started_at: $a, ended_at: $b, rows: $r, documents: $d, with_row: $w}') ||
+    die "$what: recording the fill failed"
+  note "$what: from $started to $ended; document_scope_questions holds $rows rows, and $with_row of $documents documents have one$( ((with_row == documents)) || echo ", so the fill is NOT COMPLETE: each run's server settles the others")"
+}
+
+prepare_unwritten_wait() {
+  local what="prepare: the finished copy"
+  sql_pod_up "$what"
+  copy_ready_optional unwritten-rows search_items_unwritten "$PREPARE_UNWRITTEN_SQL" "$PREPARE_UNWRITTEN_SECONDS" "$what"
+  restore_delete
+}
+
 SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
 SCRATCH_RAW_SETTINGS_SQL="select json_object_agg(name, json_build_array(setting, current_setting(name))) from pg_settings"
 SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
@@ -1646,7 +1687,7 @@ prepare_ship() {
     --slurpfile mark <(printf '%s\n' "$PREPARE_MARK") --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" \
     --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" --arg sn "$PREPARE_SEARCH_NEXT" --arg so "$PREPARE_SEARCH_OLD" \
     --arg m1 "$PREPARE_M1_DELETE_AFTER" --slurpfile sb <(printf '%s\n' "$PREPARE_SEARCH_BUILD") \
-    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" '
+    --slurpfile sib <(printf '%s\n' "$PREPARE_SEARCH_ITEMS") --argjson fc "$PREPARE_FIRST_COUNT" --argjson sq "$PREPARE_SCOPE_QUESTIONS" '
     def one($name): if length == 1 then .[0] else error($name + " must contain one JSON document") end;
     ($i | one("instance.json")) as $i | ($state | one("state.json")) as $state
     | ($steps | one("SCRATCH_STEPS")) as $steps | ($fx | one("PREPARE_SEED_FIXTURE")) as $fx
@@ -1663,7 +1704,7 @@ prepare_ship() {
       build_started_at: ($state.restore.build_started_at | tostring), graph_build_timeout: $t, m1_delete_after: $m1,
       disk: $disk, before_multiply: $before, settings: $settings, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs, search_items_search: (if $si == "" then null else $si end),
-      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc}' >"$RUN_DIR/prepare.json" ||
+      search_items_search_next: ($sn == "t"), search_items_search_old: ($so == "t"), search_index_build: $sb, search_items_before_multiply: $sib, search_upkeep_count: $fc, scope_questions: $sq}' >"$RUN_DIR/prepare.json" ||
     die "prepare: writing $RUN_DIR/prepare.json failed"
   runner_put "$RUN_DIR/instance.json" "$COPY_DIR/instance.json"
   runner_put "$RUN_DIR/prepare.json" "$COPY_DIR/prepare.json"

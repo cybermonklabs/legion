@@ -671,6 +671,13 @@
 #       the run names the attribution part (-step-parts). That pass runs only on a copy with
 #       delivery settings and a GitHub App, so a run on a seed with no --merges-per-day or on a copy
 #       with no --github-fake is refused before anything is made.
+#       Before any load, loadgen start-tables writes <step>/start-tables.json: how many rows
+#       search_items_unwritten holds, and how many documents have a row in document_scope_questions.
+#       A build that lists DISPATCH_SEARCH_KEYWORD_LIST in its settings is given it at one (an up
+#       --dispatch-env overrides that), its worker starts before its other servers, and neither those
+#       nor the load start while search_items_unwritten holds more than 500 rows: after 30 minutes
+#       the run ends, naming the table. For any other build nothing waits and the file says so.
+#       Documents without their row hold no run.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
 #       a refusal of which stops the run before load: the view ci_lane_serving, the generation, op
@@ -965,7 +972,8 @@
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects none --public-projects FILE (but with --seed-manifest) [copy's --multiple, --baseline-*,
 #                  --title-check-accept]
-#                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
+#                  [--before-multiply-sql FILE]... [--scope-questions-sql FILE]
+#                  [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
 #                  [--m1-life D] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
 #       The prepared copy at ten times on a new scratch instance, as one Job (run-job), each step
@@ -1065,7 +1073,12 @@
 #       the most bytes in hnsw-m10.json, and the took= of the copy's Dispatch pods' log line
 #       'dispatch: built a meaning vector index' whose index= names it (prepare.json's
 #       largest_graph: index, bytes and build_took_s; null, with largest_graph_note saying why,
-#       where no such line names it). A Dispatch with no NATS is dispatch.yaml rendered under its own
+#       where no such line names it). Then --scope-questions-sql FILE, which gives each document its
+#       row in document_scope_questions, once on dispatch in the SQL pod behind the target guard
+#       (scope-questions; prepare.json's scope_questions: the file's sha256, started_at, ended_at,
+#       the table's rows, the documents, and with_row, the documents with a row). A file that fails
+#       stops prepare, naming psql's line and SQLSTATE alone (its words may quote a row); one that leaves documents without a row does
+#       not, and prepare says how many. A Dispatch with no NATS is dispatch.yaml rendered under its own
 #       name, Services and role label, as dispatch-rank is, on its database's address and login,
 #       without the GitHub fake's settings (the App's and the merge window's), with the run's
 #       --dispatch-env and DISPATCH_NATS_DISABLED=1 set on it and ENVOY_ACCOUNT_TOKEN_FILE taken off:
@@ -1083,7 +1096,9 @@
 #       from the runner on the instance's DSN (neighbour-seed). Then prepare refuses to freeze a copy
 #       that holds a private project, naming it, or a limited member (loadgen copy -check-visibility
 #       public), as every replay without --probe would refuse its clones, and one on which the search
-#       upkeep's first count has not ended (common.sh upkeep_counted_check). Then VACUUM (FREEZE, ANALYZE) and
+#       upkeep's first count has not ended (common.sh upkeep_counted_check). It also waits until the
+#       copy's search_items_unwritten is empty, where the database has one, and refuses a copy on
+#       which it is not within 30 minutes. Then VACUUM (FREEZE, ANALYZE) and
 #       CHECKPOINT on dispatch in the SQL pod, which end the copy's build: its ready time is frozen_at,
 #       the copy server's now() read once the checkpoint has ended, which loadgen copy -mark-ready
 #       writes once into copy.json's ready_at (a ready_at already there stops prepare); loadgen
@@ -1750,7 +1765,7 @@
 #       --file-store-sample), --github-fake-graphql-costs,
 #       --webhook-rates, --background-base, --hot-set-relations, --graph-kinds, --embed-query-delays, --production-answers,
 #       --neighbour-profile, prepare's and calibrate's --neighbour-schema, derive's and shape's
-#       --prepare-record, --production-flags, --public-projects, --mark-sql, --guard-sql and --before-multiply-sql
+#       --prepare-record, --production-flags, --public-projects, --mark-sql, --guard-sql, --scope-questions-sql and --before-multiply-sql
 #       (each of them, under keys
 #       before-multiply-sql, before-multiply-sql-2, ...) or recall's --instance-file, --command-file
 #       and --check-input (the last two each under its own name in a directory of its key), one
@@ -2412,6 +2427,9 @@ PREPARE_SEARCH_BUILD_FAILURES=3
 PREPARE_SEARCH_INDEX_SQL="select pg_get_indexdef(to_regclass('public.search_items_search'))"
 PREPARE_SEARCH_LEFT_SQL="select to_regclass('public.search_items_search_next') is not null, to_regclass('public.search_items_search_old') is not null"
 SEARCH_INDEX_HEAD_DEFINITION='USING gin (project_key, kind, search) WITH (fastupdate=off)'
+PREPARE_SCOPE_COUNTS_SQL="select concat_ws(' ', (select count(*) from public.document_scope_questions), count(*), count(q.artifact_id)) from public.artifacts a left join public.document_scope_questions q on q.artifact_id = a.id where a.kind = 'doc'"
+PREPARE_UNWRITTEN_SQL="select case when count(*) = 0 then 'ready' else 'pending:public.search_items_unwritten holds ' || count(*) || ' rows, which the copy''s search worker has not cleared' end from public.search_items_unwritten"
+PREPARE_UNWRITTEN_SECONDS=1800
 PREPARE_FILL_SECONDS=14400 PREPARE_FILL_POLL_SECONDS=30 PREPARE_M1_LIFE_DEFAULT=12h PREPARE_M1_MARGIN_SECONDS=300
 PREPARE_GRAPH_BUILD_TIMEOUT_DEFAULT=20h PREPARE_GRAPH_BUILD_MARGIN_SECONDS=1800 PREPARE_GRAPH_BUILD_TIMEOUT=""
 SEED_FINISH_TIMEOUT=15m SEED_FINISH_JOB_SECONDS=2400
@@ -2534,6 +2552,9 @@ BACKGROUND_BASE_FILE=background-base.json
 WEBHOOKS_FILE=webhooks.json
 ATTRIBUTION_STAGE_ROWS=120
 ATTRIBUTION_PASSES_FILE=attribution-passes.json
+START_TABLES_FILE=start-tables.json
+START_TABLES_WORKER_JOB=worker-start-tables START_TABLES_WORKER=/work/worker-start-tables.json
+START_TABLES_LIMIT_SECONDS=1800 START_TABLES_MARGIN_SECONDS=600
 STUB_MERGE_WINDOW_PORT=8780
 STUB_MERGE_WINDOW_SAMPLE_PATH=/etc/stub-merge-window/sample.json
 STUB_LEGION_PORT=8782
@@ -4627,6 +4648,14 @@ access_accounts_place() {
   fi
 }
 
+keyword_list_place() {
+  if grep -qx DISPATCH_SEARCH_KEYWORD_LIST <<<"$BUILD_SETTINGS"; then
+    state_set '.keyword_list_in_build = true | .dispatch_env = {DISPATCH_SEARCH_KEYWORD_LIST: "one"} + (.dispatch_env // {})'
+  else
+    state_set '.keyword_list_in_build = false'
+  fi
+}
+
 production_env_place() {
   local record listed line
   listed=$(grep -c . <<<"$BUILD_SETTINGS") || true
@@ -4664,7 +4693,7 @@ dispatch_stop() {
 }
 
 dispatch_start() {
-  local lines=() line text
+  local lines=() line text order i at worker=""
   text=$(dispatch_replicas) || die "reading the run's Dispatch Deployments from state.json failed"
   mapfile -t lines <<<"$text"
   if state_is '.migrate_step // false'; then
@@ -4674,11 +4703,52 @@ dispatch_start() {
       note "migrate step: up --no-migrate-job, so no migrate Job runs and the build's servers start on the database as it is"
     fi
     if copy_image_migrated dispatch; then copy_resume_fill; fi
-    for line in "${lines[@]}"; do dispatch_scale_ready "${line% *}" "${line#* }"; done
+    order=${!lines[*]}
+    if state_is '.keyword_list_in_build // false'; then
+      order=$(dispatch_roll_order) || die "reading the order of the run's Dispatch Deployments from state.json failed"
+      worker=next
+    fi
+    for i in $order; do
+      at=$(utc_ms)
+      dispatch_scale_ready "${lines[i]% *}" "${lines[i]#* }"
+      [ -z "$worker" ] || start_tables_worker "$at"
+      worker=""
+    done
     [ "$MIGRATE_JOB" = null ] || migrate_order_note
   else
     for line in "${lines[@]}"; do scale_to "${line% *}" "${line#* }"; done
     wait_dispatch_healthy
+  fi
+}
+
+start_tables_run() {
+  local name=$1 dir=$2 script rc
+  shift 2
+  # shellcheck disable=SC2016 # $f is the runner's sh variable
+  script=$(printf '%s\n/work/loadgen start-tables -dsn-file "$f" "$@"\n' "$COPY_DSN_ENV_PREFIX")
+  runner_start "$name" sh -c "$script" sh "$@"
+  rc=$(runner_wait "$name" $((START_TABLES_LIMIT_SECONDS + START_TABLES_MARGIN_SECONDS)) "$dir")
+  [ "$rc" = 0 ]
+}
+
+start_tables_worker() {
+  local log=$RUN_DIR/logs/$START_TABLES_WORKER_JOB.log
+  [ "$CMD" != prepare ] || return 0
+  put_loadgen
+  note "$CMD: the search worker is up; the other servers start once search_items_unwritten holds at most 500 rows (loadgen start-tables), within $START_TABLES_LIMIT_SECONDS s"
+  start_tables_run "$START_TABLES_WORKER_JOB" "$RUN_DIR/logs" -limit "${START_TABLES_LIMIT_SECONDS}s" -worker-started-at "$1" -out "$START_TABLES_WORKER" ||
+    die "$CMD: search_items_unwritten did not come down to 500 rows after the search worker's start, so no other server was started and no load starts; see $log"
+}
+
+replay_start_tables() {
+  local name=$1 dir=$RUN_DIR/steps/$1 args=(-scope-questions -out "/work/steps/$1/$START_TABLES_FILE")
+  if state_is '.keyword_list_in_build // false'; then
+    note "replay-mix $name: the load starts once search_items_unwritten holds at most 500 rows (loadgen start-tables), within $START_TABLES_LIMIT_SECONDS s"
+    start_tables_run "start-tables-$name" "$dir" -limit "${START_TABLES_LIMIT_SECONDS}s" -worker-start "$START_TABLES_WORKER" "${args[@]}" ||
+      die "replay-mix $name: search_items_unwritten did not come down to 500 rows, so no load was started; see $dir/start-tables-$name.log"
+  else
+    start_tables_run "start-tables-$name" "$dir" -no-wait "the run's build lists no DISPATCH_SEARCH_KEYWORD_LIST, so its worker clears no such table" "${args[@]}" ||
+      note "replay-mix $name: loadgen start-tables failed, so the run's record lacks $START_TABLES_FILE; see $dir/start-tables-$name.log"
   fi
 }
 
@@ -8379,6 +8449,7 @@ up_run() {
   # shellcheck disable=SC2016 # $s and $f are jq's variables
   state_set '.migrate_step = $s | .final_metrics_log = ($f != "")' --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG"
   production_env_place "$dispatch_image"
+  keyword_list_place
   [ -z "${OPT[mix]:-}" ] || access_accounts_place "${OPT[mix]}"
   sign_in_issuer_place
   file_store_place
@@ -8585,6 +8656,7 @@ redeploy_apply() {
   state_set '.dispatch_commit = $c | .images.dispatch = $i | .migrate_step = $s | .final_metrics_log = ($f != "")
     | .file_search_in_build = ($l | split("\n") | any(. == "DISPATCH_FILE_SEARCH"))' \
     --arg c "$commit" --arg i "$image" --argjson s "$MIGRATE_CARRIES" --arg f "$FINAL_METRICS_LOG" --arg l "$BUILD_SETTINGS"
+  keyword_list_place
   apply_dispatch
   apply_manifest dispatch-listener.yaml
   note "Dispatch and dispatch-listener now run $image (commit $commit)"
@@ -9527,7 +9599,7 @@ replay_collect() {
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
 }
 
-REPLAY_STEP_OWN_FILES=(route-answers.json fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json bus-stream.json attribution-passes.json ci-lane.json)
+REPLAY_STEP_OWN_FILES=(route-answers.json fleet.json images.json layout.json stand-ins.json hub-store.json background-start.json background-end.json meaning-graphs.json bus-stream.json attribution-passes.json ci-lane.json start-tables.json)
 replay_judge() {
   local name=$1 mix=$2 step=/work/steps/$1 args=() own=() f
   [ -z "${OPT[embed-query-delays]:-}" ] || args=(-embed-query-delays "/work/stub-embed/$name/query-delays")
@@ -9802,7 +9874,10 @@ replay_mix_run() {
   file_store_rewrite "$name"
   stub_legion_start "$name" "$rate"
   [ -z "$fake_latency" ] || replay_pr_subscribers_start "$name"
-  [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$phase_mix" "$phase_hour"
+  if [ -n "${OPT[background-multiple]:-}" ]; then
+    replay_start_tables "$name"
+    replay_prewindow "$name" "$phase_mix" "$phase_hour"
+  fi
 
   replay_mix_hooks "$name"
   if [ -n "$REPLAY_GRAPHS_WARM" ]; then
@@ -9834,6 +9909,7 @@ replay_mix_run() {
     [ "$search_prepare_rc" = 0 ] || die "replay-mix $name: loadgen search-prepare ended with $search_prepare_rc, so no load was started"
     while IFS= read -r line; do note "replay-mix $name: search text before any load: ${line#*search text before any load: }"; done < <(grep -F 'search text before any load: ' "$dir/search-prepare-$name.log" || true)
   fi
+  [ -n "${OPT[background-multiple]:-}" ] || replay_start_tables "$name"
   REPLAY_WARMUP_FROM=""
   [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || replay_neighbour_start "$name" "$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")" "$duration"
   endpoints "pg-$name"
@@ -10435,7 +10511,7 @@ cmd_run_job() {
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one ConfigMap holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
       --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
-        --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
+        --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --before-multiply-sql | --scope-questions-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
