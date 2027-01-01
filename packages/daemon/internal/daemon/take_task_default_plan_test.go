@@ -35,7 +35,6 @@ func TestTakeTaskOfADefaultPlanByItsID(t *testing.T) {
 		attempt    = "5f0c2f8e-3c1f-4d0e-9a57-2b7d9e4c8a11"
 		head       = "ce9a2e97e6c4cbdb8c0713a21592f62000c42b42"
 	)
-	// The client escapes the key as one path segment: default%2Fbuild.
 	takePath := "/api/v2/issues/" + source + "/tasks/" + url.PathEscape(key) + "/take"
 	var takes atomic.Int32
 	requests := make(chan dispatch.TaskTake, 1)
@@ -150,28 +149,23 @@ func TestTakeTaskOfADefaultPlanByItsID(t *testing.T) {
 	}
 }
 
-// originalTaskKey turns the name an architect gives into the key of a slot that Dispatch sent.
 func TestTakeTaskKeyOfTheNamedTask(t *testing.T) {
 	t.Parallel()
 	closed := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name, task, want string
-		// block is the block ID of the definition of build; the definition of other has block build.
-		block string
-		slots []dispatch.WorkflowTaskSlot
+		block            string
+		slots            []dispatch.WorkflowTaskSlot
 	}{
 		{"block ID", "build", "b1", "b1", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "b1"}}},
 		{"default plan", "build", "default/build", "", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "default/build"}}},
-		// An owner's plan gave the task block b1 and kept the slot of the default plan.
 		{"key carried from a default plan", "build", "default/build", "b1", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "default/build"}}},
 		{"cancelled slot of the same ID before the open one", "build", "b1", "b1", []dispatch.WorkflowTaskSlot{
 			{ID: "build", Key: "default/build", Cancelled: true}, {ID: "build", Key: "b1"}}},
 		{"only a cancelled slot", "build", "build", "", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "default/build", Cancelled: true}}},
-		// The take then refuses the closed slot.
 		{"closed slot", "build", "default/build", "", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "default/build", ClosedAt: &closed}}},
 		{"a key", "default/build", "default/build", "", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "default/build"}}},
 		{"a key before an ID", "build", "build", "", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "default/build"}, {ID: "other", Key: "build"}}},
-		// No slot turns @plan into another key.
 		{"the plan", "@plan", "@plan", "", []dispatch.WorkflowTaskSlot{{ID: "@plan", Key: "default/@plan"}}},
 		{"unknown name", "missing", "missing", "", []dispatch.WorkflowTaskSlot{{ID: "build", Key: "default/build"}}},
 	} {

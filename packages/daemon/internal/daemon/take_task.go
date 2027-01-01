@@ -76,9 +76,6 @@ func (s *supervision) takeOriginalTask(ctx context.Context, queue *taskIssueQueu
 	return api.TaskTakeResponse{Issue: source.Issue, Task: grant.Task, Attempt: grant.Attempt}, nil
 }
 
-// originalTaskKey gives the key of the slot the architect names by its key or by its task ID.
-// Dispatch keeps one slot that is not cancelled for each task ID, because a new plan cancels the
-// slots it replaces. Its key can be a block ID, default/<id> or a key carried from an earlier plan.
 func originalTaskKey(source dispatch.WorkflowSnapshot, task string) string {
 	if task == "@plan" {
 		return task
