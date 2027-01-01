@@ -74,11 +74,18 @@ type Info struct {
 	Config      jetstream.StreamConfig
 }
 
-// Open owns an ephemeral reading from from, inclusive; CheckSettings is separate. Where it fails after a
-// create of the reader's consumer that may have made it, it deletes that consumer before it returns.
+// Open owns an ephemeral reading from from, inclusive; CheckSettings is separate. It refuses a stream
+// name that the JetStream client refuses before it sends anything. Where it fails after a create of the
+// reader's consumer that may have made it, it deletes that consumer before it returns.
 func Open(ctx context.Context, js jetstream.JetStream, stream string, from uint64, opts ...Option) (*Reader, error) {
 	if from == 0 {
 		return nil, errors.New("log read start must be greater than zero")
+	}
+	if stream == "" {
+		return nil, jetstream.ErrStreamNameRequired
+	}
+	if strings.ContainsAny(stream, ">*. /\\\t\r\n") {
+		return nil, fmt.Errorf("%w: %q", jetstream.ErrInvalidStreamName, stream)
 	}
 	cfg := options{window: DefaultWindow}
 	for _, opt := range opts {
@@ -398,7 +405,7 @@ func (r *Reader) probe(ctx context.Context) error {
 	probeCtx, cancel := r.ownWait(ctx)
 	defer cancel()
 	_, err := bus.DefiniteOn(probeCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: []byte(`{"batch":1,"no_wait":true}`)})
+		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, r.window+1)})
 	})
 	if errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, bus.ErrNoDefiniteAnswer) {
 		return err

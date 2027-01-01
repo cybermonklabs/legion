@@ -334,6 +334,37 @@ func TestLiveAProbeEndsWithTheReadersClose(t *testing.T) {
 	}
 }
 
+// TestLiveAProbeTakesNoMessage probes a reader's consumer that holds a message to deliver. The probe
+// ends within a second, and the consumer has delivered nothing. It catches a probe that pulls a message:
+// the message comes under its own subject, which is no answer to the probe, so the probe waits out the
+// whole of its wait, and the consumer has given the message away.
+func TestLiveAProbeTakesNoMessage(t *testing.T) {
+	t.Parallel()
+	rig, dial := newRepeatRig(t)
+	rig.publish(t, 1)
+	js, err := jetstream.New(rig.conn, jetstream.WithDefaultTimeout(goesOnWithin))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := openReader(t, liveRig{js: js, conn: rig.conn, stream: rig.stream}, 1, WithDial(dial))
+	began := time.Now()
+	if err := r.probe(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	took := time.Since(began)
+	consumer, err := rig.stream.Consumer(testwait.Context(t), r.consumer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := consumer.Info(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took > time.Second || info.Delivered.Consumer != 0 || info.NumPending != 1 {
+		t.Fatalf("the probe ended after %s, and the consumer delivered %d messages and holds %d, want an end within 1s, none delivered and 1 held", took.Round(time.Millisecond), info.Delivered.Consumer, info.NumPending)
+	}
+}
+
 // TestLiveAStreamNotFoundAnswersTheRepeatOfARequest deletes the log, leaves a reader's request without an
 // answer on the reader's connection, a read of the log's state or of a message or the create of its next
 // consumer, and passes the request's repeat on a connection of its own to the server, which answers that

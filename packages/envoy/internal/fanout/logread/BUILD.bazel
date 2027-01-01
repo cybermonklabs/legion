@@ -60,6 +60,7 @@ _REPEATS = [
     "TestLiveACreateAnsweredOnlyOnAConnectionOfItsOwnOpensTheReaderOnThatConsumer",
     "TestLiveACreateWhoseRepeatIsUnansweredTooKeepsItsName",
     "TestLiveAProbeEndsWithTheReadersClose",
+    "TestLiveAProbeTakesNoMessage",
     "TestLiveARefusedPullEndsTheReadingWhereAnotherErrorTookTheRefusalsPlace",
     "TestLiveARefusedReadEndsWhereAnotherErrorTookTheRefusalsPlace",
     "TestLiveAStreamNotFoundAnswersTheRepeatOfARequest",

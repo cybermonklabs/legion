@@ -1,6 +1,7 @@
 package logread
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -82,5 +83,30 @@ func TestReaderKeepsOwnSkipForLeaderCheck(t *testing.T) {
 	got, accepted, err := r.accept(ownDelivery(11, 1))
 	if err != nil || !accepted || got.Seq != 11 || r.next != 7 || r.deliverySeq != 1 || r.Dropped() != 0 {
 		t.Fatalf("own skip: message=%+v accepted=%v err=%v next=%d delivery=%d dropped=%d", got, accepted, err, r.next, r.deliverySeq, r.Dropped())
+	}
+}
+
+// TestOpenRefusesAStreamNameThatTheJetStreamClientRefuses opens readers of names that the JetStream
+// client refuses, with no JetStream to send on. Open fails with the client's error for each. It catches
+// an Open that puts such a name in the subject of a request, where a dot makes more tokens than the
+// server's handler takes, and so sends it and fails with a missing answer.
+func TestOpenRefusesAStreamNameThatTheJetStreamClientRefuses(t *testing.T) {
+	for _, c := range []struct {
+		stream string
+		want   error
+	}{
+		{"", jetstream.ErrStreamNameRequired},
+		{"LOG.OTHER", jetstream.ErrInvalidStreamName},
+		{"LOG*", jetstream.ErrInvalidStreamName},
+		{"LOG>", jetstream.ErrInvalidStreamName},
+		{"LOG OTHER", jetstream.ErrInvalidStreamName},
+		{"LOG/OTHER", jetstream.ErrInvalidStreamName},
+		{`LOG\OTHER`, jetstream.ErrInvalidStreamName},
+		{"LOG\tOTHER", jetstream.ErrInvalidStreamName},
+		{"LOG\nOTHER", jetstream.ErrInvalidStreamName},
+	} {
+		if _, err := Open(context.Background(), nil, c.stream, 1); !errors.Is(err, c.want) {
+			t.Errorf("Open of stream %q: %v, want %v", c.stream, err, c.want)
+		}
 	}
 }

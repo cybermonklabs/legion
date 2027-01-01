@@ -25,11 +25,11 @@
 //
 // A new consumer replaces one that a pull lost; the old one's deletion is sent and not waited
 // for, since a consumer whose server is gone answers none and an unused one ends by itself. Each
-// create of a consumer asks for the name of the one before it until a create of that name is
-// answered, so a create whose answer was lost and that made the consumer all the same gets that
-// consumer when it goes out again. A refusal of a create answers nothing about an earlier send of it,
-// so the name stays. Where Open fails after such a create, and where Close comes after one, the
-// consumer of that name is deleted.
+// create of a consumer asks for the name of the one before it until a create of that name
+// succeeds, so a create whose answer was lost and that made the consumer all the same gets that
+// consumer when it goes out again. A refusal of a create, or a JetStream error in answer to it,
+// says nothing about an earlier send of it, so the name stays. Where Open fails after such a
+// create, and where Close comes after one, the consumer of that name is deleted.
 //
 // A server answers no request that the reader has no right to send, or whose answer it has no
 // right to hear. The reader's connection, which other senders share, keeps one last error, and
@@ -39,10 +39,10 @@
 // answer, a JetStream error among them, is the request's answer, and a refusal there, of the
 // request or of its reply subscription, is the request's own and ends the reading. A pull whose
 // heartbeat goes missing, as one does whose publish or reply subscription the server refused,
-// gets a probe on such a connection: a pull of at most one message of the reader's consumer that
-// waits for none, whose refusal ends the reading. The reader leaves that consumer after the pull
-// all the same and makes another from its next number, so a message that the probe takes is read
-// again. Where the connection of its own answers nothing too, the request counts as unanswered.
-// Without WithDial no refusal ends the reading. Delivered headers and bodies remain owned by the
-// NATS client buffers and stored time comes from server metadata.
+// gets a probe on such a connection: a pull of the reader's consumer for one message more than the
+// consumer's limit, which the server answers with a status and no message, and whose refusal ends
+// the reading. The reader leaves that consumer after the pull all the same and makes another from
+// its next number. Where the connection of its own answers nothing too, the request counts as
+// unanswered. Without WithDial no refusal ends the reading. Delivered headers and bodies remain
+// owned by the NATS client buffers and stored time comes from server metadata.
 package logread
