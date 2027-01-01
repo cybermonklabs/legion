@@ -16,6 +16,7 @@ import { askOpenRun, runGoingOn } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
+import { planTitle } from "../plan-card/plan-rows";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded, runGone } from "../plan-card/run-api";
 import { runQuery } from "../plan-card/run-reads";
@@ -108,7 +109,8 @@ function useRanked(
 }
 
 function titleOf(run: ChangeRun | undefined, typed: string): string {
-  const words = run?.words ?? typed;
+  const rows = run?.plan?.rows ?? [];
+  const words = rows.length > 0 ? planTitle(rows) : (run?.words ?? typed);
   return words.length > 60 ? `${words.slice(0, 59)}…` : words;
 }
 
