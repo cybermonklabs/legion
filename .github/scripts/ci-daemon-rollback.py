@@ -134,7 +134,7 @@ REPLAY_PACKAGES_ASSIGNED = re.compile(
 # The build the replay's runner makes, whatever runs plan: ubuntu's amd64 runner with cgo. An empty GOFLAGS
 # is unset to go, which then reads GOFLAGS from its env file (`go env -w`); no runner writes one.
 GO_ENV = {"GOOS": "linux", "GOARCH": "amd64", "CGO_ENABLED": "1", "GOFLAGS": ""}
-GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles,TestEmbedFiles,XTestEmbedFiles"
+GO_LIST_FIELDS = "ImportPath,Dir,Standard,Module,Match,Deps,Incomplete,Error,DepsErrors,EmbedFiles"
 # The longest the closure of both trees may take, in the plan job and again in ci's wait; then it is
 # unknown, and the template replay runs. On GitHub's runner the plan job's took 50 to 66 s with go's
 # module cache empty, and 9 to 51 s after an earlier listing; ci's wait's took 19 to 30 s, and 10 to
@@ -381,7 +381,10 @@ def replay_closure(tree, deadline):
                 directories.add(place)
                 if flags and package.get("Match"):
                     tested.add(place)
-                for name in (package.get("EmbedFiles") or []) + (package.get("TestEmbedFiles") or []) + (package.get("XTestEmbedFiles") or []):
+                # With -test, go lists each replayed package's test variants, whose EmbedFiles hold what its
+                # tests embed. Another package's TestEmbedFiles and XTestEmbedFiles name what its tests embed,
+                # and the replay builds no test of it.
+                for name in package.get("EmbedFiles") or []:
                     files.add(posixpath.join(place, name))
             # Outside vendor mode, go gives a replaced module the GoMod of its replacement (modload/build.go).
             if (go_mod := (package.get("Module") or {}).get("GoMod")) and (go_mod := inside(go_mod)) is not None:
