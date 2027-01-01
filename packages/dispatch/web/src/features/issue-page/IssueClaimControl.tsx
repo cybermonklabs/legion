@@ -93,6 +93,7 @@ export function IssueClaimControl({
       <PaletteScope name="page">
         <TextButton
           aria-label={`Release the claim on ${issue.key}`}
+        title="Release this claim so another agent can take the issue"
           onClick={(event) => {
             armHeldClick(event);
             release();
