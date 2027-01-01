@@ -1,19 +1,13 @@
 package rtswitch
 
 import (
-	"os"
-	"path/filepath"
+	"os/exec"
 	"testing"
 )
 
 func TestWriteToolchain(t *testing.T) {
-	file, err := os.OpenFile(filepath.Join(os.Getenv("RT_ROOT"), "go.work"), os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
+	if out, err := exec.Command("go", "env", "-w", "GOFLAGS=-tags=go1.28").CombinedOutput(); err != nil {
+		t.Fatalf("go env -w: %v: %s", err, out)
 	}
-	defer file.Close()
-	if _, err := file.WriteString("\ntoolchain go1.28rc1\n"); err != nil {
-		t.Fatal(err)
-	}
-	t.Log("rt-switch: wrote toolchain go1.28rc1 into go.work")
+	t.Log("rt-switch: wrote GOFLAGS=-tags=go1.28 through go env -w")
 }
