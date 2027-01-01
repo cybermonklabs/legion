@@ -224,33 +224,30 @@ func (r *Runtime) ensureActor(ctx context.Context, kind OwnerKind, key string) (
 	return bound, nil
 }
 
-// ensureRunning returns the actor's launcher link: the one it has open, or the one its launcher
-// opens after the daemon writes its egress policy and resumes it.
+// ensureRunning returns the actor's launcher link that its connection serves. It first finishes a
+// transition that the owner's record holds (settle); a rescue holds the actor until its pod's
+// removal is confirmed. An actor that its record holds running and whose launcher has a link needs
+// nothing more once its connection serves the link. Any other is resumed: the record takes the
+// resume before the call, and says the actor runs only once its launcher serves the link.
 func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
-	if link := r.links.Link(owner.UID, owner.UID); link != nil && !link.Closed() {
-		return link, nil
-	}
-	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
-	if err := r.substrate.PutEgressPolicy(ctx, ref, r.rules); err != nil {
-		return nil, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
-	}
-	wait := ctx
-	_, resumeErr := r.substrate.ResumeActor(ctx, ref)
-	if resumeErr != nil {
-		// A resume of an actor that runs can be refused while its launcher reconnects: wait for the
-		// link a while before the refusal counts.
-		var cancel context.CancelFunc
-		wait, cancel = context.WithTimeout(ctx, launchBound)
-		defer cancel()
-	}
-	link, err := r.links.Await(wait, owner.UID, owner.UID)
+	records, err := r.sleepRecords()
 	if err != nil {
-		if resumeErr != nil {
-			return nil, fmt.Errorf("resume actor %s: %w", owner.Name, resumeErr)
-		}
-		return nil, fmt.Errorf("wait for the launcher of actor %s: %w", owner.Name, err)
+		return nil, err
 	}
-	return link, nil
+	owner, sleep, err := r.settle(ctx, records, owner)
+	if err != nil {
+		return nil, err
+	}
+	if !sleep.Suspended && r.links.Link(owner.UID, owner.UID) != nil {
+		serving, cancel := context.WithTimeout(ctx, launchBound)
+		link, err := r.links.Await(serving, owner.UID, owner.UID)
+		cancel()
+		if err == nil {
+			return link, nil
+		}
+	}
+	link, _, err := r.resume(ctx, records, owner, sleep)
+	return link, err
 }
 
 // adoption is the launcher_adopt of the owner's actor for spec: every slot of the actor, no

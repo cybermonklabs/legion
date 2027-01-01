@@ -250,9 +250,24 @@ func (r *runner) savedAnswer(key string) (launcherwire.SavedAnswer, error) {
 	if err != nil {
 		return launcherwire.SavedAnswer{}, err
 	}
+	return DecodeSavedAnswer(data)
+}
+
+// DecodeSavedAnswer reads an answer file as the sender and the launcher's read of saved reports both
+// take it: a launcherwire.SavedAnswer with an HTTP status, 100 to 599, and the clock of the answer.
+// Anything else is no final answer, so its request stays unanswered and holds the actor's disk.
+func DecodeSavedAnswer(data []byte) (launcherwire.SavedAnswer, error) {
 	var answer launcherwire.SavedAnswer
-	err = json.Unmarshal(data, &answer)
-	return answer, err
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return launcherwire.SavedAnswer{}, err
+	}
+	switch {
+	case answer.Status < 100 || answer.Status > 599:
+		return launcherwire.SavedAnswer{}, fmt.Errorf("the saved answer has the status %d, which is no HTTP status", answer.Status)
+	case answer.At.IsZero():
+		return launcherwire.SavedAnswer{}, errors.New("the saved answer has no clock")
+	}
+	return answer, nil
 }
 
 func readSaved(directory, name string) ([]byte, error) {

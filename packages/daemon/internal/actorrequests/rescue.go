@@ -146,14 +146,17 @@ func CheckRescueCopy(image, workerPool string) error {
 
 var errRescuePodMayRemain = errors.New("the rescue pod's removal is unconfirmed")
 
-func rescuePod(claim IssuedClaim, image, workerPool string) (*corev1.Pod, error) {
+func rescuePod(claim IssuedClaim, name, image, workerPool string) (*corev1.Pod, error) {
 	if len(validation.IsDNS1123Subdomain(claim.ClaimName)) != 0 || CheckRescueCopy(image, workerPool) != nil {
 		return nil, errors.New("a rescue needs an exact actor claim, a digest-pinned copy image and a worker pool")
+	}
+	if len(validation.IsDNS1123Label(name)) != 0 {
+		return nil, fmt.Errorf("a rescue pod needs a DNS label for its name, not %q", name)
 	}
 	no, yes := false, true
 	user, deadline := int64(1000), int64(600)
 	return &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: RescueNamespace, GenerateName: "rescue-"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: RescueNamespace, Name: name},
 		Spec: corev1.PodSpec{
 			ServiceAccountName: RescueAccount, AutomountServiceAccountToken: &no, EnableServiceLinks: &no,
 			RestartPolicy: corev1.RestartPolicyNever, ActiveDeadlineSeconds: &deadline,
@@ -172,11 +175,12 @@ func rescuePod(claim IssuedClaim, image, workerPool string) (*corev1.Pod, error)
 // Exec runs command in container of pod in RescueNamespace and writes its standard output to out.
 type Exec func(ctx context.Context, pod, container string, command []string, out io.Writer) error
 
-// CopyClaim mounts the claim read-only in a rescue pod, writes /work from it to out as a tar
+// CopyClaim mounts the claim read-only in the rescue pod name, writes /work from it to out as a tar
 // stream, less ActorStateDir, and deletes the pod. It creates only a pod: it never writes or
-// discovers a persistent volume or a claim.
-func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, image, workerPool string, out io.Writer) (err error) {
-	pod, err := rescuePod(claim, image, workerPool)
+// discovers a persistent volume or a claim. The caller records the pod's name before the call, so
+// that a pod whose removal is not confirmed is found again (RemovePod).
+func CopyClaim(ctx context.Context, pods coreclient.PodInterface, exec Exec, claim IssuedClaim, name, image, workerPool string, out io.Writer) (err error) {
+	pod, err := rescuePod(claim, name, image, workerPool)
 	if err != nil {
 		return err
 	}
@@ -236,7 +240,7 @@ type KubernetesCopy struct {
 	WorkerPool string
 }
 
-func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, out io.Writer) error {
+func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, pod string, out io.Writer) error {
 	return CopyClaim(ctx, k.Core.Pods(RescueNamespace), func(ctx context.Context, pod, container string, command []string, out io.Writer) error {
 		request := k.Core.RESTClient().Post().Resource("pods").Namespace(RescueNamespace).Name(pod).SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec)
@@ -245,5 +249,26 @@ func (k KubernetesCopy) Copy(ctx context.Context, claim IssuedClaim, out io.Writ
 			return err
 		}
 		return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: out, Stderr: io.Discard})
-	}, claim, k.Image, k.WorkerPool, out)
+	}, claim, pod, k.Image, k.WorkerPool, out)
+}
+
+// RemovePod deletes the rescue pod name in RescueNamespace on the cluster that holds it.
+func (k KubernetesCopy) RemovePod(ctx context.Context, name string) (bool, error) {
+	return RemovePod(ctx, k.Core.Pods(RescueNamespace), name)
+}
+
+// RemovePod deletes the rescue pod name, when it is still there, and answers whether it is gone: a
+// pod that is still terminating, with its containers and its mount of the claim, is not.
+func RemovePod(ctx context.Context, pods coreclient.PodInterface, name string) (bool, error) {
+	if err := pods.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("delete the rescue pod %s/%s: %w", RescueNamespace, name, err)
+	}
+	_, err := pods.Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return true, nil
+	case err != nil:
+		return false, fmt.Errorf("read whether the rescue pod %s/%s is gone: %w", RescueNamespace, name, err)
+	}
+	return false, nil
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -23,6 +24,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
+
+// actorReplayBound bounds the finish of each transition an earlier daemon recorded, at the actor runtime's build.
+const actorReplayBound = time.Minute
 
 // actorReads are what the actor runtime reads at boot, before the store opens: the verifier of
 // each launcher's actor token and what every role's start is told.
@@ -143,6 +147,9 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		return nil, err
 	}
 	listener.SetLauncherResolver(rt.LauncherResolver())
+	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
+	// transition left is logged, and the actor's next step finishes it.
+	_ = rt.ReplayTransitions(ctx, actorReplayBound)
 	return rt, nil
 }
 

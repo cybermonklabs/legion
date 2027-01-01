@@ -15,6 +15,8 @@ type fakeOwners struct {
 	project  string
 	issues   map[string]string // issue key -> tree: the issues of the project
 	rows     []*fakeRow
+	sleeps   map[string]Sleep // by actor UID: what each record holds of a transition
+	writes   []Sleep          // each RecordSleep, in order
 	revision int64
 
 	// closeAtBind closes each unbound record, as another writer would, when Bind comes for it.
@@ -29,7 +31,7 @@ type fakeRow struct {
 }
 
 func newFakeOwners(project string) *fakeOwners {
-	return &fakeOwners{project: project, issues: map[string]string{}, fail: map[string]error{}}
+	return &fakeOwners{project: project, issues: map[string]string{}, fail: map[string]error{}, sleeps: map[string]Sleep{}}
 }
 
 func (f *fakeOwners) addIssue(issue, tree string) {
@@ -239,6 +241,68 @@ func (f *fakeOwners) CloseUnbound(ctx context.Context, atespace, name string) (O
 	}
 	row.closed, row.Revision = true, f.next()
 	return row.Owner, nil
+}
+
+// RecordSleep writes the transition at the record's revision, as the daemon's store does.
+func (f *fakeOwners) RecordSleep(ctx context.Context, uid string, revision int64, sleep Sleep) (Owner, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail["RecordSleep"]; err != nil {
+		return Owner{}, err
+	}
+	row := f.byUID(uid)
+	switch {
+	case row == nil:
+		return Owner{}, ErrNoOwner
+	case row.closed:
+		return Owner{}, ErrOwnerClosed
+	case row.Revision != revision:
+		return Owner{}, fmt.Errorf("%w: it is at revision %d, not %d", ErrOwnerChanged, row.Revision, revision)
+	}
+	f.sleeps[uid] = sleep
+	f.writes = append(f.writes, sleep)
+	row.Revision = f.next()
+	return row.Owner, nil
+}
+
+// Sleeps reads each live record, of an issue or of the controller, not intended deleted, that is intended
+// suspended or holds a transition.
+func (f *fakeOwners) Sleeps(ctx context.Context) ([]OwnerSleep, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []OwnerSleep
+	for _, row := range f.rows {
+		sleep := f.sleeps[row.UID]
+		if row.closed || row.Deleting() || row.UID == "" || (!sleep.Suspended && sleep.Transition == "") {
+			continue
+		}
+		out = append(out, OwnerSleep{Owner: row.Owner, Sleep: sleep})
+	}
+	return out, nil
+}
+
+// sleepOf is what the record of uid holds of a transition.
+func (f *fakeOwners) sleepOf(uid string) Sleep {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sleeps[uid]
+}
+
+// written is each transition RecordSleep wrote, in order.
+func (f *fakeOwners) written() []Sleep {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Sleep(nil), f.writes...)
+}
+
+// setSleep puts sleep in the record of uid, as an earlier daemon that stopped mid-transition left it.
+func (f *fakeOwners) setSleep(uid string, sleep Sleep) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sleeps[uid] = sleep
+	if row := f.byUID(uid); row != nil {
+		row.Revision = f.next()
+	}
 }
 
 // record is the record of the name, live or closed, for a test that reads what a delete left.

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "substrate",
     srcs = [
+        "answered.go",
         "client.go",
         "errors.go",
         "grpc.go",
@@ -25,7 +26,10 @@ go_library(
 go_test(
     name = "substrate_test",
     size = "small",
-    srcs = ["grpc_test.go"],
+    srcs = [
+        "answered_test.go",
+        "grpc_test.go",
+    ],
     embed = [":substrate"],
     deps = [
         "//packages/atefake",
