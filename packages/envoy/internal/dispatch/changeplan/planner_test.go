@@ -313,7 +313,7 @@ func TestAnAnswerOutsideItsChoicesPlansNothing(t *testing.T) {
 	source := scripted{issues: map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}},
 		yes: map[string]bool{"op:priority": true}, choices: map[string]string{"priority:DEMO-1": "P2"}, calls: &calls}
 	_, err := Plan(t.Context(), source, Request{Words: "set DEMO-1 to P2"})
-	var fault ModelFault
+	var fault going.ModelFault
 	if !errors.As(err, &fault) || fault.Fault != agentloop.FaultMalformed || calls != 1+decisionTries {
 		t.Fatalf("Plan = %v after %d decisions, want a malformed answer after %d", err, calls, 1+decisionTries)
 	}

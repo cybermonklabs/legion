@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
@@ -67,24 +66,26 @@ func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *cor
 // writer after it made the agent.
 type depsWriter struct{ s *api.ServerForTest }
 
-func (d depsWriter) Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error) {
+func (d depsWriter) Write(ctx context.Context, bound going.Bound, system, input string) (going.Written, error) {
 	writer := api.ServerDepsForTest(d.s).ChangeWriter
 	if writer == nil {
-		return changeplan.Written{}, &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
+		return going.Written{}, &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
 	}
 	return writer.Write(ctx, bound, system, input)
 }
 
-// depsProser streams an answer with the server's answerer as it is at the call, and writes it with
-// the server's writer where the answerer does not stream.
+// depsProser streams an answer with the server's answerer or writer as they are at the call, the
+// first that streams, and writes it with the server's writer where neither streams.
 type depsProser struct{ s *api.ServerForTest }
 
-func (d depsProser) Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Prosed, error) {
-	if proser, streams := api.ServerDepsForTest(d.s).Answerer.(goingagent.Proser); streams {
-		return proser.Prose(ctx, bound, system, input, onText)
+func (d depsProser) Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Written, error) {
+	deps := api.ServerDepsForTest(d.s)
+	for _, model := range []any{deps.Answerer, deps.ChangeWriter} {
+		if proser, streams := model.(goingagent.Proser); streams {
+			return proser.Prose(ctx, bound, system, input, onText)
+		}
 	}
-	written, err := depsWriter(d).Write(ctx, bound, system, input)
-	return going.Prosed{Words: written.Words, Tokens: written.Tokens, Paced: written.Paced}, err
+	return depsWriter(d).Write(ctx, bound, system, input)
 }
 
 func stopInTest(a *core.AgentListener) {

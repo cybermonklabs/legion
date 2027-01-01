@@ -5,13 +5,13 @@ import (
 	"runtime/debug"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/going"
 )
 
 // ChangeWriter writes the words of a plan that the person did not give, within the bound of the
 // run's level, and says what the call spent: its tokens and the time it waited for the model pacer.
 type ChangeWriter interface {
-	Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error)
+	Write(ctx context.Context, bound going.Bound, system, input string) (going.Written, error)
 }
 
 func (s *Server) PlansChanges() bool {

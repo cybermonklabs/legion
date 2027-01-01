@@ -4,7 +4,6 @@ package going_test
 
 import (
 	"context"
-	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,14 +28,14 @@ type answerProse struct {
 
 func (p *answerProse) Run(context.Context, going.Request, func(going.Event) error) error { return nil }
 
-func (p *answerProse) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (going.Prosed, error) {
+func (p *answerProse) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (going.Written, error) {
 	p.calls.Add(1)
 	p.bounds <- bound
 	if p.fault != "" {
 		_ = onText("The ferry leaves")
-		return going.Prosed{Tokens: apitest.ProseTokens}, going.ProseFault{Fault: p.fault, Status: http.StatusOK}
+		return going.Written{Tokens: apitest.ProseTokens}, going.ModelFault{Fault: p.fault, Detail: "status 200"}
 	}
-	return going.Prosed{Words: "The winter ferry timetable is the subject of an issue of this project.", Tokens: apitest.ProseTokens}, nil
+	return going.Written{Words: "The winter ferry timetable is the subject of an issue of this project.", Tokens: apitest.ProseTokens}, nil
 }
 
 var _ goingagent.Proser = (*answerProse)(nil)
@@ -92,20 +91,20 @@ type slowProse struct {
 	bounded atomic.Bool
 }
 
-func (p *slowProse) Prose(ctx context.Context, _ going.Bound, _, _ string, onText func(string) error) (going.Prosed, error) {
+func (p *slowProse) Prose(ctx context.Context, _ going.Bound, _, _ string, onText func(string) error) (going.Written, error) {
 	_, bounded := ctx.Deadline()
 	p.bounded.Store(bounded)
 	for _, piece := range p.pieces {
 		select {
 		case <-ctx.Done():
-			return going.Prosed{Tokens: apitest.ProseTokens}, context.Cause(ctx)
+			return going.Written{Tokens: apitest.ProseTokens}, context.Cause(ctx)
 		case <-time.After(p.apart):
 		}
 		if err := onText(piece); err != nil {
-			return going.Prosed{Tokens: apitest.ProseTokens}, err
+			return going.Written{Tokens: apitest.ProseTokens}, err
 		}
 	}
-	return going.Prosed{Words: strings.Join(p.pieces, ""), Tokens: apitest.ProseTokens}, nil
+	return going.Written{Words: strings.Join(p.pieces, ""), Tokens: apitest.ProseTokens}, nil
 }
 
 // TestAnAnswerThatKeepsWritingHasNoTimeLimit holds a panel answer whose prose call writes in

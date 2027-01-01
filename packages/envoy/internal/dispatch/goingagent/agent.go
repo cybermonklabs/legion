@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -61,13 +60,13 @@ type Wire interface {
 // Writer writes the words of a plan that the person did not give, within the bound of the run's
 // level, and says what the call spent: its tokens and the time it waited for the model pacer.
 type Writer interface {
-	Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error)
+	Write(ctx context.Context, bound going.Bound, system, input string) (going.Written, error)
 }
 
 // Proser writes the words of an answer within the bound of the run's level, calls onText with
 // each piece as the model writes it, and says how many tokens that took.
 type Proser interface {
-	Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Prosed, error)
+	Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Written, error)
 }
 
 // Agent works on the runs one server hands it.

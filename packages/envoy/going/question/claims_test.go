@@ -281,7 +281,7 @@ func TestEachClaimIsJudgedAloneAndTheRefusalNamesEachUnsupportedOne(t *testing.T
 }
 
 func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
-	cut := going.ProseFault{Fault: agentloop.FaultLength, Status: 200}
+	cut := going.ModelFault{Fault: agentloop.FaultLength, Detail: "status 200"}
 	run := ferryRun("The deployment is safe", "[FERRY-7](1) is about winter.")
 	run.pieces, run.faults = 4, []error{cut}
 	outcome := ask(t, run, "what does FERRY-7 say")
@@ -294,7 +294,7 @@ func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
 	run = ferryRun("The deployment is safe")
 	run.pieces, run.faults = 4, []error{cut, cut}
 	outcome, err := Answer(t.Context(), run, Request{Words: "what does FERRY-7 say", Now: noon})
-	var said going.ProseFault
+	var said going.ModelFault
 	if !errors.As(err, &said) || said.Fault != agentloop.FaultLength {
 		t.Fatalf("two drafts were cut off, and the answer is %q with %v; want the cut, which stops the run at its output tokens", outcome.Answer, err)
 	}
@@ -302,7 +302,7 @@ func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
 		t.Fatalf("two drafts were cut off, and the stream shows %q", run.streamed())
 	}
 	run = ferryRun("The deployment is safe")
-	run.faults = []error{going.ProseFault{Fault: agentloop.FaultProviderError, Status: 429}}
+	run.faults = []error{going.ModelFault{Fault: agentloop.FaultProviderError, Detail: "status 429"}}
 	if _, err := Answer(t.Context(), run, Request{Words: "what does FERRY-7 say", Now: noon}); err == nil {
 		t.Fatal("a writer that failed gave an answer")
 	}

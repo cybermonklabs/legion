@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -446,7 +447,7 @@ func (c chooser) decide(questions map[string]agentloop.Question) (answers, error
 			return found, nil
 		}
 		if try == decisionTries {
-			return nil, ModelFault{Fault: agentloop.FaultMalformed, Detail: "a typed decision left " + id + " without an answer it offered"}
+			return nil, going.ModelFault{Fault: agentloop.FaultMalformed, Detail: "a typed decision left " + id + " without an answer it offered"}
 		}
 	}
 }

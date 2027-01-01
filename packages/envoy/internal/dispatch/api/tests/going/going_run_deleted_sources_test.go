@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,9 +172,8 @@ func (w *streamingWriter) Run(context.Context, going.Request, func(going.Event) 
 	return nil
 }
 
-func (w *streamingWriter) Prose(ctx context.Context, bound going.Bound, system, input string, _ func(string) error) (going.Prosed, error) {
-	written, err := w.Write(ctx, bound, system, input)
-	return going.Prosed{Words: written.Words, Tokens: written.Tokens, Paced: written.Paced}, err
+func (w *streamingWriter) Prose(ctx context.Context, bound going.Bound, system, input string, _ func(string) error) (going.Written, error) {
+	return w.Write(ctx, bound, system, input)
 }
 
 func TestAnAnswerThatNamesAProjectOfTheListIsWithheldOnceItsReaderLosesTheProject(t *testing.T) {
@@ -399,16 +397,12 @@ func TestAModelIsTriedAgainOnlyWhileThePersonSeesTheSources(t *testing.T) {
 						Kind: kind, BaseURL: provider.URL, Token: func(context.Context) (string, error) { return goingModelBearer, nil },
 					}}
 				}
-				answerer, err := going.NewAnswerer(going.AnswererConfig{Model: served(agentloop.OpenAIChat)})
-				if err != nil {
-					t.Fatal(err)
-				}
 				api.ServerDepsForTest(w.Server).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: 5 * time.Second, Model: served(agentloop.SystemOne)})
-				run.Agent.Writer = &changeplan.Writer{Model: served(agentloop.OpenAIChat)}
-				run.Agent.Proser = answerer
+				writer := &going.Writer{Model: served(agentloop.OpenAIChat)}
+				run.Agent.Writer, run.Agent.Proser = writer, writer
 				ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
 				defer stop()
-				err = send(ctx, run)
+				err := send(ctx, run)
 				var refusal *agentwire.Error
 				gone := errors.As(err, &refusal) && refusal.Reason == core.GoingGrantSourceLostForTest
 				if got := asked.Load(); gone != lost || (lost && got != 1) || (!lost && got < 2) {

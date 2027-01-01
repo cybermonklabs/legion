@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -42,7 +41,7 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 		slog.Error("dispatch: the agent's start line carries no secret", "error", err)
 		return 1
 	}
-	writer, proser, built := agentModels(env)
+	writer, built := agentModels(env)
 	if !built {
 		return 1
 	}
@@ -63,7 +62,7 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 	if wrapAgentWireForTest != nil {
 		wire = wrapAgentWireForTest(wire)
 	}
-	agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: proser, Catalogue: &catalogue, Now: testHookAgentNow(env)}
+	agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: writer, Catalogue: &catalogue, Now: testHookAgentNow(env)}
 	if err := agent.Run(ctx); err != nil {
 		slog.Error("dispatch: the agent stopped", "error", err)
 		return 1
@@ -74,25 +73,25 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 	return 0
 }
 
-func agentModels(env settingValues) (*changeplan.Writer, *going.Answerer, bool) {
+func agentModels(env settingValues) (*going.Writer, bool) {
 	problems := settingProblems{logger: slog.Default(), firstOnly: true}
 	writing := resolveWritingSettings(env, &problems)
 	if err := problems.first(); err != nil {
 		slog.Error("dispatch: the agent's model settings", "error", err)
-		return nil, nil, false
+		return nil, false
 	}
 	group := writing.CommandBarModel
 	pacer := modelpace.New(modelpace.Config{Quotas: barQuotas(writing.DeploymentQuotas, group, agentQuotaShare)})
-	answerer, writer, err := newAnswerer(group, pacer)
+	_, writer, err := newAnswerer(group, pacer)
 	switch {
 	case err != nil:
 		slog.Error("dispatch: the agent's model", "error", err)
-		return nil, nil, false
-	case writer == nil || answerer == nil:
+		return nil, false
+	case writer == nil:
 		slog.Error("dispatch: the agent has no model to plan with", "setting", commandBarModelSpec.prefix+"KIND")
-		return nil, nil, false
+		return nil, false
 	}
-	return writer, answerer, true
+	return writer, true
 }
 
 func barQuotas(quotas map[string]int, group modelGroup, share int) map[string]int {

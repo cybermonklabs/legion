@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/going"
 )
 
 // heldProse stands in for the command-bar model. Each call says that it came in and then waits for
@@ -20,16 +20,16 @@ type HeldProse struct {
 	Bounded atomic.Bool
 }
 
-func (h *HeldProse) Write(ctx context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
+func (h *HeldProse) Write(ctx context.Context, _ going.Bound, _, input string) (going.Written, error) {
 	_, bounded := ctx.Deadline()
 	h.Bounded.Store(bounded)
 	h.Entered <- input
-	written := changeplan.Written{Words: h.Titles, Tokens: ProseTokens}
+	written := going.Written{Words: h.Titles, Tokens: ProseTokens}
 	select {
 	case <-h.Release:
 		return written, nil
 	case <-ctx.Done():
-		return changeplan.Written{}, ctx.Err()
+		return going.Written{}, ctx.Err()
 	}
 }
 

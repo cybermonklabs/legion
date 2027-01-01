@@ -11,20 +11,19 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
 type boundWriter struct {
 	clock   *fakeClock
 	took    time.Duration
-	written changeplan.Written
+	written going.Written
 
 	mu     sync.Mutex
-	bounds []changeplan.Bound
+	bounds []going.Bound
 	inputs []string
 }
 
-func (b *boundWriter) Write(_ context.Context, bound changeplan.Bound, _, input string) (changeplan.Written, error) {
+func (b *boundWriter) Write(_ context.Context, bound going.Bound, _, input string) (going.Written, error) {
 	b.mu.Lock()
 	b.bounds = append(b.bounds, bound)
 	b.inputs = append(b.inputs, input)
@@ -45,14 +44,14 @@ type boundProser struct {
 	bounds []going.Bound
 }
 
-func (b *boundProser) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (going.Prosed, error) {
+func (b *boundProser) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (going.Written, error) {
 	b.mu.Lock()
 	b.bounds = append(b.bounds, bound)
 	b.mu.Unlock()
 	if b.clock != nil {
 		b.clock.advance(b.took)
 	}
-	return going.Prosed{Words: "three", Tokens: b.tokens, Paced: b.paced}, onText("three")
+	return going.Written{Words: "three", Tokens: b.tokens, Paced: b.paced}, onText("three")
 }
 
 // levelWire answers each prose grant with the bound of a Fast run and every other call with 200.
@@ -71,7 +70,7 @@ func levelWire(prose *atomic.Int32, bound *agentwire.ProseBound) *fakeWire {
 func TestEachProseCallIsChargedAtItsGrantAndWrittenWithinItsLevel(t *testing.T) {
 	t.Parallel()
 	fast := &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}
-	want := changeplan.Bound{OutputTokens: 4000, Effort: "low"}
+	want := going.Bound{OutputTokens: 4000, Effort: "low"}
 	t.Run("a plan's words and an answer's", func(t *testing.T) {
 		t.Parallel()
 		var prose atomic.Int32
@@ -145,7 +144,7 @@ func TestAPeriodReportsWhatItSpent(t *testing.T) {
 		}
 		return answer(ctx, request)
 	}
-	writer := &boundWriter{clock: clock, took: 5 * time.Second, written: changeplan.Written{Words: "a title", Tokens: 7, Paced: time.Second}}
+	writer := &boundWriter{clock: clock, took: 5 * time.Second, written: going.Written{Words: "a title", Tokens: 7, Paced: time.Second}}
 	proser := &boundProser{clock: clock, took: 6 * time.Second, paced: 2 * time.Second, tokens: 5}
 	agent := &Agent{Wire: wire, Writer: writer, Proser: proser, Now: clock.Now}
 	started := clock.Now()

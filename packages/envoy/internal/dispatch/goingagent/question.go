@@ -209,10 +209,6 @@ func (w *Work) answerWith(ctx context.Context, request question.Request) (string
 		request.Reads = changeplan.QuestionReads(*w.a.Catalogue, asked)
 	}
 	if _, err := question.Answer(ctx, questionWork{w}, request); err != nil {
-		var fault going.ProseFault
-		if errors.As(err, &fault) {
-			return "", changeplan.ModelFault{Fault: fault.Fault, Detail: "the words of an answer"}
-		}
 		return "", err
 	}
 	return agentwire.StateDone, nil
@@ -525,9 +521,8 @@ func (w questionWork) keepable(read heldRead) (bool, error) {
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
-		return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
-			prosed, err := proser.Prose(ctx, bound, system, input, onText)
-			return changeplan.Written{Words: prosed.Words, Tokens: prosed.Tokens, Paced: prosed.Paced}, err
+		return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (going.Written, error) {
+			return proser.Prose(ctx, bound, system, input, onText)
 		})
 	}
 	return w.Work.Write(ctx, system, input)

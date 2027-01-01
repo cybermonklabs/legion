@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
@@ -34,11 +33,7 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 	}
 	pace := modelpace.New(modelpace.Config{}).Join(modelpace.Share{
 		Deployment: modelpace.Deployment{Kind: "anthropic", Host: "127.0.0.1", Name: "claude-test"}, TokensPerMinute: 1_000_000})
-	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: model, Pace: pace})
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer := &changeplan.Writer{Model: model, Pace: pace}
+	writer := &going.Writer{Model: model, Pace: pace}
 	ended := &agentwire.Error{Code: apicode.AgentGrantEnded.FrameName(), Message: "the person's session ended", Reason: "SESSION_ENDED"}
 	planWords := func(ctx context.Context, w *Work) (string, error) {
 		return w.Write(ctx, "Write a title.", "the export page")
@@ -54,10 +49,10 @@ func TestAPersonWhoLostAccessDuringTheQuotaWaitGetsNoModelCall(t *testing.T) {
 		reached int32
 	}{
 		{"a plan's words", nil, planWords, true, 0},
-		{"an answer's streamed words", answerer, answerWords, true, 0},
+		{"an answer's streamed words", writer, answerWords, true, 0},
 		{"an answer's words with no streaming model", nil, answerWords, true, 0},
 		{"a plan's words for a person who keeps access", nil, planWords, false, 1},
-		{"an answer's words for a person who keeps access", answerer, answerWords, false, 1},
+		{"an answer's words for a person who keeps access", writer, answerWords, false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var grants, charged atomic.Int32

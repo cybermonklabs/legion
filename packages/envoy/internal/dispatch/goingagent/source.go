@@ -425,7 +425,7 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 			return nil, err
 		}
 	}
-	return nil, changeplan.ModelFault{Fault: fault, Detail: "a typed decision"}
+	return nil, going.ModelFault{Fault: fault, Detail: "a typed decision"}
 }
 
 // Write asks the agent's own model for the words a plan needs, once the server says that the
@@ -434,7 +434,7 @@ func (w *Work) Write(ctx context.Context, system, input string) (string, error) 
 	if w.a.Writer == nil {
 		return "", errNoWriter
 	}
-	return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
+	return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (going.Written, error) {
 		return w.a.Writer.Write(ctx, bound, system, input)
 	})
 }
@@ -453,7 +453,7 @@ var (
 	errNoBound  = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the server charged a prose call and sent no bound"}
 )
 
-func (w *Work) checked(ctx context.Context, input string, write func(context.Context, going.Bound) (changeplan.Written, error)) (string, error) {
+func (w *Work) checked(ctx context.Context, input string, write func(context.Context, going.Bound) (going.Written, error)) (string, error) {
 	projects := w.namedProjects(input)
 	charge := w.request(agentwire.KindGrant)
 	charge.Prose, charge.Projects = true, projects

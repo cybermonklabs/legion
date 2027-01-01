@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/going"
 )
 
 type ScriptedDecisions struct {
@@ -45,6 +45,6 @@ type ScriptedTitles string
 // proseTokens is what every prose stand-in in this package reports one call spent.
 const ProseTokens = 7
 
-func (s ScriptedTitles) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
-	return changeplan.Written{Words: string(s), Tokens: ProseTokens}, nil
+func (s ScriptedTitles) Write(context.Context, going.Bound, string, string) (going.Written, error) {
+	return going.Written{Words: string(s), Tokens: ProseTokens}, nil
 }

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -616,8 +616,8 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 
 type writerFunc func(input string) string
 
-func (f writerFunc) Write(_ context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
-	return changeplan.Written{Words: f(input), Tokens: apitest.ProseTokens}, nil
+func (f writerFunc) Write(_ context.Context, _ going.Bound, _, input string) (going.Written, error) {
+	return going.Written{Words: f(input), Tokens: apitest.ProseTokens}, nil
 }
 
 func TestAFilingLeavesOutWhatNeitherTheWordsNorTheRecordsSay(t *testing.T) {

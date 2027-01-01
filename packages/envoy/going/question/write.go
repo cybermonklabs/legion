@@ -176,7 +176,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	a.sayUncalled()
 	a.sayPicturedTitles()
 	refusal, draft, kept, opening := "", "", "", NoAnswer
-	var cutOff going.ProseFault
+	var cutOff going.ModelFault
 	cut := false
 	link := a.linker()
 	for try := range 2 {

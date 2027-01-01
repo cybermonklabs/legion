@@ -465,7 +465,7 @@ func (w *Work) modelStep(ctx context.Context, note string, frames ...agentwire.F
 
 func ending(err error) (state, reason string) {
 	var refusal *agentwire.Error
-	var fault changeplan.ModelFault
+	var fault going.ModelFault
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return agentwire.StateStopped, codeModelCallTime

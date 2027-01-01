@@ -11,10 +11,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,12 +32,12 @@ type pacedProse struct {
 	calls  atomic.Int64
 }
 
-func (p *pacedProse) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
+func (p *pacedProse) Write(context.Context, going.Bound, string, string) (going.Written, error) {
 	if p.fault.CompareAndSwap(true, false) {
 		panic("a planted fault in a prose call")
 	}
 	p.calls.Add(1)
-	return changeplan.Written{Words: p.titles, Tokens: apitest.ProseTokens, Paced: p.paced}, nil
+	return going.Written{Words: p.titles, Tokens: apitest.ProseTokens, Paced: p.paced}, nil
 }
 
 // TestEachPeriodOfARunSavesWhatItSpent reads going_runs.budget_used after each period of work:

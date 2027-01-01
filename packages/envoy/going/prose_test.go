@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -42,7 +43,7 @@ func proseReply(stopReason, text string) []byte {
 	return out.Bytes()
 }
 
-func proseAnswerer(t *testing.T, stopReason string) (*going.Answerer, <-chan proseBody) {
+func standInWriter(t *testing.T, stopReason string) (*going.Writer, <-chan proseBody) {
 	t.Helper()
 	sent := make(chan proseBody, 4)
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,70 +60,90 @@ func proseAnswerer(t *testing.T, stopReason string) (*going.Answerer, <-chan pro
 		_, _ = w.Write(proseReply(stopReason, "The ferry leaves at nine."))
 	}))
 	t.Cleanup(model.Close)
-	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: agentloop.Model{ID: "claude-sonnet-4-6", Effort: "off",
+	return &going.Writer{Model: agentloop.Model{ID: "claude-sonnet-4-6", Effort: "off",
 		Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: model.URL,
-			Token: func(context.Context) (string, error) { return "test-key", nil }}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answerer, sent
+			Token: func(context.Context) (string, error) { return "test-key", nil }}}}, sent
 }
 
-// TestProseAsksTheModelForTheBoundItIsGiven writes an answer at the bound of each level of R10
-// and reads the call: its output tokens and its reasoning effort are the bound's, not the model
-// group's.
-func TestProseAsksTheModelForTheBoundItIsGiven(t *testing.T) {
+// writerCall is one of the writer's two calls: Write, or Prose with its pieces gathered in shown.
+type writerCall func(ctx context.Context, writer *going.Writer, bound going.Bound, shown *strings.Builder) (going.Written, error)
+
+var writerCalls = map[string]writerCall{
+	"write": func(ctx context.Context, writer *going.Writer, bound going.Bound, _ *strings.Builder) (going.Written, error) {
+		return writer.Write(ctx, bound, "Answer the question.", "when does the ferry leave")
+	},
+	"prose": func(ctx context.Context, writer *going.Writer, bound going.Bound, shown *strings.Builder) (going.Written, error) {
+		return writer.Prose(ctx, bound, "Answer the question.", "when does the ferry leave", func(piece string) error {
+			shown.WriteString(piece)
+			return nil
+		})
+	},
+}
+
+// TestEachCallOfTheWriterAsksTheModelForTheBoundItIsGiven writes with each of the writer's calls
+// at the bound of each level of R10 and reads the call: its output tokens and its reasoning effort
+// are the bound's, not the model group's, and only the prose call shows its words as they come.
+func TestEachCallOfTheWriterAsksTheModelForTheBoundItIsGiven(t *testing.T) {
 	t.Parallel()
-	for _, bound := range []going.Bound{{OutputTokens: 4000, Effort: "low"}, {OutputTokens: 8000, Effort: "medium"}, {OutputTokens: 16000, Effort: "high"}} {
-		t.Run(bound.Effort, func(t *testing.T) {
+	for name, call := range writerCalls {
+		for _, bound := range []going.Bound{{OutputTokens: 4000, Effort: "low"}, {OutputTokens: 8000, Effort: "medium"}, {OutputTokens: 16000, Effort: "high"}} {
+			t.Run(name+" "+bound.Effort, func(t *testing.T) {
+				t.Parallel()
+				writer, sent := standInWriter(t, "end_turn")
+				var shown strings.Builder
+				written, err := call(t.Context(), writer, bound, &shown)
+				if err != nil || written.Words != "The ferry leaves at nine." || written.Tokens == 0 {
+					t.Fatalf("the call answered %+v, %v; want the model's words and the tokens it spent", written, err)
+				}
+				if want := map[string]string{"write": "", "prose": written.Words}[name]; shown.String() != want {
+					t.Fatalf("the call showed %q as it came; want %q", shown.String(), want)
+				}
+				if body := <-sent; body.MaxTokens != bound.OutputTokens || body.OutputConfig.Effort != bound.Effort {
+					t.Fatalf("the call asked for %d output tokens at %q effort; want %d at %q", body.MaxTokens, body.OutputConfig.Effort, bound.OutputTokens, bound.Effort)
+				}
+			})
+		}
+	}
+}
+
+// TestACallCutAtItsOutputTokensIsALengthFault reads a reply that the model cut at the call's
+// output tokens as a length fault, which stops a run at that bound, never as whole words.
+func TestACallCutAtItsOutputTokensIsALengthFault(t *testing.T) {
+	t.Parallel()
+	for name, call := range writerCalls {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			answerer, sent := proseAnswerer(t, "end_turn")
-			written, err := answerer.Prose(t.Context(), bound, "Answer the question.", "when does the ferry leave", func(string) error { return nil })
-			if err != nil || written.Words != "The ferry leaves at nine." {
-				t.Fatalf("the answer was %q, %v; want the model's words", written.Words, err)
-			}
-			if body := <-sent; body.MaxTokens != bound.OutputTokens || body.OutputConfig.Effort != bound.Effort {
-				t.Fatalf("the call asked for %d output tokens at %q effort; want %d at %q", body.MaxTokens, body.OutputConfig.Effort, bound.OutputTokens, bound.Effort)
+			writer, _ := standInWriter(t, "max_tokens")
+			written, err := call(t.Context(), writer, going.Bound{OutputTokens: 4000, Effort: "low"}, &strings.Builder{})
+			var fault going.ModelFault
+			if !errors.As(err, &fault) || fault.Fault != agentloop.FaultLength || written.Words != "" {
+				t.Fatalf("a reply cut at its output tokens answered %q, %v; want no words and a %s fault", written.Words, err, agentloop.FaultLength)
 			}
 		})
-	}
-}
-
-// TestProseCutAtItsOutputTokensIsALengthFault reads an answer the model cut at the call's output
-// tokens as a length fault, never as a whole answer.
-func TestProseCutAtItsOutputTokensIsALengthFault(t *testing.T) {
-	t.Parallel()
-	answerer, _ := proseAnswerer(t, "max_tokens")
-	written, err := answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "Answer the question.",
-		"when does the ferry leave", func(string) error { return nil })
-	var fault going.ProseFault
-	if !errors.As(err, &fault) || fault.Fault != agentloop.FaultLength || written.Words != "" {
-		t.Fatalf("an answer cut at its output tokens answered %q, %v; want no words and a %s fault", written.Words, err, agentloop.FaultLength)
 	}
 }
 
 func TestProseCutOffByItsLengthIsAFaultAndNotAnAnswer(t *testing.T) {
-	for _, fault := range []agentloop.Fault{"", agentloop.FaultLength, agentloop.FaultTime} {
-		answerer, err := going.NewAnswerer(going.AnswererConfig{
-			Model: agentloop.Model{ID: "test", Endpoint: agentloop.Endpoint{BaseURL: "http://unused", Token: func(context.Context) (string, error) { return "test", nil }}},
-			Loop: func(context.Context, agentloop.Request) (agentloop.Result, error) {
-				return agentloop.Result{Fault: fault, Text: "The deployment is safe"}, nil
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		written, err := answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "system", "input", func(string) error { return nil })
-		text := written.Words
-		var said going.ProseFault
-		if fault == "" {
-			if err != nil || text != "The deployment is safe" {
-				t.Errorf("a whole answer is %q with %v", text, err)
+	for name, call := range writerCalls {
+		for _, fault := range []agentloop.Fault{"", agentloop.FaultLength, agentloop.FaultTime} {
+			writer := &going.Writer{
+				Model: agentloop.Model{ID: "test", Endpoint: agentloop.Endpoint{BaseURL: "http://unused", Token: func(context.Context) (string, error) { return "test", nil }}},
+				Loop: func(context.Context, agentloop.Request) (agentloop.Result, error) {
+					return agentloop.Result{Fault: fault, Text: "The deployment is safe"}, nil
+				},
 			}
-			continue
-		}
-		if !errors.As(err, &said) || said.Fault != fault || text != "" {
-			t.Errorf("a model fault of %q answers %q with %v, want that fault", fault, text, err)
+			written, err := call(t.Context(), writer, going.Bound{OutputTokens: 4000, Effort: "low"}, &strings.Builder{})
+			text := written.Words
+			var said going.ModelFault
+			if fault == "" {
+				if err != nil || text != "The deployment is safe" {
+					t.Errorf("a whole reply to %s is %q with %v", name, text, err)
+				}
+				continue
+			}
+			if !errors.As(err, &said) || said.Fault != fault || text != "" {
+				t.Errorf("a model fault of %q answers %s with %q and %v, want that fault", fault, name, text, err)
+			}
 		}
 	}
 }

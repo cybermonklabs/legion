@@ -69,7 +69,7 @@ func TestTheAgentsModelsAskTheServerAgainAfterTheQuotaWait(t *testing.T) {
 	if err := os.WriteFile(key, []byte("agent-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	writer, answerer, built := agentModels(envGetter(map[string]string{
+	writer, built := agentModels(envGetter(map[string]string{
 		commandBarModel + "KIND":              "anthropic",
 		commandBarModel + "ENDPOINT":          model.URL,
 		commandBarModel + "DEPLOYMENT":        cardTestModel,
@@ -89,7 +89,7 @@ func TestTheAgentsModelsAskTheServerAgainAfterTheQuotaWait(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			wire := &grantWire{}
-			agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: answerer}
+			agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: writer}
 			before := requests.Load()
 			_, err := write(t.Context(), goingagent.NewWork(agent, agentwire.ClaimedRun{ID: "run-agent-models", LeaseToken: "lease"}))
 			var refusal *agentwire.Error
@@ -116,7 +116,7 @@ func TestTheAgentBuildsItsModelsFromTheSettingsItsServerPassesIt(t *testing.T) {
 				name, value, _ := strings.Cut(setting, "=")
 				passed[name] = value
 			}
-			if _, _, built := agentModels(envGetter(passed)); !built {
+			if _, built := agentModels(envGetter(passed)); !built {
 				t.Errorf("the agent built no model from what its server passed it: %v", slices.Sorted(maps.Keys(passed)))
 			}
 		})

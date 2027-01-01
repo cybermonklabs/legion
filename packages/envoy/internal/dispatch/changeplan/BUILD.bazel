@@ -25,7 +25,6 @@ go_library(
         "values.go",
         "wants.go",
         "words.go",
-        "writer.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/changeplan",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -37,7 +36,6 @@ go_library(
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/text",
     ],
 )
@@ -68,12 +66,10 @@ go_test(
         "turns_test.go",
         "walk_test.go",
         "wants_test.go",
-        "writer_test.go",
     ],
     embed = [":changeplan"],
     deps = [
         "//packages/envoy/agentloop",
-        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",

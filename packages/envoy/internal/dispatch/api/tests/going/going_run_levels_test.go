@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,19 +25,19 @@ import (
 type boundProse struct {
 	titles string
 	fault  agentloop.Fault
-	bounds chan changeplan.Bound
+	bounds chan going.Bound
 }
 
-func (p *boundProse) Write(_ context.Context, bound changeplan.Bound, _, _ string) (changeplan.Written, error) {
+func (p *boundProse) Write(_ context.Context, bound going.Bound, _, _ string) (going.Written, error) {
 	p.bounds <- bound
 	if p.fault != "" {
-		return changeplan.Written{Tokens: apitest.ProseTokens}, changeplan.ModelFault{Fault: p.fault, Detail: "status 200"}
+		return going.Written{Tokens: apitest.ProseTokens}, going.ModelFault{Fault: p.fault, Detail: "status 200"}
 	}
-	return changeplan.Written{Words: p.titles, Tokens: apitest.ProseTokens}, nil
+	return going.Written{Words: p.titles, Tokens: apitest.ProseTokens}, nil
 }
 
 func newBoundProse() *boundProse {
-	return &boundProse{titles: `{"issues":[{"title":"Test the navigation beacon"}]}`, bounds: make(chan changeplan.Bound, 8)}
+	return &boundProse{titles: `{"issues":[{"title":"Test the navigation beacon"}]}`, bounds: make(chan going.Bound, 8)}
 }
 
 func setRunCalls(t *testing.T, w testserver.CommandWitness, id string, calls int) {
@@ -81,7 +81,7 @@ func TestEachLevelBoundsTheModelCallsOfARun(t *testing.T) {
 // run of each level makes.
 func TestEachLevelBoundsTheOutputTokensAndEffortOfEachCall(t *testing.T) {
 	t.Parallel()
-	for level, want := range map[string]changeplan.Bound{
+	for level, want := range map[string]going.Bound{
 		"fast": {OutputTokens: 4000, Effort: "low"}, "standard": {OutputTokens: 8000, Effort: "medium"}, "deep": {OutputTokens: 16000, Effort: "high"},
 	} {
 		t.Run(level, func(t *testing.T) {
@@ -140,10 +140,10 @@ type countedProse struct {
 	calls  atomic.Int64
 }
 
-func (p *countedProse) Write(context.Context, changeplan.Bound, string, string) (changeplan.Written, error) {
+func (p *countedProse) Write(context.Context, going.Bound, string, string) (going.Written, error) {
 	p.before()
 	p.calls.Add(1)
-	return changeplan.Written{Words: p.titles, Tokens: apitest.ProseTokens}, nil
+	return going.Written{Words: p.titles, Tokens: apitest.ProseTokens}, nil
 }
 
 // TestAModelCallPastItsDeadlineStopsTheRunAtThatBound: a decision call held past its 200 ms

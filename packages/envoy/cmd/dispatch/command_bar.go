@@ -5,11 +5,10 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-func newAnswerer(group modelGroup, pacer *modelpace.Pacer) (*going.Answerer, *changeplan.Writer, error) {
+func newAnswerer(group modelGroup, pacer *modelpace.Pacer) (*going.Answerer, *going.Writer, error) {
 	if group.Kind == "" {
 		slog.Warn("dispatch: no text model configured, so this server cannot answer questions", "setting", commandBarModelSpec.prefix+"KIND")
 		return nil, nil, nil
@@ -27,5 +26,5 @@ func newAnswerer(group modelGroup, pacer *modelpace.Pacer) (*going.Answerer, *ch
 		return nil, nil, err
 	}
 	slog.Info("dispatch: answers questions with the command bar's model group", "kind", group.Kind, "deployment", group.Deployment, "stand_in", group.standInToken() != nil)
-	return answerer, &changeplan.Writer{Model: model, Pace: pace}, nil
+	return answerer, &going.Writer{Model: model, Pace: pace}, nil
 }

@@ -17,15 +17,18 @@ const ProseTime = 5 * time.Minute
 
 const proseStreamLimit = 8 << 20
 
-// ProseFault is a prose call that brought no whole answer.
-type ProseFault struct {
+// WriteTime is how long one call that writes words without a stream may take, such as the call
+// that writes a plan's new issue titles.
+const WriteTime = 45 * time.Second
+
+// ModelFault is a call to a model that brought no whole answer: a prose call, or a typed decision.
+// Detail says which call, or the status the provider answered.
+type ModelFault struct {
 	Fault  agentloop.Fault
-	Status int
+	Detail string
 }
 
-func (f ProseFault) Error() string {
-	return fmt.Sprintf("the model: %s (status %d)", f.Fault, f.Status)
-}
+func (f ModelFault) Error() string { return "the model: " + string(f.Fault) + ": " + f.Detail }
 
 // Bound is what one call of the chat model may spend under its run's level (R10): the most
 // output tokens it writes and the reasoning effort it asks for.
@@ -34,52 +37,80 @@ type Bound struct {
 	Effort       string
 }
 
-// Prosed is what one prose call wrote: its words, the tokens it spent, and how long it waited
-// for its share of the model's quota before it called the model, which is no time of the model's.
-type Prosed struct {
+// Written is what one call of the chat model wrote: its words, the tokens it spent, and how long
+// it waited for its share of the model's quota before it called the model, which is no time of
+// the model's. A caller records Paced apart from the call's own time.
+type Written struct {
 	Words  string
 	Tokens int
 	Paced  time.Duration
 }
 
-// Prose asks the chat model for the words of an answer, with no tools and within bound, and calls
-// onText with each piece as the model writes it. It answers the whole text, the tokens the call
-// spent and its wait for quota. An answer the model cut at the bound's output tokens is a
-// ProseFault, never a whole answer.
-func (a *Answerer) Prose(ctx context.Context, bound Bound, system, input string, onText func(string) error) (Prosed, error) {
+// Writer is the chat model that writes words with no tools: the words of a plan that a person did
+// not give, such as a new issue's title, and the words of an answer as they stream. Pace, when
+// set, is its share of the model's quota. Loop runs a call, agentloop.Run where it is nil.
+type Writer struct {
+	Model agentloop.Model
+	Pace  *modelpace.Caller
+	Loop  func(context.Context, agentloop.Request) (agentloop.Result, error)
+}
+
+// Write asks the model for its words on input under system, within bound and WriteTime, in one
+// call with no stream.
+func (w *Writer) Write(ctx context.Context, bound Bound, system, input string) (Written, error) {
+	return w.call(ctx, bound, system, input, nil)
+}
+
+// Prose asks the model for the words of an answer within bound, and calls onText with each piece
+// as the model writes it: the call may go ProseTime without a piece, and the pacer's wait counts
+// against the first. An answer the model cut at the bound's output tokens is a ModelFault, never
+// a whole answer.
+func (w *Writer) Prose(ctx context.Context, bound Bound, system, input string, onText func(string) error) (Written, error) {
+	return w.call(ctx, bound, system, input, onText)
+}
+
+func (w *Writer) call(ctx context.Context, bound Bound, system, input string, onText func(string) error) (Written, error) {
 	messages := []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}}
-	var prosed Prosed
+	model := w.Model
+	model.Effort = bound.Effort
+	request := agentloop.Request{Model: model, System: system, Input: messages, NoCache: true,
+		Bounds: agentloop.Bounds{Time: WriteTime, Calls: 1, OutputTokens: bound.OutputTokens}}
+	var deadline time.Time
+	if onText != nil {
+		deadline = time.Now().Add(ProseTime)
+		request.NoCache, request.CacheSystem, request.StreamLimit, request.OnText = false, true, proseStreamLimit, onText
+		request.Bounds.Time, request.Bounds.Restarts = ProseTime, true
+	}
+	var written Written
 	var held *modelpace.Reservation
-	if a.pacer != nil {
+	if w.Pace != nil {
 		var err error
-		if held, err = a.pacer.ReserveBy(ctx, time.Now().Add(ProseTime), PromptChars(system, messages, nil), bound.OutputTokens); err != nil {
+		if held, err = w.Pace.ReserveBy(ctx, deadline, PromptChars(system, messages, nil), bound.OutputTokens); err != nil {
 			var refused *modelpace.ReserveError
 			if errors.As(err, &refused) {
-				prosed.Paced = refused.Waited
+				written.Paced = refused.Waited
 			}
-			return prosed, err
+			return written, err
 		}
-		prosed.Paced = held.Waited()
+		written.Paced = held.Waited()
 	}
-	model := a.model
-	model.Effort = bound.Effort
-	result, err := a.loop(ctx, agentloop.Request{
-		Model: model, System: system, Input: messages, CacheSystem: true,
-		Bounds:      agentloop.Bounds{Time: ProseTime, Restarts: true, Calls: 1, OutputTokens: bound.OutputTokens},
-		StreamLimit: proseStreamLimit, OnText: onText,
-	})
+	loop := w.Loop
+	if loop == nil {
+		loop = agentloop.Run
+	}
+	result, err := loop(ctx, request)
 	for _, step := range result.Steps {
-		prosed.Tokens += SpentTokens(step.Usage)
+		written.Tokens += SpentTokens(step.Usage)
 	}
 	if held != nil && result.Usage.Metered {
-		held.Settle(prosed.Tokens)
+		held.Settle(written.Tokens)
 	}
 	if err != nil {
-		return prosed, err
+		return written, err
 	}
 	if result.Fault != "" {
-		return prosed, ProseFault{Fault: result.Fault, Status: result.Status}
+		return written, ModelFault{Fault: result.Fault, Detail: fmt.Sprintf("status %d", result.Status)}
 	}
-	prosed.Words = result.Text
-	return prosed, nil
+	written.Words = result.Text
+	return written, nil
 }

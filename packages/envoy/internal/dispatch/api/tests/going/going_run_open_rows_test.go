@@ -22,13 +22,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -186,7 +186,7 @@ type repeatingWriter struct {
 	inputs []string
 }
 
-func (r *repeatingWriter) Write(_ context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
+func (r *repeatingWriter) Write(_ context.Context, _ going.Bound, _, input string) (going.Written, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.inputs = append(r.inputs, input)
@@ -196,7 +196,7 @@ func (r *repeatingWriter) Write(_ context.Context, _ changeplan.Bound, _, input 
 			words += " " + word
 		}
 	}
-	return changeplan.Written{Words: words, Tokens: 1}, nil
+	return going.Written{Words: words, Tokens: 1}, nil
 }
 
 func (r *repeatingWriter) given() string {

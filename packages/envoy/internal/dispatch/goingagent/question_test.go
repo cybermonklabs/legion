@@ -16,10 +16,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
 // TestAQuestionsReadIsOneDispatchCallOfItsPath: a question's read is sent, and saved as its step,
@@ -486,7 +486,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 				}
 				return agentwire.CallAnswer{Status: 200}, nil
 			}
-			writer := &boundWriter{written: changeplan.Written{Words: "DEMO-1 is about the export page."}}
+			writer := &boundWriter{written: going.Written{Words: "DEMO-1 is about the export page."}}
 			run := agentwire.ClaimedRun{ID: "run-line", LeaseToken: "lease-line", Words: tc.words, Line: tc.line, Person: "person@example.com",
 				Page: &agentwire.RunPage{Issue: "DEMO-1"}}
 			(&Agent{Wire: wire, Writer: writer}).Work(t.Context(), run)
@@ -567,7 +567,7 @@ func TestTheAnswerBesideAPlanThatAsksThePersonKnowsItsQuestion(t *testing.T) {
 		}
 		return agentwire.CallAnswer{Status: 200}, nil
 	}
-	writer := &boundWriter{written: changeplan.Written{Words: "DEMO-1 is about the export page."}}
+	writer := &boundWriter{written: going.Written{Words: "DEMO-1 is about the export page."}}
 	run := agentwire.ClaimedRun{ID: "run-asks", LeaseToken: "lease-asks", Words: "what is DEMO-1 about, and label DEMO-9 wontfix", Person: "person@example.com",
 		Page: &agentwire.RunPage{Issue: "DEMO-1"}}
 	(&Agent{Wire: wire, Writer: writer}).Work(t.Context(), run)
@@ -620,7 +620,7 @@ func TestAQuestionKnowsTheCallsItsLevelLeaves(t *testing.T) {
 		}
 		return agentwire.CallAnswer{Status: 200}, nil
 	}
-	agent := &Agent{Wire: wire, Writer: &boundWriter{written: changeplan.Written{Words: "The ferry leaves at noon."}}}
+	agent := &Agent{Wire: wire, Writer: &boundWriter{written: going.Written{Words: "The ferry leaves at noon."}}}
 	run := agentwire.ClaimedRun{ID: "run-calls", LeaseToken: "lease-calls", Words: "when does the ferry leave", Person: "person@example.com",
 		CallLimit: 6, BudgetUsed: agentwire.Budget{Calls: 1}}
 	asked := NewWork(agent, run).Question()

@@ -10,9 +10,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
 func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
@@ -34,11 +34,11 @@ func TestAnEndNamesOnlyACodeTheServerHasWordsFor(t *testing.T) {
 		state, reason string
 	}{
 		{"a call past its own time", fmt.Errorf("plan: %w", context.DeadlineExceeded), agentwire.StateStopped, "MODEL_CALL_TIME"},
-		{"a model past its time", changeplan.ModelFault{Fault: agentloop.FaultTime}, agentwire.StateStopped, "MODEL_CALL_TIME"},
-		{"a call cut at its level's output tokens", changeplan.ModelFault{Fault: agentloop.FaultLength}, agentwire.StateStopped, "OUTPUT_TOKEN_BUDGET"},
-		{"a refusing model", changeplan.ModelFault{Fault: agentloop.FaultRefusal}, agentwire.StateFailed, "MODEL_REFUSED"},
-		{"a filtered model", changeplan.ModelFault{Fault: agentloop.FaultContentFilter}, agentwire.StateFailed, "MODEL_CONTENT_FILTER"},
-		{"a malformed answer", changeplan.ModelFault{Fault: agentloop.FaultMalformed}, agentwire.StateFailed, "MODEL_FAILED"},
+		{"a model past its time", going.ModelFault{Fault: agentloop.FaultTime}, agentwire.StateStopped, "MODEL_CALL_TIME"},
+		{"a call cut at its level's output tokens", going.ModelFault{Fault: agentloop.FaultLength}, agentwire.StateStopped, "OUTPUT_TOKEN_BUDGET"},
+		{"a refusing model", going.ModelFault{Fault: agentloop.FaultRefusal}, agentwire.StateFailed, "MODEL_REFUSED"},
+		{"a filtered model", going.ModelFault{Fault: agentloop.FaultContentFilter}, agentwire.StateFailed, "MODEL_CONTENT_FILTER"},
+		{"a malformed answer", going.ModelFault{Fault: agentloop.FaultMalformed}, agentwire.StateFailed, "MODEL_FAILED"},
 		{"an error of the agent's own", errors.New("read /api/v2/projects: unexpected end of JSON input"), agentwire.StateFailed, "CALL_FAILED"},
 		{"a source the person lost", refused(apicode.AgentGrantEnded.FrameName(), "SOURCE_LOST"), agentwire.StateStopped, "SOURCE_LOST"},
 		{"an ended grant inside another fault", fmt.Errorf("plan the change: %w", refused(apicode.AgentGrantEnded.FrameName(), "SESSION_ENDED")),

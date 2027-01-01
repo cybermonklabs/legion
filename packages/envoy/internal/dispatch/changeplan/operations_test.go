@@ -340,7 +340,7 @@ func TestAChoiceOutsideItsOptionsIsAskedAgainThenFaults(t *testing.T) {
 		return no()
 	}
 	chosen, calls, err := choose(t, outside, Request{Words: "delete DEMO-1"})
-	var fault ModelFault
+	var fault going.ModelFault
 	if !errors.As(err, &fault) || len(chosen) != 0 {
 		t.Fatalf("chosen = %v, %v; want a model fault", chosen, err)
 	}
