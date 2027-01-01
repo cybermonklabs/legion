@@ -189,7 +189,7 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 //     native.NativeSessionIDMaxBytes, the longer of the two paths' (native.LegacySessionIDMaxBytes).
 //   - keptEnvelopeIDMaxBytes is the longest envelope id of a copy that such a notice names: the 32
 //     hexadecimal digits of id.New, which contracts.MessageEnvelope gives the envelope of each
-//     delivery for a role (roleSendEnvelope in internal/dispatch/api/conversations, and the
+//     delivery for a role (rolePostEnvelope in internal/dispatch/api/conversations, and the
 //     listener's publish route, publishMessage in cmd/listener), which is more than the 29 bytes at
 //     most of events.EnvelopeEventID, the envelope id of an outbox event's copy.
 //   - keptDedupeKeyMaxBytes is the longest dedupe key of such a copy: bus.PublishDedupePrefix and
