@@ -1790,16 +1790,20 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    let held = 0;
     await expect(head.getByRole("button", { exact: true, name: "Approve" })).not.toHaveAttribute(
       "aria-disabled",
       "true"
     );
-    const threadRead = new RegExp(`^/api/v\\d+/asks/${seed.askId}$`, "u");
+    const held = { ask: 0, inbox: 0 };
+    await page.route(inboxRead, async (route) => {
+      held.inbox += 1;
+      await release.promise;
+      await route.continue();
+    });
     await page.route(
-      (url) => inboxRead(url) || threadRead.test(url.pathname),
+      (url) => url.pathname === `/api/v1/asks/${seed.askId}`,
       async (route) => {
-        held += 1;
+        held.ask += 1;
         await release.promise;
         await route.continue();
       }
@@ -1823,7 +1827,8 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     await expect(
       page.getByRole("alert").filter({ hasText: "a document of this request changed" })
     ).toBeVisible();
-    expect(held).toBeGreaterThan(0);
+    expect(held.inbox).toBeGreaterThan(0);
+    await expect.poll(() => held.ask).toBeGreaterThan(0);
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(
       seed.askId
