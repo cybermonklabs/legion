@@ -688,6 +688,16 @@ begin
         if g <> gen and g <> gen + 1 then
             raise sqlstate 'P1008' using message = format('stale_report: lost generation %s at %s', g, gen);
         end if;
+        if (entry ->> 'drained_generation')::bigint = g or exists (
+            select 1 from public.events e
+            join public.executor_incarnations source on source.incarnation::text = e.body ->> 'incarnation'
+            where e.session_id = sid and e.kind = 'processes_ended'
+                and source.executor_id = exec_id and source.host_ref = reg.host_ref
+                and e.body ->> 'scope' = 'session_cgroup' and coalesce(e.body ->> 'drain_id', '') <> ''
+                and e.body ->> 'cgroup_id' = entry -> 'cgroup_ids' ->> g::text
+        ) then
+            return 'repeat';
+        end if;
         lost := entry -> 'lost';
         if not lost @> to_jsonb(g) then
             lost := lost || to_jsonb(g);

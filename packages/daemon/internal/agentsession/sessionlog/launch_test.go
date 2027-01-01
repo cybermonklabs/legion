@@ -877,9 +877,10 @@ func TestGroupDrainSettlesBothIncarnations(t *testing.T) {
 		}
 		return reporter
 	}
-	handoff()
+	prior := handoff()
 	current := handoff()
 	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-shared-instance", Reason: "test"}), AppendOpts{})
+	mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway, event.StopRequested{DeliveryID: "stop-overlap", Reason: "test"}), AppendOpts{})
 	if _, err := l.AppendEvidence(ctx, sid, current, mustEvent(t, event.KindCgroupRetired, event.AuthorExecutor, event.CgroupRetired{Incarnation: event.Incarnation{ExecutorID: current.ExecutorID, Incarnation: current.Incarnation}, CgroupID: 77, RequestSeq: request})); err != nil {
 		t.Fatal(err)
 	}
@@ -893,9 +894,15 @@ func TestGroupDrainSettlesBothIncarnations(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{Incarnation: event.Incarnation{ExecutorID: current.ExecutorID, Incarnation: current.Incarnation}, Generation: 1, Scope: "session_cgroup", CgroupID: 77, RequestSeq: request, Cutoff: d.Cutoff, DrainID: &d.DrainID})
-	for range 2 {
+	for attempt := range 2 {
 		if _, err := l.AppendEvidence(ctx, sid, current, report); err != nil {
 			t.Fatal(err)
+		}
+		if attempt == 0 {
+			stale := mustEvent(t, event.KindProcessesLost, event.AuthorExecutor, event.ProcessesLost{Incarnation: event.Incarnation{ExecutorID: prior.ExecutorID, Incarnation: prior.Incarnation}, Generation: 1, Reason: "restart"})
+			if seq, err := l.AppendEvidence(ctx, sid, current, stale); err != nil || seq != 0 {
+				t.Fatalf("late loss after group drain: seq %d, %v", seq, err)
+			}
 		}
 	}
 	if n := settlements(t, l, sid); n != 2 {
