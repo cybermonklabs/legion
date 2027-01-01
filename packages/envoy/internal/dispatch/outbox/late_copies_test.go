@@ -207,6 +207,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.outbox.holdClock = holds
 			atRest := restReading(t, scene.outbox)
 			scene.serveAnEmptyLane(t)
+			stagePublisherHold(t, scene.database, scene.outbox.instance)
 			atRest("the first process to rest on the empty lane, listening")
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
 			scene.takeTheRouteAway(t)
