@@ -1203,6 +1203,10 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 		bases := make([]originSet, len(flow.writes))
 		unknown := token.NoPos
 		for i, w := range flow.writes {
+			// A write through a value whose type can reach no list or map changes none.
+			if !holdsContainer(exprType(w.info, w.base)) {
+				continue
+			}
 			bases[i] = flow.eval(w.base, nil)
 			if w.fresh || unknown != token.NoPos {
 				continue
@@ -1244,7 +1248,9 @@ func (flow *goFlow) writtenBy(other bool) originSet {
 			// from each would.
 			escaped := originSet{}
 			for _, e := range flow.escaping {
-				escaped.add(flow.eval(e, nil))
+				if holdsContainer(exprType(flow.program.infoAt(e.Pos()), e)) {
+					escaped.add(flow.eval(e, nil))
+				}
 			}
 			mark(flow.reachable(escaped), unknown, true)
 		}
@@ -1375,6 +1381,26 @@ func storeBase(o origin) (any, token.Pos, bool) {
 // map, which storedValues stands for wherever the list is.
 func softUnknown(o origin) bool {
 	return o.kind == unknownOrigin && o.loose && o.text == elementSet
+}
+
+// holdsContainer says whether a value of type t can hold or reach a list, map, array or channel: an
+// interface, a type parameter, a function or a type the check does not know can.
+func holdsContainer(t types.Type) bool {
+	return reachesType(t, func(t types.Type) bool {
+		switch t.Underlying().(type) {
+		case *types.Slice, *types.Array, *types.Chan, *types.Map:
+			return true
+		}
+		return false
+	}, map[types.Type]bool{})
+}
+
+// exprType gives the type info records for expr, nil when it records none.
+func exprType(info *types.Info, expr ast.Expr) types.Type {
+	if typed, ok := info.Types[expr]; ok {
+		return typed.Type
+	}
+	return nil
 }
 
 // ownAddress says whether o is the marker the & that is w's base gives its variable: a deep write
