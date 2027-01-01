@@ -853,7 +853,8 @@ test("a request whose store read the door refused answers 503 with Retry-After, 
 
 test("a request whose store read fails after rows came back answers 500, not a partial result", async () => {
   // One row, then the connection closes inside the chunked body, once the reader has decoded the
-  // row. A close at a fixed delay could come first on a loaded machine, and no row came back then.
+  // row. The row comes 100 ms after the head, as it can on a loaded machine: a close at a fixed
+  // time after the head (50 ms, before) comes first then, and no row comes back.
   const { promise: rowDecoded, resolve: decodedRow } = Promise.withResolvers<void>();
   const door = Bun.listen({
     hostname: "127.0.0.1",
@@ -861,8 +862,9 @@ test("a request whose store read fails after rows came back answers 500, not a p
     socket: {
       data(socket) {
         socket.write(
-          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\nc\r\n{"value":1}\n\r\n'
+          'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\nX-ClickHouse-Summary: {"result_rows":"2"}\r\n\r\n'
         );
+        setTimeout(() => socket.write('c\r\n{"value":1}\n\r\n'), 100);
         void rowDecoded.then(() => socket.terminate());
       },
     },
