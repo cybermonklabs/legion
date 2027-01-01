@@ -34,9 +34,14 @@ func admitReceipts(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
+func deployByPointer(ctx context.Context, pool *store.Pool, program string) (model.Deploy, error) {
+	return scanCurrent(pool.QueryRow(ctx, `select `+deployColumns+` from deploys
+		where repo = 'acme/widgets' and program = $1 and current`, program))
+}
+
 func pointerOf(t *testing.T, ctx context.Context, pool *store.Pool, program string) int64 {
 	t.Helper()
-	deploy, err := CurrentDeployByPointer(ctx, pool, "acme/widgets", program)
+	deploy, err := deployByPointer(ctx, pool, program)
 	if err != nil {
 		t.Fatalf("read the pointer of %s: %v", program, err)
 	}

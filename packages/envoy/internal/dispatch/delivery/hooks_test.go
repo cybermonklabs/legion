@@ -14,6 +14,12 @@ func setBeforeCommit(_ testing.TB, tuning *ciIntakeTuning, hook *func() error) {
 	tuning.beforeCommit.Store(hook)
 }
 
+func setClockOffset(_ testing.TB, tuning *ciIntakeTuning, offset time.Duration) {
+	tuning.offset.Store(int64(offset))
+}
+
+func clockOffset(tuning *ciIntakeTuning) time.Duration { return time.Duration(tuning.offset.Load()) }
+
 func setFetched(_ testing.TB, tuning *ciIntakeTuning, hook *func(int)) {
 	tuning.fetched.Store(hook)
 }
@@ -102,4 +108,5 @@ func copyHooks(to, from *intakeTuning) {
 	to.attempted.Store(from.attempted.Load())
 	to.retrying.Store(from.retrying.Load())
 	to.checked.Store(from.checked.Load())
+	to.takeDeadline = from.takeDeadline
 }

@@ -26,7 +26,7 @@ import (
 // the five above, that names an issue as above, and of that source's issues the first that is held
 // for the repository the pull request is in (attributionCandidateHeld). pull_request_heads.attribution_rule records
 // the rule that last judged a row, and the reconcile re-judges an open or merged row once when the
-// rule that judged it is older than this one (ListStalePullRequestHeads, pull_request_heads.go).
+// rule that judged it is older than this one (StalePullRequestHeads, pull_request_heads.go).
 // 0 is what a row written before that column has: the rule that took the first candidate
 // outright, whatever repository its issue resolved to. 1 held every candidate to the pull request's
 // repository and ranked the title and the body first. 2 is the order above, with the two links and
@@ -54,7 +54,7 @@ import (
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
-// row a read has stamped again only when a write leaves it unread (ListStalePullRequestHeads), and a
+// row a read has stamped again only when a write leaves it unread (StalePullRequestHeads), and a
 // merged row is written once more at most — so a change made without raising it leaves every pull
 // request judged before it by the rule of its day until its next event, and a merged one for good.
 //
@@ -92,7 +92,7 @@ import (
 // A row that keeps an issue this way stores attributionRuleUnidentified. A row that ends with no
 // issue and that an id recorded later could credit stores attributionRuleUncredited: it names an
 // issue key, or no project had recorded its repository's id, so its commits were not read. The
-// reconcile judges each again once the id is recorded (ListStalePullRequestHeads).
+// reconcile judges each again once the id is recorded (StalePullRequestHeads).
 // attributionRuleUnidentified on a row with no issue waits for nothing: the row owes a read.
 //
 // An id counts as recorded after the row's last read by facts_at and not by checked_at, which a read
@@ -589,7 +589,6 @@ func anotherPullRequest(stored, named string) string {
 // it to the delivery reconcile (NewReconcile), the intakes (StartIntakes) and the merge window
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
 // (api.NewDeps). WithMergeWindow selects the repositories the window observes.
-// WithPageWaits sets the clock used between page read attempts.
 type Attributor struct {
 	mergeWindow       []string
 	mergeBotClaims    []string
@@ -627,17 +626,6 @@ func (a *Attributor) WithMergeBotClaims(repos []string) *Attributor {
 
 func (a *Attributor) readsMergeBotClaims(repo string) bool {
 	return slices.ContainsFunc(a.mergeBotClaims, func(configured string) bool { return strings.EqualFold(configured, repo) })
-}
-
-// WithPageWaits makes the reads a caller makes through a itself, which hold no pass's or intake's
-// clock (ReadCommitPulls, ReadPullRequestHead, RefreshPullRequestHead and FreshPullRequestHead),
-// wait on waits rather than on the real clock NewAttributor gives a. Only a test gives it one, a
-// fake (clocktest.Fake) it moves past each wait, so a results read whose GitHub answers 502 spends
-// its tries rather than their seconds; the waits themselves are held by delivery's own tests
-// (askGitHubPage). waits is a clock, never nil. It answers a.
-func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
-	a.waits = waits
-	return a
 }
 
 type attributionCandidate struct {

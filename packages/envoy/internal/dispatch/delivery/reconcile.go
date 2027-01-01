@@ -43,7 +43,7 @@ type Reconcile struct {
 	branches        *Branches
 	prCloses        PullRequestCloses
 	ciRepair        *cievents.RepairStep
-	ciRepairLimit   time.Duration
+	testHooks       reconcileHooks
 	appCoverage     ProjectAppCoverage
 	interval        time.Duration
 	gitHubReads     githubreads.Recorder
@@ -154,17 +154,20 @@ func (r *Reconcile) pullReplayOnly() bool {
 	return r.replayPulls && r.withoutApp == nil && !r.HasApp()
 }
 
+func (r *Reconcile) idle() bool {
+	return !r.HasApp() && r.withoutApp == nil && !r.replayPulls
+}
+
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
-	idle := !r.HasApp() && r.withoutApp == nil && !r.replayPulls
 	switch {
-	case idle:
+	case r.idle():
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile is idle")
 	case r.replayPulls && r.withoutApp == nil && !r.HasApp():
 		slog.Info("dispatch delivery: the reconcile replays kept pull request events without a GitHub reader")
 	case !r.HasApp():
 		slog.Info("dispatch delivery: no GitHub App key — the reconcile only does the work of the kept events")
 	}
-	duty.RunJittered(ctx, r.tickInterval(), func() bool { return idle }, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
+	duty.RunJittered(ctx, r.tickInterval(), r.idle, func(ctx context.Context, due time.Time) { r.leasedPass(ctx, leases, due) })
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
@@ -280,7 +283,7 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 const reconcileHeadConcurrency = 8
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := listStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
+	stale, err := StalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch, now, now.Add(-r.tickInterval()/2))
 	if err != nil {
 		return err
 	}
