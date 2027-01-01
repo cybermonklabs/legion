@@ -27,6 +27,7 @@ import {
   askReadOf,
   conversationPage,
   KEY,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   treeNode,
@@ -137,6 +138,7 @@ async function withTree(
   });
   const asks = sampleAsks(nodes);
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks)),
     http.get("/api/v1/asks/:id", ({ params }) => Response.json(askReadOf(asks, String(params.id)))),
     http.get("/api/v1/me/replies", () => Response.json(UNREAD))

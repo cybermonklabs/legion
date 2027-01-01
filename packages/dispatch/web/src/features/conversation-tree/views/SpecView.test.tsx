@@ -3,8 +3,9 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { answerRowId, rowIdOf } from "../assemble";
+import { answerRowId } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
 import { answered, READER, treeNode } from "../tree-fixtures";
 import {
   drawView,

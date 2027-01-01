@@ -661,6 +661,10 @@ tab.
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
 list the requirements, checks and answered questions of the tree first. A written document stands
 below them, and the open questions stand below the answered ones.
+The link of a question, a comment or a message that stands in the tree opens the Conversation at
+its row; the link of any other opens its thread in **Threads**, and so does **Open the whole
+thread** on the **Dashboard**. A second at the end of the tree marks the issue read, as the newest
+thread on screen in **Threads** does. Nothing behind an open dialog is marked.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the

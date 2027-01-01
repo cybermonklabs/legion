@@ -13,6 +13,7 @@ import {
   type TreeViewsDrawn,
   threadsShown,
   useConversationAsked,
+  useThreadsHere,
   useUnsavedLine,
   worksInTree,
 } from "../conversation-tree/tree-here";
@@ -28,6 +29,10 @@ export function keptThreadsSwitch(search: string): string {
   if (threadsTabOn(search)) kept.set(THREADS_TAB.name, THREADS_TAB.value);
   const query = kept.toString();
   return query === "" ? "" : `?${query}`;
+}
+
+export function useThreadsSwitch(pathname: string, search: string): string | undefined {
+  return useThreadsHere(pathname, search).threads ? keptThreadsSwitch(search) : undefined;
 }
 
 export interface ConversationPage {

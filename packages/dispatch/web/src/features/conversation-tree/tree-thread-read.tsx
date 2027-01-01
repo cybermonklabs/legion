@@ -3,7 +3,8 @@ import { type RefObject, useEffect } from "react";
 import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { type AssembledTree, isRemoved, rowIdOf } from "./assemble";
+import { type AssembledTree, isRemoved } from "./assemble";
+import { rowIdOf } from "./row-id";
 
 export interface ThreadMark {
   readonly at: string;
