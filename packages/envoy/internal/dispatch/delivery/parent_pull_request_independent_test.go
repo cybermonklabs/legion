@@ -168,16 +168,23 @@ func TestAPreviouslyCreditedForkWithoutARepositoryIDWaitsForRefresh(t *testing.T
 	}
 }
 
-// Current production leaves issue credit blank when the project's repository ID is missing.
-// INFRA-10289 tracks recovery for projects that reach attribution in that state.
-func TestAParentPullRequestWithNoRecordedProjectRepositoryIDHasNoCredit(t *testing.T) {
+// A write's read through the fork's commit records the fork's GitHub id from GitHub's answer for a
+// project that has none (recordAnsweredRepositoryID, #17548), so the parent's pull request keyed
+// under the parent is credited at this first read. A project that recorded another repository's
+// id under the name keeps it, so the fork's pull request holds no credit there. INFRA-10289 tracks
+// recovery for projects that reach attribution with no recorded id.
+func TestAParentPullRequestReadThroughItsForkCreditsOnlyTheForksRecordedID(t *testing.T) {
 	t.Parallel()
+	const reusedID = 41
 	for _, tc := range []struct {
 		name      string
 		projectID int64
+		recorded  int64
+		credited  bool
 	}{
-		{"project ID missing", 0},
-		{"control: project recorded the fork ID", writerForkID},
+		{"project ID missing: the read records the fork's ID", 0, writerForkID, true},
+		{"control: project recorded the fork ID", writerForkID, writerForkID, true},
+		{"project recorded the ID of a repository that reused the name", reusedID, reusedID, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newWriterRig(t, true)
@@ -188,13 +195,19 @@ func TestAParentPullRequestWithNoRecordedProjectRepositoryIDHasNoCredit(t *testi
 			if err != nil || n != 1 || !atHead {
 				t.Fatalf("read the installed parent's pull request through its fork: wrote %d, at head %v, error %v", n, atHead, err)
 			}
+			var recorded int64
+			if err := r.pool.QueryRow(r.ctx, `select coalesce((select repository_id from project_repository_ids
+				where project = $1 and repo = lower($2)), 0)`, deliveryProject, forkRepo).Scan(&recorded); err != nil {
+				t.Fatal(err)
+			}
 			want := ""
-			if tc.projectID != 0 {
+			if tc.credited {
 				want = r.issue
 			}
 			row := r.row(parentRepo, p.number)
-			if !row.found || row.headRepo != forkRepo || row.headRepoID != writerForkID || row.issue != want {
-				t.Fatalf("parent pull request with fork ID %d: got %+v, want a row under %s with issue credit %q", writerForkID, row, parentRepo, want)
+			if recorded != tc.recorded || !row.found || row.headRepo != forkRepo || row.headRepoID != writerForkID || row.issue != want {
+				t.Fatalf("parent pull request with fork ID %d: %s holds ID %d for %s (want %d), row %+v, want a row under %s with issue credit %q",
+					writerForkID, deliveryProject, recorded, forkRepo, tc.recorded, row, parentRepo, want)
 			}
 		})
 	}
