@@ -126,6 +126,10 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_WORKER_COMMANDS = [
+    "TestAWorkerRecoversATaskReadAndAReportWhoseRepliesWereLost",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -147,6 +151,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + _WORKER_COMMANDS
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -697,4 +702,43 @@ def daemon_test_parts(daemon_test_env):
         shared = True,
         tags = ["x86_64"],
         tools = ["jj"],
+    )
+
+    bun_output(
+        name = "daemon_worker_command_bundle",
+        srcs = [
+            "testdata/worker_command.ts",
+            "//packages/envoy-client:srcs",
+        ],
+        command = [
+            "bash",
+            "-ec",
+            'bun build packages/daemon/internal/daemon/testdata/worker_command.ts --target=bun --outfile="$1/worker_command.js"',
+            "build-worker-command",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_worker_command_reply_loss_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_WORKER_COMMANDS),
+        ],
+        data = [":daemon_worker_command_bundle"],
+        deadline = 60,
+        env = dict(
+            daemon_test_env,
+            LEGION_TEST_WORKER_COMMAND_DRIVER = "$(rlocationpath :daemon_worker_command_bundle)/worker_command.js",
+        ),
+        images = [],
+        services = [
+            "nats_jetstream_pool",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["bun"],
     )

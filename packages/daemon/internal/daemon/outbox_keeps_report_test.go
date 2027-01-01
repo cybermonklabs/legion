@@ -272,15 +272,22 @@ func (l *keepsLauncher) answer(t *testing.T, key, what string) keepsAnswer {
 
 // start runs the launcher's agent program over its directory until the returned stop.
 func (l *keepsLauncher) start() (stop func()) {
+	return l.startSession("", nil)
+}
+
+func (l *keepsLauncher) startSession(session string, agent *agentruntest.Agent) (stop func()) {
 	t := l.t
 	t.Helper()
 	_ = os.Remove(filepath.Join(l.dir, "agent.sock"))
 	settings := agentrun.Settings{
-		Agent: agentrun.Agent{Issue: l.issue, Role: string(l.token)}, Run: "g1",
+		Agent: agentrun.Agent{Issue: l.issue, Role: string(l.token)}, Run: "g1", Conversation: session,
 		Directory: filepath.Join(l.dir, "work"), Environment: []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role", RoleType: "planner",
 		Socket: filepath.Join(l.dir, "agent.sock"), Journal: filepath.Join(l.dir, "journal"), Saved: filepath.Join(l.dir, "saved"),
 		Log: quietLogger(),
+	}
+	if session != "" {
+		settings.Clients = filepath.Join(l.dir, "acp.sock")
 	}
 	program, err := claudecode.Prepare(claudecode.Settings{
 		Adapter: []string{"claude-agent-acp"}, Claude: "/usr/bin/claude", Directory: settings.Directory,
@@ -290,13 +297,17 @@ func (l *keepsLauncher) start() (stop func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if agent == nil {
+		agent = &agentruntest.Agent{ConfigDir: filepath.Join(l.dir, "config")}
+	}
 	daemon := &roleDaemon{role: l.token, open: make(chan struct{})}
-	host := &workerHost{agent: &agentruntest.Agent{ConfigDir: filepath.Join(l.dir, "config")}, exited: make(chan struct{})}
+	host := &workerHost{agent: agent, exited: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	over := make(chan struct{})
+	var runErr error
 	go func() {
 		defer close(over)
-		_ = agentrun.Run(ctx, settings, program, host, daemon, l)
+		runErr = agentrun.Run(ctx, settings, program, host, daemon, l)
 	}()
 	stopped := sync.OnceFunc(func() {
 		cancel()
@@ -306,7 +317,16 @@ func (l *keepsLauncher) start() (stop func()) {
 		testwait.Receive(t, "the launcher to stop", over)
 	})
 	t.Cleanup(stopped)
-	testwait.Receive(t, "the launcher's agent program to run", daemon.open)
+	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the launcher's agent program to run", func() bool {
+		select {
+		case <-daemon.open:
+			return true
+		case <-over:
+			t.Fatalf("the launcher ended before its agent program opened: %v", runErr)
+		default:
+		}
+		return false
+	})
 	return stopped
 }
 

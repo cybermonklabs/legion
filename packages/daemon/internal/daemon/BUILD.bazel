@@ -364,6 +364,7 @@ go_test(
         "//packages/envoy/githubreceipts",
         "//packages/envoy/hosttool",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
