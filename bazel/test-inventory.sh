@@ -58,6 +58,14 @@ excluded() {
 
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
+end_by() {
+  rm -rf -- "$scratch"
+  trap - EXIT "$1"
+  kill -s "$1" "$$"
+}
+trap 'end_by TERM' TERM
+trap 'end_by INT' INT
+trap 'end_by HUP' HUP
 : > "$scratch/finding-fields"
 
 inventory_error() {
