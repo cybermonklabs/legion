@@ -1096,7 +1096,7 @@ function InboxBody({
     );
   }, []);
   const listRef = useRef<HTMLElement>(null);
-  useBackToTheRow(() => listRef.current, true);
+  useBackToTheRow(() => listRef.current, header.kind === "page");
   /** The list column, which scrolls in itself beside the reading column. It is drawn with no row
    *  as well, and it is the list's own stop for the selection bar's hand-off while the list is
    *  shown (`barStop`, `useLastMarkedPlace`). */

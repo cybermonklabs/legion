@@ -198,6 +198,25 @@ async function stepTo(page: Page, row: Locator, name: string): Promise<void> {
   await expect(row, `j and k never reached ${name}`).toBeFocused();
 }
 
+async function walkTo(page: Page, row: Locator, name: string): Promise<void> {
+  await expect(row).toBeVisible();
+  const focused = () =>
+    page.evaluate(() => {
+      const at = document.activeElement;
+      return at?.getAttribute("data-inbox-row") ?? `<${at?.tagName.toLowerCase() ?? "none"}>`;
+    });
+  const walked: string[] = [await focused()];
+  for (let press = 0; press < 40; press += 1) {
+    if (await row.evaluate((element) => element === document.activeElement)) break;
+    const from = walked.at(-1);
+    await page.keyboard.press("j");
+    await expect.poll(focused, { message: `j moved the focus on from ${from}` }).not.toBe(from);
+    walked.push(await focused());
+  }
+  console.log(`j walked the focus through ${walked.join(" > ")}`);
+  await expect(row, `j never reached ${name}`).toBeFocused();
+}
+
 async function whereIs(target: Locator): Promise<string> {
   if ((await target.count()) === 0) return "not drawn";
   return target.evaluate((element) => {
@@ -590,6 +609,7 @@ for (const under of PAGES) {
         issueDetailsButton(page),
         `Details open from the first paint at ${width} px`
       ).toHaveAttribute("aria-expanded", "true");
+      await expect(page.locator(`${LIST} [data-inbox-row]`).first()).toBeVisible();
       const layout = await page.locator("[data-issue-threads]").getAttribute("data-issue-threads");
       console.log(`at ${width} px with Details open the Threads tab draws ${layout}`);
       const later = replyRowId(seeded.later);
@@ -637,9 +657,9 @@ for (const under of PAGES) {
 
     const spec = buildIssuePath({ key: seeded.key, kind: "spec" });
     await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto("/");
+    await page.goto("/?assignee=everyone");
     const far = inboxList(page).locator(`[data-inbox-row="${seeded.far}"]`);
-    await stepTo(page, far, "the far decision's row");
+    await walkTo(page, far, "the far decision's row");
     await expect(selectedRow(page), "j opened the far decision").toHaveAttribute(
       "data-inbox-row",
       seeded.far
