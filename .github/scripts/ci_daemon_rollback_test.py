@@ -284,6 +284,14 @@ def workflow_jobs():
     return rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)[1]
 
 
+def plan_step_name(merge):
+    """The name of the real plan job's step that plans merge: GitHub gives github.sha in it (run 53212329644)."""
+    name = next(step["name"] for step in yaml.safe_load(WORKFLOW_TEXT)["jobs"]["plan"]["steps"] if step.get("id") == "plan")
+    if name.count("${{ github.sha }}") != 1:
+        raise AssertionError(f"the plan step's name names no merge: {name!r}")
+    return name.replace("${{ github.sha }}", merge)
+
+
 class JudgeTest(unittest.TestCase):
     def test_each_needed_job_must_pass(self):
         needed = rollback.needed_jobs(workflow_jobs(), {"migrations": True, "templates": True})
@@ -343,12 +351,17 @@ class WaitTest(InRepository):
 
         return call, calls
 
-    def wait_once(self, merge, title, conclusions):
-        """Run the wait on merge against one completed run of title with conclusions; return its result and output."""
+    def wait_once(self, merge, title, conclusions, plan_steps=None):
+        """Run the wait on merge against one completed run of title with conclusions, whose plan job has the
+        steps plan_steps (by default the step that plans merge); return its result and output."""
         failed = "failure" if "failure" in conclusions.values() else "success"
+        found = jobs(**conclusions)
+        for job in found:
+            if job["name"] == PLAN_JOB:
+                job["steps"] = [{"name": name} for name in ["Set up job", *(plan_steps or [plan_step_name(merge)])]]
         call, _ = self.fake([
             {"workflow_runs": [dict(run(conclusion=failed), display_title=title)]},
-            {"jobs": jobs(**conclusions)},
+            {"jobs": found},
             dict(run(conclusion=failed), display_title=title),
         ])
         now = [0]
@@ -427,6 +440,15 @@ class WaitTest(InRepository):
         self.assertEqual(1, result, printed)
         self.assertIn("the template replay's Go closure is unknown, so it runs: the module proxy is down", printed)
         self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
+        # Tester19718's Low of round 3: the run's plan listed another merge than the one ci tests, such as a
+        # merge on a newer base for a later event at this head, or its plan step names no merge. The wait
+        # then needs the template replay. GitHub's jobs API gives the step's name with github.sha in it (run
+        # 53212329644).
+        for case, steps in (("another merge", [plan_step_name("f" * 40)]), ("no merge", ["Choose the checks this merge needs"])):
+            with self.subTest(planned=case), unknown():
+                result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"}, plan_steps=steps)
+                self.assertEqual(1, result, printed)
+                self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
         # Controls: the plan job runs the template replay for an unknown closure, and the wait needs it for a
         # closure it lists that changes, though the run skipped it.
         with unknown():
