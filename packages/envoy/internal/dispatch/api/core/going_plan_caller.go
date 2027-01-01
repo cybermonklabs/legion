@@ -459,7 +459,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	named := !code.IsZero() && code != apicode.InternalError
 	refusedAs := func(agentCode apicode.Code) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-		return none, apirefusal.AgentError(agentCode, GoingAnswerMessage(code, answer), code.Name())
+		return none, apirefusal.AgentError(agentCode, goingRouteWords(answer), code.Name())
 	}
 	switch {
 	case code == apicode.SigninUnavailable:
@@ -559,6 +559,9 @@ func goingRowRetries(status int, name string) bool {
 	return known && goingRetryCodes[code]
 }
 
+// GoingAnswerMessage is the sentence that a kept row, or the answer to an undo, gives for a route's
+// refusal: a fixed sentence where the route's own words may name a claim's holder, and the route's
+// words otherwise (goingRouteWords).
 func GoingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
 	switch {
 	case slices.Contains(holderRefusals, code):
@@ -566,6 +569,10 @@ func GoingAnswerMessage(code apicode.Code, answer agentwire.CallAnswer) string {
 	case code == apicode.EnvoyUnavailable:
 		return goingRowRefusedWords
 	}
+	return goingRouteWords(answer)
+}
+
+func goingRouteWords(answer agentwire.CallAnswer) string {
 	var told struct{ Error string }
 	if json.Unmarshal(answer.Body, &told) != nil || told.Error == "" {
 		return goingRowRefusedWords
