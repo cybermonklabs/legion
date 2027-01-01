@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/kvchunk"
 )
 
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
@@ -254,32 +255,37 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			slog.String("error", ensureErr.Error()))
 	}
 	cancelEnsure()
-	if oldSessionID != "" && oldSessionID != req.SessionID {
-		err := r.removeInterestTopics(ctx, oldSessionID, []string{roleTopic}, req.Sent)
-		switch {
-		case err == nil, errors.Is(err, nats.ErrKeyNotFound):
-		case errors.Is(err, bus.ErrRefused):
-			r.logger().Warn("registry role claim left an old holder's interest it cannot write to the reaper",
-				slog.String("role", req.Role),
-				slog.Int("key_bytes", len(oldSessionID)),
-				slog.String("error", err.Error()),
-			)
-		case ctx.Err() != nil:
-			r.logger().Info("registry role claim left its old holder's topic: the request ended first",
-				slog.String("role", req.Role),
-				slog.String("old_session_id", oldSessionID),
-				slog.String("new_session_id", req.SessionID),
-			)
-		default:
-			r.logger().Warn("registry role claim old holder cleanup failed",
-				slog.String("role", req.Role),
-				slog.String("old_session_id", oldSessionID),
-				slog.String("new_session_id", req.SessionID),
-				slog.String("error", err.Error()),
-			)
-		}
-	}
+	r.unfollowReplaced(ctx, req.Role, oldSessionID, req.SessionID, req.Sent)
 	return item, claim, nil
+}
+
+func (r *Registry) unfollowReplaced(ctx context.Context, role, replaced, holder string, sent kvchunk.Sent) {
+	if replaced == "" || replaced == holder {
+		return
+	}
+	err := r.removeInterestTopics(ctx, replaced, []string{contracts.RoleTopicPrefix + role}, sent)
+	switch {
+	case err == nil, errors.Is(err, nats.ErrKeyNotFound):
+	case errors.Is(err, bus.ErrRefused):
+		r.logger().Warn("registry role claim left an old holder's interest it cannot write to the reaper",
+			slog.String("role", role),
+			slog.Int("key_bytes", len(replaced)),
+			slog.String("error", err.Error()),
+		)
+	case ctx.Err() != nil:
+		r.logger().Info("registry role claim left its old holder's topic: the request ended first",
+			slog.String("role", role),
+			slog.String("old_session_id", replaced),
+			slog.String("new_session_id", holder),
+		)
+	default:
+		r.logger().Warn("registry role claim old holder cleanup failed",
+			slog.String("role", role),
+			slog.String("old_session_id", replaced),
+			slog.String("new_session_id", holder),
+			slog.String("error", err.Error()),
+		)
+	}
 }
 
 const roleClaimWriter = "role_claim"

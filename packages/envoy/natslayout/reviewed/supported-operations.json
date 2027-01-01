@@ -217,6 +217,12 @@
     "subject": "$KV.envoy_presence.s1.k1",
     "crosses": true
   },
+  {
+    "kind": "listener",
+    "operation": "kv-put",
+    "subject": "$KV.envoy_presence._listeners",
+    "crosses": true
+  },
   { "kind": "listener", "operation": "request", "subject": "$JS.API.INFO", "crosses": true },
   {
     "kind": "listener",
@@ -519,6 +525,72 @@
     "operation": "stored-publish",
     "subject": "notifications.legion.p1.input.v1.x",
     "crosses": false
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true
   },
 
   {
@@ -891,6 +963,72 @@
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
     "crosses": true
   },
 
@@ -1722,6 +1860,72 @@
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
     "crosses": true
   },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+    "crosses": true
+  },
 
   {
     "kind": "edge-listener",
@@ -1823,6 +2027,72 @@
     "kind": "edge-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_privacy_answer",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+    "crosses": true
+  },
+  {
+    "kind": "edge-listener",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
     "crosses": true
   },
 

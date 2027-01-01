@@ -95,7 +95,7 @@ func (f *roleForwarder) publish(sessionID string) {
 		f.queues[sessionID] = queue[1:]
 		f.mu.Unlock()
 
-		if roles.ResolutionTooOld(forward.resolvedAt, f.cfg.now()) {
+		if roles.ResolutionTooOld(forward.resolvedAt, f.cfg.now()) || !f.cfg.sides.of(roleframe.RoleOf(forward.item)).listener() {
 			refreshed, ok := refreshStaleRoleForward(f.cfg, forward)
 			if !ok {
 				f.release()
@@ -190,9 +190,21 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 }
 
 func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
+	return startServedRoleForward(client, clk, func(string) error { return nil })
+}
+
+func startServedRoleForward(client *bus.Client, clk clock.Timeouts, serves func(role string) error) roleForwardStart {
+	start := func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (*bus.PendingForward, error) {
+		if role := roleframe.RoleOf(item); role != "" {
+			if err := serves(role); err != nil {
+				return nil, err
+			}
+		}
+		return client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
+	}
 	return func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		ctx, cancel := clock.WithShownTimeout(clk, context.WithoutCancel(ctx), timeout)
-		forward, err := client.StartRequestStoredWithin(ctx, subject, item, msgID, keep)
+		forward, err := start(ctx, subject, item, msgID, keep)
 		if err != nil {
 			cancel()
 			return nil, err
@@ -202,7 +214,7 @@ func startRoleForward(client *bus.Client, clk clock.Timeouts) roleForwardStart {
 			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredWithin(ctx, subject, item, msgID, keep); err != nil {
+					if forward, err = start(ctx, subject, item, msgID, keep); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}

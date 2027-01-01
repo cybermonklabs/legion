@@ -498,6 +498,9 @@ func oneStoreIsAway(t *testing.T, r *rig) {
 				}
 				s.opens()
 				s.reads("at first", roleservice.SideService, roleservice.SideService, false)
+				if got, err := s.stores.Groups.Read(testwait.Context(t)); err != nil || got.Small.Number != number || got.Rest.Number != number {
+					t.Errorf("the groups are %+v (%v), want the number %d for both", got, err, number)
+				}
 				r.lose(t, stream)
 				s.reads("while it is empty", roleservice.SideService, roleservice.SideService, true)
 				s.passes("once it is empty", false)

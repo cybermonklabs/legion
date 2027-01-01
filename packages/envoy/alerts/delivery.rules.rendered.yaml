@@ -31,6 +31,11 @@ groups:
         for: 0s
         annotations:
           summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
+      - alert: envoy_role_group_listeners_differ
+        expr: max by (group) (envoy_listener_role_group_number) - min by (group) (envoy_listener_role_group_number) > 0
+        for: 1m
+        annotations:
+          summary: Two listeners have followed records of a different number for one group of roles for a minute, so one of them may serve roles that have moved.
       - alert: envoy_catchup_away
         expr: time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 90
         for: 0s

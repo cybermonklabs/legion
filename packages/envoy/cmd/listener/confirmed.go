@@ -309,6 +309,11 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	if keeps {
 		kept, err := s.keepForNextHolder()
+		if _, away := awayOf(err); away {
+			s.record.charge.keepFailed(err)
+			s.refused(err)
+			return
+		}
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
 			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
@@ -347,13 +352,16 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 }
 
 // heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
-// copy of the claims has them. It leaves out each role and each holder that the sender may not know of.
+// list of the roles has them, on whichever side each is served. It leaves out each role and each holder that the sender
+// may not know of.
 func (s *roleSend) heldUnderProjects() []string {
 	asked, _ := contracts.RoleClaimOf(s.role)
 	if asked.Project != contracts.NoProject {
 		return nil
 	}
-	claims, err := s.d.registry.RolesBySession()
+	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, roleHolderAskWait)
+	defer cancel()
+	claims, err := s.d.heldRoles().bySession(ctx)
 	if err != nil {
 		return nil
 	}
@@ -604,12 +612,17 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
-	record.writeRoleSend()
+func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, scope *edgeScope, private *privateHold, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep, receiptProject string, vouched *vouchedSend) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, private: private, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
+	if side := d.sides.of(role); !side.listener() {
+		send.pass(r, request, side)
+		return
+	}
+	record.writeRoleSend()
+	send.countTooLarge(r)
 	if vouched == nil {
 		named := item.SourceSession
 		if record.handedOver() && sender.daemon {
@@ -654,6 +667,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			resolved, err = send.resolve(ctx)
 			if err != nil && ctx.Err() != nil {
 				break
+			}
+			if _, away := awayOf(err); away {
+				send.refused(err)
+				return
 			}
 		}
 		if resolved.Holder != "" {
@@ -764,6 +781,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			if errors.Is(err, bus.ErrDuplicateWithoutSequence) {
 				send.record.charge.stored()
 				send.deliveredHeld(ctx, send.holder, 0, sendDelivered)
+				return
+			}
+			if _, away := awayOf(err); away {
+				send.refused(err)
 				return
 			}
 			if forwardRefused(err) && !leavesStoreUnsettled(err) {
