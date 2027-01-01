@@ -230,6 +230,7 @@ function RunOnPage({
           },
           phase: live.phase,
           plan,
+          pressedEarly: live.pressedEarly,
           readable: live.readable,
           reject: live.reject,
           ticks,
