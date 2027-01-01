@@ -36,8 +36,9 @@ import (
 // her own, and alice, who sees every project, all.
 // frank is the difference that this test reads, and the docs of search name the others: the server's rule lists no
 // search without a project filter to a restricted member, and the policy gives him his own, which names only SECRET.
-// gus opens a hit of his search for SECRET-1 on the request pool; once he is off SECRET's list, neither rule gives him
-// a search of SECRET's key nor the hit, and a new hit of it is refused as one of a search that nobody made.
+// gus opens a hit of his search for SECRET-1 on the request pool and lists that search with its hit there; once he is
+// off SECRET's list, neither rule gives him a search of SECRET's key nor the hit, and a new hit of it is refused as one
+// of a search that nobody made.
 func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -163,13 +164,18 @@ func TestTheRowPolicyReadsAKeySearchAsTheServersRuleDoes(t *testing.T) {
 		}
 	}
 
-	onRequests, roles := openedHitsOnRequests(t, database, served)
+	onRequests, roles := openedHitsOnRequests(t, database, served, "GET /api/v2/search-records")
 	hit := openedHitOf(found[0], 1)
 	apitest.RequireTaken(t, "gus opens a hit of his search for SECRET-1 on the request pool",
 		openHit(t, onRequests, ids[0], gus, uuid.NewString(), hit), http.StatusCreated)
 	requireRequestRole(t, roles, "gus opens a hit of his search for SECRET-1")
 	if got, want := byPolicy(gus, "search_opened_hits", "search_id"), named(0); !slices.Equal(got, want) {
 		t.Fatalf("the row policy gives gus the opened hits of %q, want %q", got, want)
+	}
+	listed := readSearchRecords(t, onRequests, window, gus)
+	requireRequestRole(t, roles, "gus lists his search records")
+	if at := slices.IndexFunc(listed.Items, func(item searchRecordAnswer) bool { return item.ID == ids[0] }); at < 0 || len(listed.Items[at].OpenedHits) != 1 {
+		t.Errorf("on the request pool gus lists %v, want his search for SECRET-1 with its one opened hit", searchRecordIDs(listed))
 	}
 
 	apitest.AccessWrite(t, database, "take gus off SECRET's access list", func(tx pgx.Tx) error {

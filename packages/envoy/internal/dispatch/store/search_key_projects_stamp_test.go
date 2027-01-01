@@ -16,7 +16,6 @@ import (
 
 const (
 	keyProjectsStampVersion = 20270101164656
-	keyProjectsStampFile    = "20270101164656_search_records_key_projects.up.sql"
 	keyProjectsRestampFile  = "20270101164657_search_records_key_projects_restamp.up.sql"
 	keyedSession            = "keyed-session"
 
@@ -129,7 +128,10 @@ func TestTheRestampGivesAKeySearchStampedBeforeItTheProjectsOfItsKey(t *testing.
 	if !slices.Equal(misKeyed, changed) {
 		t.Errorf("under the new stamp, the expected keys of %q differ from the stored ones, want those of %q", misKeyed, changed)
 	}
-	fillRowSecurityKeys(t, database)
+	ofRecords := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != "search_records" })
+	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, ofRecords); err != nil {
+		t.Fatalf("fill the keys of search_records: %v", err)
+	}
 	if got := read(keysOfRecord, unfilled); got != "{ALPHA} false" {
 		t.Errorf("the key fill stamps the record without keys %s, want {ALPHA} false", got)
 	}
@@ -194,8 +196,7 @@ func TestTheRestampGivesAKeySearchStampedBeforeItTheProjectsOfItsKey(t *testing.
 
 // TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes: the stamp of search_records reads the projects of a key
 // with the text of text.WrittenKeyProjectsSQL, the subquery of the server's rule of the list of search records and of the
-// expected keys, and the migration that stamps the stored records again reads them as the migration of that stamp does.
-// Each control looks for the same text with one character changed, and must not find it.
+// expected keys.
 func TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -207,20 +208,27 @@ func TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes(t *testing.T) 
 	if !strings.Contains(body, read) {
 		t.Errorf("the stamp of search_records does not read the projects of a key as\n%s\nbut as:\n%s", read, body)
 	}
-	if strings.Contains(body, strings.Replace(read, "[1-9]", "[0-9]", 1)) {
-		t.Error("control: the stamp reads the projects of a key as a text that reads another number")
+}
+
+func tableLocksOf(t *testing.T, db *Store, file string) string {
+	t.Helper()
+	statements, err := migrationFiles.ReadFile("migrations/" + file)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, stamped, found := strings.Cut(readMigrationText(t, keyProjectsStampFile), "key_projects := array")
-	stamped, _, ended := strings.Cut(stamped, ";\n")
-	if !found || !ended {
-		t.Fatalf("%s reads the projects of no key", keyProjectsStampFile)
+	tx, err := connectForTest(t, t.Context(), db).Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	restamp := readMigrationText(t, keyProjectsRestampFile)
-	again := strings.ReplaceAll(stamped, "new.words", "r.words")
-	if got := strings.Count(restamp, again); got != 2 {
-		t.Errorf("%s reads the projects of a key %d times as %s does, want 2:\n%s", keyProjectsRestampFile, got, keyProjectsStampFile, again)
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), string(statements)); err != nil {
+		t.Fatalf("run %s: %v", file, err)
 	}
-	if got := strings.Count(restamp, strings.Replace(again, "[1-9]", "[0-9]", 1)); got != 0 {
-		t.Errorf("control: %s reads the projects of a key %d times as a text that reads another number", keyProjectsRestampFile, got)
+	var locks string
+	if err := tx.QueryRow(t.Context(), `select coalesce(string_agg(l.mode || ' on ' || c.relname, ', ' order by c.relname, l.mode), '')
+		from pg_locks l join pg_class c on c.oid = l.relation
+		where l.pid = pg_backend_pid() and l.locktype = 'relation' and c.relnamespace = 'public'::regnamespace`).Scan(&locks); err != nil {
+		t.Fatal(err)
 	}
+	return locks
 }

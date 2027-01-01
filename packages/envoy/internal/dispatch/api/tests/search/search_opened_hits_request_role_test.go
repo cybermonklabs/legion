@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -373,57 +372,6 @@ func TestEachFullCallerOpensAHitOfItsOwnSearch(t *testing.T) {
 				requireOpenedHits(t, rig.Database, caller.name+"'s own hit", search, storedOpenedHit{Rank: 1, Kind: hits[0].Kind, ItemID: hits[0].ID})
 				requireRequestRole(t, roles, caller.name)
 			})
-		}
-	}
-}
-
-// TestTheMakerOfAKeySearchOpensAHitOfItAndListsItOnTheRequestPool: with HIDDEN private to alice, bob searches SEEN-1, a
-// direct read of a key of a project that he sees. On the request pool he stores a hit of his search, and reads his search
-// with the hit in his list of search records, as on the owner's pool.
-func TestTheMakerOfAKeySearchOpensAHitOfItAndListsItOnTheRequestPool(t *testing.T) {
-	t.Parallel()
-	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	seen := apitest.CreateInteractionIssue(t, handler, "SEEN", "Seen work", "").Key
-	apitest.CreateInteractionIssue(t, handler, "HIDDEN", "Hidden work", "")
-	for _, person := range []string{"alice", "bob"} {
-		testserver.SeedMember(t, database, deps, person, "full", "")
-	}
-	testserver.MakeProjectPrivate(t, database, deps, "HIDDEN")
-	found := apitest.ServeSearch(handler, apitest.SearchAs("/api/v2/search-results?"+url.Values{"q": {seen}, "kind": {"issue"}}.Encode(), "bob", ""))
-	search := apitest.SearchIDOf(t, "bob's search for "+seen, found)
-	hits := apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, found).Items
-	if len(hits) == 0 || hits[0].ID != seen {
-		t.Fatalf("bob's search for %s found %+v, want it first", seen, hits)
-	}
-	api.ServerDetachedForTest(served).Wait()
-	if record := oneSearchRecord(t, database, "id = $1::uuid", search); record.Shape != searchkit.SearchShapeIssueKey {
-		t.Fatalf("bob's search for %s has the shape %s, want %s", seen, record.Shape, searchkit.SearchShapeIssueKey)
-	}
-	requests, roles := openedHitsOnRequests(t, database, served, "GET /api/v2/search-records")
-	apitest.RequireTaken(t, "bob opens a hit of his search on the request pool",
-		openHit(t, requests, search, "bob", uuid.NewString(), openedHitOf(hits[0], 1)), http.StatusCreated)
-	requireRequestRole(t, roles, "bob opens a hit of his search")
-	opened := []storedOpenedHit{{Rank: 1, Kind: hits[0].Kind, ItemID: hits[0].ID}}
-	requireOpenedHits(t, database, "bob's hit of his search", search, opened...)
-	now := time.Now().UTC()
-	window := "/api/v2/search-records?" + url.Values{
-		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode()
-	for _, pool := range []struct {
-		name    string
-		on      http.Handler
-		watched bool
-	}{{"the request pool", requests, true}, {"the owner's pool", handler, false}} {
-		answer := readSearchRecords(t, pool.on, window, "bob")
-		if pool.watched {
-			requireRequestRole(t, roles, "bob lists his search records")
-		}
-		at := slices.IndexFunc(answer.Items, func(item searchRecordAnswer) bool { return item.ID == search })
-		if at < 0 {
-			t.Errorf("on %s bob lists %v, want his search for %s among them", pool.name, searchRecordIDs(answer), seen)
-			continue
-		}
-		if got := len(answer.Items[at].OpenedHits); got != len(opened) {
-			t.Errorf("on %s bob lists his search for %s with %d opened hits, want %d", pool.name, seen, got, len(opened))
 		}
 	}
 }

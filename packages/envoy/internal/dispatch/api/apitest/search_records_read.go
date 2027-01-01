@@ -17,7 +17,6 @@ type SeededSearchRecord struct {
 	Fallback, Status                     string
 	Kinds, Ids                           []string
 	Words, Filters, ActingSession        string
-	Shape                                string
 }
 
 func SeedSearchRecords(t *testing.T, database *store.Store, records ...SeededSearchRecord) []string {
@@ -37,11 +36,11 @@ func SeedSearchRecords(t *testing.T, database *store.Store, records ...SeededSea
 				keywords_only, page_limit, page_offset, total, broadened, shape, result_kinds, result_ids,
 				fallback_reason, steps, total_us, status, http_status, pipeline_version, words_cut, acting_session)
 			values (gen_random_uuid(), $1, $2, $3, $4, $5, $11, $12::jsonb, $6, 20, 0, cardinality($7::text[]), false,
-				$14, $7::text[], $8::text[], nullif($9, ''), '[]', 1000, $10, 200, 'seeded', false, nullif($13, ''))
+				'keyword', $7::text[], $8::text[], nullif($9, ''), '[]', 1000, $10, 200, 'seeded', false, nullif($13, ''))
 			returning id::text`,
 			at, CmpOr(record.Source, "/api/v1/search"), CmpOr(record.CallerKind, "user"), record.CallerID,
 			CmpOr(record.Client, "Mozilla/5.0 (X11; Linux x86_64)"), record.KeywordsOnly, kinds, results,
-			record.Fallback, CmpOr(record.Status, "ok"), CmpOr(record.Words, "seeded words"), CmpOr(record.Filters, "{}"), record.ActingSession, CmpOr(record.Shape, "keyword")).Scan(&ids[index]); err != nil {
+			record.Fallback, CmpOr(record.Status, "ok"), CmpOr(record.Words, "seeded words"), CmpOr(record.Filters, "{}"), record.ActingSession).Scan(&ids[index]); err != nil {
 			t.Fatalf("seed the search record %+v: %v", record, err)
 		}
 	}
