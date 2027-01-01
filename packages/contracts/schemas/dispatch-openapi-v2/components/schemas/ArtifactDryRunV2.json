@@ -15,6 +15,9 @@
     "mime": {
       "type": "string"
     },
+    "name": {
+      "type": "string"
+    },
     "write_recipients": {
       "$ref": "#/components/schemas/WriteRecipients"
     }
