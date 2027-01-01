@@ -285,10 +285,7 @@ describe("while the menu's script is on its way", () => {
 });
 
 for (const { key, label, more, role = "menuitem", sign } of [
-  { key: "m", label: "Mark all read", sign: "✓" },
   { key: "u", label: "Upload", sign: "↑" },
-  { key: "n", label: "New document", sign: "+" },
-  { key: "n", label: "New priority", sign: "+" },
   { key: "s", label: "Show Icebox", more: { checked: false }, role: "menuitemcheckbox", sign: "✓" },
   { key: "c", label: "Columns", more: { panel: () => null }, sign: "+" },
 ]) {

@@ -30,7 +30,6 @@
 ["TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase"]	120
 ["TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft"]	120
 ["TestABootTakesItsHoldBeforeItChecksItsClaims"]	120
-["TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot"]	120
 ["TestABootUnderAPaneUserGoesOnWhereItsGateRefuses"]	120
 ["TestABootWaitsForATokenCommandThatOutlastsEveryAttemptOfTheKeyProof"]	120
 ["TestABootWaitsForTheDaemonBeforeItToLetGo"]	120
@@ -40,6 +39,7 @@
 ["TestABootWithNoPaneUserLogsThatPanesShareTheDaemonsKeys"]	120
 ["TestABootWithNoPaneUserStopsWhereItsGateRefuses"]	120
 ["TestABootWritesNothingToTheWorkflowCoreOfAnIssueThatOwesNoWork"]	120
+["TestABoundRowAnEarlierReleaseQueuedStartsNoLook"]	120
 ["TestABurstOfLaunchWordsIsQueuedInFull"]	120
 ["TestABusyRecordedTurnHoldsNoOtherClaimsTaskAndEndsAtItsStreamsEnd"]	120
 ["TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot"]	120
@@ -54,7 +54,6 @@
 ["TestAChainEndsBeforeItsFirstAncestorOfAnotherProject"]	120
 ["TestAChangeSetIsReadOnceAndReusedByTwoMembers"]	120
 ["TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession"]	120
-["TestACheckStartOfAnIssueWaitingInVerifyingRunsItsLook"]	120
 ["TestACheckStartWhoseLookIDIsNotTheStoredOneFinishesWithoutActing"]	120
 ["TestACheckWakeRowAppliesItsWakeAndARequeuedRowAppliesAfresh"]	120
 ["TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus"]	120
@@ -249,7 +248,6 @@
 ["TestAPauseStopEndsTheStopOfTheClaimItsRowNames"]	120
 ["TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead"]	120
 ["TestAPermanentlyRefusedStatusWriteDoesNotHoldBackTheIssuesLaterWrites"]	120
-["TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork"]	120
 ["TestAPersonsApprovalIsToldFromACarryByDispatchsRecordNotItsReason"]	120
 ["TestAPhaseEndedMessageReachesTheClaimItNames"]	120
 ["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120
@@ -390,7 +388,6 @@
 ["TestARowTheWorkflowNoLongerOwesEndsItsOwnHold"]	120
 ["TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep"]	120
 ["TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase"]	120
-["TestASavedProductionLookResumesOnlyOnItsReportingRole"]	120
 ["TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas"]	120
 ["TestASecondDaemonDuringAReleaseLeavesItUnended"]	120
 ["TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne"]	120
@@ -506,7 +503,6 @@
 ["TestAnIssuesCloseCutsTheWorkersTurn"]	120
 ["TestAnOldPodWithDrainingDriftOpensNoRoundAfterARestart"]	120
 ["TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox"]	120
-["TestAnOlderDaemonsLookStartFinishesWithoutActingInEitherOrder"]	120
 ["TestAnOlderDispatchWithoutTheWebhookAppRouteIsNamed"]	120
 ["TestAnOpenIssueThatIsWorkingHasNoClaimStopped"]	120
 ["TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain"]	120
@@ -699,10 +695,6 @@
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
 ["TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe"]	120
-["TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate"]	120
-["TestProductionLookRetryHoldsAfterTreeCleanup"]	120
-["TestProductionLookRetryReachesItsLiveTester"]	120
-["TestProductionLookRetryRestartsItsRetiredTester"]	120
 ["TestProjectReleaseAsksARoleThatReportsBackgroundWork"]	120
 ["TestProjectReleaseAsksARoleWhoseSessionTakesItsTopicLate"]	120
 ["TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWork"]	120
@@ -842,12 +834,10 @@
 ["TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound"]	120
 ["TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt"]	120
 ["TestTheBootsListingLeavesARepositoryCorrectionToTheFollowAfterIt"]	120
-["TestTheBootsNewTaskOfALookOfAnIssueThatRunsAgainFinishesAtItsFence"]	120
 ["TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer"]	120
 ["TestTheBootsRenamePassCountsUnderItsOwnKind"]	120
 ["TestTheBootsStartOfAReleaseStoppedRootArchitectMarksNoMessage"]	120
 ["TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain"]	120
-["TestTheBoundRowOfTheFirstOfTwoChecksStartsItsLastLook"]	120
 ["TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers"]	120
 ["TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive"]	120
 ["TestTheCatchUpReadsNoRootThatLeftTheWorkflow"]	120
@@ -919,7 +909,6 @@
 ["TestTheNextPodAfterARenameWorksTheNewName"]	120
 ["TestTheObservedViewIsTheFullStatesObservedPart"]	120
 ["TestTheOldTreesStopsReachACarriedRoleItsLingerSuspendMissed"]	120
-["TestTheOpenChecksRepairRunsOnlyAtABootAfterAReleaseChange"]	120
 ["TestTheOperatorsDaemonLaunchesNoController"]	120
 ["TestTheOperatorsFreshSessionRetryOfAStoppedWorkerStartsANewSessionWithThePhaseTask"]	120
 ["TestTheOperatorsRetryOfARefusedClaimResumesItsSessionWithThePhaseTask"]	120
@@ -967,7 +956,6 @@
 ["TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject"]	120
 ["TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting"]	120
 ["TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve"]	120
-["TestTheStartOfALookOfTheFirstCheckActsWhileASecondIsOpen"]	120
 ["TestTheStartPutInPlaceOfAStoppedClaimsStartServesItsRolesRunNow"]	120
 ["TestTheStateCarriesTheDaemonsSettingsAndNoSecret"]	120
 ["TestTheStateCountsWhatADegradedDaemonCannotRefresh"]	120

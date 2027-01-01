@@ -89,7 +89,7 @@ func StoreWriteCallSites() map[string]string {
 		// states with its changed_by_run under that event (QueueCaused). api's
 		// TestEveryApiStoreWriterTakesTheStoreLockOrder holds it to those steps, through the PATCH.
 		"api/issue_patch.go#prepareIssueWrite": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-		// An edit of an ask's or a comment's words made for a run (asks/reword.go, api/comment_actions.go),
+		// An edit of an ask's or a comment's words made for a run (asks/reword.go, api/core/requestkit/comment_actions.go),
 		// which names the ask or the comment changed: the owner lock of the ask or the comment, under
 		// which it reads the row, then, in its write phase, the row's update, then, on a context that
 		// carries a run alone, its node as PlanChangedForRun plans it (QueueNodes), its own event, and
@@ -284,6 +284,7 @@ func StoreWriteCallSites() map[string]string {
 		"asks/settle.go#Queue":                      "docs#TestTheCatchUpTakesTheAsksOwnerRowBeforeItsRow",
 		"docs/ask_blocks.go#claimCopies":            "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"docs/ask_blocks.go#planRemovalRetractions": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
+		"outbox/late_copies.go#nameSessions":        "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		// The publisher's record of a batch, which splices the store's arms into its statement.
 		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the

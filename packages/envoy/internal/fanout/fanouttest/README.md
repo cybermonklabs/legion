@@ -1,0 +1,285 @@
+# Fan-out pace harness
+
+The harness runs one fan-out replica that owns all eight slices against three `nats-server` processes, and gives it the mail of 23 December 2026.
+It has two forms, which use the same program (`cmd/pace`), servers' part, loader and judge.
+`pace:pace_test` is a smoke on one machine with Docker: it plays the day's first minute against a replica in a container with 2 CPUs and 8 GiB, and asks that every copy is stored once.
+`pace run` plays and judges the measured loads below, on one machine or on [several](#on-several-machines).
+It takes `-job-ends=<time>`, the earliest time at which its Job may be ended. No load starts that could last longer than that.
+Its `-short-play=<time>` cuts the window and the time before it to that length. Such a play shows that a run with the same other arguments starts and that its record can be read. It ends as `short play`, which is never a pass, and its summary and `result.json` hold no time of a copy.
+
+## Loads
+
+`Arrangements` in `arrangement.go` holds each load.
+
+| Name | Window of the day | Sets | Fault's events | Pace | Judged by |
+| --- | --- | --- | --- | --- | --- |
+| `busiest-15m` | 03:30:00, 15 min | 10 | left out | the day's | 290 messages/s read; copies within 2 s |
+| `busiest-2m` | 06:12:00, 2 min | 16 | left out | the day's | 700 messages/s read; copies within 2 s |
+| `burst` | 23:19:15, 2 min | 10 | kept | the day's | reads within 2 s; copies within 2 s to sessions outside the fault |
+| `burst-2306` | 23:06:00, 2 min | 10 | kept | the day's | as `burst` |
+| `one-session` | 23:06:00, 2 min, its busiest session alone | 1 | kept | the day's | reported only |
+| `one-session-fast` | as `one-session` | 1 | kept | as fast as it can | reported only |
+| `day` | the whole day | 1 | kept | as fast as it can | 290 messages/s read; ten times the day's copies/s |
+
+- A set is the whole window once more, beside the others. Session `s` is `s-0` in the first set and `s-1` in the second. The token of each subject and topic that says whose mail it is takes the set's number too, so a set's mail reaches only its own sessions. A Dispatch project takes the number inside its key, since the listener makes both forms of an issue's topic from that key. A subagent's address takes it inside the name of its parent, whose mail it is.
+- A load at the day's pace starts two minutes before its window, with the same sets and pace. Those two minutes are not judged. Before them the loader writes the lists that are in force, and the writer is told when each session got its newest copy.
+- The loader waits for no answer of the log before it sends the next message of such a load.
+- A load in which two messages have one `Nats-Msg-Id` is refused, since the log would store only one of them.
+- In every measured load but the `day`, each `Nats-Expected-*` header except the stream's keeps its name and has an empty value, which the log reads as no condition. With a condition, the log refuses a message whose forerunner on the subject it is still storing, and a loader that does not wait sends such messages. `TestTheLogRefusesAConditionOnAMessageThatItIsStillStoring` shows both.
+- The `day` is in the log before the replica starts.
+- A fault's event is a message whose subject starts with `notifications.dispatch.` and ends with `.check.state_changed`.
+
+## Judging
+
+`Judge` reads each stored copy from `ENVOY_MAILBOXES` and compares it with the sessions that the staged day names for its message.
+Those are the sessions that the listener had for it on the day. A session's own end ends its topics only, so its direct mail names it for 72 hours more.
+A load holds no own end from before its first entry. So it owes nobody the direct mail of a session whose own end came before then, where there is no list between the own end and the message. The summary gives the number of these messages and names each, as `ended_before` in `result.json` does. Every other session that the day names stays owed, also where the load holds no entry of it.
+Every load is judged by this: each copy is stored once and in order, each stored copy is owed to the session whose mailbox holds it, and it is stored under that session's own rights, which the mailbox's name holds.
+A record from before the judge kept these rights says in its summary that they are not recorded.
+A copy of the two minutes before the window that is stored behind one of the window's is the window's fault.
+The judge measures each message's text itself, as a JSON string. Above 1,000,000 bytes only the notice `too_large` is the message's copy, and otherwise only the ordinary copy is. The wrong one of the two is a copy that nobody is owed, and the owed one is then missing.
+A copy that comes more than 5 minutes after the window's last message is missing. For the `day` it is one that comes more than 8,640 seconds after its slice had its first message.
+
+- "Within 2 s" runs from when the log stored the message to when the mailbox stored the copy, or to when the slice has the message. It holds for 99% of a slice's copies or reads. A message that the slice never had is a late read.
+- A copy is left out of the 2 s when its session got no mail on the day in the two minutes before the message. Mail that the load leaves out does not count. The copies behind such a copy are judged. `-judge-quiet` leaves none out. The summary gives the times of the window's copies to such sessions apart, also where they are judged.
+- The summary also counts, for information, the judged copies that stood behind one which the program itself held as quiet, and the slices over 1% without them. It counts them by when the log stored the message and by when the slice had it. For each late copy of the others it says what took the longest: the slice's reading, the wait until the copy was sent, or the write.
+- The messages a second run from the first message that the slice has to the last.
+
+A run ends as `pass`, `miss`, `once more` or `no result` (`Settle` in `pace/result.go`).
+
+- A record that lacks the servers' `sync_interval: always`, their leaders' wait, the replica's CPU or memory bound, or a process's number of cores gives no result.
+- Otherwise these are a miss: a missing, doubled or misplaced copy, a copy that nobody is owed, a replica or a server that fails by itself, a message that the log refuses or takes for another, and a bar that is missed by a load whose loader was on time. No other reason for no result goes before a miss.
+- A machine whose cgroup shows no `cpu.max` or no `cpu.stat` stops no play. The summary then says "not recorded", and a measured load that missed nothing gives no result.
+- The loader is on time when it sent 99% of the window's messages within one second of their time. The time that its publish calls were blocked does not count against it.
+- Where nothing was missed, a run gives no result when the loader was not on time, when something outside stopped it, when the replica stopped itself for its memory, or when the record lacks a figure: when a slice of a burst had the window's messages, the CPU of one of its machines in a minute of the window, who led the streams at one of its three readings, what a server's disk did in the window, or how far the machines' clocks differed.
+- The log stores a message late when it stores it more than one second after the loader was ready to send it. That is when the loader sent it, less the time for which a server had blocked its publish calls. So a time in which a server holds up the loader counts as late storing. With more than 1% of the window's messages late, the CPU of the loader's machine decides; a server's machine excuses nothing. Above 80% in a minute, a run that missed nothing gives no result. At or below 80% in each minute, the 2 seconds run from when the loader was ready to send each message: a bar missed so is a miss, and a run that meets them all ends as `once more`. A second run of the window, with `-repeated`, that ends so again is a miss. A run that gives no result for another reason has its first time too: `again` in `result.json` and a line `once more` in the summary say so.
+- A run whose streams were to stay with one server (`-lead`) and that missed nothing gives no result where a lead moved during the play.
+- Of a run that something stopped, only what was missed by then counts: a bar of 99% once the late ones are over 1% of the slice's whole window. A copy that is missing when its time is over is missed by then, whoever stops the run afterwards. For the log only the messages due more than one second before the stop count, and one that it had not stored by then is late. Where the replica left no record of when the log stored a message, the end of a load that the log took whole counts as that time.
+- A load that ends because its replica had ended by itself stops nothing: the slices that did not pass the log's end are misses.
+- A run that a signal to `pace run` stopped is held to its bars by what stands before the signal: the copies and reads whose messages were stored more than 2 seconds before it, stored and read or not, and the rate until the slice's end. Without a missed bar it gives no result.
+- A replica whose container is killed by hand cannot be told from one that crashed, so it is a miss.
+
+A run on several machines compares times that two of them made. `D` is the most by which two of the machines' clocks can have differed: the largest difference in any of the readings, taken every 10 seconds, with the time that the reading's answer took added.
+A reading asks each server's machine five times and keeps the answer that came fastest, since that one tells the most.
+`D` is added to each such time before it is held to its limit, so it counts against the run. The times that the summary shows are as they were read.
+Above 100 ms `D` is taken off instead, and a time that is late even so is late. Without `D` in the record no such time is. In both cases a run that missed nothing gives no result.
+Where one server led the log and the mailboxes throughout, its clock alone made both times of each copy, so `D` does not touch the 2 seconds from when the log stored the message.
+`pace run` prints `D` before it judges, and it is the summary's first line.
+
+`-control` makes a run of `busiest-2m` on filled stores the control run, for servers that read an old block for each quiet copy. It has no bar and never misses one. It ends as one of these:
+
+| Outcome | When |
+| --- | --- |
+| `the architects decide` | a copy is missing, doubled or misplaced, or nobody is owed it |
+| `control again` | the loader was not on time, the run did not reach its end, `D` was above 100 ms, a lead moved, or the record lacks a figure that a run needs, the quiet copies' answers or the blocks that were read |
+| `repair the filling` | the median of the time from a quiet copy's sending to its answer is below 31.6 ms, or the mailboxes' leader read fewer than half of the old blocks that the window's quiet copies need |
+| `control shown` | none of these |
+
+A quiet copy that got no answer counts with the time until the replica's end.
+
+- `TestAQuietCopyKeepsItsNameWhereTheRunJudgesIt` fails under `faults/quiet-from-left-out.patch`.
+- `TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd` fails under `faults/unanswered-quiet-copy-counts-nothing.patch`.
+- `TestOnlyALateTimeThatTheClocksCannotHaveMadeIsLate` fails under `faults/clocks-far-apart-count-in-full.patch` and `faults/one-leaders-clock-taken-for-two.patch`.
+- `TestJudgeOfARunStoppedByHandTakesTheMessagesWhoseTimeWasOverByThen` fails under `faults/stop-by-hand-counts-every-message.patch`.
+- `TestAStoppedRunsLogIsLateOnlyWithTheMessagesDueASecondBeforeTheStop` fails under `faults/late-storing-before-a-stop-is-not-counted.patch`.
+- `TestSettleGivesEachRunItsOutcome` fails under `pace/faults/moved-lead-excuses-a-missed-bar.patch`, `pace/faults/missing-disks-give-a-result.patch` and `pace/faults/server-without-room-excuses-late-storing.patch`.
+- `TestLateStoringBesideAnotherReasonForNoResultIsNotedAsTheFirstTime` fails under `pace/faults/late-storing-is-noted-only-alone.patch`.
+- `TestSettleGivesEachRunItsOutcome` fails under `pace/faults/burst-without-its-reads-passes.patch` too.
+- `TestAWatchGoesOnWhereTheContainerShowsNoCPU` fails under `faults/missing-cpu-figure-ends-the-play.patch`.
+- `TestALoadThatEndsWithItsReplicaStoppedNothing` fails under `pace/faults/own-end-counts-as-a-stop.patch`.
+- `TestALeadCopyStoredBehindOneOfTheWindowIsTheWindowsFault` fails under `faults/disorder-in-the-window-is-the-leads.patch`.
+- `TestJudgeNamesWhatEachRunMissed` fails under `faults/copy-under-another-context-passes.patch`.
+- `TestAControlRunShowsWhatItsFillingDoesAndNeverMissesABar` fails under `pace/faults/control-with-fast-answers-is-shown.patch`.
+- `TestATimeInWhichAServerHeldUpTheLoaderIsLateStoring` fails under `faults/held-up-loader-is-late-by-no-rule.patch`.
+- `TestTheKindOfACopyIsThatOfItsTextsLength` fails under `faults/text-above-the-limit-counts-as-it-is.patch` and `faults/text-within-the-limit-counts-as-too-large.patch`.
+- `TestACopyThatNobodyIsOwedFailsEachLoadThatAMissingOneFails` fails under `faults/unowed-copy-is-only-counted.patch`.
+- `TestStageNamesASessionForItsDirectMailUntil72HoursAfterItsOwnEnd` fails under `faults/direct-mail-ends-early.patch`.
+- `TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad` fails under `faults/mail-without-an-own-end-left-out.patch`, `faults/own-end-in-the-window-leaves-mail-out.patch` and `faults/topic-counts-as-direct-mail.patch`.
+
+The test writes `record.json.gz` to its outputs before it judges: the settings and every raw time.
+In it, `reads`, `log_times`, `stopped_at` and each `at` of a slice or a write are nanoseconds after the replica's `started`, `Sent` is nanoseconds after the load's `Began`, and `known` is nanoseconds since 1970.
+`pace judge -record <record> -replay <staged day> -out <directory>` judges such a record again by the rules of its own build.
+Give it the staged day that `pace stage` of the same build makes. It does not compare that day with the one that the run played, whose sha256 `summary.txt` and `result.json` name.
+The outputs also hold `summary.txt`, `result.json`, and two tables of times:
+
+- `copies.tsv.gz` has a line for each copy. It says when the log stored its message (`message_stored_ns`), and when fan-out sent the copy (`sent_ns`), the mailbox stored it (`copy_stored_ns`) and fan-out had the answer (`answered_ns`). `quiet` says whether the session had rested, and `ready_ns` when the loader was ready to send the message. On several machines `ready_ns` can lie after `message_stored_ns` by at most `D`, since two clocks give them.
+- `messages.tsv.gz` says when each message was sent by the loader, stored, and had by each slice, in nanoseconds after the start of the replica's run. A time that the record lacks is empty.
+
+`disks.tsv.gz` holds what each server's disk did in each second from before the servers' start on, where a disk that several servers write to counts once in `writes_of_all`, and `nats-n<i>.log` is server `i`'s log.
+
+## Servers
+
+`pace:pace_test` runs the hub's build of `nats-server`, `pace run` the binary or the release archive that it is given; its `-server-commit=<commit>` refuses any other build.
+Each member has `sync_interval: always`, as the hub's have, and the rig refuses a member that does not report it.
+Before its first request the rig waits until each member has all its routes to the other two: a server sends an answer once, and without a route it is lost.
+Two members that dial each other at once can each drop the other's route as a second one. The servers' votes and JetStream's answers take the route of the system account, which is beside the pool of the other accounts.
+A measured run also refuses servers whose leaders do not wait 10 ms between two entries of a stream's Raft log: without the wait a write costs less than in production.
+
+Each server is started by a `Member` (`member.go`), which the rig asks over HTTP: to start and stop the server, for its log, its CPU and its clock, and to watch and time its disk.
+The rig starts three of them in its own process, or takes those that `pace server` runs elsewhere.
+
+- Each start makes a new directory, and a member refuses one that is there already. So the servers of each run have empty stores.
+- A member answers only a caller that knows its word. The word comes in the environment, so that no record and no list of arguments shows it.
+- An answer may take 45 seconds more than the time that was asked for, since a server that is told to stop has 30.
+- A watch reads its disk at whole seconds, so that the readings of several machines belong together. Ten times a second it also times a write of 4 KiB and its sync, beside the server's own.
+- Of a Raft log's figures on three servers the furthest counts, since a follower's lag its leader's.
+- `/proc/<pid>/stat` counts CPU time in hundredths of a second on every Linux that Go runs on.
+- Members in different containers are on one machine where the kernel gives them the same boot id.
+- Each rig makes a cluster name of its own, and refuses a server that belongs to another cluster.
+- The record names each server's version and source commit, as the running server reports them, the sha256 of its program, and whether it restarted before the end of the run.
+
+- `TestRigGivesEachMemberTheHubsSync` fails under `faults/server-without-sync.patch`.
+- `TestRigRefusesServersWhoseLeadersDoNotWait` fails under `faults/server-without-wait.patch`.
+
+## On several machines
+
+1. Beside each server's disk, on a machine of its own: `PACE_WORD=<word> pace server -listen=<address>:<port> -dir=<directory on the disk> -server-archive=<file> -server-sha256=<sum>`. It stops its server and ends once nobody asked it for anything for the time that `-idle` gives.
+2. In a container with 2 CPUs and 8 GiB as its bound: `pace replica -shared=<directory>`. It waits there for the run's plan, takes one run, and refuses to start without the bound. Each file in the directory is written beside its place and then renamed, so that no reader sees a part of it.
+3. In a container beside the replica's, with the same directory: `PACE_WORD=<word> pace run -members=<address>,<address>,<address> -shared=<directory> -replay=<staged day> -out=<directory> -arrangement=<name> -job-ends=<time>`.
+
+With `-steady-p99=<time>` the servers start only after one whole minute in which each disk took 300 synced writes of 4 KiB a second, 99% of them within that time, and after which the clocks can differ by at most 20 ms. `-steady-rate`, `-steady-window` and `-steady-clocks` change these figures. Without such a minute in 20 (`-steady-within`) nothing is played.
+
+`-disk-writes=<number>:<name>` puts a figure beside the busiest second of each server's disk, and `-server-cores` with `-server-cores-high` one beside its CPU. They judge nothing.
+
+`-lead=<server>` gives one server, `n1` to `n3`, the lead of the log, the mailboxes and fan-out's bucket before anything is written. Before the first message `pace run` looks again. It plays nothing where that server lacks a lead. A lead that moves during the play gives no result, but a lost or doubled copy stays a miss. With or without the flag the record says who led each stream and since when: once the streams were made, before the first message, at the window's start and after the replica's end. It also names the server of each slice's reader of the log.
+Nor does it play anything where a server started again since the run began, since such a server reads the old blocks of filled stores anew.
+Servers on other machines than the loader get no play either where their clocks can differ by more than `-steady-clocks` allows, 20 ms unless it is set, just before the first message.
+
+- `TestNoPlayStartsWithoutItsLeads` fails under `faults/play-without-its-leads.patch`.
+- `TestNoPlayStartsOnceAServerRestarted` fails under `faults/play-after-a-restart.patch`.
+- `TestNoPlayStartsWithClocksTooFarApart` fails under `faults/play-with-clocks-apart.patch`.
+
+To stop a play by hand, send SIGTERM or SIGINT to `pace run` alone. It takes the eight slices from the replica, which then ends each of them with its next place, within a few seconds, and writes its whole record. The loader sends on until the replica has ended, since a slice that reads nothing new writes no place. `pace run` reads the stores and judges what stands before the signal. A second signal ends `pace run` at once. A signal that reaches the replica too, as when its pod is deleted, leaves no record of its reads: the copies are then judged from the stores, and the summary says that the reads are missing. Such an end is no failure of the replica.
+
+A run without a filling plays nothing where the mailboxes hold a copy already.
+
+- `TestARunThatASignalStopsKeepsItsWholeRecord` fails under `pace/faults/signal-takes-no-slices.patch`.
+- `TestARunPlaysNothingOnMailboxesThatHoldACopy` fails under `pace/faults/mailboxes-with-a-copy-are-empty.patch`.
+
+`pace run` exits with 0 for a pass and for a control run that showed what it must, 1 for anything else that it played, 2 for wrong arguments, and 3 where it played no message. A replica that ends without a word, as one does that is killed for its memory, is a miss.
+
+## Filled stores
+
+A server that stores a copy looks up the newest copy on the same subject. After some days that copy lies in an old block, which the server must read from its disk.
+`pace run -mailboxes=filled` makes such stores before the replica starts. `-mailboxes=empty` is the default, and `pace:pace_test` starts on empty stores.
+
+The steps, all without a restart of a server:
+
+1. Make the streams, move the leads, and write the lists in force to the log.
+2. Write the copies to `ENVOY_MAILBOXES`: about 1,700 blocks of 8 MiB. The body sizes are drawn from the staged day's. At most 8,192 copies or 8 MiB of them wait for an answer at a time: the leader puts what waits into one entry of its Raft log, up to 256 KiB, so the server syncs many copies at once. No copy is sent again, since that would change their order. Each names the log's number 1, which is a list, so that it covers no message of the run.
+3. Write 170,440 rows to `envoy_fanout`, in another order: one for each session of the load, and the rest for made-up sessions. Then write half of them again, drawn at random. A made-up session's row names a list entry as large as the others', which no reader follows.
+4. Wait until each server holds both streams whole, since a write is answered once two of the three have it. Then compare both streams with the plan: the counts and newest numbers, 200 drawn rows with the mailboxes, and the places of the newest copies with each server's real blocks. A difference ends the run. To read the first number of a block puts a page of its file into the cache.
+5. Write and read nothing for 130 seconds. A server drops its own copy of a block 10 seconds after its last use, and the block's list of subjects after 2 minutes. While it has the list, a write to a quiet session reads nothing from the disk.
+6. On all machines at once, write the block files out and drop all but the newest 64 MiB of each stream from the file cache. The kernel keeps a page that is not written out.
+7. Start the replica, and read how much of the old bytes is in each machine's file cache. This maps the files and reads none of them, so it brings no page back.
+
+`PlanFilling` in `fillplan.go` lays out the copies by when the session's first copy of the play comes. The lead-in counts as play.
+
+| First copy of the play | Its newest filled copy lies |
+| --- | --- |
+| Quiet, before the window | in the oldest part, together with others of its kind |
+| Quiet, in the window | in the part behind it, one to a block where there are enough blocks |
+| Not quiet | in the newest 64 MiB |
+
+- A session of the load gets as many filled copies as it got on the day, and at most as many as a row can name. The made-up sessions get the rest evenly.
+- One seed and one window always give the same copies, rows, order and rows that are written again.
+- The direct mail after a session's own end counts neither for the filling nor for when a session got its newest copy. So both are the same for a staged day that does not name the session for it.
+- A short play gets the stores of its whole window.
+- With `-lead`, a filling in which a lead moved is void. The run deletes the streams and fills new ones, and it ends after the second void filling.
+- Nothing is played while a machine's file cache holds more than 1% of a stream's old bytes. The run drops them again, at most three times after the first.
+- The replica takes longer to start on such stores. `-standing-within=<time>` sets how long the run waits until each slice has reached the end of the log (default 2 minutes).
+- `envoy_fanout` holds at most 1,200 MiB and refuses a row beyond that. No old row is dropped for it, and a refusal during the filling ends the run.
+- The judge leaves the filled copies out.
+- `dropped`, `play` and `window` in the record say what the caches held after the last drop, before the first message and at the window's start. `after` says what the mailboxes' leader held after the replica's end.
+- The limits `startWithin`, `readWithin`, `loadWithin`, `fillWithin`, `readAfterWithin`, `filesWithin`, `heldWithin` and `answerWithin` are far above what their steps take, so a run that reaches one has a fault.
+
+The record's `filling` has the seed, the counts and sizes, how long each step took, the void fillings, and what each machine had in its file cache after the last drop, before the first message and at the window's start.
+It also shows whether the window's quiet copies really read old blocks. `old_sessions` are the sessions whose first copy of the play is a quiet one in the window. `old_blocks` are the blocks that hold their newest filled copies, by the files of the server that led `ENVOY_MAILBOXES`. `old_blocks_read` are those of them of which more than half was in that server's file cache once the replica had ended.
+Every run's record also says how many bytes each server and its disk read in the window.
+
+- `TestTheSameSeedGivesTheSameFilling` fails under `faults/filling-forgets-its-seed.patch`.
+- `TestDirectMailAfterAnOwnEndChangesNeitherTheFillingNorWhatTheReplicaKnows` fails under `faults/filling-counts-mail-after-an-own-end.patch`.
+- `TestEachQuietSessionsLastCopyIsItsNewestAndLiesInItsPart` fails under `faults/last-copy-with-another-behind-it.patch`.
+- `TestAFillingHasARowForEachSessionAndWritesHalfAgain` fails under `faults/no-row-written-again.patch`.
+- `TestAFillingGivesTheStoresThatItPlanned` fails under `faults/filling-without-its-comparison.patch`, `faults/window-sessions-share-a-block.patch` and `faults/old-blocks-stay-in-memory.patch`. The last needs a kernel that drops a file from its cache when told to.
+- `TestTheNeededOldBlocksAreThoseOfTheServerThatLedTheMailboxes` fails under `faults/needed-blocks-of-another-server.patch`.
+- `TestAFillingIsVoidOnceALeadLeftItsServer` fails under `faults/lead-lost-in-the-filling.patch`.
+- `TestARunOnFilledStoresKnowsThemAndReadsTheirOldBlocks` plays on filled stores. With `-filled-rest=130s` it also shows that the leader reads the window's old blocks from its disk. Its sessions that are first quiet in the window come more than a second into it, since a server's reads count from the first reading in the window, of one a second.
+
+## Sessions that hold a slice's place
+
+A slice reads at most 10,000 messages past its place.
+When it can read no further, it marks behind each session with an unwritten copy in the first 5,000 of them, and its place passes those copies once the mark is stored.
+The session's copies stay in memory in their order, and its mark ends after the last of them and its row.
+At most 2 GiB of copies wait in memory. Beyond that, a slice of the `day` reads no further until fewer wait, and the replica stops itself in every other load.
+`TestAReplicaPausesOrStopsWhereTheCopiesThatWaitFillItsMemory` shows both.
+
+`TestASliceReadsPastASessionThatHoldsItsPlaceAndLosesNoneOfItsCopies` holds one session's first copy.
+`faults/slice-waits-for-one-session.patch` drops the marks, so the slice stops; `faults/marked-session-loses-a-copy.patch` drops a copy of a session that is behind. The test must fail under each.
+
+## Requests without an answer
+
+A change of a stream's leader leaves requests without an answer for some seconds, also with three servers that run.
+`unanswered.Is` names the errors that mean this, for every writer and the log's readers.
+A slice waits them out: it asks again after a pause that grows from 10 to 250 ms, and these tries do not count against the 20 that a refused write has.
+
+- No request waits longer than the client's own limit of five seconds, whatever deadline the run has.
+- Meanwhile nothing passes: the slice's place stands, and the next copy and row of the session do not start.
+- After each wait the slice reads its owner's key at the leader, and writes only if its own process stands there. After a refused row, place or mark it does the same. A slice that lost its claim writes nothing more. A slice renews its own claim only between its writes under it, since the new number would refuse them.
+- A refused row's number is read before the owner's key. So a new owner that takes the slice in between and writes the row makes the late write a refused one; if it has not written the row yet, its own next write is refused, and it reads the row again.
+- After a place or a mark without an answer the slice first writes its owner's key anew. The old write then can no longer land on a later one.
+- The record has each slice's `notes` with their times: each wait with its kind and length, each request that ended at its limit, each new start of a log reader and each unknown error. `owner_reads` counts the reads of the owner's key. The summary has one line of their numbers. The waits before the replica's first message are in none of them: it asks again there too, for its streams, its bucket, its claims and its readers.
+
+A copy that is late because of such a wait counts as late.
+
+- `TestAReplicaGoesOnAfterAServerIsKilled` kills the server that leads the metadata, and the one that leads the three stores.
+  Nobody else writes to its log, so a number that the log refuses shows that an earlier try is stored. Each store elects its new leader by itself, so which writes meet the gap differs from run to run.
+- `TestAReplicaTakesASliceAndOpensItsLogOnceTheServersAnswer` fails under `faults/slice-asked-for-once.patch`.
+- `TestAWriteIsSentAgainForAsLongAsNoServerAnswers` fails under `faults/missing-answer-counts.patch`.
+- `TestALateWriteCannotUndoANewerOne` fails under `faults/mark-under-the-old-claim.patch`.
+- `TestAnOldOwnerWritesNoRowOverTheNewOwners` fails under `faults/claim-not-looked-at.patch`.
+- `TestASliceWhoseLastPlaceIsNotStoredIsNotDone` fails under `faults/last-place-error-not-told.patch`.
+- `TestASliceIsJudgedByThePlaceThatItStored` fails under `faults/place-judged-by-the-entries-passed.patch`.
+
+## Rows
+
+The harness writes a session's newest mailbox entry from the copy writer's stored `Header` and `Answer`, not from the queued `Copy`.
+A covered request can name a standing gap.
+That result makes a gap row: its mailbox number, mailbox identity, message id, log identity and stay change are the gap's, and it has no source log time.
+The request's source message still settles even when its result names an entry already in the row.
+A result whose mailbox number is at or below the row's newest number changes neither the row nor its history.
+
+A gap's last lost log number applies only when the gap's log identity and stay change match the row before the update.
+An empty row accepts the gap's identity and number.
+The new row always takes the gap's identity, whether or not its number applies.
+`rowSession.apply` omits an inapplicable or absent number rather than writing `log_seq: 0`.
+
+| Row before the update | Standing gap | New gap row's `log_seq` |
+| --- | --- | --- |
+| Same log identity and change | Last lost number 50 | 50 |
+| Another log identity | Last lost number 50 | Omitted |
+| Another stay change | Last lost number 50 | Omitted |
+| No mailbox entry yet | Last lost number 50 | 50 |
+| Same log identity and change | `subagent_mail_before_list`, with no lost number | Omitted |
+
+`TestCoveredCopyMakesAStandingGapRow` exercises these five cases, ignores equal and older results, and then advances to an ordinary copy.
+`faults/gap-result-as-copy.patch` makes the harness treat the standing gap as a copy; the test must fail.
+
+A renewed list keeps each entry's own number, first-writing number and writer id.
+`TestRenewedListRowKeepsOwnFirstWritingAndWriter` checks those stored fields without comparing a reader's progress.
+`faults/renewal-first-number.patch` replaces the first-writing number with the entry's own number, and `faults/renewal-writer-id.patch` drops its writer id.
+Both controls must fail that test.
+
+The plan of a replica that starts on [filled stores](#filled-stores) names each session's row, its revision and the number of the newest copy in the session's mailbox (`StandingRow`).
+Without them its first writes to such a session are refused, which no owner that read its rows meets.
+A list that a standing row already holds is not written again.
+The record says how many rows and numbers the replica knew, and of how many sessions the server refused the first copy.
+In a run that starts on empty stores all three are 0.
+`TestAReplicaReplacesTheRowsThatStandAtItsStart` and `TestAReplicaWithoutStandingRowsWritesAsOneWithoutTheField` hold both.
+
+## Order of the load
+
+The loader waits until the log takes a session's list before it writes the day.
+It asks with a publish that names another stream, which the log refuses and does not store. A server that has not heard of the lists' subjects answers that nobody takes it, and the client library would send such a message again later, behind the ones that followed it.
+`TestTheDayKeepsItsOrderInALogThatTakesTheListsLate` adds the lists' subjects to the log while a load waits, and `faults/day-before-the-lists-are-taken.patch` drops the wait; the test must fail.
+The test flushes its connection before it changes the log, since a message that counts as sent can still wait in the client's buffer.

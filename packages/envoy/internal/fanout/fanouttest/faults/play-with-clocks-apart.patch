@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/leads.go b/packages/envoy/internal/fanout/fanouttest/leads.go
+--- a/packages/envoy/internal/fanout/fanouttest/leads.go
++++ b/packages/envoy/internal/fanout/fanouttest/leads.go
+@@ -182,9 +182,7 @@
+ 		if err != nil {
+ 			return leads, err
+ 		}
+-		if can := ClocksApart([]ClockReading{reading}); can > apart {
+-			return leads, fmt.Errorf("the machines' clocks can differ by %.1f ms, over %s", 1e3*can.Seconds(), apart)
+-		}
++		_ = reading
+ 	}
+ 	return leads, nil
+ }

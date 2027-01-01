@@ -5,7 +5,10 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,6 +36,32 @@ func holdElsewhere(t *testing.T, database *store.Store, owners ...store.Owner) *
 		t.Fatalf("hold %s: %v", hold.Name, err)
 	}
 	return hold
+}
+
+// StartBehind sends request to a server that RequestTracer traces, and answers once one of the
+// request's own connections waits behind hold. Another lock wait in the database is no sign that the
+// request has come to hold: the server's own work waits for locks too, and so does an admission.
+func StartBehind(t *testing.T, handler http.Handler, request *http.Request, hold *lockstep.Hold) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	trace, reading := &RequestTrace{}, testwait.ReadingContext(t)
+	answer := StartResultRequest(handler, request.WithContext(context.WithValue(request.Context(), RequestTraceKey{}, trace)))
+	testwait.UntilPolling(t, 5*time.Millisecond, "the request to wait behind "+hold.Name+" (the connections it has used)", func() (map[uint32]bool, bool) {
+		used := map[uint32]bool{}
+		for _, statement := range trace.Read() {
+			used[statement.Conn.PgConn().PID()] = true
+		}
+		for pid := range used {
+			queued, err := storetest.QueuedBehind(reading, hold.Tx, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if queued {
+				return used, true
+			}
+		}
+		return used, false
+	})
+	return answer
 }
 
 func CommentsNamed(t *testing.T, database *store.Store, issue, body string) int {

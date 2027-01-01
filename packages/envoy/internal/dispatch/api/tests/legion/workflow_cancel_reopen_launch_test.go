@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -33,7 +34,7 @@ func cancelThroughParent(t *testing.T, rig testserver.TaskWorkflowRig, status st
 	architect := rig.Worker(t, "session-cancelling-architect")
 	apitest.WantStatus(t, "the daemon publishes the parent's proven architect",
 		parent.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
 		}), http.StatusOK)
 	cancel = func() {
 		t.Helper()
