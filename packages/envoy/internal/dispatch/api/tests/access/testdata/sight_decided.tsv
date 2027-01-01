@@ -10,7 +10,6 @@ agent	GET /api/v1/asks/{id}	edits[].edited_by.id
 agent	GET /api/v1/asks/{id}	followers[].session_id
 agent	GET /api/v1/asks/{id}	replies[].author.id
 agent	GET /api/v1/asks/{id}/followers	followers[].session_id
-agent	GET /api/v1/block-links	to.changed_by[].id
 agent	GET /api/v1/comments/{id}	comment.author.id
 agent	GET /api/v1/comments/{id}	comment.deleted_by.id
 agent	GET /api/v1/comments/{id}	comment.resolved_by.id
