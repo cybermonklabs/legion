@@ -912,11 +912,27 @@ type blockWalk struct {
 	rowLimit  time.Duration
 }
 
+type requestKeyOrderControlKey struct{}
+
+type requestKeyOrderControl struct {
+	timeoutLast bool
+	refusal     error
+	timeout     bool
+	note        func(string, ...any)
+}
+
 func (s *Store) walkBlocks(ctx context.Context, walk blockWalk) error {
 	step := blockStep{blocks: keyFillBlocks}
 	for {
 		step.first = ""
 		done, err := s.walkAttempt(ctx, walk, &step)
+		if control, ok := ctx.Value(requestKeyOrderControlKey{}).(*requestKeyOrderControl); ok && control.refusal == nil {
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == pgerrcode.QueryCanceled && pg.Detail == "request key test refused its row" {
+				control.refusal = err
+				control.note("key-fill-order observed deliberate trigger state=%s detail=%q", pg.Code, pg.Detail)
+			}
+		}
 		if err == nil && walk.after != nil {
 			if err := walk.after(ctx); err != nil {
 				return err
@@ -1019,6 +1035,27 @@ func (s *Store) walkBatch(ctx context.Context, walk blockWalk, step *blockStep) 
 		step.first = span.first
 		if err := boundStatement(ctx, tx); err != nil {
 			return false, err
+		}
+		if control, ok := ctx.Value(requestKeyOrderControlKey{}).(*requestKeyOrderControl); ok &&
+			walk.over == "request_keys" && step.blocks == 1 && step.rows == 1 {
+			last := step.tries.ranOut == keyFillRowTries-1
+			if last && !control.timeoutLast {
+				if control.refusal == nil || !control.timeout {
+					return false, errors.New("refusal-last control did not observe both ordered outcomes")
+				}
+				control.note("key-fill-order row=%s return=recorded-trigger state=57014", step.first)
+				return false, control.refusal
+			}
+			if (control.timeoutLast && last) || (!control.timeoutLast && step.tries.ranOut == 0) {
+				_, err := pgxConnOf(tx).WaitForNotification(ctx)
+				var pg *pgconn.PgError
+				if !errors.As(err, &pg) || pg.Code != TransactionTimeout || pg.Severity != "FATAL" {
+					return false, fmt.Errorf("observe real server timeout: got %v, want fatal SQLSTATE %s", err, TransactionTimeout)
+				}
+				control.timeout = true
+				control.note("key-fill-order row=%s return=server-timeout state=%s severity=%s", step.first, pg.Code, pg.Severity)
+				return false, err
+			}
 		}
 		stale, err := walk.run(ctx, tx, span.first, span.past)
 		if err != nil {

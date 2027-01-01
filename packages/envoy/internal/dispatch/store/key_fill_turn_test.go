@@ -212,7 +212,9 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 			paced := database.inTurn(clock, database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 }))
 			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != passed.table })
 			trace.take()
-			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
+			control := &requestKeyOrderControl{timeoutLast: true, note: t.Logf}
+			ctx := context.WithValue(testwait.Context(t), requestKeyOrderControlKey{}, control)
+			err := database.fillKeys(ctx, discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
 			_, failures := trace.take()
 			refused := func(err error) bool {
 				var pg *pgconn.PgError
@@ -234,6 +236,9 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 				if !strings.Contains(text, passed.named) || strings.Contains(text, replayKey) {
 					t.Errorf("%s says %q, want the row as %s and no replay key", where, text, passed.named)
 				}
+			}
+			if !control.timeout || control.refusal == nil || !ReadSQLState(err).Is(TransactionTimeout) {
+				t.Fatalf("ordered control answers %v, want both observed outcomes and the selected terminal code", err)
 			}
 		})
 	}
