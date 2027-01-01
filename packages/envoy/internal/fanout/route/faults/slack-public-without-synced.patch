@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/visible/visible.go b/packages/envoy/internal/visible/visible.go
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -138,7 +138,7 @@
+ }
+ 
+ func (p PrivateList) sightOf(origin OriginFamily) sight {
+-	if origin != OtherOrigin && p.State != ListWhole {
++	if origin != OtherOrigin && p.State == ListUnread {
+ 		return unread
+ 	}
+ 	return seen

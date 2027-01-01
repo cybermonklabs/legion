@@ -46,15 +46,16 @@ type fanoutVectors struct {
 }
 
 type fanoutHeaderValue struct {
-	MailboxID string `json:"mailbox_id"`
-	Before    string `json:"before"`
-	LogSeq    string `json:"log_seq"`
-	LogID     string `json:"log_id"`
-	ListSeq   string `json:"list_seq"`
-	MessageID string `json:"message_id"`
-	Kind      string `json:"kind"`
-	LogTime   string `json:"log_time"`
-	Change    string `json:"change"`
+	MailboxID    string `json:"mailbox_id"`
+	Before       string `json:"before"`
+	LogSeq       string `json:"log_seq"`
+	LogID        string `json:"log_id"`
+	ListSeq      string `json:"list_seq"`
+	MessageID    string `json:"message_id"`
+	Kind         string `json:"kind"`
+	LogTime      string `json:"log_time"`
+	Change       string `json:"change"`
+	FirstSubject string `json:"first_subject"`
 }
 
 type fanoutBodyVector struct {
@@ -279,6 +280,7 @@ func TestFanoutCopyHeaderEncodeRefusesTheSharedValues(t *testing.T) {
 		header := native.CopyHeader{
 			MailboxID: v.MailboxID, MailboxBefore: number(v.Before), LogSeq: number(v.LogSeq), LogID: v.LogID,
 			ListSeq: number(v.ListSeq), MessageID: v.MessageID, Kind: v.Kind, LogTime: logTime, Change: number(v.Change),
+			FirstSubject: v.FirstSubject,
 		}
 		if lines, err := header.Encode(); err == nil {
 			t.Errorf("%+v encoded as %v", header, lines)
@@ -683,9 +685,9 @@ func TestFanoutMaximumValues(t *testing.T) {
 		encode func() ([]byte, error)
 	}{
 		{"row", native.FanoutRowMaxBytes, native.FanoutRow{Copy: seq, Gap: true, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, FromListLogSeq: seq, List: entry, PreviousList: entry, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode},
-		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, Began: &native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}.Encode},
+		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, LookSum: strings.Repeat("f", 16), LookSeq: seq, LookAt: ns, Began: &native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}.Encode},
 		{"owner", native.FanoutOwnerMaxBytes, native.FanoutOwner{Process: strings.Repeat("\"", native.FanoutProcessMaxBytes)}.Encode},
-		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}.Encode},
+		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}, OwesSince: native.JSONSequenceMax}.Encode},
 		{"copy or log sign", native.FanoutSignMaxBytes, logSign.Encode},
 		{"row-entry sign", native.FanoutSignMaxBytes - shorter, entrySign.Encode},
 		{"loss", native.FanoutLossMaxBytes, native.FanoutLoss{Value: id, Before: id, Through: seq, At: seq, StreamID: strings.Repeat("s", native.StreamIDMaxBytes)}.Encode},
@@ -703,7 +705,7 @@ func TestFanoutMaximumValues(t *testing.T) {
 			t.Errorf("sign %+v read back as %+v (%v, %v)", sign, got, err, decodeErr)
 		}
 	}
-	largest := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogSeq: seq, LogID: store, ListSeq: seq, MessageID: digest, Kind: native.SessionMailCopyKindProjectRemoved, LogTime: ns, Change: seq}
+	largest := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogSeq: seq, LogID: store, ListSeq: seq, MessageID: digest, Kind: native.SessionMailCopyKindProjectRemoved, LogTime: ns, Change: seq, FirstSubject: strings.Repeat("s", native.SubjectMaxBytes)}
 	gap := native.CopyHeader{MailboxID: store, MailboxBefore: seq, LogID: store, MessageID: digest, Kind: native.SessionLiveGap, Change: seq}
 	for _, h := range []struct {
 		value native.CopyHeader

@@ -5,16 +5,19 @@ package state
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var rowMessageID = strings.Repeat("7c", 32)
@@ -32,27 +35,24 @@ func clusterState(t *testing.T) (*State, bus.KeyValue, nats.JetStreamContext) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(3 * time.Second))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: "envoy_fanout", Replicas: 3, Storage: nats.FileStorage, History: 1})
+	for _, store := range topology.Declared() {
+		if store.Name() != "KV_"+native.FanoutBucket {
+			continue
+		}
+		declared := store.Config()
+		if _, err := js.AddStream(&declared); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kv, err := bus.OpenKeyValue(testwait.Context(t), conn, js, native.FanoutBucket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	info, err := js.StreamInfo("KV_envoy_fanout")
-	if err != nil {
-		t.Fatal(err)
-	}
-	info.Config.AllowMsgTTL = true
-	if _, err = js.UpdateStream(&info.Config); err != nil {
-		t.Fatal(err)
-	}
-	wrapped, err := bus.WrapKeyValue(conn, kv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return New(wrapped), wrapped, js
+	return New(kv), kv, js
 }
 
 func TestRowConditionAndLeaderRead(t *testing.T) {
@@ -64,9 +64,12 @@ func TestRowConditionAndLeaderRead(t *testing.T) {
 	if err != nil || stored.Outcome != Stored || stored.Seq == 0 {
 		t.Fatalf("first row: %+v, %v", stored, err)
 	}
-	_, revision, err := s.ReadRow(ctx, 0, "session")
-	if err != nil || revision != stored.Seq {
-		t.Fatalf("read row revision %d: %v", revision, err)
+	read, revision, err := s.ReadRow(ctx, 0, "session")
+	if err != nil || revision != stored.Seq || read.List != nil {
+		t.Fatalf("read row %+v without a list entry at revision %d: %v", read, revision, err)
+	}
+	if _, revision, err := s.ReadRow(ctx, 0, "unknown"); !errors.Is(err, nats.ErrKeyNotFound) || revision != 0 {
+		t.Fatalf("row of an unknown session at revision %d: %v", revision, err)
 	}
 	stale, err := s.WriteRow(ctx, 0, "session", first, 0)
 	if err != nil || stale.Outcome != Refused || stale.Seq != stored.Seq {
@@ -93,6 +96,34 @@ func TestOwnerConditionAndLeaderRead(t *testing.T) {
 	_, stale, err := s.TakeOwner(ctx, 0, "second", 0)
 	if err != nil || stale.Outcome != Refused || stale.Seq != owner.Revision {
 		t.Fatalf("stale owner: %+v, %v", stale, err)
+	}
+	renewed, answer, err := s.RenewOwner(ctx, 0, owner)
+	if err != nil || answer.Outcome != Stored || renewed.Process != "first" || renewed.Revision != answer.Seq || renewed.Revision <= owner.Revision {
+		t.Fatalf("renewed owner: %+v, %+v, %v", renewed, answer, err)
+	}
+	if kept, answer, err := s.RenewOwner(ctx, 0, owner); err != nil || answer.Outcome != Refused || kept != owner {
+		t.Fatalf("renewal on the old revision: %+v, %+v, %v", kept, answer, err)
+	}
+	if answer, err := s.WritePlace(ctx, 0, placeAt(1), owner); err != nil || answer.Outcome != Refused || answer.Seq != renewed.Revision {
+		t.Fatalf("place under the claim before its renewal: %+v, %v", answer, err)
+	}
+	if answer, err := s.ReleaseOwner(ctx, 0, owner); err != nil || answer.Outcome != Refused || answer.Seq != renewed.Revision {
+		t.Fatalf("release of the claim before its renewal: %+v, %v", answer, err)
+	}
+	released, err := s.ReleaseOwner(ctx, 0, renewed)
+	if err != nil || released.Outcome != Stored {
+		t.Fatalf("release: %+v, %v", released, err)
+	}
+	free, err := s.ReadOwner(ctx, 0)
+	if !errors.Is(err, nats.ErrKeyNotFound) || free != (Owner{Revision: released.Seq}) {
+		t.Fatalf("released owner: %+v, %v, want the marker's revision %d", free, err, released.Seq)
+	}
+	if _, answer, err := s.TakeOwner(ctx, 0, "second", 0); err != nil || answer.Outcome != Refused || answer.Seq != released.Seq {
+		t.Fatalf("claim over a release as if the key were new: %+v, %v", answer, err)
+	}
+	claim(t, s, 0, "second", free.Revision)
+	if never, err := s.ReadOwner(ctx, 1); !errors.Is(err, nats.ErrKeyNotFound) || never != (Owner{}) {
+		t.Fatalf("owner of a slice that never had one: %+v, %v", never, err)
 	}
 }
 
@@ -147,23 +178,35 @@ func TestLaterPlaceKeepsTheFirstBegan(t *testing.T) {
 	if err != nil || answer.Outcome != Stored {
 		t.Fatalf("first owner: %+v, %v", answer, err)
 	}
-	first := placeAt(10)
+	first := placeAt(40)
+	first.Began = &native.FanoutBegan{LogID: first.LogID}
 	if answer, err := s.WritePlace(ctx, 0, first, owner); err != nil || answer.Outcome != Stored {
 		t.Fatalf("first place: %+v, %v", answer, err)
+	}
+	if got, _, err := s.ReadPlace(ctx, 0); err != nil || got.LogSeq != 40 || got.Began == nil || *got.Began != *first.Began {
+		t.Fatalf("a first place lost the began it was given: began=%+v want=%+v place=%+v err=%v", got.Began, first.Began, got, err)
+	}
+	without := placeAt(40)
+	without.Began = nil
+	if answer, err := s.WritePlace(ctx, 1, without, claim(t, s, 1, "first", 0)); err == nil || answer.Outcome != Unknown {
+		t.Fatalf("a first place without a began: %+v, %v", answer, err)
+	}
+	if got, _, err := s.ReadPlace(ctx, 1); !errors.Is(err, nats.ErrKeyNotFound) {
+		t.Fatalf("a refused first place was stored: %+v, %v", got, err)
 	}
 	s = New(kv)
 	owner, answer, err = s.TakeOwner(ctx, 0, "second", owner.Revision)
 	if err != nil || answer.Outcome != Stored {
 		t.Fatalf("second owner: %+v, %v", answer, err)
 	}
-	second := placeAt(20)
+	second := placeAt(50)
 	second.LogID = "another-log"
 	second.Began = &native.FanoutBegan{LogID: second.LogID, LogSeq: second.LogSeq}
 	if answer, err := s.WritePlace(ctx, 0, second, owner); err != nil || answer.Outcome != Stored {
 		t.Fatalf("second place: %+v, %v", answer, err)
 	}
 	got, _, err := s.ReadPlace(ctx, 0)
-	if err != nil || got.LogID != second.LogID || got.LogSeq != 20 || got.Began == nil || *got.Began != *first.Began {
+	if err != nil || got.LogID != second.LogID || got.LogSeq != 50 || got.Began == nil || *got.Began != *first.Began {
 		t.Fatalf("later place changed began: began=%+v want=%+v place=%+v err=%v", got.Began, first.Began, got, err)
 	}
 }
@@ -193,8 +236,14 @@ func TestAPlaceWithoutAReadableBeganStartsAtNumberZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, revision, err := s.ReadPlace(ctx, 0); !errors.Is(err, nats.ErrKeyNotFound) || revision != 0 {
+		t.Fatalf("a slice without a place: revision %d, %v", revision, err)
+	}
 	if _, err := kv.Put(key, withoutBegan); err != nil {
 		t.Fatal(err)
+	}
+	if got, revision, err := s.ReadPlace(ctx, 0); err != nil || got.LogSeq != 10 || got.Began != nil || revision == 0 {
+		t.Fatalf("a place without a readable began: %+v at %d, %v", got, revision, err)
 	}
 	for _, seq := range []uint64{20, 30} {
 		if answer, err := s.WritePlace(ctx, 0, placeAt(seq), owner); err != nil || answer.Outcome != Stored {
@@ -209,62 +258,155 @@ func TestAPlaceWithoutAReadableBeganStartsAtNumberZero(t *testing.T) {
 
 type lostAnswer struct {
 	jetstream.JetStream
-	instead *jetstream.PubAck
-	lost    bool
+	lose      error
+	instead   *jetstream.PubAck
+	published map[string]int
 }
 
 func (j *lostAnswer) PublishMsg(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	if j.published != nil {
+		j.published[msg.Subject]++
+	}
 	ack, err := j.JetStream.PublishMsg(ctx, msg, opts...)
-	if err == nil && !j.lost {
-		j.lost = true
-		if j.instead != nil {
-			return j.instead, nil
-		}
-		return nil, nats.ErrTimeout
+	if err == nil && (j.lose != nil || j.instead != nil) {
+		ack, err = j.instead, j.lose
+		j.instead, j.lose = nil, nil
 	}
 	return ack, err
 }
 
-func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
-	t.Parallel()
-	for name, instead := range map[string]*jetstream.PubAck{"no answer": nil, "the answer of a write to another stream": {Stream: "ENVOY_MAILBOXES", Sequence: 77}} {
-		t.Run(name, func(t *testing.T) { unknownWriteIsSettled(t, instead) })
-	}
+func wrongLast(code jetstream.ErrorCode, description string) error {
+	return &jetstream.APIError{Code: 400, ErrorCode: code, Description: description}
 }
 
-func unknownWriteIsSettled(t *testing.T, instead *jetstream.PubAck) {
+func claim(t *testing.T, s *State, slice int, process string, revision uint64) Owner {
+	t.Helper()
+	owner, answer, err := s.TakeOwner(testwait.Context(t), slice, process, revision)
+	if err != nil || answer.Outcome != Stored {
+		t.Fatalf("claim of slice %d by %s: %+v, %v", slice, process, answer, err)
+	}
+	return owner
+}
+
+func behindAt(logSeq uint64) native.FanoutBehind {
+	return native.FanoutBehind{LogID: "log", LogSeq: logSeq, List: json.RawMessage(`{}`), ListLogSeq: 1, ListLogID: "log", ListWriteID: strings.Repeat("a", 32), ListCountFrom: 1, Reason: native.FanoutBehindCopiesInLine}
+}
+
+func signAt(seq uint64) native.FanoutSign {
+	return native.FanoutSign{Store: "log", Bucket: "bucket", Seq: seq, WriteID: strings.Repeat("a", 32), StoredAt: 1798000000000000000}
+}
+
+func lossValue(digit string) native.FanoutLoss {
+	return native.FanoutLoss{Value: strings.Repeat(digit, 32), At: 1798000000000, StreamID: "stream"}
+}
+
+func TestUnknownKeyWriteSettledBeforeNextWrite(t *testing.T) {
+	t.Parallel()
 	s, kv, _ := clusterState(t)
-	ctx := context.Background()
-	s.js = &lostAnswer{JetStream: s.js, instead: instead}
-	lost, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
-	if !unanswered.Is(err) || lost.Outcome != Unknown {
-		t.Fatalf("a write that got %+v for its answer: %+v, %v; want an unknown one", instead, lost, err)
-	}
-	stored, err := kv.GetFromLeader(ctx, "newest.0.session")
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
-	if err != nil || answer.Outcome != Stored || answer.Seq != stored.Revision() {
-		t.Fatalf("unknown own write not settled: %+v, %v", answer, err)
-	}
-	read, err := kv.GetFromLeader(ctx, "newest.0.session")
-	if err != nil || read.Revision() != stored.Revision() {
-		t.Fatalf("unknown own write repeated: %+v, %v", read, err)
-	}
-	next := copyRow()
-	next.Copy, next.LogSeq = 2, 2
-	if answer, err = s.WriteRow(ctx, 0, "session", next, answer.Seq); err != nil || answer.Outcome != Stored || answer.Seq <= stored.Revision() {
-		t.Fatalf("a different row after the settled one: %+v, %v", answer, err)
+	ctx := testwait.Context(t)
+	lost := &lostAnswer{JetStream: s.js, published: make(map[string]int)}
+	s.js = lost
+	var lossLog uint64
+	for slice, answered := range []struct {
+		name    string
+		err     error
+		instead *jetstream.PubAck
+		outcome Outcome
+	}{
+		{"no answer", nats.ErrTimeout, nil, Unknown},
+		{"a refusal with a number", wrongLast(jetstream.JSErrCodeStreamWrongLastSequence, "wrong last sequence: 1000000"), nil, Refused},
+		{"a refusal without a number", wrongLast(jetstream.JSErrCodeStreamWrongLastSequenceConstant, "wrong last sequence"), nil, Refused},
+		{"the answer of a write to another stream", nil, &jetstream.PubAck{Stream: "ENVOY_MAILBOXES", Sequence: 77}, Unknown},
+	} {
+		var owner, renewed Owner
+		var sign uint64
+		n := strconv.Itoa(slice)
+		renew := func() (answer Answer, err error) {
+			renewed, answer, err = s.RenewOwner(ctx, slice, owner)
+			return answer, err
+		}
+		for _, step := range []struct {
+			name, key string
+			write     func() (Answer, error)
+			then      func(revision uint64)
+		}{
+			{"claim", "owner." + n, func() (answer Answer, err error) {
+				renewed, answer, err = s.TakeOwner(ctx, slice, "owner", 0)
+				return answer, err
+			}, func(uint64) { owner = renewed }},
+			{"renewal", "owner." + n, renew, func(uint64) { owner = renewed }},
+			{"row", "newest." + n + ".session", func() (Answer, error) { return s.WriteRow(ctx, slice, "session", copyRow(), 0) }, nil},
+			{"place", "place." + n, func() (Answer, error) { return s.WritePlace(ctx, slice, placeAt(1), owner) }, nil},
+			{"mark", "behind." + n + ".session", func() (Answer, error) { return s.WriteBehind(ctx, slice, "session", behindAt(4), owner) }, nil},
+			{"mark end", "behind." + n + ".session", func() (Answer, error) { return s.EndBehind(ctx, slice, "session", owner) }, nil},
+			{"sign note", "sign." + n, func() (Answer, error) { return s.WriteSign(ctx, slice, signAt(4), owner) }, func(revision uint64) { sign = revision }},
+			{"sign end", "sign." + n, func() (Answer, error) { return s.DeleteSign(ctx, slice, sign) }, nil},
+			{"loss value", []string{"loss.log", "loss.mailboxes", "loss.log", "loss.log"}[slice], func() (Answer, error) {
+				if slice == 1 {
+					return s.WriteLoss(ctx, native.FanoutLossStoreMailboxes, lossValue("b"), 0)
+				}
+				return s.WriteLoss(ctx, native.FanoutLossStoreLog, lossValue(n), lossLog)
+			}, func(revision uint64) {
+				if slice != 1 {
+					lossLog = revision
+				}
+			}},
+			{"release", "owner." + n, func() (Answer, error) { return s.ReleaseOwner(ctx, slice, owner) }, nil},
+		} {
+			clear(lost.published)
+			lost.lose, lost.instead = answered.err, answered.instead
+			first, err := step.write()
+			if first.Outcome != answered.outcome || unanswered.Is(err) != (first.Outcome == Unknown) {
+				t.Fatalf("%s after %s was not left open: %+v, %v", step.name, answered.name, first, err)
+			}
+			latest, err := kv.GetLatestFromLeader(ctx, step.key)
+			if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+				t.Fatal(err)
+			}
+			answer, err := step.write()
+			if errors.Is(err, ErrOwnerRenewalNeeded) && answered.outcome == Unknown {
+				if renewal, err := renew(); err != nil || renewal.Outcome != Stored {
+					t.Fatalf("renewal before the next %s: %+v, %v", step.name, renewal, err)
+				}
+				owner = renewed
+				answer, err = step.write()
+			}
+			if err != nil || answer.Outcome != Stored || answer.Seq != latest.Revision {
+				t.Fatalf("own write not settled: %s after %s: %+v, %v, want the stored revision %d", step.name, answered.name, answer, err, latest.Revision)
+			}
+			if sent := lost.published["$KV.envoy_fanout."+step.key]; sent != 1 {
+				t.Fatalf("own write sent %d times, want once: %s after %s", sent, step.name, answered.name)
+			}
+			if step.then != nil {
+				step.then(answer.Seq)
+			}
+		}
 	}
 }
 
 func TestInvalidOwnerDoesNotWritePlace(t *testing.T) {
 	t.Parallel()
-	s, _, _ := clusterState(t)
-	answer, err := s.WritePlace(context.Background(), 0, placeAt(1), Owner{})
-	if err == nil || answer.Outcome != Unknown {
-		t.Fatalf("zero owner condition accepted: %+v, %v", answer, err)
+	s, kv, _ := clusterState(t)
+	ctx := testwait.Context(t)
+	for name, write := range map[string]func(Owner) (Answer, error){
+		"place":    func(owner Owner) (Answer, error) { return s.WritePlace(ctx, 0, placeAt(1), owner) },
+		"mark":     func(owner Owner) (Answer, error) { return s.WriteBehind(ctx, 0, "session", behindAt(1), owner) },
+		"mark end": func(owner Owner) (Answer, error) { return s.EndBehind(ctx, 0, "session", owner) },
+		"sign":     func(owner Owner) (Answer, error) { return s.WriteSign(ctx, 0, signAt(1), owner) },
+		"release":  func(owner Owner) (Answer, error) { return s.ReleaseOwner(ctx, 0, owner) },
+		"renewal": func(owner Owner) (Answer, error) {
+			_, answer, err := s.RenewOwner(ctx, 0, owner)
+			return answer, err
+		},
+	} {
+		for _, owner := range []Owner{{}, {Process: "owner"}, {Revision: 1}} {
+			if answer, err := write(owner); err == nil || answer.Outcome != Unknown {
+				t.Errorf("%s under the unanswered claim %+v accepted: %+v, %v", name, owner, answer, err)
+			}
+		}
+	}
+	if stored, err := kv.StoredKeys(ctx, ">", 0); err != nil || len(stored) != 0 {
+		t.Fatalf("an unanswered claim wrote %v, %v", stored, err)
 	}
 }
 

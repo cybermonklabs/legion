@@ -35,9 +35,9 @@ const (
 // The most bytes of an encoding of each of fan-out's stored values.
 const (
 	FanoutRowMaxBytes    = 6453
-	FanoutPlaceMaxBytes  = 740
+	FanoutPlaceMaxBytes  = 832
 	FanoutOwnerMaxBytes  = 526
-	FanoutBehindMaxBytes = 82746
+	FanoutBehindMaxBytes = 82776
 	FanoutSignMaxBytes   = 365
 	FanoutLossMaxBytes   = 220
 )
@@ -475,6 +475,14 @@ type FanoutPlace struct {
 	LogSeq uint64
 	// That message's server stored time, in nanoseconds since 1970.
 	LogAt int64
+	// The checksum of what the slice read of the log above look_seq and up to log_seq, under log_id. A
+	// place without it holds neither look_seq nor look_at, and its next look starts at log_seq.
+	LookSum string
+	// The log number at which the slice's next look starts, under log_id.
+	LookSeq uint64
+	// The server stored time of the message at look_seq, in nanoseconds since 1970, and 0 where no
+	// message stands there.
+	LookAt int64
 	// Where the slice began under this bucket. The writer sets it at the slice's first place there,
 	// and changes it only where an owner could not read it, and then to number 0. A reader that finds
 	// it absent or malformed reads the place without it, as not known, and a write without it is
@@ -498,7 +506,7 @@ type FanoutPlace struct {
 }
 
 func readFanoutPlace(r *recordReader) *FanoutPlace {
-	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "began", "named_log_id", "named_at", "stopped")
+	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "look_sum", "look_seq", "look_at", "began", "named_log_id", "named_at", "stopped")
 	v := new(FanoutPlace)
 	v.LogID = r.storeID("log_id")
 	v.LogSeq = r.uintText("log_seq", 0)
@@ -510,6 +518,30 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 			r.fail("%s is not held here", "log_at")
 		}
 		v.LogAt = r.timeText("log_at", 1)
+	}
+	if r.has("look_sum") {
+		v.LookSum = r.matching("look_sum", isChecksum, "a checksum")
+	}
+	if v.LookSum != "" {
+		r.required("look_seq")
+	}
+	if r.has("look_seq") {
+		if !(v.LookSum != "") {
+			r.fail("%s is not held here", "look_seq")
+		}
+		v.LookSeq = r.uintText("look_seq", 0)
+		if v.LookSeq > v.LogSeq {
+			r.fail("%s is above %s", "look_seq", "log_seq")
+		}
+	}
+	if v.LookSum != "" {
+		r.required("look_at")
+	}
+	if r.has("look_at") {
+		if !(v.LookSum != "") {
+			r.fail("%s is not held here", "look_at")
+		}
+		v.LookAt = r.timeText("look_at", 0)
 	}
 	v.Began = readKnown(r, "began", readFanoutBegan)
 	v.MailboxID = r.storeID("mailbox_id")
@@ -546,6 +578,15 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	if v.LogSeq > 0 || v.LogAt != 0 {
 		o.text("log_at", strconv.FormatInt(v.LogAt, 10))
+	}
+	if v.LookSum != "" {
+		o.text("look_sum", v.LookSum)
+	}
+	if v.LookSum != "" || v.LookSeq != 0 {
+		o.text("look_seq", strconv.FormatUint(v.LookSeq, 10))
+	}
+	if v.LookSum != "" || v.LookAt != 0 {
+		o.text("look_at", strconv.FormatInt(v.LookAt, 10))
 	}
 	if v.Began != nil {
 		o.raw("began", writeFanoutBegan(v.Began))
@@ -699,10 +740,13 @@ type FanoutBehind struct {
 	Reason string
 	// For a new session: the mail that waited for it at its first list.
 	NewSession *FanoutNewSession
+	// Only while the session is owed a gap that its mailbox refused or did not answer: the since of
+	// that gap, as the gap would store it, in milliseconds since 1970.
+	OwesSince uint64
 }
 
 func readFanoutBehind(r *recordReader) *FanoutBehind {
-	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "log_at", "new_session")
+	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "log_at", "new_session", "owes_since")
 	v := new(FanoutBehind)
 	v.LogID = r.storeID("log_id")
 	v.LogSeq = r.uintText("log_seq", 0)
@@ -721,6 +765,9 @@ func readFanoutBehind(r *recordReader) *FanoutBehind {
 	v.Reason = r.word("reason", fanoutBehindWords)
 	if r.has("new_session") {
 		v.NewSession = readFanoutNewSession(r.object("new_session", r.fields["new_session"]))
+	}
+	if r.has("owes_since") {
+		v.OwesSince = r.integerWithin("owes_since", 1, JSONSequenceMax)
 	}
 	return v
 }
@@ -741,6 +788,9 @@ func writeFanoutBehind(v *FanoutBehind) []byte {
 	o.text("reason", v.Reason)
 	if v.NewSession != nil {
 		o.raw("new_session", writeFanoutNewSession(v.NewSession))
+	}
+	if v.OwesSince != 0 {
+		o.number("owes_since", v.OwesSince)
 	}
 	return o.bytes()
 }

@@ -138,8 +138,11 @@ function conditions(
   standing: Standing,
   side: "read" | "write"
 ): { readonly allowed: string; readonly required: string } {
-  const { field, gate, unless, optionalWith, absentWith, onlyWith } = standing;
-  const open = gate === undefined ? [] : [`v.${gate.go} > 0`];
+  const { field, gate, beside, unless, optionalWith, absentWith, onlyWith } = standing;
+  const open = [
+    ...(gate === undefined ? [] : [`v.${gate.go} > 0`]),
+    ...(beside === undefined ? [] : [nonZero(forms, beside)]),
+  ];
   const unblocked: string[] = [];
   if (unless !== undefined) unblocked.push(isZero(forms, unless));
   const holds = (word: FormField, holding: string, not: boolean): string =>
@@ -189,6 +192,8 @@ function readExpression(field: FormField): string {
       return `r.matching(${k}, isPriorID, "a random id or empty")`;
     case "digest":
       return `r.digest(${k})`;
+    case "checksum":
+      return `r.matching(${k}, isChecksum, "a checksum")`;
     case "text":
       return `r.text(${k}, ${bound(field)}, true)`;
     case "list":
@@ -229,6 +234,10 @@ function readStatement(forms: Forms, standing: Standing): string {
   if (standing.zeroUnless !== undefined)
     checks.push(
       `if v.${standing.zeroUnless.go} == "" && ${value} != 0 { r.fail("%s is not 0 while %s is empty", ${k}, ${JSON.stringify(standing.zeroUnless.name)}) }`
+    );
+  if (standing.notAbove !== undefined)
+    checks.push(
+      `if ${value} > v.${standing.notAbove.go} { r.fail("%s is above %s", ${k}, ${JSON.stringify(standing.notAbove.name)}) }`
     );
   let assign: string;
   if (isForm(forms, field) && field.exactly !== undefined) {
@@ -271,7 +280,9 @@ export function goPlainText(field: FormField, value: string): string {
     case "id":
     case "prior_id":
     case "digest":
+    case "checksum":
     case "word":
+    case "subject":
     case "project":
     case "project_key":
       return value;

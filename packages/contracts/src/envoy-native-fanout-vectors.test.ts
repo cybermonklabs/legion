@@ -169,6 +169,8 @@ const ZERO_ALLOWED = [
   "FanoutRow change",
   "FanoutRow steps.0",
   "FanoutPlace log_seq",
+  "FanoutPlace look_seq",
+  "FanoutPlace look_at",
   "FanoutPlace began.log_seq",
   "FanoutPlace mailbox_seq",
   "FanoutPlace named_seq",
