@@ -33,11 +33,6 @@ export type WaitingIssue = Pick<
   "artifacts" | "key" | "primary_artifact_id" | "project" | "verification_artifact_id"
 >;
 
-export interface NodeStateRead {
-  readonly id: string;
-  readonly state: string;
-}
-
 export interface WaitingReads {
   readonly viewer: string | undefined;
   readonly issue: WaitingIssue | undefined;
@@ -46,7 +41,6 @@ export interface WaitingReads {
   readonly changes: readonly ChangeComment[] | undefined;
   readonly coverage: IssueCoverage | undefined;
   readonly replies: Pick<MyRepliesResponse, "rows"> | undefined;
-  readonly nodes?: readonly NodeStateRead[];
 }
 
 type IssueDocument = NonNullable<IssueDetails["artifacts"]>[number];
@@ -99,12 +93,8 @@ export function readersTurn(
 export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const { viewer, issue } = reads;
   if (viewer === undefined) return [];
-  const overtaken = new Set(
-    (reads.nodes ?? []).filter((node) => node.state === "overtaken").map((node) => node.id)
-  );
-
   const readersAsks = readersTurn(
-    (reads.asks ?? []).filter((ask) => ask.state === "open" && !overtaken.has(ask.id)),
+    (reads.asks ?? []).filter((ask) => ask.state === "open"),
     viewer
   );
   const askTime = (ask: IssueAskRow) =>
@@ -160,7 +150,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
         const node = decision.node.id;
         return inReviewList(decision, isStatement, changed.has(decision.ref)) &&
-          !overtaken.has(node)
+          decision.state !== "overtaken"
           ? [
               {
                 at: newest([

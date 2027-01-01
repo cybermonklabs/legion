@@ -601,10 +601,7 @@ test("the header's count is the length of Dashboard's list at every state", asyn
   }
 });
 
-test("two documents that each hold a decision with one block id: both counts and the walk meet each once", async () => {
-  const user = userEvent.setup();
-  const store = six();
-  const length = keysOf(store).length + 1;
+function otherDocumentsD1(store: Store): { held: DecisionEntry; again: DecisionEntry } {
   const held = itemsOf(store).find((item) => item.kind === "decision");
   const other = store.issue.artifacts?.find(
     (one) => one.id === store.issue.verification_artifact_id
@@ -619,7 +616,34 @@ test("two documents that each hold a decision with one block id: both counts and
     node: { id: node, kind: "block" },
     ref: `${ref}#b-${block}`,
   };
+  return { again, held: held.decision };
+}
+
+test("two documents that each hold a decision with one block id: both counts and the walk meet each once", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const length = keysOf(store).length + 1;
+  const { again } = otherDocumentsD1(store);
   store.decisions = { ...store.decisions, entries: [...(store.decisions.entries ?? []), again] };
+  const view = drawPage(CONVERSATION, store);
+  try {
+    await expectCounts(length, { list: false });
+    await walk(user, keysOf(store), length + 1);
+    await expectCounts(length);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("of two documents' d1, the one whose decisions read says overtaken leaves both counts and the walk", async () => {
+  const user = userEvent.setup();
+  const store = six();
+  const length = keysOf(store).length;
+  const { again, held } = otherDocumentsD1(store);
+  const entries = (store.decisions.entries ?? []).map((entry) =>
+    entry.node.id === held.node.id ? { ...entry, state: "overtaken" as const } : entry
+  );
+  store.decisions = { ...store.decisions, entries: [...entries, again] };
   const view = drawPage(CONVERSATION, store);
   try {
     await expectCounts(length, { list: false });

@@ -18,7 +18,6 @@ import decisionsBody from "./fixtures/decisions.json";
 import issueBody from "./fixtures/issue.json";
 import myRepliesBody from "./fixtures/my-replies.json";
 import {
-  type NodeStateRead,
   requestedDocument,
   type WaitingIssue,
   type WaitingReads,
@@ -354,28 +353,25 @@ describe("the item table", () => {
     ]);
   });
 
-  test("V1: an open ask whose node in ?view=decisions reads overtaken is none", () => {
-    const node = (state: string): NodeStateRead => ({ id: BY_OPTION.id, state });
-    expect(drawn({ asks: [BY_OPTION], nodes: [node("overtaken")] })).toEqual([]);
-    expect(drawn({ asks: [BY_OPTION], nodes: [node("live")] })).toEqual([
-      `question-${BY_OPTION.id}`,
-    ]);
+  test("V2: a decision to review whose entry reads overtaken is none, though it still waits for review", () => {
+    const first = (state: DecisionEntry["state"]) => ({
+      ...DECISIONS,
+      entries: [{ ...FIRST, state }],
+    });
+    expect(FIRST.waiting_review).toBe(true);
+    expect(drawn({ decisions: first("overtaken") })).toEqual([]);
+    expect(drawn({ decisions: first("live") })).toEqual([`decision-${FIRST.node.id}`]);
   });
 
-  test("V2: a decision to review whose node reads overtaken is none", () => {
-    const node = (state: string): NodeStateRead => ({ id: FIRST.node.id, state });
-    const first = { ...DECISIONS, entries: [FIRST] };
-    expect(drawn({ decisions: first, nodes: [node("overtaken")] })).toEqual([]);
-    expect(drawn({ decisions: first, nodes: [node("live")] })).toEqual([
-      `decision-${FIRST.node.id}`,
+  test("V3: one document's overtaken d1 leaves the other document's d1 waiting", () => {
+    const over = (entry: DecisionEntry): DecisionEntry => ({ ...entry, state: "overtaken" });
+    const decisions = (entries: DecisionEntry[]) => ({ ...DECISIONS, entries });
+    expect(drawn({ decisions: decisions([over(ALPHA), BETA]) })).toEqual([
+      `decision-${BETA.node.id}`,
     ]);
-  });
-
-  test("V3: an overtaken read of one document's d1 leaves the other document's d1 waiting", () => {
-    const decisions = { ...DECISIONS, entries: [ALPHA, BETA] };
-    const over = ({ node }: DecisionEntry): NodeStateRead => ({ id: node.id, state: "overtaken" });
-    expect(drawn({ decisions, nodes: [over(ALPHA)] })).toEqual([`decision-${BETA.node.id}`]);
-    expect(drawn({ decisions, nodes: [over(BETA)] })).toEqual([`decision-${ALPHA.node.id}`]);
+    expect(drawn({ decisions: decisions([ALPHA, over(BETA)]) })).toEqual([
+      `decision-${ALPHA.node.id}`,
+    ]);
   });
 
   test("N1: items of each kind at different times stand newest first", () => {
