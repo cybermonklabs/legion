@@ -241,11 +241,11 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 		})
 	}
 	events := deliveredEvents()
-	approvedStored, approvedDelivered := stored(), len(events)
-	if err != nil || status != http.StatusOK || event == "" || sent.sends != 1 || approvedStored != 1 || approvedDelivered != 1 || events[event] == 0 {
-		t.Fatalf("the listener did not take the message once: send failed %t with HTTP %d, event named %t, client sends %d, stored %d, delivered events %d (frames %d); "+
-			"want HTTP 200 for one send, one stored message, and only its event delivered",
-			err != nil, status, event != "", sent.sends, approvedStored, approvedDelivered, recipient.Frames())
+	approvedStored, approvedDelivered, approvedFrames := stored(), len(events), taken
+	if err != nil || status != http.StatusOK || event == "" || sent.sends != 1 || approvedStored != 1 || approvedDelivered != 1 || events[event] != 1 {
+		t.Fatalf("the listener did not take the message once: send failed %t with HTTP %d, event named %t, client sends %d, stored %d, delivered events %d, frames of the sent event %d (frames %d); "+
+			"want HTTP 200 for one send, one stored message, and one frame, of its event",
+			err != nil, status, event != "", sent.sends, approvedStored, approvedDelivered, events[event], approvedFrames)
 	}
 	if sent.exchanges != 1 || sent.exchangeCredentials != 1 || sent.refreshes != 0 || sent.otherTokenRequests != 0 {
 		t.Fatalf("the approved login's send made client token requests %+v, want one exchange that yields a credential and no refresh", sent)
@@ -270,12 +270,18 @@ func TestTheGoClientTradesADeviceLoginAndSendsOnceUntilTheLoginIsRevoked(t *test
 			"want the final ended-login refusal after at most one refused exchange and one refused refresh (at least one of them), no grant, no send, and nothing new stored or delivered",
 			err != nil, status, ended, final, after, newStored, newDelivered)
 	}
+	if finalFrames := events[event]; finalFrames != 1 || taken != approvedFrames {
+		t.Fatalf("the listener did not take the message once: by the test's end the recipient took %d frames of the sent event and %d frames in all, want one of each",
+			finalFrames, taken)
+	}
 	step("C_DEVICE_LOGIN_STAND_DONE wrong_code_token_posts=%d wrong_code_grants=%d wrong_code_sends=%d wrong_code_stored=%d wrong_code_delivered=%d "+
 		"approved_token_posts=%d approved_grants=%d approved_sends=%d approved_stored=%d approved_delivered_events=%d "+
-		"revoked_exchanges=%d revoked_refreshes=%d revoked_grants=%d revoked_sends=%d revoked_new_stored=%d revoked_new_delivered_events=%d ended_login=%t final_refusal=%t",
+		"revoked_exchanges=%d revoked_refreshes=%d revoked_grants=%d revoked_sends=%d revoked_new_stored=%d revoked_new_delivered_events=%d ended_login=%t final_refusal=%t "+
+		"sent_event_frames_at_end=%d frames_at_end=%d",
 		wrongSent.tokenPosts(), wrongSent.grants(), wrongSent.sends, wrongStored, wrongDelivered,
 		sent.tokenPosts(), sent.grants(), sent.sends, approvedStored, approvedDelivered,
-		after.exchanges, after.refreshes, after.grants(), after.sends, newStored, newDelivered, ended, final)
+		after.exchanges, after.refreshes, after.grants(), after.sends, newStored, newDelivered, ended, final,
+		events[event], taken)
 }
 
 type standCounts struct {
