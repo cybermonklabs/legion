@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const (
-	beforeRefsGrammar      = 20261101183525
-	lastRefsGrammarTrigger = 20261103205041
-)
-
 type owedSource struct{ kind, id string }
 
 func readOwedIn(t *testing.T, store *Store, queue string) map[owedSource]time.Time {
@@ -64,17 +59,6 @@ func (f refsGrammarFixture) twin() owedSource { return owedSource{"comment", f.m
 
 func (f refsGrammarFixture) directTwin() owedSource { return owedSource{"comment", f.direct} }
 
-func migrateAndCopy(t *testing.T, store *Store) {
-	t.Helper()
-	ctx := context.Background()
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	if _, err := CopyMovedPosts(ctx, store.Pool, MovedPostsCopy{}); err != nil {
-		t.Fatalf("copy the moved posts: %v", err)
-	}
-}
-
 func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 	t.Helper()
 	seedBlockIndexIssue(t, store)
@@ -110,50 +94,6 @@ func writeRefsGrammarFixture(t *testing.T, store *Store) refsGrammarFixture {
 		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'CORE-1?', 'session:s1')
 		returning id::text`)
 	return fixture
-}
-
-func TestTheRefsGrammarSeedOwesTextStoredBeforeIt(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, beforeRefsGrammar)
-	fixture := writeRefsGrammarFixture(t, store)
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateAndCopy(t, store)
-
-	assertOwedIn(t, store, "refs_grammar_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"scope", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
-}
-
-func TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
-	t.Parallel()
-	store := openMigratedTestStore(t, lastRefsGrammarTrigger)
-	fixture := writeRefsGrammarFixture(t, store)
-	owed := readOwedIn(t, store, "refs_grammar_owed")
-	enqueued, ok := owed[owedSource{"comment", fixture.comment}]
-	if !ok {
-		t.Fatalf("the triggers owed %v, want the comment among them", owed)
-	}
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	migrateAndCopy(t, store)
-
-	after := assertOwedIn(t, store, "refs_grammar_owed",
-		owedSource{"artifact", fixture.document},
-		owedSource{"scope", fixture.document},
-		owedSource{"ask", fixture.ask},
-		owedSource{"comment", fixture.comment},
-		owedSource{"message", fixture.message},
-		fixture.twin(),
-		fixture.directTwin())
-	if at := after[owedSource{"comment", fixture.comment}]; !at.Equal(enqueued) {
-		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's %v", at, enqueued)
-	}
 }
 
 func TestTheRefsGrammarTriggersOweWhatAnyBuildWrites(t *testing.T) {

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --previous-release --resolve-tag\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --listener | --gotags <tags>] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --listener --out <dir>\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --previous-release --resolve-tag\n       %s --commit <sha> --archive <tar> [--node-modules <tar>] [--web-only | --listener] --out <dir> [--receipt <file>]\n       %s --commit <sha|tag> --listener --out <dir>\n       %s --commit <sha|tag> --repo <git-dir> --web-only --out <dir> [--receipt <file>]\n' "$0" "$0" "$0" "$0" "$0" >&2
   exit 2
 }
 
@@ -67,7 +67,6 @@ listener=
 repo=
 archive=
 node_modules=
-gotags=
 out=
 receipt=
 while (($# > 0)); do
@@ -112,11 +111,6 @@ while (($# > 0)); do
     node_modules=$2
     shift 2
     ;;
-  --gotags)
-    (($# >= 2)) && [[ -n "$2" ]] || usage
-    gotags=$2
-    shift 2
-    ;;
   --out)
     (($# >= 2)) || usage
     out=$2
@@ -141,9 +135,8 @@ done
 [[ -z "$resolve" || -z "$receipt" ]] || usage
 [[ -z "$resolve" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$node_modules" ]] || usage
-[[ -z "$gotags" || -n "$archive" && -z "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$archive" ]] || usage
-[[ -z "$listener" || -z "$web_only$repo$receipt$gotags" ]] || usage
+[[ -z "$listener" || -z "$web_only$repo$receipt" ]] || usage
 
 required=()
 [[ -n "$archive" && ( -n "$node_modules" || -n "$listener" ) ]] || required+=(git)
@@ -255,7 +248,7 @@ else
     bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
     (cd -- "$src/packages/envoy" &&
-      GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags "testhooks${gotags:+,$gotags}" -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
+      GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
       fail "go build ./cmd/dispatch of $sha failed."
 
     readonly dispatch_dir=$src/packages/envoy/internal/dispatch

@@ -20,8 +20,8 @@ func TestMain(m *testing.M) {
 }
 
 const (
-	middleVersion = 136
-	middleMissing = "migration 0136_dashboard_assets"
+	middleVersion = 20261223213700
+	middleMissing = "migration 20261223213700_issues_project_status"
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noWriters     = "delete from release_pass_receipts where pass = 'moved-post-writers-copy'"
@@ -36,7 +36,7 @@ var readinessCases = []struct {
 	{name: "moved posts copy record absent", change: `drop table moved_posts_copy`, missing: "pass moved-posts-copy"},
 	{name: "moved posts copy past its last batch and not marked", change: `update moved_posts_copy set step = '', cursor = null, done = false`,
 		copy: true, missing: "pass moved-posts-copy"},
-	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 136`, missing: middleMissing},
+	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 20261223213700`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
 	{name: "moved post writers receipt absent", change: noWriters, missing: "pass moved-post-writers-copy"},
 	{name: "moved post writers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'moved-post-writers-copy'`, missing: "pass moved-post-writers-copy"},
@@ -69,6 +69,12 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
 		requireMissing(t, database, build, "pass moved-post-writers-copy", "pass parent-status-repair")
+	})
+	t.Run("migration that the baseline covers unrecorded", func(t *testing.T) {
+		t.Parallel()
+		database, build := readyBuild(t)
+		exec(t, database, `delete from schema_migrations where version = 20261211125128`)
+		requireMissing(t, database, build, "migration 20261211125128")
 	})
 	for _, tc := range readinessCases {
 		t.Run(tc.name, func(t *testing.T) {

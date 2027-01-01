@@ -4,6 +4,7 @@ runner=$PWD/packages/envoy-client/scripts/release-one-stack-run.sh
 work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/release-one-stack-run.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 unset DISPATCH_RELEASE_ONE_BASE_BUILD RELEASE_ONE_BASE_RUNFILE
+unset DISPATCH_COVERED_MIGRATIONS_BUILD COVERED_MIGRATIONS_RUNFILE BUN_RUNNER_RUNFILE_ONLY_COVERED_MIGRATIONS
 unset RELEASE_ONE_WEB_DIST
 unset RELEASE_ONE_CLAUDE_PLUGIN RELEASE_ONE_CLAUDE_PLUGIN_RUNFILE
 unset BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE
@@ -19,6 +20,7 @@ cat > "$work/bin/bun" <<'SCRIPT'
 #!/usr/bin/env bash
 printf '%s\n' "$@" > "$BUN_CALLS"
 printf '%s\n' "${DISPATCH_BASE_BINARY:-}" > "$BUN_BASE"
+printf '%s\n' "${DISPATCH_COVERED_MIGRATIONS_BINARY:-}" > "$BUN_COVERED"
 printf '%s\n' "${DISPATCH_RELEASE_ONE_WEB_DIST:-}" > "$BUN_WEB"
 printf '%s\n' "${RELEASE_ONE_CLAUDE_PLUGIN:-}" > "$BUN_PLUGIN"
 printf '%s\n' "${DISPATCH_E2E_CHROMIUM_NETLINK:-}" > "$BUN_NETLINK"
@@ -26,7 +28,7 @@ SCRIPT
 chmod +x "$work/bin/bun"
 export PATH="$work/bin:$PATH" BUN_CALLS="$work/bun-calls" BUN_BASE="$work/bun-base"
 export BUN_WEB="$work/bun-web" BUN_PLUGIN="$work/bun-plugin"
-export BUN_NETLINK="$work/bun-netlink"
+export BUN_NETLINK="$work/bun-netlink" BUN_COVERED="$work/bun-covered"
 export TEST_TMPDIR="$work/tmp" TEST_SRCDIR="$work/runfiles"
 lane=src/__tests__/release-one-stack/direct.live.test.ts
 
@@ -54,6 +56,13 @@ refused() {
 base "$work/at-pin" "$pin"
 base "$work/at-other" "$other"
 base "$TEST_SRCDIR/_main/base" "$pin"
+base "$TEST_SRCDIR/_main/covered" "$other"
+
+DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-pin" refused 'a missing covered-migrations source' COVERED_MIGRATIONS_RUNFILE run
+mkdir "$work/no-binary"
+DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-pin" DISPATCH_COVERED_MIGRATIONS_BUILD="$work/no-binary" \
+  refused 'a covered-migrations build without its binary' "$work/no-binary holds no executable envoy-dispatch" run
+export BUN_RUNNER_RUNFILE_ONLY_COVERED_MIGRATIONS=_main/covered
 
 DISPATCH_RELEASE_ONE_BASE_BUILD="$work/at-pin" run -t 'one row' > "$work/at-pin.out" 2>&1 ||
   fail "a base at the pin was refused: $(cat "$work/at-pin.out")"
@@ -83,7 +92,8 @@ export BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CLAUDE_PLUGIN=_main/claude-plugin
 export BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CHROMIUM_NETLINK=_main/chromium-netlink.so
 run > "$work/runfile-only.out" 2>&1 || fail "runfile-only builds were refused: $(cat "$work/runfile-only.out")"
 expect_file "$BUN_BASE" "$TEST_SRCDIR/_main/base/envoy-dispatch"
+expect_file "$BUN_COVERED" "$TEST_SRCDIR/_main/covered/envoy-dispatch"
 expect_file "$BUN_WEB" "$TEST_SRCDIR/_main/web"
 expect_file "$BUN_PLUGIN" "$TEST_SRCDIR/_main/claude-plugin"
 expect_file "$BUN_NETLINK" "$TEST_SRCDIR/_main/chromium-netlink.so"
-echo "PASS: runfile-only base, web, Claude plugin and Chromium library paths reach Bun"
+echo "PASS: runfile-only base, covered migrations, web, Claude plugin and Chromium library paths reach Bun"

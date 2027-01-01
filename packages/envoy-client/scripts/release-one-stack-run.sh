@@ -41,6 +41,13 @@ if [[ ! -x "$dir/envoy-dispatch" ]]; then
 fi
 export DISPATCH_BASE_BINARY="$dir/envoy-dispatch"
 
+covered=$(build_directory DISPATCH_COVERED_MIGRATIONS_BUILD COVERED_MIGRATIONS_RUNFILE BUN_RUNNER_RUNFILE_ONLY_COVERED_MIGRATIONS)
+if [[ ! -x "$covered/envoy-dispatch" ]]; then
+  echo "release-one-stack-run.sh: the covered-migrations build $covered holds no executable envoy-dispatch" >&2
+  exit 1
+fi
+export DISPATCH_COVERED_MIGRATIONS_BINARY="$covered/envoy-dispatch"
+
 web=${RELEASE_ONE_WEB_DIST:-${BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST:-}}
 if [[ -n "$web" ]]; then
   export DISPATCH_RELEASE_ONE_WEB_DIST="${TEST_SRCDIR:?RELEASE_ONE_WEB_DIST is read under TEST_SRCDIR}/$web"
