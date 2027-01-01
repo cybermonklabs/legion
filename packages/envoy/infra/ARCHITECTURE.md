@@ -67,6 +67,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could stop what runs in the cluster and none of its inputs shows it.
   It asks in a preview too, once the preview knows the kubeconfig, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
   `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
+  The hook of `gcp/clusteredhub_proofs.go` is the second case, and asks in an update alone: Pulumi runs no hook in a preview.
+  It needs `update` on the ConfigMap of the proof too, because no proof may stand while a server changes.
 
 - A kubeconfig that `gcp:Dispatch` renders, or that `gcp:ClusteredNatsHub` renders from `gkeCluster`, reaches the component's Kubernetes provider plain (`pulumi.Unsecret`), also where the CA certificate came as a secret.
   A preview's event log writes a secret provider input as `[secret]`, so a reader of the log, such as a check that names the cluster that a refused Kubernetes write goes to, can read only a plain kubeconfig.
@@ -118,7 +120,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Except in a hold that is `held`, it also refuses while an old client is left.
   A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
 
-- The provider's account gate compares after the hub's StatefulSet is written, and the hub component takes the proofs away before that write, by a resource hook.
+- The provider's account gate compares after the hub's StatefulSet is written, and the hub component takes the proof away before that write, by a resource hook.
   A resource before the StatefulSet could not do it: it would run in each update, also in one that changes no server, and the proof would be gone with nothing to compare.
   The hook does not run where Pulumi writes nothing, and its failure stops the write.
   The gate's state is the StatefulSet's UID and generation at the last pass, not a hash of the template, because a template that comes back after another one is a new generation, and a server can still run what was between.

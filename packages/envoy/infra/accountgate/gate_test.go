@@ -128,18 +128,31 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 	s.requireNothing(second)
 }
 
+// The first deploy of a hub that starts with accounts goes through. The cluster holds nothing of the hub
+// before it, and it makes the servers and the empty ConfigMap of the proof. The next one compares nothing.
+func TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough(t *testing.T) {
+	t.Parallel()
+	bare := accountgatetest.NewKube(t)
+	require.NoError(t, accountgate.Withdraw(testwait.Context(t), bare.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+	s := newStack(t)
+	s.SetProofs(accountgatetest.Namespace, nil)
+	text := s.File(accountgatetest.Accounts)
+	require.NoError(t, s.gate(text, 0))
+	require.Equal(t, 1, s.Jobs())
+	require.Equal(t, map[string]string{natsproof.LayoutKey: s.Digest(text)}, s.Proofs(accountgatetest.Namespace))
+	s.requireNothing(text)
+}
+
 // The StatefulSet's change alone makes a deploy compare, though the proof fits: a proof that a transform
 // without the hook left, that stood while a person restarted the servers, or that another program wrote. The
-// first two look the same, and a line names both. The key of the kinds goes with the proof. A StatefulSet that
+// first two look the same, and a line names both. A StatefulSet that
 // somebody deleted and made again counts as changed too: it can have the generation of the first one.
 func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
 	text := s.File(accountgatetest.Accounts)
 	s.requireCompared(text)
-	s.SetProof(natsproof.ApartKey, "example")
 	s.requireNothing(text)
-	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.Roll(text, 0)
 	require.NoError(t, s.gate(text, 0))
@@ -147,7 +160,6 @@ func TestAccountGateCompareRunsWhereAProofOutlivedAChangeOfTheServers(t *testing
 	require.Len(t, s.lines, 2)
 	require.Contains(t, s.lines[0], "transform")
 	require.Contains(t, s.lines[0], "outside")
-	require.NotContains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.last = accountgate.Passed{}
 	s.requireCompared(text)
@@ -168,7 +180,6 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
 	s.requireCompared(text)
 	s.requireCompared(text)
-	s.SetProof(natsproof.ApartKey, "example")
 	s.storesJob("first", "")
 	s.requireCompared(text)
 	s.storesJob("first", batchv1.JobFailed)
@@ -189,8 +200,27 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 	s.storesJob("second", batchv1.JobComplete)
 	s.requireCompared(text)
 	s.requireNothing(text)
-	require.Contains(t, s.Proofs(accountgatetest.Namespace), natsproof.ApartKey)
 
 	s.Refuse("GET", "jobs", accountgatetest.Namespace, s.stores.Name, 403)
 	require.ErrorContains(t, s.gate(text, 0), s.stores.Name)
+}
+
+// A deploy that was killed after its comparison had passed and before Pulumi saved the gate's state leaves a
+// proof that the state does not know, though the StatefulSet and the Job that makes stores are the state's.
+// The way back compares, since that proof is of the comparison before another Job.
+func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	s.storesJob("first", batchv1.JobComplete)
+	s.requireCompared(text)
+	s.requireNothing(text)
+	saved := s.last
+
+	s.stores.Hash = "second"
+	s.requireCompared(text)
+	s.last, s.stores.Hash = saved, "first"
+	s.requireCompared(text)
+	s.requireNothing(text)
 }

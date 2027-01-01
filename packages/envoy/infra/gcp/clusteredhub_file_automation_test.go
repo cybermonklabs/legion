@@ -436,7 +436,7 @@ func before(t *testing.T, writes []string, first, second string) {
 // ordinary deploy. A's object stands from its first deploy, or somebody has deleted it. The pod template
 // of A is the same each time, so a server that runs A does not restart for it. Pulumi deletes no file. A
 // partition that the stack sets on the StatefulSet holds in the first roll and in each later one. Each of
-// these deploys takes the proofs of the accounts away before it writes the StatefulSet. The old
+// these deploys takes the proof of the accounts away before it writes the StatefulSet. The old
 // place keeps its data from before the first accounts, through a changed value of the chart too.
 //
 // Where the object of the file in use is gone, a deploy alone does not bring it back. A refresh and a deploy
@@ -511,6 +511,12 @@ func hubFileForwardBackAndForwardAgain(t *testing.T, plugins string) {
 		}
 		files[step.file] = configMap
 	}
+	h.partition++
+	h.proofs(map[string]any{natsproof.LayoutKey: "example"})
+	_, _, writes = h.deploy(h.args)
+	before(t, writes, proofsPath, statefulSetPath)
+	require.Empty(t, h.api.data(proofsPath), "a deploy that changes the partition alone takes the proof away too")
+	require.Equal(t, templates["example.a"], h.api.held(statefulSetPath)["spec"].(map[string]any)["template"])
 	require.NotEqual(t, files["example.a"], files["example.b"])
 	for _, file := range files {
 		require.NotEmpty(t, h.api.data(file), "the object of each text stays")

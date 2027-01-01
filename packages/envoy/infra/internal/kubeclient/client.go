@@ -41,6 +41,15 @@ func WithoutAddress(err error) error {
 	return err
 }
 
+// StatefulSet is the StatefulSet namespace/name. An error names it.
+func StatefulSet(ctx context.Context, client kubernetes.Interface, namespace, name string) (*appsv1.StatefulSet, error) {
+	held, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("the StatefulSet %s/%s: %w", namespace, name, WithoutAddress(err))
+	}
+	return held, nil
+}
+
 // DeclaredRange is the range of ordinals that a StatefulSet declares: count servers, from first on. It
 // is the one server 0 where the StatefulSet gives neither.
 func DeclaredRange(held *appsv1.StatefulSet) (first, count int) {

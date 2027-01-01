@@ -64,7 +64,7 @@ func withHubHooks(t *testing.T, args *gcp.ClusteredNatsHubArgs, use func(hooks *
 	require.True(t, used, "the hub registered its chart")
 }
 
-// The hub's StatefulSet has a hook that takes both proofs away before each create and each update of it,
+// The hub's StatefulSet has a hook that takes the proof away before each create and each update of it,
 // and no other object of the chart has one. A transform of the stack that passes the options on keeps it.
 // Where the ConfigMap cannot be written, the hook fails, and the deploy with it, before the write.
 func TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten(t *testing.T) {
@@ -77,7 +77,7 @@ func TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten(t *te
 			withHubHooks(t, args, func(hooks *pulumi.ResourceHookBinding) {
 				hook := hooks.BeforeUpdate[0]
 				require.NoError(t, hook.Callback(&pulumi.ResourceHookArgs{}), "a hub without the ConfigMap")
-				proofs := map[string]string{natsproof.LayoutKey: "example", natsproof.ApartKey: "example", "other": "kept"}
+				proofs := map[string]string{natsproof.LayoutKey: "example", "other": "kept"}
 				kube.SetProofs(hubNamespace, proofs)
 				require.NoError(t, hook.Callback(&pulumi.ResourceHookArgs{}))
 				require.Equal(t, map[string]string{"other": "kept"}, kube.Proofs(hubNamespace))

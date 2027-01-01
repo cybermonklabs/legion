@@ -18,7 +18,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natsproof"
 )
 
 const (
@@ -44,11 +44,12 @@ const (
 	Service      = "example-hub-service"
 	JobNamespace = "example-census"
 	JobAccount   = "example-census"
-	Image        = "example.invalid/envoy@sha256:example"
+	Image        = "example.invalid/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	natsConfAnnotation = "example.org/nats-conf"
 	natsConf           = "include ./auth.conf\n"
 	monitorPort        = "8222"
+	commandLimit       = "1m"
 	routePort          = "6222"
 )
 
@@ -80,11 +81,13 @@ const Accounts = `  EXAMPLE_A {
 // Hub is a hub that runs. Each of its servers has one client, whose name holds a project and a machine. A
 // client whose connection a reload closes stays away: nats-server reads what a client said in its CONNECT
 // with no lock while it reloads, and another server can reload just then. BeforeJob runs as the
-// comparison's Job, before its command, and can print what the Job prints.
+// comparison's Job, before its command, and can print what the Job prints. Where Readings is not 0, the command
+// ends as at its limit when it begins one reading of the servers more: so a test of what never comes right
+// waits for no clock.
 type Hub struct {
 	*Kube
-	Limit     time.Duration
 	BeforeJob func(job *batchv1.Job, output io.Writer)
+	Readings  int
 
 	t       testing.TB
 	seed    string
@@ -105,7 +108,7 @@ type member struct {
 // reload puts them: the server sorts that list in place, also while it still connects a route.
 func Start(t testing.TB) *Hub {
 	t.Helper()
-	h := &Hub{Kube: NewKube(t), Limit: time.Minute, t: t}
+	h := &Hub{Kube: NewKube(t), t: t}
 	h.seed, h.user = testnats.User(t)
 	h.kubelet = func(ctx context.Context, job *batchv1.Job, output io.Writer) int {
 		h.jobs++
@@ -118,8 +121,7 @@ func Start(t testing.TB) *Hub {
 		require.Equal(t, JobAccount, pod.ServiceAccountName)
 		require.Equal(t, Image, pod.Containers[0].Image)
 		require.Equal(t, []string{"envoy-infra", "accounts-compare"}, pod.Containers[0].Command[:2])
-		args := append(slices.Clone(pod.Containers[0].Command[2:]), "--timeout", h.Limit.String())
-		return accountgate.Command(ctx, args, output, output, h.OpenAsJob)
+		return h.Command(ctx, slices.Clone(pod.Containers[0].Command[2:]), output, output)
 	}
 	text := h.File(Accounts)
 	addresses := make([]corev1.EndpointAddress, len(Members))
@@ -134,6 +136,14 @@ func Start(t testing.TB) *Hub {
 	h.SetProofs(Namespace, map[string]string{"other": "kept"})
 	h.Roll(text, 0)
 	return h
+}
+
+// Command is the comparison's command with args as its Job runs it.
+func (h *Hub) Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	ctx, end := context.WithCancel(ctx)
+	defer end()
+	h.endAfter(h.Readings, end)
+	return accountgate.Command(ctx, append(args, "--timeout", commandLimit), stdout, stderr, h.OpenAsJob)
 }
 
 // OpenAsJob is the cluster as the comparison's Job sees it.
@@ -247,6 +257,23 @@ func (h *Hub) Restart(server int, text string) {
 	h.t.Helper()
 	m := h.members[server]
 	m.server, m.stop = testnats.StartOptions(h.t, h.options(m, text))
+}
+
+// LoseJetStream turns JetStream off in a server that runs, as the server itself does where its disk fails.
+func (h *Hub) LoseJetStream(server int) {
+	h.t.Helper()
+	require.NoError(h.t, h.members[server].server.DisableJetStream())
+}
+
+// RestartWithoutJetStream is Restart of a server whose file turns JetStream off from then on.
+func (h *Hub) RestartWithoutJetStream(server int, text string) {
+	h.t.Helper()
+	m := h.members[server]
+	head, tail, found := strings.Cut(m.head, "jetstream {")
+	require.True(h.t, found)
+	_, tail, _ = strings.Cut(tail, "\n")
+	m.head = head + tail
+	h.Restart(server, text)
 }
 
 // RestartLoading is Restart of a server that takes long to restore the stores of accounts, of which it
@@ -389,9 +416,10 @@ func (h *Hub) Roll(text string, partition int) {
 	}
 }
 
-// SetProof writes a key of natsproof.ProofsConfigMap, or takes it out where value is "".
+// SetProof writes a key of natsproof.ProofsConfigMap, or takes it out where value is "". The mark of the
+// last run stays.
 func (h *Hub) SetProof(key, value string) {
-	held := h.Proofs(Namespace)
+	held := read[corev1.ConfigMap](h.Kube, "configmaps", Namespace, natsproof.ProofsConfigMap).Data
 	held[key] = value
 	if value == "" {
 		delete(held, key)
