@@ -627,10 +627,7 @@ console.log(JSON.stringify(answers));
     });
 
     test("dispatch results of a project that does not exist is refused", async () => {
-      const ran = await cli(
-        ["results", "--project", "NOPE", "--commit", commit("e")],
-        asSession()
-      );
+      const ran = await cli(["results", "--project", "NOPE", "--commit", commit("e")], asSession());
 
       refused(ran, "PROJECT_NOT_FOUND");
     });
