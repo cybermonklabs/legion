@@ -4,7 +4,12 @@ import { type To, useNavigate } from "react-router-dom";
 import type { DisplayTree } from "../../api/types";
 import { pageInkBg, pageStateText } from "../../theme/classes";
 import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
-import { drawnLine, firstLineOf, firstSentenceLength, LEADING_LABEL } from "../issue-page/first-line";
+import {
+  drawnLine,
+  firstLineOf,
+  firstSentenceLength,
+  LEADING_LABEL,
+} from "../issue-page/first-line";
 import { LineAct } from "../issue-page/LineAct";
 import { NodeGlyph } from "../issue-page/NodeGlyph";
 import { type LineNames, referenceStandIns } from "../issue-page/one-line";
@@ -68,7 +73,6 @@ export function IssueThreeThings({
               // biome-ignore lint/suspicious/noArrayIndexKey: a summary may say one sentence twice, and its place is what tells the two apart.
               key={`${index}:${sentence}`}
             >
-              {}
               {spec && index > 0 ? null : (
                 <span
                   aria-hidden="true"
@@ -126,7 +130,7 @@ function BriefRow({
         {label}
       </span>
       {children === undefined ? null : (
-        <span className="block min-w-0" data-brief-counts="" id={`${id}-counts`}>
+        <span className="block min-h-[1lh] min-w-0" data-brief-counts="" id={`${id}-counts`}>
           {children}
         </span>
       )}
@@ -155,9 +159,11 @@ function CheckCounts({ checks }: { checks: BriefCounts["checks"] }): ReactNode {
   if (checks === undefined) return <span {...pageChrome}>{EMPTY_STATE_LINES.verification}</span>;
   return (
     <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <span data-brief-total="">
-        <ChecksNumber count={checks.count} />
-      </span>
+      {checks.count === undefined ? null : (
+        <span data-brief-total="">
+          <ChecksNumber count={checks.count} />
+        </span>
+      )}
       {checks.states.map(({ count, state }) => (
         <span className="inline-flex items-center gap-1" data-brief-state={state} key={state}>
           <NodeGlyph

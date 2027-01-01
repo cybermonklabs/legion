@@ -43,6 +43,8 @@ import {
 } from "../../../theme/shell-classes";
 import { moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { ChecksNumber, IssueThreeThings } from "../../issue-summary/IssueThreeThings";
+import type { BriefCounts } from "../../issue-summary/in-short-counts";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
@@ -61,8 +63,6 @@ import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
 import { useDocumentStage } from "../document-stage";
 import { useSetFocusedNode } from "../focused-node";
-import { ChecksNumber, IssueThreeThings } from "../../issue-summary/IssueThreeThings";
-import type { BriefCounts } from "../../issue-summary/in-short-counts";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
 import { CLEARANCE, partToPlace, useHeldInRoom } from "../identity-block";
 import { presetPath } from "../issue-address";

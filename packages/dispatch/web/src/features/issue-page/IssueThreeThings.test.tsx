@@ -11,11 +11,11 @@ import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../.
 import type { Artifact, ArtifactBlock, IssueDetails, ReferenceTarget } from "../../api/types";
 import { pageStateText } from "../../theme/classes";
 import { blockWords } from "../decision-card/block-words";
+import { IssueThreeThings } from "../issue-summary/IssueThreeThings";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
-import { IssueThreeThings } from "../issue-summary/IssueThreeThings";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { briefCounts } from "./brief-counts";
 import { decisionsRead } from "./decisions-filter/decisions-fixtures";

@@ -24,6 +24,7 @@ import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrolls } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { InShortSection } from "../issue-summary/InShortSection";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { TreeRowWordsHeld } from "../refs/tree-row-words";
@@ -64,6 +65,7 @@ import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import { type TreeInShort, useTreeInShort } from "./tree-in-short";
 import {
   drawnItems,
   editedRow,
@@ -124,7 +126,14 @@ interface TreeTabProps {
 
 export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
   const reader = useQuery(whoAmIQuery()).data?.login;
-  return reader === undefined ? null : <ReadersTree key={reader} {...props} reader={reader} />;
+  const inShort = useTreeInShort(props.issueKey, props.visible ?? true);
+  return (
+    <div ref={inShort.setBox}>
+      {reader === undefined ? null : (
+        <ReadersTree key={reader} {...props} inShort={inShort} reader={reader} />
+      )}
+    </div>
+  );
 }
 
 function ReadersTree({
@@ -133,7 +142,8 @@ function ReadersTree({
   visible = true,
   target = null,
   reader,
-}: TreeTabProps & { readonly reader: string }): ReactNode {
+  inShort,
+}: TreeTabProps & { readonly inShort: TreeInShort; readonly reader: string }): ReactNode {
   const read = useConversationTree(issueKey, visible);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
@@ -409,7 +419,8 @@ function ReadersTree({
 
   const opened = useRef(false);
   useEffect(() => {
-    if (opened.current || read.loading || read.error !== null || read.first === undefined) return;
+    if (opened.current || read.loading || inShort.rowsHeld) return;
+    if (read.error !== null || read.first === undefined) return;
     opened.current = true;
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
@@ -431,6 +442,7 @@ function ReadersTree({
     read.error,
     read.first,
     read.loading,
+    inShort.rowsHeld,
     reader,
     target,
     tree,
@@ -1289,7 +1301,7 @@ function ReadersTree({
       />
     );
   }
-  if (read.loading) return null;
+  if (read.loading || inShort.rowsHeld) return null;
   const tabStop = selected !== null && itemOf.has(selected) ? selected : shown[0];
   const mapped = new Set(entries.map((entry) => entry.id));
   let current = items === drawn || zoom === null ? here : zoom;
@@ -1362,6 +1374,9 @@ function ReadersTree({
     return items;
   };
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
+  const { issue } = inShort.inShort;
+  const section =
+    issue === undefined ? null : <InShortSection inShort={inShort.inShort} issue={issue} />;
   return (
     <NoTooltips>
       <TreeRowWordsHeld words={rowWords}>
@@ -1378,14 +1393,22 @@ function ReadersTree({
                   className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3"
                   data-tree-map-pane=""
                 >
-                  <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
-                    {TREE_WORDS.contents}
-                  </h2>
-                  {map}
+                  {inShort.pane ? (
+                    <>
+                      {section === null ? null : <div className="-mx-3 -mt-3 mb-3">{section}</div>}
+                      <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
+                        {TREE_WORDS.contents}
+                      </h2>
+                      {map}
+                    </>
+                  ) : null}
                 </div>
               </aside>
               <div className={`@container/tree min-w-0 flex-1 ${READING_PAPER}`}>
                 <div className="py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
+                  {inShort.above && section !== null ? (
+                    <div className="-mt-3 mb-2 @min-[600px]/tab:hidden">{section}</div>
+                  ) : null}
                   {entries.length === 0 ? null : (
                     <div className="mb-2 @min-[600px]/tab:hidden">
                       <Collapsible label={TREE_WORDS.contents}>{map}</Collapsible>

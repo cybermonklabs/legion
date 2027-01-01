@@ -1,0 +1,283 @@
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http } from "msw";
+import type { ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+
+import { displayTree } from "../../__tests__/display-trees";
+import { answerRequests } from "../../__tests__/network";
+import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import type {
+  ArtifactBlock,
+  CheckBlock,
+  DisplayTree,
+  IssueDetails,
+  ReferenceTarget,
+} from "../../api/types";
+import { artifact, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { VERIFICATION_WORDS } from "../issue-page/page-words";
+import { check } from "../issue-page/verification-filter/verification-fixtures";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { ReferenceNamesProvider } from "../refs/reference-names";
+import { buildDispatchReference } from "../refs/routes";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import ConversationTreeTab from "./ConversationTreeTab";
+import type { ConversationNode, ConversationPage } from "./conversation-wire";
+import { conversationPage, IDS, KEY, treeNode } from "./tree-fixtures";
+import { IN_SHORT_WAIT_MS, treeChecks } from "./tree-in-short";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+afterEach(() => {
+  window.localStorage.clear();
+});
+
+const SENTENCES = ["What this is.", "Why it matters.", "What is different when done."];
+
+const SPEC = artifact("artifact-spec", "spec", true);
+
+const SUMMARY_REF = buildDispatchReference({
+  block: { id: "summary" },
+  key: KEY,
+  kind: "artifact",
+  slug: SPEC.slug,
+});
+
+function block(id: string, type: string): ArtifactBlock {
+  return {
+    attributes: [],
+    from: 0,
+    id,
+    references: { asks: 0, comments: 0 },
+    to: 1,
+    token: id,
+    type,
+  };
+}
+
+const requirement = treeNode({ id: IDS.r1, kind: "requirement", text: "The page draws a row." });
+const served = `dispatch://requirement/${IDS.r1}`;
+
+function checkNode(id: string, partial: Partial<ConversationNode> = {}): ConversationNode {
+  return treeNode({ id, kind: "check", serves: [served], text: `Check ${id}.`, ...partial });
+}
+
+interface Reads {
+  readonly blocks?: readonly ArtifactBlock[];
+  readonly checks?: readonly CheckBlock[];
+  readonly pages?: readonly ConversationPage[];
+  readonly pageHeld?: Promise<void>;
+  readonly summaryHeld?: Promise<void>;
+  readonly width?: number;
+}
+
+interface Tab {
+  readonly container: HTMLElement;
+  readonly treeReads: () => number;
+  readonly targetReads: () => number;
+}
+
+function Where(): ReactNode {
+  const { pathname, search } = useLocation();
+  return <output data-testid="where">{`${pathname}${search}`}</output>;
+}
+
+async function withTab(reads: Reads, body: (tab: Tab) => Promise<void>): Promise<void> {
+  const pages = reads.pages ?? [conversationPage([requirement, checkNode(IDS.c1)])];
+  const issue: IssueDetails = issueDetails();
+  const client = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueQuery(KEY).queryKey, issue);
+  answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+  let treeReads = 0;
+  let targetReads = 0;
+  const get = spyOn(api, "get").mockImplementation((async (
+    path: string,
+    _params: unknown,
+    query?: { cursor?: string }
+  ) => {
+    if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    treeReads += 1;
+    const at = query?.cursor === undefined ? 0 : Number(query.cursor);
+    if (at > 0) await reads.pageHeld;
+    return pages[at];
+  }) as never);
+  const blocks = spyOn(api, "getArtifactBlocks").mockImplementation(
+    (async () => reads.blocks ?? [block("summary", "callout"), block("r1", "requirement")]) as never
+  );
+  const results = spyOn(api, "getIssueResults").mockImplementation((async () => ({
+    checks: [...(reads.checks ?? [])],
+    issue: KEY,
+    verification_artifact_id: "artifact-verification",
+  })) as never);
+  const targets = spyOn(api, "getReferenceTargets").mockImplementation((async (
+    refs: readonly string[]
+  ) => {
+    targetReads += 1;
+    await reads.summaryHeld;
+    const summary = (ref: string): ReferenceTarget => ({
+      gone: false,
+      kind: "block",
+      name: SENTENCES.join(" "),
+      ref,
+      text_tree: displayTree(SENTENCES.join(" ")) as DisplayTree,
+    });
+    return { targets: refs.filter((ref) => ref === SUMMARY_REF).map(summary) };
+  }) as never);
+  const width =
+    reads.width === undefined
+      ? undefined
+      : spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+          new DOMRect(0, 0, reads.width, 800)
+        );
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${KEY}/conversation?conversation=tree`]}>
+      <QueryClientProvider client={client}>
+        <ReferenceNamesProvider>
+          <KeymapProvider>
+            <ConversationTreeTab isClosed={false} issueKey={KEY} />
+            <Where />
+          </KeymapProvider>
+        </ReferenceNamesProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await body({
+      container: view.container,
+      targetReads: () => targetReads,
+      treeReads: () => treeReads,
+    });
+  } finally {
+    view.unmount();
+    await act(() => Bun.sleep(0));
+    for (const spy of [get, blocks, results, targets, width]) spy?.mockRestore();
+  }
+}
+
+const rows = ({ container }: Tab) => container.querySelectorAll("[data-tree-row]");
+const sections = ({ container }: Tab) => [
+  ...container.querySelectorAll<HTMLElement>("[data-testid=issue-three-things]"),
+];
+const aboveRows = (tab: Tab) => sections(tab).find((section) => section.closest("aside") === null);
+const inPane = (tab: Tab) =>
+  sections(tab).find((section) => section.closest("[data-tree-map-pane]") !== null);
+const pane = ({ container }: Tab) => container.querySelector("[data-tree-map-pane]");
+const sentences = (section: HTMLElement | undefined) =>
+  [...(section?.querySelectorAll("li [data-author-text]") ?? [])].map((li) => li.textContent);
+const number = (section: HTMLElement | undefined) =>
+  section?.querySelector('[data-brief-row="verification"] [data-brief-total]')?.textContent ?? "";
+
+test("below 600 px the rows wait for In short, which then stands above them and in the pane with the summary's sentences", async () => {
+  const summary = Promise.withResolvers<void>();
+  await withTab({ summaryHeld: summary.promise }, async (tab) => {
+    await waitFor(() => expect(tab.targetReads()).toBe(1));
+    await act(() => Bun.sleep(IN_SHORT_WAIT_MS / 4));
+    expect(rows(tab), "a row is drawn before In short settles").toHaveLength(0);
+    await act(async () => summary.resolve());
+    await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0));
+    const above = aboveRows(tab);
+    expect(sentences(above)).toEqual(SENTENCES);
+    expect(sentences(inPane(tab))).toEqual(SENTENCES);
+    const outline = tab.container.querySelector("[role=tree]");
+    const before =
+      above !== undefined && outline !== null
+        ? above.compareDocumentPosition(outline) & Node.DOCUMENT_POSITION_FOLLOWING
+        : 0;
+    expect(before, "In short stands above the outline").not.toBe(0);
+  });
+});
+
+test("below 600 px the rows draw when In short has not settled 400 ms after the tree's read, and In short stays out above them", async () => {
+  const never = Promise.withResolvers<void>();
+  await withTab({ summaryHeld: never.promise }, async (tab) => {
+    await waitFor(() => expect(tab.targetReads()).toBe(1));
+    await act(() => Bun.sleep(IN_SHORT_WAIT_MS / 2));
+    expect(rows(tab), "a row is drawn before the wait is over").toHaveLength(0);
+    await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0), { timeout: 2000 });
+    expect(aboveRows(tab)).toBeUndefined();
+    expect(pane(tab)?.textContent).toBe("");
+  });
+});
+
+test("from 600 px the rows draw at once; the pane, In short over Contents, waits for In short", async () => {
+  const summary = Promise.withResolvers<void>();
+  await withTab({ summaryHeld: summary.promise, width: 800 }, async (tab) => {
+    await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0));
+    expect(pane(tab)?.textContent, "the pane draws before In short settles").toBe("");
+    await act(async () => summary.resolve());
+    await waitFor(() => expect(sentences(inPane(tab))).toEqual(SENTENCES));
+    expect(pane(tab)?.querySelector("[data-tree-map]")).not.toBeNull();
+    expect(aboveRows(tab), "In short is not drawn above rows already drawn").toBeUndefined();
+  });
+});
+
+test("a spec with no summary draws In short's heading and two rows, with no sentence", async () => {
+  await withTab({ blocks: [block("r1", "requirement")] }, async (tab) => {
+    await waitFor(() => expect(rows(tab).length).toBeGreaterThan(0));
+    const above = aboveRows(tab);
+    expect(above?.querySelector("ul")).toBeNull();
+    expect(above?.querySelectorAll("[data-brief-row]")).toHaveLength(2);
+    expect(tab.targetReads()).toBe(0);
+  });
+});
+
+test("In short's rows open the page's own Plan and Verification tabs, keeping the tree switch", async () => {
+  const user = userEvent.setup();
+  await withTab({}, async (tab) => {
+    await waitFor(() => expect(aboveRows(tab)).toBeDefined());
+    const where = () => screen.getByTestId("where").textContent;
+    const row = (filter: string) => {
+      const found = within(aboveRows(tab) ?? document.body)
+        .getAllByRole("button")
+        .find((one) => one.getAttribute("data-brief-row") === filter);
+      if (found === undefined) throw new Error(`In short draws no ${filter} row`);
+      return found;
+    };
+    await user.click(row("plan"));
+    expect(where()).toBe(`/issues/${KEY}/plan?conversation=tree`);
+    await user.click(row("verification"));
+    expect(where()).toBe(`/issues/${KEY}/verification?conversation=tree`);
+  });
+});
+
+test("the number counts the checks of every page of the tree and the document's, once each", async () => {
+  const second = Promise.withResolvers<void>();
+  const pages = [
+    conversationPage([requirement, checkNode(IDS.c1, { block_id: "c9" })], { cursor: "1" }),
+    conversationPage([checkNode(IDS.c2)]),
+  ];
+  const checks = [check({ block_id: "c9" }), check({ block_id: "c8" })];
+  await withTab({ checks, pageHeld: second.promise, pages }, async (tab) => {
+    await waitFor(() => expect(tab.treeReads()).toBe(2));
+    await act(() => Bun.sleep(IN_SHORT_WAIT_MS * 1.5));
+    expect(rows(tab), "no row stands while a page is out").toHaveLength(0);
+    expect(sections(tab), "no number stands while a page is out").toHaveLength(0);
+    await act(async () => second.resolve());
+    await waitFor(() => expect(number(aboveRows(tab))).toBe(`3 ${VERIFICATION_WORDS.check_many}`));
+  });
+});
+
+test("the tree's checks are the ones the Verification tab draws, and none while a page is out", () => {
+  const other = treeNode({ id: IDS.r2, kind: "requirement", text: "Another row." });
+  const both = checkNode(IDS.c1, {
+    block_id: "c1",
+    serves: [served, `dispatch://requirement/${IDS.r2}`],
+  });
+  const rejected = checkNode(IDS.c2, { state: "rejected" });
+  const alone = treeNode({ id: IDS.constraint, kind: "check", text: "Serves nothing." });
+  const read = (cursor: string | null) => ({
+    pageParams: [null],
+    pages: [conversationPage([requirement, other, both, rejected, alone], { cursor })],
+  });
+  expect(treeChecks(read(null))).toEqual([{ block: "c1" }]);
+  expect(treeChecks(read("1"))).toBeUndefined();
+});
