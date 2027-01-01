@@ -117,7 +117,9 @@ dispatch_listener_nats_env=()
 dispatch_nats_env=()
 if [ "${HOST_RECORDS_REAL_SERVICES:-}" = yes ]; then
   real_services=$work/services.json
-  NATIVE_SERVICES_STAY=$real_services NATIVE_SERVICES_EVIDENCE_DIR=$(dirname "$work")/services start_process services bash "$root/scripts/e2e/native-services.sh"
+  roles_at=listener
+  [ "${HOST_RECORDS_NATIVE_SERVERS:-}" != real ] || roles_at=service
+  NATIVE_SERVICES_ROLES=$roles_at NATIVE_SERVICES_STAY=$real_services NATIVE_SERVICES_EVIDENCE_DIR=$(dirname "$work")/services start_process services bash "$root/scripts/e2e/native-services.sh"
   await_start services "$services_pid" 1200 "Envoy's real services to be up" test -s "$real_services"
   service() { jq -er --arg name "$1" '.[$name]' "$real_services"; }
   nats_url=$(service servers)
