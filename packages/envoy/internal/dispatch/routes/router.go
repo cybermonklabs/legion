@@ -464,11 +464,14 @@ func mountOn(ctx *AppContext, mux api.RouteMux, mount APIMount, set roles.Set) (
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares))))
+	// arch: receives id=web-session at="Dispatch server"
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
+	// arch: receives id=web-rum at="Dispatch server"
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
 	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))
 	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
+	// arch: receives id=web-shell at="Dispatch server"
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
@@ -502,6 +505,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	http.SetCookie(w, oauthStateCookieFor(value, oauthStateMaxAge, !r.ctx.InsecureCookie))
+	// arch: sends id=web-oidc in="Dispatch web page" to="Other outside services" via="HTTP or HTTPS OpenID Connect redirect" crosses="Browser login consent and authorization code" direction="two-way" when="DISPATCH_SIGNIN_ISSUER"
 	http.Redirect(w, req, authURL, http.StatusFound)
 }
 
@@ -539,6 +543,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthStateInvalid, "invalid or expired state — start over at /auth/start")
 		return
 	}
+	// arch: sends id=dispatch-oidc in="Dispatch server" to="Other outside services" via="HTTP or HTTPS OpenID Connect" crosses="Discovery, authorization code exchange, and identity verification for Dispatch sign-in" direction="two-way" when="DISPATCH_SIGNIN_ISSUER"
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	clientLeft := accesslog.ClosedByClient(w, err)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

@@ -104,6 +104,7 @@ func (c *Client) exchange(ctx context.Context, method, path string, body json.Ra
 }
 
 func (c *Client) answer(request *http.Request, path string) (status int, body json.RawMessage, err error) {
+	// arch: sends id=dispatch-broker-approvals in="Dispatch server" to="Secrets broker" via="HTTP or HTTPS" crosses="Approvals, denials, revocations, capability metadata, launcher logins, and reports of lost project access" direction="two-way" when="DISPATCH_AGENT_SECRETS_URL"
 	response, err := c.HTTP.Do(request)
 	if err != nil {
 		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", request.Method, path, err)

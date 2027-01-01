@@ -116,6 +116,7 @@ type selfResponse struct {
 // token proves.
 func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred enroll.Credential) {
 	var body createEnrollmentBody
+	// arch: receives id=daemon-broker-worker-enrollment at="Secrets broker"
 	if !readJSON(w, r, &body, "INVALID_ENROLLMENT") {
 		return
 	}

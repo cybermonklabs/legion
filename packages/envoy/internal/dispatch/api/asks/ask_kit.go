@@ -195,6 +195,7 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request) {
+	// arch: receives id=web-conversations at="Dispatch server"
 	s.AskRoutes().Create(w, r, s.askIssue(r))
 }
 

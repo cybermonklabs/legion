@@ -243,6 +243,7 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 	// agentloop calls OnPartial on a goroutine of its own and waits for it before Run returns, so
 	// the moment this writes is the one read below.
 	var piece time.Time
+	// arch: sends id=dispatch-model-writing in="Dispatch server" to="Model providers" via="HTTP or HTTPS Anthropic Messages, or HTTPS Azure Chat Completions" crosses="Going questions, rewrite or definition prompts, and model text" direction="two-way" when="DISPATCH_COMMAND_BAR_MODEL_KIND or DISPATCH_REWRITE_DEFINE_MODEL_KIND"
 	result, err := agentloop.Run(ctx, agentloop.Request{
 		Model:   m.Model,
 		System:  p.system,

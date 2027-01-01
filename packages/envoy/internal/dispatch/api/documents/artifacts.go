@@ -110,6 +110,7 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getArtifactTextByID(w http.ResponseWriter, r *http.Request) {
 	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
+	// arch: receives id=web-documents at="Dispatch server"
 	s.WriteArtifactText(w, r, textNotFound)
 }
 

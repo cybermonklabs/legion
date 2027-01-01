@@ -470,6 +470,8 @@ func (c *Client) buildREST() error {
 			req = req.Clone(req.Context())
 			req.Header.Del("Authorization")
 		}
+		// arch: sends id=dispatch-github-read in="Dispatch server" to="GitHub" via="HTTP or HTTPS REST and GraphQL" crosses="Repositories, pull requests, checks, workflow runs, and code or artifact content" direction="two-way" when="DISPATCH_APP_PEM_B64 or app.json"
+		// arch: sends id=dispatch-github-direct in="Dispatch server" to="GitHub" via="HTTP or HTTPS REST and GraphQL" crosses="Repository, pull request, check and workflow run reads with installation tokens the broker released" direction="two-way" when="DISPATCH_GITHUB_READ_BROKER_PROFILE"
 		response, err := shared.RoundTrip(req)
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		if call == nil || err != nil || call.answer == nil && call.readErr == nil {
@@ -931,6 +933,8 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 	}
 	defer call.close()
 	var buffer bytes.Buffer
+	// arch: sends id=dispatch-github-write in="Dispatch server" to="GitHub" via="HTTP or HTTPS" crosses="Pull request closures and workflow cancellation requests" direction="two-way" when="DISPATCH_CLOSE_PULL_REQUESTS=on or DISPATCH_MERGE_GROUP_CANCELS"
+	// arch: sends id=dispatch-github-redelivery in="Dispatch server" to="GitHub" via="HTTP or HTTPS" crosses="Webhook delivery history and requests to send failed deliveries again" direction="two-way" when="DISPATCH_APP_PEM_B64 or app.json"
 	response, err := c.rest.Do(call.request, &buffer)
 	var httpResponse *http.Response
 	if response != nil {

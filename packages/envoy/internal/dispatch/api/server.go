@@ -690,6 +690,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		s.mountDocumentSocket(mux)
 	}
 	if set.Has(roles.API) {
+		// arch: receives id=web-live at="Dispatch server"
 		liveSocketPath.Handle(mux, s.liveSocketHandler((&apiaccess.Server{Server: s.Server}).ServeLiveSocket))
 	}
 	return s
@@ -726,6 +727,20 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	goingWrites := apigoing2.RegisterGoingWrites(s.Server)
 	for _, route := range routes {
 		handler := s.routeHandler(route)
+		// arch: receives id=web-projects at="Dispatch server"
+		// arch: receives id=web-search at="Dispatch server"
+		// arch: receives id=web-inbox at="Dispatch server"
+		// arch: receives id=web-architecture at="Dispatch server"
+		// arch: receives id=web-settings at="Dispatch server"
+		// arch: receives id=web-push-subscription at="Dispatch server"
+		// arch: receives id=web-writing at="Dispatch server"
+		// arch: receives id=web-going at="Dispatch server"
+		// arch: receives id=agent-dispatch-work at="Dispatch server"
+		// arch: receives id=daemon-dispatch-read at="Dispatch server"
+		// arch: receives id=daemon-dispatch-write at="Dispatch server"
+		// arch: receives id=daemon-dispatch-replies at="Dispatch server"
+		// arch: receives id=broker-dispatch-proxy at="Dispatch server"
+		// arch: receives id=broker-dispatch-check at="Dispatch server"
 		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
 		apigoing2.RegisterGoingAgentRead(agentReads, route, handler)
 		apigoing2.RegisterGoingWrite(goingWrites, route, handler)
@@ -734,6 +749,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
 	if websocket, ok := s.Deps.Docs.(apidocuments.DocumentSocket); ok {
+		// arch: receives id=web-document-edit at="Dispatch server"
 		documentSocketPath.Handle(mux, apiusecases.Of(s.Server).DocumentSocketHandler(websocket))
 	}
 }

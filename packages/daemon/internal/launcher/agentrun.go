@@ -804,6 +804,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		if err != nil {
 			return err
 		}
+		// arch: sends id=agent-provider-claude in="Agents (their plugins and worker shim)" to="Model providers" via="HTTP or HTTPS Anthropic Messages API" crosses="Agent prompts, tool context, and streamed model output" direction="two-way" when="worker_backends names claude"
 		claude.UseModelRoute(route, env)
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}

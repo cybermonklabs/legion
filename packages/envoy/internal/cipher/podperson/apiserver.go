@@ -137,6 +137,7 @@ func (a *APIServer) call(ctx context.Context, method, path string, body []byte, 
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
+	// arch: sends id=broker-kube-pod-identity in="Secrets broker" to="Kubernetes" via="Kubernetes API over HTTP or HTTPS" crosses="Pod token reviews, workload identity and service account tokens" direction="two-way" when="BROKER_PERSON_ROSTER_GROUPS or BROKER_AZURE_ISSUER"
 	response, err := redirects.Refused(a.HTTP).Do(request)
 	if err != nil {
 		return fmt.Errorf("%w: %s %s", ErrClusterUnavailable, who, secrets.TransportFailure(ctx, err))

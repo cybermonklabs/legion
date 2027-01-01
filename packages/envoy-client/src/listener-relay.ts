@@ -524,6 +524,7 @@ export class ListenerRelay implements InboundConnection {
     const target = relaySocketUrl(this.#options.url, session).replace(/^http/, "ws");
     let socket: Bun.WebSocket;
     try {
+      // arch: sends id=agent-envoy-relay in="Agents (their plugins and worker shim)" to="Envoy listener" via="WebSocket (ws or wss)" crosses="Relay subscriptions, publish requests, messages, and acknowledgements" direction="two-way" when="ENVOY_INBOUND=listener or envoy.inbound=listener"
       socket = new BunWebSocket(target, { headers, protocols: RELAY_SUBPROTOCOL });
     } catch (error) {
       const delay = this.#reopenAfter({ refused: undefined, after: this.#closedWith });

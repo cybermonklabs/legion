@@ -112,6 +112,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		counted := &countingReader{r: r.Body}
 		ctx, cancel := context.WithDeadline(r.Context(), readBy)
 		defer cancel()
+		// arch: receives id=github-listener at="Envoy listener" from="GitHub" via="HTTP or HTTPS" crosses="signed GitHub deliveries and HTTP acknowledgements" direction="two-way" when="ENVOY_WEBHOOKS includes github"
 		body, release, err := bodies.ReadBody(ctx, w, r, counted, githubMaxBody, githubRoomWait)
 		defer release()
 		if err != nil {

@@ -970,6 +970,7 @@ func main() {
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
 	fatal := make(chan error, 2)
 	serve := func(listener net.Listener) {
+		// arch: receives id=frontdoor-listener at="Envoy listener" from="Other outside services" via="HTTP and WebSocket through a load balancer or Tailscale TCP forwarding, or TCP with a PROXY header" crosses="forwarded listener API, webhook, and relay requests" direction="two-way" when="targetGroupArn or tailnet"
 		if err := server.Serve(listener); err != http.ErrServerClosed {
 			fatal <- err
 		}
