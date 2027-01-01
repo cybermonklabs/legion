@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -57,13 +58,13 @@ func TestTheInternalServerProcessesNameTheBuildOfEachPage(t *testing.T) {
 		t.Errorf("the server processes are %+v, want %+v", page.Items, want)
 	}
 
-	today := apitest.DecodeBody[core.PageForTest[platform.ServerProcessForTest]](t, ask("/api/v2/server-processes"))
-	if len(today.Items) != len(page.Items) || today.Total != page.Total || today.Limit != page.Limit || today.Offset != page.Offset {
-		t.Fatalf("today's list is %+v, want the same servers as %+v", today, page)
+	public := apitest.DecodeBody[core.PageForTest[platform.ServerProcessForTest]](t, ask("/api/v2/server-processes"))
+	if len(public.Items) != len(page.Items) || public.Total != page.Total || public.Limit != page.Limit || public.Offset != page.Offset {
+		t.Fatalf("the public list is %+v, want the same servers as %+v", public, page)
 	}
-	for at, process := range today.Items {
+	for at, process := range public.Items {
 		if process.ID != page.Items[at].ID || process.Commit != page.Items[at].Commit {
-			t.Errorf("server %d is %+v, want %+v of today's list", at, page.Items[at], process)
+			t.Errorf("server %d is %+v, want %+v of the public list", at, page.Items[at], process)
 		}
 	}
 	entries := []string{}
@@ -78,7 +79,7 @@ func TestTheInternalServerProcessesNameTheBuildOfEachPage(t *testing.T) {
 		builds = append(builds, build.Entry)
 	}
 	if !slices.Equal(entries, builds) {
-		t.Errorf("the servers serve the pages %v, want the builds of today's list: %v", entries, builds)
+		t.Errorf("the servers serve the pages %v, want the builds of the public list: %v", entries, builds)
 	}
 
 	bounded := apitest.DecodeBody[core.PageForTest[pagedServerProcess]](t, ask("/api/internal/server-processes?limit=2&offset=1"))
@@ -87,7 +88,7 @@ func TestTheInternalServerProcessesNameTheBuildOfEachPage(t *testing.T) {
 	}
 }
 
-func TestTheInternalServerProcessesAnswerWhoeverTodaysListAnswers(t *testing.T) {
+func TestTheInternalServerProcessesAnswerWhoeverThePublicListsAnswer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	rig.Broker.Says("daemon", testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.BrokerTestProject))
@@ -95,6 +96,8 @@ func TestTheInternalServerProcessesAnswerWhoeverTodaysListAnswers(t *testing.T) 
 	rig.Broker.Says("read-only", apitest.ReadOnlyToken(rig.Caller.Jkt))
 	rig.Broker.Says("no-person", apitest.ServiceOnlyToken(rig.Caller.Jkt))
 	rig.MakePrivate(t)
+	const restricted = "restricted@other.example"
+	testserver.SeedMember(t, rig.Database, rig.Deps, restricted, string(model.MemberRestricted), "")
 	apitest.PublishBuild(t, rig.Database, "served", "/assets/index-served00.js")
 	apitest.RegisterProcess(t, rig.Database, "served", 0)
 	asPerson := func(login string) func(string) *httptest.ResponseRecorder {
@@ -119,16 +122,17 @@ func TestTheInternalServerProcessesAnswerWhoeverTodaysListAnswers(t *testing.T) 
 		"a read-only token":        {withToken("read-only"), http.StatusOK, ""},
 		"a service with no person": {withToken("no-person"), http.StatusOK, ""},
 		"a person":                 {asPerson(apitest.BrokerTestPerson), http.StatusOK, ""},
+		"a restricted member":      {asPerson(restricted), http.StatusOK, ""},
 		"nobody":                   {asPerson(""), http.StatusUnauthorized, apicode.NoIdentity.Name()},
 	} {
-		now := sent.ask("/api/internal/server-processes")
-		if now.Code != sent.status || (sent.code != "" && apitest.GateRefusalOf(now).Code != sent.code) {
-			t.Errorf("%s: the server processes answered %d %s, want %d %s", name, now.Code, now.Body.String(), sent.status, sent.code)
+		internal := sent.ask("/api/internal/server-processes")
+		if internal.Code != sent.status || (sent.code != "" && apitest.GateRefusalOf(internal).Code != sent.code) {
+			t.Errorf("%s: the server processes answered %d %s, want %d %s", name, internal.Code, internal.Body.String(), sent.status, sent.code)
 		}
 		for _, path := range []string{"/api/v2/server-processes", "/api/v2/dashboard-builds"} {
-			before := sent.ask(path)
-			if before.Code != now.Code || (now.Code != http.StatusOK && before.Body.String() != now.Body.String()) {
-				t.Errorf("%s: %s answered %d %s, and the internal address %d %s", name, path, before.Code, before.Body.String(), now.Code, now.Body.String())
+			public := sent.ask(path)
+			if public.Code != internal.Code || (internal.Code != http.StatusOK && public.Body.String() != internal.Body.String()) {
+				t.Errorf("%s: %s answered %d %s, and the internal address %d %s", name, path, public.Code, public.Body.String(), internal.Code, internal.Body.String())
 			}
 		}
 	}

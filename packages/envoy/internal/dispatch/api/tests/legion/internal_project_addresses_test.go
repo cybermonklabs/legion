@@ -288,17 +288,21 @@ func TestAnOpenedHitAnswersTheSameAtBothItsAddresses(t *testing.T) {
 		apitest.CreateInteractionIssue(t, rig.Handler, project, "Lanternwick harbour wall of "+project, "Notes on the harbour wall.")
 	}
 	const target, searcher = "/api/v2/search-results?q=Lanternwick", "bob@example.com"
-	answered := rig.Serve(asLogin(t, http.MethodGet, searcher, nil)(target))
-	search := apitest.SearchIDOf(t, target, answered)
-	api.ServerDetachedForTest(rig.Served).Wait()
-	hits := map[string]map[string]any{}
-	for place, hit := range apitest.DecodeBody[core.PageForTest[struct{ Kind, ID string }]](t, answered).Items {
-		project, _, _ := strings.Cut(hit.ID, "-")
-		hits[project] = map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": place + 1}
+	searched := func(request *http.Request) (string, map[string]map[string]any) {
+		answered := rig.Serve(request)
+		search := apitest.SearchIDOf(t, target, answered)
+		api.ServerDetachedForTest(rig.Served).Wait()
+		hits := map[string]map[string]any{}
+		for place, hit := range apitest.DecodeBody[core.PageForTest[struct{ Kind, ID string }]](t, answered).Items {
+			project, _, _ := strings.Cut(hit.ID, "-")
+			hits[project] = map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": place + 1}
+		}
+		if hits["SEEN"] == nil || hits["HIDDEN"] == nil {
+			t.Fatalf("the search answered %s, want a hit of SEEN and one of HIDDEN", answered.Body.String())
+		}
+		return search, hits
 	}
-	if hits["SEEN"] == nil || hits["HIDDEN"] == nil {
-		t.Fatalf("the search answered %s, want a hit of SEEN and one of HIDDEN", answered.Body.String())
-	}
+	search, hits := searched(asLogin(t, http.MethodGet, searcher, nil)(target))
 	public := func(id string) string { return "/api/v2/search-records/" + id + "/opened-hits" }
 	internal := func(id string) string { return "/api/internal/search-records/" + id }
 	methodAt := func(path string) string {
@@ -337,15 +341,32 @@ func TestAnOpenedHitAnswersTheSameAtBothItsAddresses(t *testing.T) {
 	requireSameAnswers(t, rig.Serve, public(missing), internal(missing), []addressedRequest{
 		{"the person, of a search that no record has", http.StatusNotFound, apicode.SearchRecordNotFound.Name(), person(searcher, "", hits["SEEN"])},
 	})
-	stored := func() int64 {
+	stored := func(search string) int64 {
 		return apitest.CountRows(t, rig.Database, "select count(*) from search_opened_hits where search_id = $1::uuid", search)
 	}
-	if got := stored(); got != 0 {
+	if got := stored(search); got != 0 {
 		t.Fatalf("the refused hits stored %d rows, want none", got)
 	}
 	requireRepeated(t, rig.Serve, public(search), internal(search), http.StatusCreated, person(searcher, "a-hit-first-at-v2", hits["SEEN"]))
 	requireRepeated(t, rig.Serve, internal(search), public(search), http.StatusCreated, person(searcher, "a-hit-first-at-internal", hits["SEEN"]))
-	if got := stored(); got != 2 {
+	if got := stored(search); got != 2 {
 		t.Errorf("one hit under two keys stored %d rows, want 2: the key alone makes a repeat count once", got)
+	}
+
+	ofProject := func(project string) string {
+		answer, token := apitest.LiveNamedToken(caller.Jkt), "the session's token of "+project
+		answer.Session, answer.Projects = "ses_a1a1a1a1a1a1", []string{project}
+		rig.Broker.Says(token, answer)
+		return token
+	}
+	ofHidden, ofSeen := ofProject("HIDDEN"), ofProject("SEEN")
+	own, ownHits := searched(caller.Presenting(t, http.MethodGet, target, ofHidden, nil))
+	requireSameAnswers(t, rig.Serve, public(own), internal(own), []addressedRequest{
+		{"the token of SEEN, of the hit of HIDDEN", http.StatusConflict, apicode.OpenedHitNotAtRank.Name(), session(ofSeen, ownHits["HIDDEN"])},
+	})
+	requireRepeated(t, rig.Serve, public(own), internal(own), http.StatusCreated, underKey("the-hit-of-seen", session(ofSeen, ownHits["SEEN"])))
+	requireRepeated(t, rig.Serve, internal(own), public(own), http.StatusCreated, underKey("the-hit-of-hidden", session(ofHidden, ownHits["HIDDEN"])))
+	if got := stored(own); got != 2 {
+		t.Errorf("the session's tokens stored %d hits, want the two that each may read", got)
 	}
 }
