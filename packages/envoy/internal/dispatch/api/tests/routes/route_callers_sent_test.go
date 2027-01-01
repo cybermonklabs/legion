@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -82,40 +83,40 @@ var callerWholeMounts = []string{
 
 // deployedCallerMounts are the mounts that the matrix sends, each marked whole where it is sent every
 // caller. Only a build for tests mounts the others, so no caller of a deployment reaches them.
-func deployedCallerMounts(mounts []callerMount) []callerMount {
-	deployed := slices.DeleteFunc(slices.Clone(mounts), func(mount callerMount) bool { return mount.hook })
+func deployedCallerMounts(mounts []callerfixture.CallerMount) []callerfixture.CallerMount {
+	deployed := slices.DeleteFunc(slices.Clone(mounts), func(mount callerfixture.CallerMount) bool { return mount.Hook })
 	kinds := map[routing.CallerKind]bool{}
 	for at, mount := range deployed {
-		kind := mount.rule().Kind
-		deployed[at].whole = !kinds[kind] || mount.socket || slices.Contains(callerWholeMounts, mount.Name())
+		kind := callerMountRule(mount).Kind
+		deployed[at].Whole = !kinds[kind] || mount.Socket || slices.Contains(callerWholeMounts, mount.Name())
 		kinds[kind] = true
 	}
 	return deployed
 }
 
-// sentTo says whether the server sends the mount this caller.
-func (kind capturedCaller) sentTo(server callerServer, mount callerMount) bool {
+// callerSentTo says whether the server sends the mount this caller.
+func callerSentTo(kind callerfixture.CapturedCaller, server callerfixture.CallerServer, mount callerfixture.CallerMount) bool {
 	switch {
-	case kind.only != nil:
-		return slices.Contains(kind.only, mount.Name())
-	case mount.whole || server.issueCreateScope:
+	case kind.Only != nil:
+		return slices.Contains(kind.Only, mount.Name())
+	case mount.Whole || server.IssueCreateScope:
 		return true
-	case server.public:
-		return slices.Contains(callersOnPublic, kind.id)
-	case kind.id == "read-only":
-		return mount.method == http.MethodGet
+	case server.Public:
+		return slices.Contains(callersOnPublic, kind.Id)
+	case kind.Id == "read-only":
+		return mount.Method == http.MethodGet
 	}
-	return slices.Contains(callersOnPrivate, kind.id)
+	return slices.Contains(callersOnPrivate, kind.Id)
 }
 
 const passTold = "pass (f): a route given another kind's rule answers a caller it is sent otherwise, where it answers any caller otherwise"
 
 type callerKinds struct{ own, other routing.CallerKind }
 
-func callerRulesOf(mounts []callerMount) []routing.Caller {
+func callerRulesOf(mounts []callerfixture.CallerMount) []routing.Caller {
 	var rules []routing.Caller
 	for _, mount := range mounts {
-		rule := mount.rule()
+		rule := callerMountRule(mount)
 		if !slices.ContainsFunc(rules, func(held routing.Caller) bool { return held.Kind == rule.Kind }) {
 			rules = append(rules, rule)
 		}
@@ -128,11 +129,11 @@ func callerRulesOf(mounts []callerMount) []routing.Caller {
 // caller, it must be one to a caller the mount is sent. The callers that a server of public
 // projects sends are asked while the mount's projects are public, so a mount's private world alone
 // asks for both.
-func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) {
+func (run *callerRun) tellsTheRule(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, built callerfixture.CallerBuilt) {
 	t.Helper()
-	own := mount.rule()
+	own := callerMountRule(mount)
 	others := slices.DeleteFunc(slices.Clone(run.rules), func(rule routing.Caller) bool {
-		route := mount.route
+		route := mount.Route
 		route.Caller = rule
 		return rule.Kind == own.Kind || len(usecases.CallerRuleRefusalsForTest([]core.ApiRouteForTest{route}, nil)) > 0
 	})
@@ -140,50 +141,50 @@ func (run *callerRun) tellsTheRule(t *testing.T, w *callerWorld, mount callerMou
 		if len(others) == 0 {
 			break
 		}
-		w.showProjects(t, built.target.projects, asked.public)
-		callers := slices.DeleteFunc(slices.Clone(capturedCallers), func(kind capturedCaller) bool {
-			return kind.only != nil && !slices.Contains(kind.only, mount.Name()) || kind.sentTo(callerServer{public: asked.public}, mount) != asked.sent
+		callerShowProjects(t, w, built.Target.Projects, asked.public)
+		callers := slices.DeleteFunc(slices.Clone(callerfixture.CapturedCallers), func(kind callerfixture.CapturedCaller) bool {
+			return kind.Only != nil && !slices.Contains(kind.Only, mount.Name()) || callerSentTo(kind, callerfixture.CallerServer{Public: asked.public}, mount) != asked.sent
 		})
 		answers := map[string]string{}
 		others = slices.DeleteFunc(others, func(rule routing.Caller) bool {
 			kinds := callerKinds{own.Kind, rule.Kind}
 			// The caller that told these two kinds apart on the last mount mostly does on this one.
-			if at := slices.IndexFunc(callers, func(kind capturedCaller) bool { return kind.id == run.told[kinds] }); at > 0 {
+			if at := slices.IndexFunc(callers, func(kind callerfixture.CapturedCaller) bool { return kind.Id == run.told[kinds] }); at > 0 {
 				callers[0], callers[at] = callers[at], callers[0]
 			}
 			for _, kind := range callers {
-				if _, ok := answers[kind.id]; !ok {
-					answers[kind.id] = w.answersUnder(t, mount, own, kind, built)
+				if _, ok := answers[kind.Id]; !ok {
+					answers[kind.Id] = callerAnswersUnder(t, w, mount, own, kind, built)
 				}
-				other := w.answersUnder(t, mount, rule, kind, built)
-				if other == answers[kind.id] {
+				other := callerAnswersUnder(t, w, mount, rule, kind, built)
+				if other == answers[kind.Id] {
 					continue
 				}
-				run.told[kinds] = kind.id
+				run.told[kinds] = kind.Id
 				if asked.sent {
-					run.Count(passTold, "told by "+kind.id)
+					run.Count(passTold, "told by "+kind.Id)
 				} else {
 					run.Fail(passTold, "%s is %s, and were it %s no caller it is sent would be answered otherwise, while %s, on a server with %s, would be: %s in place of %s. Name the mount in callerWholeMounts",
-						mount.Name(), requestkit.CallerKindNameForTest(own.Kind), requestkit.CallerKindNameForTest(rule.Kind), kind.id,
-						callerServer{public: asked.public}, other, answers[kind.id])
+						mount.Name(), requestkit.CallerKindNameForTest(own.Kind), requestkit.CallerKindNameForTest(rule.Kind), kind.Id,
+						callerfixture.CallerServer{Public: asked.public}, other, answers[kind.Id])
 				}
 				return true
 			}
 			return false
 		})
 	}
-	w.showProjects(t, built.target.projects, false)
+	callerShowProjects(t, w, built.Target.Projects, false)
 	for _, rule := range others {
 		run.Count(passTold, fmt.Sprintf("told by no caller: %s, which is %s, from %s", mount.Name(), requestkit.CallerKindNameForTest(own.Kind), requestkit.CallerKindNameForTest(rule.Kind)))
 	}
 }
 
-func (w *callerWorld) answersUnder(t *testing.T, mount callerMount, rule routing.Caller, kind capturedCaller, built callerBuilt) (answer string) {
+func callerAnswersUnder(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, rule routing.Caller, kind callerfixture.CapturedCaller, built callerfixture.CallerBuilt) (answer string) {
 	t.Helper()
-	selected, bound := w.forCaller(t, mount, kind)
-	bound.route.Caller = rule
-	request := kind.present(t, selected, callerReleaseProof(t, mount, kind, built.send).rekeyed(), built.target)
-	if rule.Kind != mount.rule().Kind {
+	selected, bound := w.ForCaller(t, mount, kind)
+	bound.Route.Caller = rule
+	request := kind.Present(t, selected, callerSendRekeyed(callerReleaseProof(t, mount, kind, built.Send)), built.Target)
+	if rule.Kind != callerMountRule(mount).Kind {
 		// The mount's row declares the refusals of its own rule alone.
 		ctx, forget := apitest.UnrecordedRoutePolicyViolations(request.Context())
 		request = request.WithContext(ctx)
@@ -202,13 +203,13 @@ func (w *callerWorld) answersUnder(t *testing.T, mount callerMount, rule routing
 	return reply.String()
 }
 
-func (w *callerWorld) showProjects(t *testing.T, keys []string, public bool) {
+func callerShowProjects(t *testing.T, w *callerfixture.CallerWorld, keys []string, public bool) {
 	t.Helper()
 	visibility := model.ProjectPrivate
 	if public {
 		visibility = model.ProjectPublic
 	}
-	if _, err := w.database.Pool.Exec(context.Background(), `update projects set visibility = $1 where key = any($2) and visibility <> $1`, visibility, keys); err != nil {
+	if _, err := w.Database.Pool.Exec(context.Background(), `update projects set visibility = $1 where key = any($2) and visibility <> $1`, visibility, keys); err != nil {
 		t.Fatalf("make the projects %v %s: %v", keys, visibility, err)
 	}
 }

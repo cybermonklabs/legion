@@ -41,10 +41,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	if declaration.Describe != nil {
 		row.Description = declaration.Describe(s)
 	}
-	switch {
-	case declaration.HandlerKey != "":
-		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
-	case declaration.Handler != nil:
+	if declaration.Handler != nil {
 		row.Handler = Of(s).bound(declaration.Handler)
 	}
 	if strings.Contains(row.Pattern, "{session_id}") {
@@ -63,10 +60,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 	if declaration.ResolvesQueryIDPrefix {
 		row.Refusals = []apicode.Refusal{core.RefPrefixAmbiguousRefusal}
 	}
-	return core.ApiRoute{
-		RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor,
-		HandlerKey: declaration.HandlerKey,
-	}
+	return core.ApiRoute{RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor}
 }
 
 func MountRow(row core.RouteRow) []core.ApiRoute {

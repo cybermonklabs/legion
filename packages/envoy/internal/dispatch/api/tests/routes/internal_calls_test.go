@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -139,8 +140,8 @@ func TestARowKeepsItsRulesAtItsInternalAddress(t *testing.T) {
 	}
 }
 
-func (mount callerMount) targetAt(pattern, target string) string {
-	values := mount.pathValues(target)
+func callerTargetAt(mount callerfixture.CallerMount, pattern, target string) string {
+	values := mount.PathValues(target)
 	segments := strings.Split(pattern, "/")
 	for at, segment := range segments {
 		if name, wildcard := strings.CutPrefix(segment, "{"); wildcard {
@@ -163,33 +164,33 @@ func TestASecondAddressAnswersEachCallerAsThePublicOne(t *testing.T) {
 		t.Skip("a capture is the walk of TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit alone")
 	}
 	mounts, requests, want := sharedCallerParts(t)
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
 	compared := 0
 	for _, route := range apptest.ReadOnlyTable() {
 		if !route.AtSecondAddress() {
 			continue
 		}
 		method, pattern := route.KeyedAddress()
-		at := slices.IndexFunc(mounts, func(mount callerMount) bool { return mount.method == method && mount.pattern == pattern })
+		at := slices.IndexFunc(mounts, func(mount callerfixture.CallerMount) bool { return mount.Method == method && mount.Pattern == pattern })
 		if at < 0 {
 			t.Fatalf("no server mounts %s %s, the public address of %s %s", method, pattern, route.Method, route.Pattern)
 		}
 		public := mounts[at]
 		for _, server := range callerServers {
-			if !server.sends(public) {
+			if !callerServerSends(server, public) {
 				continue
 			}
 			compared++
 			t.Run(route.Method+" "+route.Pattern+", "+server.String(), func(t *testing.T) {
 				t.Parallel()
-				newWorld := newCallerWrites
+				newWorld := callerfixture.NewCallerWrites
 				if method == http.MethodGet {
-					newWorld = newCallerReads
+					newWorld = callerfixture.NewCallerReads
 				}
-				world := newWorld(t, server, service, iap, callerQuiet)
+				world := newWorld(t, server, service, iap, callerfixture.CallerQuiet)
 				run := &callerRun{want: want, held: map[callerRow]bool{}, failures: map[string][]string{}, counts: map[string]map[string]int{},
-					reached: map[callerReach]bool{}, moved: func(send callerSend) callerSend {
-						send.method, send.target = route.Method, public.targetAt(route.Pattern, send.target)
+					reached: map[callerReach]bool{}, moved: func(send callerfixture.CallerSend) callerfixture.CallerSend {
+						send.Method, send.Target = route.Method, callerTargetAt(public, route.Pattern, send.Target)
 						return send
 					}}
 				run.Answers(t, world, public, requests[public.Name()](t, world, public))

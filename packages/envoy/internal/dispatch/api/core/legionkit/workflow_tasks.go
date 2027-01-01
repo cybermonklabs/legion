@@ -29,7 +29,7 @@ type IssueWorkflowSnapshot struct {
 	People             workflowstore.WorkflowPeople      `json:"people"`
 	Asks               []workflowIssueAsk                `json:"asks" nullable:"false"`
 	Approval           documentkit.WorkflowApprovalBasis `json:"approval" required:"true"`
-	OpeningPullRequest *report.ResultPullRequest         `json:"opening_pull_request" nullable:"true"`
+	OpeningPullRequest *report.ResultPullRequest         `json:"opening_pull_request"`
 	LegacyMergedPulls  []workflowstore.LegacyMergedPull  `json:"legacy_merged_pulls,omitempty"`
 }
 

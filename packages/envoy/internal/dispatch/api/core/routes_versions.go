@@ -143,6 +143,7 @@ type RouteRow struct {
 	NoRequestKey           bool
 	RequiresRequestKey     bool
 	NoWriteRecipients      bool
+	KeptAnswer             routing.KeptAnswer
 	NoSession              bool
 	AuthorizeBeforeRun     func(http.ResponseWriter, *http.Request) bool
 	AuthorizeRequestKey    func(http.ResponseWriter, *http.Request) bool
@@ -176,16 +177,19 @@ func (row RouteRow) BodyLimitForAPI() routing.BodyLimit {
 	}
 }
 
+// ApiRoute is one route of the server at one version of the API. Replaces is the reference of the
+// row of package api whose route a module's operation serves, and Hooks the lookups that the
+// operation's binding gives its layers; a row has neither.
 type ApiRoute struct {
 	RouteRow      `dispatch:"private"`
 	Version       ApiVersion
 	Successor     Successor
 	TestHook      TestHookMark
-	StoresNothing bool       `json:"-" dispatch:"private"`
-	Columns       bool       `json:"-" dispatch:"private"`
-	OfRow         RowAddress `json:"-" dispatch:"private"`
-	Ref           RouteRef   `json:"-" dispatch:"private"`
-	HandlerKey    HandlerKey `json:"-" dispatch:"private"`
+	StoresNothing bool          `json:"-" dispatch:"private"`
+	Columns       bool          `json:"-" dispatch:"private"`
+	OfRow         RowAddress    `json:"-" dispatch:"private"`
+	Ref           RouteRef      `json:"-" dispatch:"private"`
+	Hooks         routing.Hooks `json:"-" dispatch:"private"`
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {

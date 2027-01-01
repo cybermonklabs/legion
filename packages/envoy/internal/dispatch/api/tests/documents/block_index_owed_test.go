@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -628,7 +629,7 @@ func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t
 // of one.
 func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 	t.Parallel()
-	_, v1 := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
+	_, v1 := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV1ForTest)
 	for path, promised := range map[string]bool{
 		"/api/v1/artifacts/{id}/edits":                  true,
 		"/api/v1/artifacts/{id}/rebuild":                true,
@@ -646,7 +647,7 @@ func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 			t.Errorf("the description of POST %s names 409 BLOCK_INDEX_OWED: %t, want %t", path, says, promised)
 		}
 	}
-	_, v2 := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+	_, v2 := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	for _, route := range []struct {
 		method, path string
 		promised     bool

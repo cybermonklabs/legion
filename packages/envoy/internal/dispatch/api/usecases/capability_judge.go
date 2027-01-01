@@ -64,7 +64,17 @@ func (s *Server) readStepTargets(ctx context.Context, q core.Queryer, caller cor
 			continue
 		}
 		id := step.Path.PathValue(strings.Trim(segments[index], "{}"))
-		found, sees, err := core.ReadCallerRow(ctx, q, of, step.Path, caller.Viewer)
+		owner := step.Route.Hooks.DocumentOwner
+		inModule := of == document && owner != nil
+		var found, sees bool
+		var err error
+		if inModule {
+			var project string
+			project, _, err = hookResolver(owner)(ctx, q, step.Path)
+			found, sees = project != "", caller.Viewer.Reads(project)
+		} else {
+			found, sees, err = core.ReadCallerRow(ctx, q, of, step.Path, caller.Viewer)
+		}
 		if err != nil {
 			return apiaccess.TargetUnread, err
 		}
@@ -74,6 +84,9 @@ func (s *Server) readStepTargets(ctx context.Context, q core.Queryer, caller cor
 		}
 		if !found || !sees {
 			return unread, nil
+		}
+		if inModule {
+			continue
 		}
 		held, err := s.stepTargetHeld(ctx, q, of, id)
 		if err != nil || !held {
