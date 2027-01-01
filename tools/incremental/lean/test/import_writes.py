@@ -56,14 +56,20 @@ right before the engine writes their records (a stop, reached once T.C compiled)
                                store: past the lock of the engine, at the same files. The first goes on once that build
                                ended, or says that it waits for a lock, or after 30 s. Each has to end well and leave what a
                                build from nothing leaves, at once where it ended while the first was held; so has the next
-                               build in each place, and the one after it compiles nothing
+                               build in each place, and the one after it compiles nothing. That build compiles T.A, T.B and
+                               T.C itself, as it does not take the records of the project's build of them: it cannot see
+                               the held window, and the case shows that nothing goes wrong
 
-Two cases more bounce at more than one compile of T.C in one build. In them T imports T.D, which imports T.C and says the value
-of `c` in a message:
+Three cases more bounce at some compiles of T.C in one build, so that a module compiles on a result of T.C from the other
+bytes. In them T imports T.D, which imports T.C. T.C makes `c` a literal, the value of `b` that it read plus 1, and T.D makes
+`d` from `c` in the same way and says `c` in a message: so the files of both show what T.C read. T.D has to compile once on a
+result of T.C from the other bytes, as the messages or the `.olean` of one of its compiles show while the build runs, in their
+places or still staged; else the case is UNKNOWN.
 
-    bounce-swap-twice   at the first two compiles of T.C. The build has to end with 0, with T.C compiled three times at
-                        least, and leave what a build from nothing leaves at once; the next build has to leave that too,
-                        and the one after it compiles nothing
+    bounce-swap-once    at the first compile of T.C. The build has to end with 0, with T.C compiled twice at least, and
+                        leave what a build from nothing leaves at once; the next build has to leave that too, and the
+                        one after it compiles nothing
+    bounce-swap-twice   the same at the first two compiles of T.C, with T.C compiled three times at least
     bounce-swap-always  at each compile of T.C. The build has to end with 1 and say that T.C failed, with the file, and
                         T.D may not compile once the last compile of T.C began. The next build has to leave what a build
                         from nothing leaves, and the one after it compiles nothing
@@ -94,6 +100,8 @@ fails in just the way that `OPEN` names; in any other way, a repair too, it fail
 
 import argparse
 import concurrent.futures
+import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -102,6 +110,7 @@ import threading
 import time
 
 from at_once import Case, Checkout, Nothing, differ, short, until, whole
+from run_edits import ADDRESS, MESSAGE, places
 
 # T.C reads the value of `b` this long after its imports are loaded, and ends this long after that
 BEFORE, AFTER = 2000, 6000
@@ -122,8 +131,35 @@ run_cmd IO.sleep {AFTER}
 
 def c : Nat := b + 1
 """
-# Above T.C in the cases that bounce at more than one compile of T.C, where T imports it
-D = "import T.C\n\n#eval c\n\ndef d : Nat := c + 1\n"
+# T.C and T.D of the cases that bounce at more than one compile of T.C, where T imports T.D. Each makes a literal of the value
+# that it reads of the module below it, so that its files show that value, and T.D says `c` in a message. `mkIdent` keeps the
+# name out of the hygiene of the quotation, so that the module above sees it
+C_ABOVE = f"""import T.B
+import Lean.Elab.Command
+
+open Lean Elab Command
+
+run_cmd IO.sleep {BEFORE}
+
+#eval b
+
+run_cmd do
+  let v : Nat := b
+  elabCommand (← `(def $(mkIdent `c) : Nat := $(quote (v + 1))))
+
+run_cmd IO.sleep {AFTER}
+"""
+D = """import T.C
+import Lean.Elab.Command
+
+open Lean Elab Command
+
+#eval c
+
+run_cmd do
+  let v : Nat := c
+  elabCommand (← `(def $(mkIdent `d) : Nat := $(quote (v + 1))))
+"""
 # The value of `b` at first, where T.B compiles in the build, and that of `semantic-`
 BASE, PUBLISHED, SEMANTIC = "a + 5", "a + 4", "70"
 # Where one of these gives an `.olean` with as many bytes as BASE, that is the one of `swap`
@@ -135,7 +171,7 @@ def sources(dep=False, b=BASE, above=False, package=False):
     files = {f"{at}T/A.lean": "def a : Nat := 1\n", f"{at}T/B.lean": f"import T.A\n\ndef b : Nat := {b}\n"}
     if package:
         return files | {"dep/T/C.lean": C, "dep/lakefile.toml": PACKAGE, "lakefile.toml": WITH_PACKAGE, "App.lean": "import T.C\n"}
-    files["T/C.lean"] = C
+    files["T/C.lean"] = C_ABOVE if above else C
     if dep:
         return files | {"lakefile.toml": WITH_DEP, "dep/lakefile.toml": DEP}
     if above:
@@ -166,7 +202,7 @@ QUIET_NEXT = ("semantic-before",)
 LOOKED = "compiles are looked at"
 HELD = ("killed", "second-build", "package-build")
 # The cases of bounce-swap that bounce at more than one compile of T.C, by the end of their name, with at how many (None: at each)
-AGAIN = {"twice": 2, "always": None}
+AGAIN = {"once": 1, "twice": 2, "always": None}
 # How long a build is held there at most, in seconds: the stop itself lets go after 60
 HELD_FOR = 45
 # How long the build in the package's directory may take to say that it waits for a lock, or to end, in seconds, while the
@@ -180,7 +216,7 @@ CASES = (
     + [f"before-{how}" for how in IN_PLACE + ("rename", "hardlink") + SAME + ("swap",)]
     + [f"open-{how}" for how in IN_PLACE + SAME + ("swap", "swap-new-time")]
     + ["bounce-putback", "bounce-swap", "bounce-swap-new-time", "bounce-swap-killed", "bounce-swap-second-build"]
-    + ["bounce-swap-package-build", "bounce-swap-twice", "bounce-swap-always"]
+    + ["bounce-swap-package-build", "bounce-swap-once", "bounce-swap-twice", "bounce-swap-always"]
     + ["publish-before", "publish-before-cp", "publish-after", "publish-after-cp", "renamed", "renamed-cp", "renamed-rename"]
     + [f"semantic-{time}" for time in ("idle", "queued", "before", "open", "publish-before", "publish-after", "renamed")]
     + [f"dep-{time}-{how}" for time in ("idle", "before") for how in ("putback", "rename", "size", "churn")]
@@ -408,12 +444,43 @@ def mapping(process, victim):
     return next((pid for pid, module, maps in leans(process, victim) if module == "T.C" and maps), None)
 
 
-def bounce_again(case, one, victim, write, how, times):
+def of_d(tree):
+    """What the compiles of T.D left so far, in its places or still in their own directories: the messages of each, and the
+    digest of each `.olean`."""
+    lib = places(tree)[0]
+    found = []
+    for file in [lib / "T/D.log.json", *lib.parent.parent.glob("stage/T.D.*/D.log.json")]:
+        try:
+            log = json.loads(file.read_text())
+            found.append(("messages", sorted([e["level"], ADDRESS.sub("[]", e["message"])] for e in log if MESSAGE.match(e["message"]) and e["level"] != "trace")))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    for file in [lib / "T/D.olean", *lib.parent.parent.glob("stage/T.D.*/D.olean")]:
+        try:
+            found.append(("olean", hashlib.sha256(file.read_bytes()).hexdigest()))
+        except OSError:
+            continue
+    return found
+
+
+def bounce_again(case, one, victim, write, how, times, swapped):
     """Bounce-swap at each of the first `times` compiles of T.C in one build, or at each where `times` is None. T imports T.D,
-    which imports T.C."""
+    which imports T.C, and the files of both show the value of `b` that T.C read. `swapped` is the text of `b` of the bytes that
+    come: T.D has to have compiled on a result of T.C with it, as the messages or the `.olean` of one of its compiles show while
+    the build runs, in their places or before."""
+    shown = {}
+    for name, files in (("wrong", sources(b=swapped, above=True)), ("right", one.files)):
+        whole = case.nothing.of(files)[1]
+        shown[name] = [("messages", whole.get("messages of T/D")), ("olean", whole.get(".lake/build/lib/lean/T/D.olean"))]
+    wrong, right = shown["wrong"], shown["right"]
+    if not case.known(f"T.D's messages and .olean differ where b := {swapped}", all(w[1] is not None and w[1] != r[1] for w, r in zip(wrong, right)), f"{wrong} and {right}"):
+        return
     process = one.start()
-    seen, bounced, pending, running = {}, [], None, 0
+    seen, bounced, pending, running, said = {}, [], None, 0, []
     while process.poll() is None or pending:
+        for each in of_d(one.tree):
+            if each not in said:
+                said.append(each)
         now = time.monotonic()
         for pid, module, maps in leans(process, victim):
             seen.setdefault(pid, (module, now))
@@ -435,10 +502,14 @@ def bounce_again(case, one, victim, write, how, times):
     c, d = compiles["T.C"], compiles["T.D"]
     case.say(f"the build in which the bytes came and went at {len(bounced)} compiles of T.C: {done}")
     case.say(f"`lean` ran for T.C {len(c)} times, and for T.D {len(d)} times, {short(f'{when - c[0]:.1f} s' for when in d) if c else ''} after the first of T.C began")
+    told = [f"{each[0]} {'of b := ' + swapped if each in wrong else 'right' if each in right else 'other'}" for each in said]
+    case.say(f"what the compiles of T.D left while it ran: {', '.join(told) or 'nothing'}")
     for line in done.said(6):
         case.say(f"   it says: {line[:300]}")
     case.say(f"the `lean` of T.C still ran when the bytes were put back at {running} of them")
     if not case.known("the bytes came and went while the `lean` of T.C ran, once at least", running):
+        return
+    if not case.known(f"T.D compiled on a result of T.C from b := {swapped}: what it left showed it", any(each in said for each in wrong)):
         return
     if times is not None:
         case.check("it ends with 0", done.code == 0, done.text[-900:])
@@ -595,7 +666,7 @@ def one_case(case, name):
         content[what] = olean(SEMANTIC)
     if what == "swap":
         size = len(olean(BASE) or b"")
-        content[what] = next((other for other in map(olean, SWAPS) if other and len(other) == size), None)
+        swapped, content[what] = next(((value, other) for value, other in ((value, olean(value)) for value in SWAPS) if other and len(other) == size), (None, None))
         case.known(f"one of b := {', '.join(SWAPS)} gives an .olean with as many bytes as b := {BASE}", content[what] is not None)
     if what != "byte" and content[what] is None:
         return
@@ -617,7 +688,7 @@ def one_case(case, name):
         write(victim)
         done = one.build()
     elif again_as:
-        return bounce_again(case, one, victim, write, how, AGAIN[again_as])
+        return bounce_again(case, one, victim, write, how, AGAIN[again_as], swapped)
     else:
         stop = STOPS.get(time_)
         if time_ == "before" and case.options.service.get("LAKE_REMOTE_EXEC"):
