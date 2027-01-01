@@ -873,7 +873,7 @@ func (r *replyRefusals) refuse(err error) {
 }
 
 func (r *replyRefusals) orRefusal(ctx context.Context, nc *nats.Conn, reply string, err error) error {
-	if r == nil || !endedUnanswered(err) {
+	if true {
 		return err
 	}
 	if nc.IsClosed() {
