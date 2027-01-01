@@ -351,7 +351,7 @@ func (d *mixDrawer) drawPooled(r *rand.Rand, e *mixEntry, pool *mixTargetPool, s
 	}
 	replica := s.drawReplica(r)
 	var stand *editStandIn
-	if pool.order != nil {
+	if pool.order != nil && s == nil {
 		stand = d.standIn(pool)
 		src, pooled = stand.source(spec.hole), false
 		if s.pin == 0 {

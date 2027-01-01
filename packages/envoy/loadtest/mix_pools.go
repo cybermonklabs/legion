@@ -714,12 +714,7 @@ func loadMixPhases(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []stri
 	return err
 }
 
-var mixStandingBlocks = `with read as materialized (
-		select a.id from public.artifacts a where ` + mixLiveDocument + ` and exists (select 1 from public.document_blocks d where d.artifact_id = a.id)
-		order by md5(a.id::text) limit $1)
-	select read.id::text, block.block_id from read cross join lateral (
-		select d.block_id from public.document_blocks d where d.artifact_id = read.id order by md5(d.block_id) limit 1) block
-	order by md5(read.id::text)`
+var mixStandingBlocks = `select artifact_id::text, block_id from public.document_block_texts order by md5(artifact_id::text) limit $1`
 
 func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, error) {
 	rows, err := conn.Query(ctx, q, mixDocPairLimit)
