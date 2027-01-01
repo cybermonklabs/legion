@@ -1,7 +1,10 @@
 # Each JSON path of each request type a write route of Dispatch's server declares, and each wildcard
 # of a write route's path (type "path", by the literal segment before it): "issue" where the route
 # takes it as an issue key, "none" for every other. issue_key_census_test.go reads it and holds a
-# row for each "issue".
+# row for each "issue". A map's keys have the path with {key}, its values the path with {}. A field
+# whose contents the census cannot walk (raw JSON, any, bytes, or a value with its own decoding that
+# takes a JSON object or array) says after its class how the server reads those contents; no other
+# field may.
 conversations.AcceptDeliveryInput actor.act.agent none
 conversations.AcceptDeliveryInput actor.act.run none
 conversations.AcceptDeliveryInput actor.act.scopes[] none
@@ -21,9 +24,9 @@ conversations.AcceptDeliveryInput actor.owner none
 conversations.AcceptDeliveryInput actor.project none
 conversations.AcceptDeliveryInput actor.proven none
 conversations.AcceptDeliveryInput actor.service none
-conversations.AcceptDeliveryInput envoy_stored_at none
+conversations.AcceptDeliveryInput envoy_stored_at none read only for the access log as an RFC 3339 time, else ignored; holds no issue key
 conversations.AcceptDeliveryInput first_handling none
-conversations.AcceptDeliveryInput plugin_receipt_to_accept_ms none
+conversations.AcceptDeliveryInput plugin_receipt_to_accept_ms none read only for the access log as a number from 0 to 60000, else ignored; holds no issue key
 conversations.AcceptDeliveryStateInput actor.act.agent none
 conversations.AcceptDeliveryStateInput actor.act.run none
 conversations.AcceptDeliveryStateInput actor.act.scopes[] none
@@ -43,9 +46,9 @@ conversations.AcceptDeliveryStateInput actor.owner none
 conversations.AcceptDeliveryStateInput actor.project none
 conversations.AcceptDeliveryStateInput actor.proven none
 conversations.AcceptDeliveryStateInput actor.service none
-conversations.AcceptDeliveryStateInput envoy_stored_at none
+conversations.AcceptDeliveryStateInput envoy_stored_at none read only for the access log as an RFC 3339 time, else ignored; holds no issue key
 conversations.AcceptDeliveryStateInput first_handling none
-conversations.AcceptDeliveryStateInput plugin_receipt_to_accept_ms none
+conversations.AcceptDeliveryStateInput plugin_receipt_to_accept_ms none read only for the access log as a number from 0 to 60000, else ignored; holds no issue key
 conversations.AcceptDeliveryStateInput state none
 core.ActorInput actor.act.agent none
 core.ActorInput actor.act.run none
@@ -116,7 +119,7 @@ documents.artifactReviewV2Input actor.service none
 documents.artifactReviewV2Input reason none
 documents.artifactReviewV2Input state none
 documents.artifactReviewV2Input version none
-inbox.AskMarkV2Input snoozed_until none
+inbox.AskMarkV2Input snoozed_until none decoded as null or an RFC 3339 time, else refused; holds no issue key
 issues.attestationInput actor.act.agent none
 issues.attestationInput actor.act.run none
 issues.attestationInput actor.act.scopes[] none
@@ -150,7 +153,9 @@ documents.blockCutInput excerpt none
 documents.blockCutInput text none
 documents.blockCutInput text_gone none
 requestkit.CapabilityCheckRequest command none
-requestkit.CapabilityCheckRequest policy{} issue
+requestkit.CapabilityCheckRequest policy{key} none
+requestkit.CapabilityCheckRequest policy{} issue any JSON value, placed in the judged step's path or body; that route's own checks judge an unknown or foreign issue key
+requestkit.CapabilityCheckRequest targets{key} none
 requestkit.CapabilityCheckRequest targets{} issue
 checkkit.CarryCheckResultInput actor.act.agent none
 checkkit.CarryCheckResultInput actor.act.run none
@@ -440,7 +445,7 @@ documents.createArtifactReviewInput reason none
 documents.createArtifactReviewInput state none
 conversations.CreateBroadcastInput body none
 conversations.CreateBroadcastInput delivery none
-conversations.CreateBroadcastInput idempotency_key none
+conversations.CreateBroadcastInput idempotency_key none refused with 400 INVALID_JSON whenever present, since the key is the Idempotency-Key header; never read
 conversations.CreateBroadcastInput session_ids[] none
 conversations.createBroadcastV2Input body none
 conversations.createBroadcastV2Input delivery none
@@ -555,18 +560,18 @@ issuekit.CreateIssueInput actor.project none
 issuekit.CreateIssueInput actor.proven none
 issuekit.CreateIssueInput actor.service none
 issuekit.CreateIssueInput advances[] none
-issuekit.CreateIssueInput assignee none
-issuekit.CreateIssueInput blocked_by issue
-issuekit.CreateIssueInput components none
-issuekit.CreateIssueInput due_date none
+issuekit.CreateIssueInput assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
+issuekit.CreateIssueInput blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
+issuekit.CreateIssueInput components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
+issuekit.CreateIssueInput due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
 issuekit.CreateIssueInput external none
 issuekit.CreateIssueInput force none
 issuekit.CreateIssueInput labels[] none
-issuekit.CreateIssueInput needs issue
+issuekit.CreateIssueInput needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
 issuekit.CreateIssueInput parent issue
-issuekit.CreateIssueInput priority none
+issuekit.CreateIssueInput priority none decoded as null or an integer from 0 to 3; holds no issue key
 issuekit.CreateIssueInput project none
-issuekit.CreateIssueInput repo none
+issuekit.CreateIssueInput repo none decoded as null or an owner/name GitHub repository; holds no issue key
 issuekit.CreateIssueInput spec none
 issuekit.CreateIssueInput title none
 issuekit.CreateIssueInput unassigned none
@@ -760,11 +765,12 @@ documentkit.EditArtifactInput actor.proven none
 documentkit.EditArtifactInput actor.service none
 documentkit.EditArtifactInput delete_count none
 documentkit.EditArtifactInput ops[].after none
-documentkit.EditArtifactInput ops[].attributes{} none
+documentkit.EditArtifactInput ops[].attributes{key} none
+documentkit.EditArtifactInput ops[].attributes{} none the retyped block's attribute values, schema-checked; block pointers resolve as the caller or must name this issue; a plan_task issue attribute is checked for its dispatch:// form only, like document content, and binds a child only when a plan selects the document, which refuses a missing, hidden or non-child issue (api/plans.go:306, api/plan_dependencies.go:81-97)
 documentkit.EditArtifactInput ops[].before none
 documentkit.EditArtifactInput ops[].block none
 documentkit.EditArtifactInput ops[].find none
-documentkit.EditArtifactInput ops[].index none
+documentkit.EditArtifactInput ops[].index none decoded as a non-negative integer by the table row and column operations, else refused; holds no issue key
 documentkit.EditArtifactInput ops[].into none
 documentkit.EditArtifactInput ops[].markdown none
 documentkit.EditArtifactInput ops[].occurrence none
@@ -819,7 +825,7 @@ conversations.EditMessageInput actor.project none
 conversations.EditMessageInput actor.proven none
 conversations.EditMessageInput actor.service none
 conversations.EditMessageInput body none
-graph.FileRoundTripInput file none
+graph.FileRoundTripInput file none base64 of Markdown text, rendered as the server would store it and returned; nothing is stored or resolved
 graph.FileRoundTripInput new_document none
 documents.forceCompactionInput hold_ms none
 github.githubAgeInput age_ms none
@@ -833,7 +839,8 @@ going.GoingReviewInput decision none
 going.GoingReviewInput plan none
 going.GoingReviewInput rows[].row none
 going.GoingReviewInput rows[].tick none
-going.GoingReviewInput rows[].values{} issue
+going.GoingReviewInput rows[].values{key} none
+going.GoingReviewInput rows[].values{} issue the new value of a tool argument on the plan row; the plan reader resolves its issue keys as the person and refuses an unknown or hidden one
 going.GoingReviewInput version none
 going.goingRunInput context.block none
 going.goingRunInput context.issue issue
@@ -854,7 +861,8 @@ inbox.inboxDismissRequest kind[] none
 inbox.inboxDismissRequest priority[] none
 inbox.inboxDismissRequest project[] none
 inbox.inboxDismissRequest restore none
-inbox.inboxDismissRequest seen_replies{} none
+inbox.inboxDismissRequest seen_replies{key} none
+inbox.inboxDismissRequest seen_replies{} none decoded as {version} for a reply row or {newest_reply, unread_replies} reply uuids for an agent row, else refused; holds no issue key
 inbox.inboxDismissRequest threads[] none
 inbox.inboxDismissRequest urgency[] none
 inbox.inboxReadRequest artifact none
@@ -882,29 +890,29 @@ inbox.inboxTypedReadRequest urgency[] none
 core.IssueCloseInput expected_revision none
 core.IssueCloseInput reason none
 core.IssueCloseInput request_id none
-issues.issueDesignGatesInput actor.act.agent none
-issues.issueDesignGatesInput actor.act.run none
-issues.issueDesignGatesInput actor.act.scopes[] none
-issues.issueDesignGatesInput actor.act.session none
-issues.issueDesignGatesInput actor.act.session_proven none
-issues.issueDesignGatesInput actor.act.token_id none
-issues.issueDesignGatesInput actor.act.token_name none
-issues.issueDesignGatesInput actor.id none
-issues.issueDesignGatesInput actor.kind none
-issues.issueDesignGatesInput actor.origin.cwd none
-issues.issueDesignGatesInput actor.origin.host none
-issues.issueDesignGatesInput actor.origin.machine none
-issues.issueDesignGatesInput actor.origin.pane none
-issues.issueDesignGatesInput actor.origin.session_title none
-issues.issueDesignGatesInput actor.origin.tmux none
-issues.issueDesignGatesInput actor.owner none
-issues.issueDesignGatesInput actor.project none
-issues.issueDesignGatesInput actor.proven none
-issues.issueDesignGatesInput actor.service none
-issues.issueDesignGatesInput gates[].artifact_id none
-issues.issueDesignGatesInput gates[].holds none
-issues.issueDesignGatesInput gates[].step none
-issues.issueDesignGatesInput open none
+issues.IssueDesignGatesInput actor.act.agent none
+issues.IssueDesignGatesInput actor.act.run none
+issues.IssueDesignGatesInput actor.act.scopes[] none
+issues.IssueDesignGatesInput actor.act.session none
+issues.IssueDesignGatesInput actor.act.session_proven none
+issues.IssueDesignGatesInput actor.act.token_id none
+issues.IssueDesignGatesInput actor.act.token_name none
+issues.IssueDesignGatesInput actor.id none
+issues.IssueDesignGatesInput actor.kind none
+issues.IssueDesignGatesInput actor.origin.cwd none
+issues.IssueDesignGatesInput actor.origin.host none
+issues.IssueDesignGatesInput actor.origin.machine none
+issues.IssueDesignGatesInput actor.origin.pane none
+issues.IssueDesignGatesInput actor.origin.session_title none
+issues.IssueDesignGatesInput actor.origin.tmux none
+issues.IssueDesignGatesInput actor.owner none
+issues.IssueDesignGatesInput actor.project none
+issues.IssueDesignGatesInput actor.proven none
+issues.IssueDesignGatesInput actor.service none
+issues.IssueDesignGatesInput gates[].artifact_id none
+issues.IssueDesignGatesInput gates[].holds none
+issues.IssueDesignGatesInput gates[].step none
+issues.IssueDesignGatesInput open none decoded as true, false or null, else refused; holds no issue key
 inbox.issueMarkV2Input actor.act.agent none
 inbox.issueMarkV2Input actor.act.run none
 inbox.issueMarkV2Input actor.act.scopes[] none
@@ -1019,7 +1027,7 @@ documents.JsonAgentArtifactUpload name none
 documents.JsonAgentArtifactUpload precondition.blocks[].id none
 documents.JsonAgentArtifactUpload precondition.blocks[].token none
 documents.JsonAgentArtifactUpload precondition.document none
-documents.JsonAgentArtifactUpload primary none
+documents.JsonAgentArtifactUpload primary none refused with 400 ARTIFACT_INPUT whenever present, since only issue creation sets the spec; never read
 documents.JsonAgentArtifactUpload summary none
 documentkit.JsonArtifactUpload actor.act.agent none
 documentkit.JsonArtifactUpload actor.act.run none
@@ -1046,7 +1054,7 @@ documentkit.JsonArtifactUpload name none
 documentkit.JsonArtifactUpload precondition.blocks[].id none
 documentkit.JsonArtifactUpload precondition.blocks[].token none
 documentkit.JsonArtifactUpload precondition.document none
-documentkit.JsonArtifactUpload primary none
+documentkit.JsonArtifactUpload primary none refused with 400 ARTIFACT_INPUT whenever present, since only issue creation sets the spec; never read
 documentkit.JsonArtifactUpload summary none
 documents.keepDecisionInput text_sha256 none
 issues.keepDecisionStateInput state none
@@ -1169,6 +1177,7 @@ requestkit.NodeOperationsInput actor.project none
 requestkit.NodeOperationsInput actor.proven none
 requestkit.NodeOperationsInput actor.service none
 requestkit.NodeOperationsInput ops[].after issue
+requestkit.NodeOperationsInput ops[].fields{key} none
 requestkit.NodeOperationsInput ops[].fields{} none
 requestkit.NodeOperationsInput ops[].informed_by[] issue
 requestkit.NodeOperationsInput ops[].kind none
@@ -1237,21 +1246,21 @@ issues.noticeCommentInput actor.owner none
 issues.noticeCommentInput actor.project none
 issues.noticeCommentInput actor.proven none
 issues.noticeCommentInput actor.service none
-issues.noticeCommentInput anchor none
-issues.noticeCommentInput artifact_refusal none
-issues.noticeCommentInput ask_id none
+issues.noticeCommentInput anchor none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput artifact_refusal none decoded strictly as an integer status and a code of [A-Z0-9_], which holds no hyphen and so no issue key
+issues.noticeCommentInput ask_id none refused with 400 INVALID_COMMENT whenever present, before it is read
 issues.noticeCommentInput body none
-issues.noticeCommentInput delivery none
-issues.noticeCommentInput mentions none
-issues.noticeCommentInput occurrence none
-issues.noticeCommentInput quote none
-issues.noticeCommentInput reply_to none
-issues.noticeCommentInput reply_to_block none
-issues.noticeCommentInput suggestion none
-issues.noticeCommentInput turn none
-issues.noticeCommentInput visibility none
-issues.parentApprovalInput carries issue
-issues.parentApprovalInput divides issue
+issues.noticeCommentInput delivery none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput mentions none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput occurrence none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput quote none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput reply_to none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput reply_to_block none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput suggestion none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput turn none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.noticeCommentInput visibility none refused with 400 INVALID_COMMENT whenever present, before it is read
+issues.parentApprovalInput carries issue decoded as an object of child check id to block link; a link that does not name an approved check of the parent issue is refused
+issues.parentApprovalInput divides issue decoded as an object of child requirement id to block link; a link that does not name an approved requirement of the parent issue is refused
 issues.parentApprovalInput spec_version none
 issues.parentApprovalInput verification_version none
 issues.PatchIssueV2Input actor.act.agent none
@@ -1275,16 +1284,16 @@ issues.PatchIssueV2Input actor.proven none
 issues.PatchIssueV2Input actor.service none
 issues.PatchIssueV2Input advances[] none
 issues.PatchIssueV2Input advances_revision none
-issues.PatchIssueV2Input assignee none
-issues.PatchIssueV2Input blocked_by issue
+issues.PatchIssueV2Input assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
+issues.PatchIssueV2Input blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
 issues.PatchIssueV2Input check_admission none
-issues.PatchIssueV2Input components none
+issues.PatchIssueV2Input components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
 issues.PatchIssueV2Input design_gates[].artifact_id none
 issues.PatchIssueV2Input design_gates[].holds none
 issues.PatchIssueV2Input design_gates[].step none
-issues.PatchIssueV2Input design_gates_open none
+issues.PatchIssueV2Input design_gates_open none decoded as true, false or null; holds no issue key
 issues.PatchIssueV2Input dry_run none
-issues.PatchIssueV2Input due_date none
+issues.PatchIssueV2Input due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
 issues.PatchIssueV2Input expected_sequence none
 issues.PatchIssueV2Input external_links[].kind none
 issues.PatchIssueV2Input external_links[].url none
@@ -1294,15 +1303,15 @@ issues.PatchIssueV2Input include_children none
 issues.PatchIssueV2Input include_parent none
 issues.PatchIssueV2Input labels[] none
 issues.PatchIssueV2Input labels_add[] none
-issues.PatchIssueV2Input needs issue
+issues.PatchIssueV2Input needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
 issues.PatchIssueV2Input needs_add[] issue
 issues.PatchIssueV2Input needs_remove[] issue
-issues.PatchIssueV2Input parent issue
-issues.PatchIssueV2Input priority none
+issues.PatchIssueV2Input parent issue decoded as one issue key or null; a missing, self, caller-unseen, cyclic or too-deep parent is refused
+issues.PatchIssueV2Input priority none decoded as null or an integer from 0 to 3; holds no issue key
 issues.PatchIssueV2Input rank.after issue
 issues.PatchIssueV2Input rank.before issue
 issues.PatchIssueV2Input refuse_open_foreign_children none
-issues.PatchIssueV2Input repo none
+issues.PatchIssueV2Input repo none decoded as null or an owner/name GitHub repository; holds no issue key
 issues.PatchIssueV2Input route none
 issues.PatchIssueV2Input status none
 issues.PatchIssueV2Input title none
@@ -1327,8 +1336,8 @@ issues.patchPriorityInput actor.project none
 issues.patchPriorityInput actor.proven none
 issues.patchPriorityInput actor.service none
 issues.patchPriorityInput description none
-issues.patchPriorityInput expected.description none
-issues.patchPriorityInput expected.title none
+issues.patchPriorityInput expected.description none decoded as null, a string or a list of strings, compared with the stored description; holds no issue key
+issues.patchPriorityInput expected.title none decoded as null, a string or a list of strings, compared with the stored title; holds no issue key
 issues.patchPriorityInput owner none
 issues.patchPriorityInput rank.after none
 issues.patchPriorityInput rank.before none
@@ -1353,7 +1362,7 @@ access.PatchProjectV2Input actor.project none
 access.PatchProjectV2Input actor.proven none
 access.PatchProjectV2Input actor.service none
 access.PatchProjectV2Input default_assignee none
-access.PatchProjectV2Input default_repository none
+access.PatchProjectV2Input default_repository none decoded as null or an owner/name GitHub repository, else refused; holds no issue key
 access.PatchProjectV2Input gated_steps[] none
 access.PatchProjectV2Input proven_sessions none
 core.PlanRecordInput actor.act.agent none
@@ -1457,11 +1466,12 @@ documents.PremortemConvertInput actor.project none
 documents.PremortemConvertInput actor.proven none
 documents.PremortemConvertInput actor.service none
 documents.PremortemConvertInput dry_run none
-documents.PremortemConvertInput prevented_by issue
+documents.PremortemConvertInput prevented_by issue decoded as a list of {risk, checks, reason}; each check address must resolve, as the caller, to a standing check block, else 400 ARTIFACT_INPUT
 legion.preparedPullCheckInput attempt none
-legion.preparedPullCheckInput branch none
+legion.preparedPullCheckInput branch issue
 legion.preparedPullCheckInput generation none
 legion.preparedPullCheckInput head none
+legion.preparedPullCheckInput inputs{key} none
 legion.preparedPullCheckInput inputs{} none
 legion.preparedPullCheckInput number none
 legion.preparedPullCheckInput repository none
@@ -1487,9 +1497,9 @@ core.ProjectControllerInput actor.owner none
 core.ProjectControllerInput actor.project none
 core.ProjectControllerInput actor.proven none
 core.ProjectControllerInput actor.service none
-core.ProjectControllerInput revision none
-core.ProjectControllerInput session none
-core.ProjectControllerInput status_session none
+core.ProjectControllerInput revision none decoded as an integer of 0 or more, else refused with 400 INVALID_PROJECT; holds no issue key
+core.ProjectControllerInput session none decoded as null or a session ID, else refused; holds no issue key
+core.ProjectControllerInput status_session none decoded as null or a session ID equal to session when both are set, else refused; holds no issue key
 access.projectDefaultAssigneeInput assignee none
 access.ProjectDefaultRepositoryInput actor.act.agent none
 access.ProjectDefaultRepositoryInput actor.act.run none
@@ -1510,7 +1520,7 @@ access.ProjectDefaultRepositoryInput actor.owner none
 access.ProjectDefaultRepositoryInput actor.project none
 access.ProjectDefaultRepositoryInput actor.proven none
 access.ProjectDefaultRepositoryInput actor.service none
-access.ProjectDefaultRepositoryInput repo none
+access.ProjectDefaultRepositoryInput repo none decoded as null or an owner/name GitHub repository, else refused; holds no issue key
 access.projectGatedStepsInput actor.act.agent none
 access.projectGatedStepsInput actor.act.run none
 access.projectGatedStepsInput actor.act.scopes[] none
@@ -1553,7 +1563,7 @@ checks.putArchitectureSourceInput actor.project none
 checks.putArchitectureSourceInput actor.proven none
 checks.putArchitectureSourceInput actor.service none
 checks.putArchitectureSourceInput branch none
-core.PutLegionFenceInput epoch none
+core.PutLegionFenceInput epoch none decoded as an integer epoch of 1 or more, else refused with 400 FENCE_INPUT; holds no issue key
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none
@@ -1766,8 +1776,8 @@ issuekit.StatusChangeInput external_links[].kind none
 issuekit.StatusChangeInput external_links[].url none
 issuekit.StatusChangeInput include_children none
 issuekit.StatusChangeInput include_parent none
-issuekit.StatusChangeInput parent issue
-issuekit.StatusChangeInput repo none
+issuekit.StatusChangeInput parent issue decoded as one issue key or null, only for a dry-run close, as the projected parent of a walk over issues of the same project
+issuekit.StatusChangeInput repo none decoded as null or an owner/name GitHub repository, only for a dry-run close; holds no issue key
 issuekit.StatusChangeInput status none
 issuekit.StatusChangeInput unlink_children none
 issues.stepCommitsInput actor.act.agent none
@@ -1925,8 +1935,8 @@ issues.stepWriteInput type none
 going.stopGoingRunStateInput state none
 documents.storedVersionInput markdown none
 documents.storedVersionInput task_progress none
-documents.storedVersionInput yjs_update_v1_b64 none
-issues.testEventInput payload none
+documents.storedVersionInput yjs_update_v1_b64 none test hook only: base64 of a whole Yjs document state, schema-checked and written as the document's tree; document content
+issues.testEventInput payload none test hook only: stored verbatim as an event payload on the path's issue; the server reads nothing inside it
 issues.testEventInput type none
 inbox.threadMarkV2Input dismissed none
 inbox.threadMarkV2Input read_through none
@@ -1954,11 +1964,11 @@ core.UpdateIssueInput actor.proven none
 core.UpdateIssueInput actor.service none
 core.UpdateIssueInput advances[] none
 core.UpdateIssueInput advances_revision none
-core.UpdateIssueInput assignee none
-core.UpdateIssueInput blocked_by issue
+core.UpdateIssueInput assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
+core.UpdateIssueInput blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
 core.UpdateIssueInput check_admission none
-core.UpdateIssueInput components none
-core.UpdateIssueInput due_date none
+core.UpdateIssueInput components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
+core.UpdateIssueInput due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
 core.UpdateIssueInput expected_sequence none
 core.UpdateIssueInput external_links[].kind none
 core.UpdateIssueInput external_links[].url none
@@ -1966,15 +1976,15 @@ core.UpdateIssueInput fold_reason none
 core.UpdateIssueInput folded_into issue
 core.UpdateIssueInput labels[] none
 core.UpdateIssueInput labels_add[] none
-core.UpdateIssueInput needs issue
+core.UpdateIssueInput needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
 core.UpdateIssueInput needs_add[] issue
 core.UpdateIssueInput needs_remove[] issue
-core.UpdateIssueInput parent issue
-core.UpdateIssueInput priority none
+core.UpdateIssueInput parent issue decoded as one issue key or null; a missing, self, caller-unseen, cyclic or too-deep parent is refused
+core.UpdateIssueInput priority none decoded as null or an integer from 0 to 3; holds no issue key
 core.UpdateIssueInput rank.after issue
 core.UpdateIssueInput rank.before issue
 core.UpdateIssueInput refuse_open_foreign_children none
-core.UpdateIssueInput repo none
+core.UpdateIssueInput repo none decoded as null or an owner/name GitHub repository; holds no issue key
 core.UpdateIssueInput route none
 core.UpdateIssueInput status none
 core.UpdateIssueInput title none
@@ -2213,8 +2223,8 @@ routes.AnswerAskInput actor.owner none
 routes.AnswerAskInput actor.project none
 routes.AnswerAskInput actor.proven none
 routes.AnswerAskInput actor.service none
-routes.AnswerAskInput expected_answer_at none
-routes.AnswerAskInput expected_edited_at none
+routes.AnswerAskInput expected_answer_at none decoded as null or an RFC 3339 time that must match the answer it replaces, else refused; holds no issue key
+routes.AnswerAskInput expected_edited_at none decoded as null or a string compared as text with the ask's edited time, else refused; holds no issue key
 routes.AnswerAskInput selected[] none
 routes.AnswerAskInput text none
 routes.AnswerAskStateInput actor.act.agent none
@@ -2236,8 +2246,8 @@ routes.AnswerAskStateInput actor.owner none
 routes.AnswerAskStateInput actor.project none
 routes.AnswerAskStateInput actor.proven none
 routes.AnswerAskStateInput actor.service none
-routes.AnswerAskStateInput expected_answer_at none
-routes.AnswerAskStateInput expected_edited_at none
+routes.AnswerAskStateInput expected_answer_at none decoded as null or an RFC 3339 time that must match the answer it replaces, else refused; holds no issue key
+routes.AnswerAskStateInput expected_edited_at none decoded as null or a string compared as text with the ask's edited time, else refused; holds no issue key
 routes.AnswerAskStateInput selected[] none
 routes.AnswerAskStateInput state none
 routes.AnswerAskStateInput text none
@@ -2316,7 +2326,7 @@ routes.DeclineAskStateInput actor.owner none
 routes.DeclineAskStateInput actor.project none
 routes.DeclineAskStateInput actor.proven none
 routes.DeclineAskStateInput actor.service none
-routes.DeclineAskStateInput expected_edited_at none
+routes.DeclineAskStateInput expected_edited_at none decoded as null or a string compared as text with the ask's edited time, else refused; holds no issue key
 routes.DeclineAskStateInput reason none
 routes.DeclineAskStateInput state none
 routes.EditAskInput actor.act.agent none
@@ -2425,7 +2435,7 @@ workflowstore.TaskImportContinuation attempt.inputs[].attests none
 workflowstore.TaskImportContinuation attempt.launches[].agent_key none
 workflowstore.TaskImportContinuation attempt.launches[].binding_id none
 workflowstore.TaskImportContinuation attempt.launches[].number none
-workflowstore.TaskImportContinuation attempt.launches[].placement.place_key none
+workflowstore.TaskImportContinuation attempt.launches[].placement.place_key issue
 workflowstore.TaskImportContinuation attempt.launches[].placement.pull_id none
 workflowstore.TaskImportContinuation attempt.launches[].placement.pull_request none
 workflowstore.TaskImportContinuation attempt.launches[].placement.repository none
@@ -2491,7 +2501,7 @@ workflowstore.TaskWorkflowImport attempts[].inputs[].attests none
 workflowstore.TaskWorkflowImport attempts[].launches[].agent_key none
 workflowstore.TaskWorkflowImport attempts[].launches[].binding_id none
 workflowstore.TaskWorkflowImport attempts[].launches[].number none
-workflowstore.TaskWorkflowImport attempts[].launches[].placement.place_key none
+workflowstore.TaskWorkflowImport attempts[].launches[].placement.place_key issue
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.pull_id none
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.pull_request none
 workflowstore.TaskWorkflowImport attempts[].launches[].placement.repository none
@@ -2576,7 +2586,7 @@ workflowstore.TaskWorkflowImport plan.tasks[].agent none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].place none
 workflowstore.TaskWorkflowImport plan.tasks[].attesters[].task none
 workflowstore.TaskWorkflowImport plan.tasks[].attests[] none
-workflowstore.TaskWorkflowImport plan.tasks[].block_id none
+workflowstore.TaskWorkflowImport plan.tasks[].block_id issue
 workflowstore.TaskWorkflowImport plan.tasks[].child_issue issue
 workflowstore.TaskWorkflowImport plan.tasks[].dependency_inputs[].attempt none
 workflowstore.TaskWorkflowImport plan.tasks[].dependency_inputs[].evidence none

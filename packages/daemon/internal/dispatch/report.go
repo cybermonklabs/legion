@@ -21,6 +21,7 @@ import (
 type RunReports interface {
 	BindReportLaunch(context.Context, string, string, uint64, report.Binding) error
 	RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error)
+	SealReportLaunch(context.Context, string, string, uint64) (report.Retirement, error)
 	CancelReportLaunch(context.Context, string, string, uint64) error
 	RunReport(context.Context, string, string) (report.Receipt, error)
 	RunReportReceipt(context.Context, string, string, string) (report.Receipt, error)
@@ -71,6 +72,14 @@ func (c *HTTPClient) RetireReportLaunch(ctx context.Context, issue, run string, 
 	var retired report.Retirement
 	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch), nil, &retired)
 	return retired, err
+}
+
+// SealReportLaunch accounts for a launch number that Dispatch never got, so that it can confirm a later one.
+// Dispatch retires a launch that it does hold here, even over an applied report: call RetireReportLaunch first.
+func (c *HTTPClient) SealReportLaunch(ctx context.Context, issue, run string, launch uint64) (report.Retirement, error) {
+	var sealed report.Retirement
+	err := c.request(ctx, http.MethodDelete, workflowLaunchPath(issue, run, launch)+"?downgrade=true", nil, &sealed)
+	return sealed, err
 }
 
 func (c *HTTPClient) CancelReportLaunch(ctx context.Context, issue, run string, launch uint64) error {
