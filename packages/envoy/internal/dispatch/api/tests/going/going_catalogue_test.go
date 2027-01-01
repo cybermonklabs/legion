@@ -388,7 +388,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 		{apicode.IssueChecksChanged, "The release check changed; retry the close."},
 	} {
 		t.Run(refusal.code.Name(), func(t *testing.T) {
-			refused := core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.text}
+			refused := apitest.RefusalAnswer{Code: refusal.code.Name(), Error: refusal.text}
 			var writes []map[string]any
 			refusing := http.NewServeMux()
 			refusing.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -408,7 +408,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 			if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
 				t.Fatalf("the close wrote %v, want one write of only status done", writes)
 			}
-			var got core.ErrorBodyForTest
+			var got apitest.RefusalAnswer
 			if err := json.Unmarshal(answer.Body, &got); err != nil {
 				t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
 			}
