@@ -99,7 +99,7 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 
 func readImplementerOrder(ctx context.Context, pods *sandbox.Runtime, pod, uid, key string, starts chan<- shimwire.LauncherStart) error {
 	hello := shimwire.LauncherHello{Sandbox: pod, PodUID: uid, Role: "implementer", Token: key, LauncherID: "spec-order-test",
-		AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, SendsReports: true}
+		AgentPrograms: []string{shimwire.AgentProgramClaudeCode}, SendsReports: true, DispatchTaskStart: true}
 	var handler interface {
 		ServeLauncher(net.Conn, *bufio.Reader, *shimwire.Writer)
 	}

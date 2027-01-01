@@ -46,7 +46,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Only the ID of a message proves that the conversation shows it.
   The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
   The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
-  The hello of a launcher that sends them itself says `sendsReports` (`launcherconn.Session.TakesAgentRun`).
+  The hello of a launcher that sends them itself says `sendsReports`, and it says `dispatchTaskStart` when its image has `dispatch task start`, by which the agent gets its task.
+  Only a launcher that says both takes a start through ACP (`launcherconn.Session.TakesAgentRun`).
   A launcher from v41.31.0 to v49.2.0 gives each saved report to the daemon in a `launcher_saved_report` instead, if an agent ran through ACP under its role.
   The daemon answers that frame with an error and logs which report it is: the launcher keeps the file on its disk and sends it again, and the connection stays open.
   An unknown frame would end the connection, and with it each stop and start that waits for the launcher's answer.

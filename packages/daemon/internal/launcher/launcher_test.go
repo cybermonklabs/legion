@@ -836,11 +836,11 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	}
 }
 
-func TestTheLauncherHelloSaysItSendsTheReportsItself(t *testing.T) {
+func TestTheLauncherHelloSaysThatItTakesAStartThroughACP(t *testing.T) {
 	t.Parallel()
-	if hello := newRig(t).hello; !hello.SendsReports {
-		t.Errorf("the hello = %#v, want it to say that the launcher sends saved reports to Dispatch itself, "+
-			"or the daemon gives it no start through ACP", hello)
+	if hello := newRig(t).hello; !hello.SendsReports || !hello.DispatchTaskStart {
+		t.Errorf("the hello = %#v, want it to say that the launcher sends saved reports to Dispatch itself "+
+			"and that its image has dispatch task start, or the daemon gives it no start through ACP", hello)
 	}
 }
 

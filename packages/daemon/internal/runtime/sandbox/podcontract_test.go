@@ -119,12 +119,14 @@ func TestALivePodIsNamedOnlyWhereItsConnectedLauncherTakesNoRunOfTheProgram(t *t
 		asked    string
 		of       claim.Token
 		gives    bool
+		noStart  bool
 		change   func(t *testing.T, g *rig, name string)
 		lacks    bool
 	}{
 		{name: "a launcher that names no program", asked: program, lacks: true},
 		{name: "a launcher that names the program", programs: []string{program}, asked: program},
 		{name: "a launcher that names the program, and gives the agent's reports to the daemon", programs: []string{program}, gives: true, asked: program, lacks: true},
+		{name: "a launcher of v54.2.0, whose image has no dispatch task start", programs: []string{program}, noStart: true, asked: program, lacks: true},
 		{name: "a launcher that names another program", programs: []string{program}, asked: "another-program", lacks: true},
 		{name: "a role of the issue whose launcher is not connected", asked: program, of: implementerToken},
 		{name: "an ended pod whose launcher is still connected", asked: program, change: func(t *testing.T, g *rig, name string) {
@@ -133,7 +135,9 @@ func TestALivePodIsNamedOnlyWhereItsConnectedLauncherTakesNoRunOfTheProgram(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			g := newRig(t, nil, func(g *rig, _ *Options) { g.agentPrograms, g.givesReports = tc.programs, tc.gives })
+			g := newRig(t, nil, func(g *rig, _ *Options) {
+				g.agentPrograms, g.givesReports, g.lacksTaskStart = tc.programs, tc.gives, tc.noStart
+			})
 			spec := workerSpec(t)
 			if pod, lacks := g.r.PodLacksProgram(spec.Claim, tc.asked); pod != "" || lacks {
 				t.Fatalf("an issue with no pod has the pod %q without the program: %t", pod, lacks)
