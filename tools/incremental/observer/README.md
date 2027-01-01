@@ -52,6 +52,15 @@ These make a record that is never used:
 - A process that the unit started was still running at its end mark, since it can still be at work for the unit.
 - The two marks came from two processes, such as `/usr/bin/test` for each, and the client accepts `plug-in`.
 
+A unit's record holds what its processes did until the plug-in says that the unit ended. A process still running at the unit's
+end mark makes the record unusable, as above. This is the recorder's rule: Pivot's own watch does not apply it, and keeps the
+stage there. What a process that the unit started after its end mark reads or writes after the plug-in said that the unit ended
+counts as somebody else's. For example, a program reports that it has finished, then starts another one, which reads a file: the
+result of such a unit may be kept after that file changes. If such a process changes the unit's output, the recorded output is
+put back. If it writes the same bytes, a later change of what it read does not start the unit, unless the unit declared that
+file. The run ends such a process with itself (shown for 10 s after the run). The tests are in the engine's
+`tests/put_back_while_formatting.rs`.
+
 A file that one unit made or wrote is an input of every other unit that reads it, and a server that one unit started is a gap
 for the others.
 
