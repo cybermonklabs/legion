@@ -641,7 +641,7 @@ func TestMergeBotTellerTellsAPullRequestWithNoIssueOnThePullRequest(t *testing.T
 	}
 	if len(pulls.sent) != 1 || !strings.HasPrefix(pulls.sent[0], "acme/widgets#2: #2 at bbbbbbbbbbbb left merge bot staging ") ||
 		!strings.Contains(pulls.sent[0], "\nReason: the failed test reads a file that this pull request changes.\n") ||
-		!strings.HasSuffix(pulls.sent[0], "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```") {
+		!strings.Contains(pulls.sent[0], "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```\n\n<!-- dispatch-merge-bot-left: ") {
 		t.Fatalf("comments on the pull request = %q; want one, with the reason, the run and the failed test, and no line of its log", pulls.sent)
 	}
 	id, layers := confirmedMerge(t, records, database, left[0])
