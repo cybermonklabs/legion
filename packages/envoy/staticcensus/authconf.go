@@ -122,7 +122,7 @@ func importPathsOf(faults *[]error, accounts map[string]map[string]any) []import
 		where := "accounts." + name + ".imports"
 		for i, entry := range listOf(faults, where, accounts[name]["imports"]) {
 			at := fmt.Sprintf("%s[%d]", where, i)
-			kind, known := "service", []string{"service", "to"}
+			kind, known := "service", []string{"service", "to", "share"}
 			if fields, _ := plain(entry).(map[string]any); fields["stream"] != nil {
 				kind, known = "stream", []string{"stream", "to", "prefix"}
 			}
