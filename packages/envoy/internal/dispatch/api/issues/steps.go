@@ -522,21 +522,26 @@ func (s *Server) ReadIssueSteps(ctx context.Context, key string) (model.IssueSte
 }
 
 func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, error) {
+	read, _, _, err := issueStepFacts(ctx, q, key)
+	return read, err
+}
+
+func issueStepFacts(ctx context.Context, q store.Queryer, key string) (model.IssueSteps, []workflowstore.MadePlan, []model.StepRecord, error) {
 	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx))
 	if err != nil {
-		return model.IssueSteps{}, err
+		return model.IssueSteps{}, nil, nil, err
 	}
 	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
 	if err != nil {
-		return model.IssueSteps{}, err
+		return model.IssueSteps{}, nil, nil, err
 	}
 	versions := plans[key].Versions
 	if err := RedactVisiblePlanVersions(ctx, q, versions); err != nil {
-		return model.IssueSteps{}, err
+		return model.IssueSteps{}, nil, nil, err
 	}
 	native, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx))
 	if err != nil {
-		return model.IssueSteps{}, err
+		return model.IssueSteps{}, nil, nil, err
 	}
 	read := IssueStepTasks(key, versions, steps)
 	if len(native) != 0 {
@@ -547,7 +552,7 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
 		read.Tasks = appendNativeStepTasks(read.Tasks, native)
 	}
-	return read, nil
+	return read, versions, native, nil
 }
 
 func appendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {

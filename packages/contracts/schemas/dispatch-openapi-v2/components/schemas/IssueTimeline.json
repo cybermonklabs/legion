@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "due_date": {
+      "format": "date",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    },
+    "outputs": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineOutput"
+      },
+      "type": "array"
+    },
+    "tasks": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineTask"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "issue_key",
+    "as_of",
+    "due_date",
+    "tasks",
+    "outputs"
+  ],
+  "type": "object"
+}
