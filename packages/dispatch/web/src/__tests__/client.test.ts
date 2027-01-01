@@ -952,6 +952,7 @@ test("a stream read carries every read's headers and its last id, and no deadlin
     const sent = stub.requests[0];
     expect(sent?.path).toBe("/api/v1/asks/a/rewrite/stream");
     expect(sent?.init?.credentials).toBe("same-origin");
+    expect(sent?.init?.cache).toBe("no-store");
     const headers = new Headers(sent?.init?.headers);
     expect(headers.get("Dispatch-Trees")).toBe("1");
     expect(headers.get("Accept")).toBe("text/event-stream");
@@ -1353,7 +1354,7 @@ test("API client saves a comment's body held to its ETag, and sends the reopen w
   expect(stub.requests[1]?.init?.headers).not.toHaveProperty("Content-Type");
 });
 
-test("API client sends a Rewrite's instructions to their own route, and a Rewrite without them with no body", async () => {
+test("API client puts a Rewrite with its instructions, and a Rewrite without them with no body", async () => {
   const stub = stubFetch();
   const api = createApiClient(stub.fetch);
 
@@ -1361,8 +1362,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v2/asks/ask-1/rewrites"],
+    ["PUT", "/api/v2/asks/ask-1/rewrite"],
+    ["PUT", "/api/v2/asks/ask-1/rewrite"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
