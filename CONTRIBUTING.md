@@ -220,7 +220,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It reads no other database and no statistic that `VACUUM` or `ANALYZE` changes.
   It fails, naming each object and each count that differs, where the two reads differ or where it cannot make them, and the replay fails unless each candidate-migrated template printed that proof for the check's previous release.
   A record with both forms or neither accepts nothing and fails every check.
-  Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
+
+- Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
   A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
   For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
   Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.

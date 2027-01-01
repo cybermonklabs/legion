@@ -3906,8 +3906,9 @@ func TestTheRecordProofReadsNoStateThatOtherSessionsChangeBetweenItsReads(t *tes
 
 // TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord runs the replay's applier where the
 // record proof cannot read the previous release's template: the replay wrote no record proofs, the
-// template database does not exist, or the schema read fails, through a test seam in place of the
-// catalog query. Each time the applier returns the error, prints no proof and applies no migration.
+// template database does not exist, or the schema read fails or holds no count, through a test seam
+// in place of the catalog query. Each time the applier returns the error, prints no proof and applies
+// no migration.
 func TestAReplayThatCannotReadThePreviousTemplateDoesNotAcceptTheRecord(t *testing.T) {
 	record := shippedTaskFenceRecord(t)
 	proof := proofAgainstUnnamedRelease(record)

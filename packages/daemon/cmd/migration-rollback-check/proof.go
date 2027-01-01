@@ -111,11 +111,11 @@ func (proof recordProof) unproved(err error) error {
 }
 
 // proveRecord applies the record's migration alone to the database in one transaction, reads the
-// schema before and after it, and rolls the transaction back. It fails where the schemas differ,
-// naming each object and each count that differs; where it cannot read either, apply the migration
-// or roll it back; and where the read before holds no object or no count. Else it prints that the
-// migration changed nothing in the schema of the previous release, with the number of objects it
-// read and of kinds it counted.
+// schema before and after it, and rolls the transaction back. It fails where the read before the
+// migration holds no object or no count, which it checks before it applies the migration; where it
+// cannot read either, apply the migration or roll it back; and where the schemas differ, naming each
+// object and each count that differs. Else it prints that the migration changed nothing in the schema
+// of the previous release, with the number of objects it read and of kinds it counted.
 func proveRecord(ctx context.Context, out io.Writer, pool *pg.Pool, proof recordProof, sql string) error {
 	sum := sha256.Sum256([]byte(sql))
 	if got := hex.EncodeToString(sum[:]); got != proof.FileSHA256 {
@@ -128,10 +128,25 @@ func proveRecord(ctx context.Context, out io.Writer, pool *pg.Pool, proof record
 	}
 	defer session.Release(ctx)
 	var before, after []schemaObject
+	objects, counts := 0, 0
 	err = session.MigrateUngated(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
 		var err error
 		if before, err = readSchema(ctx, tx); err != nil {
 			return fmt.Errorf("read the schema before the migration: %w", err)
+		}
+		objects, counts = 0, 0
+		for _, object := range before {
+			if object.kind == countKind {
+				counts++
+			} else {
+				objects++
+			}
+		}
+		switch {
+		case objects == 0:
+			return errors.New("the schema read before the migration holds no object")
+		case counts == 0:
+			return errors.New("the schema read before the migration holds no count")
 		}
 		if _, err := tx.Exec(ctx, sql); err != nil {
 			return fmt.Errorf("apply the migration: %w", err)
@@ -141,23 +156,11 @@ func proveRecord(ctx context.Context, out io.Writer, pool *pg.Pool, proof record
 		}
 		return errProofRolledBack
 	})
-	objects, counts := 0, 0
-	for _, object := range before {
-		if object.kind == countKind {
-			counts++
-		} else {
-			objects++
-		}
-	}
 	switch {
 	case err == nil:
 		return proof.unproved(errors.New("its transaction committed"))
 	case !errors.Is(err, errProofRolledBack):
 		return proof.unproved(err)
-	case objects == 0:
-		return proof.unproved(errors.New("the schema read before the migration holds no object"))
-	case counts == 0:
-		return proof.unproved(errors.New("the schema read before the migration holds no count"))
 	}
 	if changes := schemaChanges(before, after); len(changes) > 0 {
 		return fmt.Errorf("record %d does not accept migration %s: it changed the schema of previous release %s:\n%s",
