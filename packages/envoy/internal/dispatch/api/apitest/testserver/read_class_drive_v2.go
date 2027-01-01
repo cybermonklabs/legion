@@ -166,9 +166,6 @@ func init() {
 	ReadRowDrives["GET /api/v2/block-schema"] = apitest.RowDrive{
 		Target: "/api/v2/block-schema", FromMemory: "the block schema is a constant of the document package",
 	}
-	ReadRowDrives["GET /api/v2/going-actions"] = apitest.RowDrive{
-		Target: "/api/v2/going-actions", FromMemory: "the catalogue is built from the table when it is registered",
-	}
 	ReadRowDrives["GET /api/v2/openapi"] = apitest.RowDrive{
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
