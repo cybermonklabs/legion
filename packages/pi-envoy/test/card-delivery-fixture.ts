@@ -1,6 +1,6 @@
 import { expect } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Envelope,
@@ -367,6 +367,7 @@ export interface CardSession {
   startupEnded(): string | undefined;
   setupHeld(): Promise<void>;
   releaseSetup(): void;
+  heartbeats(count: number): Promise<void>;
 }
 
 async function until<T>(
@@ -397,6 +398,8 @@ async function startSession(
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
     readonly showsSubagentNotices?: boolean;
+    readonly heartbeatMs?: number;
+    readonly skill?: { readonly name: string; readonly words: string };
   } = {}
 ): Promise<CardSession> {
   const {
@@ -563,6 +566,15 @@ async function startSession(
     for (const turn of turns) turn.reply([text("Case over.")]);
   });
   await writeStandinProfile(home, base, config);
+  if (options.skill !== undefined) {
+    const { name, words } = options.skill;
+    const skill = path.join(home, ".omp", "agent", "skills", name);
+    await mkdir(skill, { recursive: true });
+    await writeFile(
+      path.join(skill, "SKILL.md"),
+      `---\nname: ${name}\ndescription: The skill of a case\n---\n\n${words}\n`
+    );
+  }
 
   const extensionsFor = async (): Promise<string[]> => {
     const loaded: string[] = [];
@@ -652,12 +664,16 @@ export default function (pi) {
         home,
         workspace,
         sessions,
+        skills: options.skill !== undefined,
         env: {
           ENVOY_URL: base,
           ENVOY_NATS_URL: nats,
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
+          ...(options.heartbeatMs === undefined
+            ? {}
+            : { ENVOY_HEARTBEAT_MS: String(options.heartbeatMs) }),
         },
         args,
         onFrame: (frame) => {
@@ -982,6 +998,14 @@ export default function (pi) {
       );
     },
     releaseSetup,
+    async heartbeats(count) {
+      const due = registrations().length + count;
+      await until(
+        `${count} more heartbeats`,
+        () => (registrations().length >= due ? true : undefined),
+        closed
+      );
+    },
   };
   return session;
 }
