@@ -113,12 +113,12 @@ func (g *hubGeneration) nextWakeLocked() (time.Time, bool) {
 }
 
 type deliveryViewRead struct {
-	seq       int64
-	changedAt *time.Time
-	body      deliveryLiveEncoded
-	issues    map[string]struct{}
-	times     deliveryRecomputeTimes
-	marks     map[string]int
+	seq               int64
+	changedAt         *time.Time
+	body              deliveryLiveEncoded
+	issues, ancestors map[string]struct{}
+	times             deliveryRecomputeTimes
+	marks             map[string]int
 }
 
 func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
@@ -169,7 +169,8 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		if g.epoch != epoch {
 			read.seq, read.changedAt = 0, nil
 		}
-		view.body, view.seq, view.changedAt, view.issues = &read.body, read.seq, read.changedAt, read.issues
+		view.body, view.seq, view.changedAt = &read.body, read.seq, read.changedAt
+		view.issues, view.ancestors = read.issues, read.ancestors
 		sending := time.Now()
 		sent = h.sendLocked(g, view, checked, now)
 		read.times.diff = time.Since(sending)
@@ -241,8 +242,14 @@ func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLive
 	if err != nil {
 		return nil, err
 	}
-	computing := time.Now()
 	read.issues = board.issueKeys()
+	trees := board.reportedTrees()
+	climbed := slices.AppendSeq(slices.Sorted(maps.Keys(read.issues)), maps.Keys(trees))
+	if read.ancestors, err = delivery.IssueAncestors(ctx, h.Server.Deps.Store.Pool, climbed, ParentDepthCap); err != nil {
+		return nil, err
+	}
+	maps.Copy(read.ancestors, trees)
+	computing := time.Now()
 	body := LegionBoardCompute(board, now)
 	read.times.compute = time.Since(computing)
 	read.times.board = board.times

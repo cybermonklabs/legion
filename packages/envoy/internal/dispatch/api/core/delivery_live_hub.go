@@ -210,7 +210,7 @@ type deliveryView struct {
 	seq                   int64
 	readingSeq            int64
 	changedAt             *time.Time
-	issues                map[string]struct{}
+	issues, ancestors     map[string]struct{}
 }
 
 type deliverySub struct {

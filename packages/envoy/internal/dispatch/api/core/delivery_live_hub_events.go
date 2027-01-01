@@ -219,8 +219,9 @@ func (h *DeliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, n
 }
 
 func (view *deliveryView) showsIssue(key string) bool {
-	_, shown := view.issues[key]
-	return shown
+	_, named := view.issues[key]
+	_, ancestor := view.ancestors[key]
+	return named || ancestor
 }
 
 func (view *deliveryView) showsProject(project string) bool {

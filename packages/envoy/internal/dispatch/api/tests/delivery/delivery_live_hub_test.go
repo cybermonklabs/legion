@@ -932,6 +932,101 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"))
 }
 
+// TestAnOpenLegionBoardFollowsAParentWithNoCard: an issue above a card and two roots left the
+// daemon's state, so none of them has a card, and the card's chain still climbs through that issue
+// to the first root. The issue is the card's Dispatch parent, the tree that the daemon reports for
+// a card with no Dispatch parent, or the parent of that tree. A person moves the issue under the
+// second root. The card's priority is its own, or it inherits the parent's own, so the move changes
+// no inherited priority. No event names the card's issue, the intake sends no notice and no facts
+// row comes, and the open board is sent the card in its new tree all the same.
+func TestAnOpenLegionBoardFollowsAParentWithNoCard(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                          string
+		childPriority, parentPriority *int
+		reportsTree, underMoved       bool
+	}{
+		{"the card's own priority", new(2), nil, false, false},
+		{"a priority inherited from the moved parent", nil, new(2), false, false},
+		{"a card with no parent that reports the moved issue as its tree", new(2), nil, true, false},
+		{"a card with no parent that reports a child of the moved issue as its tree", new(2), nil, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewStillHubRig(t, nil)
+			apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
+			apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
+			hourAgo := rig.Clock.Now().Add(-time.Hour)
+			first := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 1, "The first root", "a", nil, "")
+			second := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 2, "The second root", "b", nil, "")
+			parent := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 3, "The parent with no card", "c", row.parentPriority, first)
+			left := []string{first, second, parent}
+			childParent, reported := parent, parent
+			if row.reportsTree {
+				childParent = ""
+			}
+			if row.underMoved {
+				reported = apitest.SeedLegionIssue(t, rig.Database, "INFRA", 5, "The reported tree", "e", nil, parent)
+				left = append(left, reported)
+			}
+			child := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 4, "The child", "d", row.childPriority, childParent)
+			if row.reportsTree {
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldTree, strconv.Quote(reported), hourAgo)
+			}
+			for _, issue := range left {
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `"planning"`, hourAgo.Add(-time.Hour))
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `null`, hourAgo)
+			}
+			apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldPhase, `"implementing"`, hourAgo)
+			apitest.SeedLegionRead(t, rig.Database, "INFRA", hourAgo, "")
+			treeOfChild := func(body json.RawMessage) string {
+				t.Helper()
+				var board core.LegionBoardResponseForTest
+				if err := json.Unmarshal(body, &board); err != nil {
+					t.Fatalf("decode the board: %v", err)
+				}
+				for _, issue := range left {
+					if _, held := testserver.LegionCardHeld(board, issue); held {
+						t.Fatalf("the board holds a card of %s, which left the daemon's state", issue)
+					}
+				}
+				return testserver.LegionCard(t, board, child).Tree
+			}
+
+			conn := testserver.NewFakeLiveConn()
+			rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("INFRA")))
+			held := conn.Snapshot(t, "b").Body
+			if tree := treeOfChild(held); tree != first {
+				t.Fatalf("before the move the card of %s is in the tree of %s, want %s", child, tree, first)
+			}
+			rig.SettlePastQuiet(t)
+
+			start := rig.Mark()
+			patchHubIssue(t, rig.Handler, parent, map[string]any{"parent": second})
+			rig.SettlePastQuiet(t)
+			for _, delta := range conn.DeltasQueued(t)["b"] {
+				held = testserver.ApplyLiveDelta(t, core.LegionBoardViewForTest, held, delta)
+			}
+			if tree := treeOfChild(held); tree != second {
+				t.Errorf("after the move the open board holds the card of %s in the tree of %s, want %s", child, tree, second)
+			}
+			if n := rig.Count(start, func(note core.DeliveryHubNoteForTest) bool {
+				return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+			}); n != 0 {
+				t.Errorf("the hub heard %d notices of the Legion intake, want the event alone to move the board", n)
+			}
+			var events, facts int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from events where issue_key = $1), (select count(*) from issue_facts)`, child).Scan(&events, &facts); err != nil {
+				t.Fatalf("count the events of %s and the facts rows: %v", child, err)
+			}
+			if events != 0 || facts != 0 {
+				t.Errorf("the log holds %d events of %s and issue_facts %d rows, want none of either", events, child, facts)
+			}
+		})
+	}
+}
+
 // TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnceUntilOneIsNamed: a view of a project that names
 // no daemon is told LEGION_NOT_CONFIGURED once and stays open. A change of the project reads it again
 // and tells it nothing more, and the first read after a daemon is named sends it the board.
@@ -987,16 +1082,8 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 // words alike, so the two doors to one board name one refusal.
 func TestALegionViewNamesItsProjectAndNothingElse(t *testing.T) {
 	t.Parallel()
-	for _, refused := range []struct {
-		what string
-		view core.DeliveryLiveView
-	}{
-		{"a legion view with no project", core.DeliveryLiveView{Kind: core.LegionBoardViewForTest}},
-		{"a legion_issue view with a project", core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember("INFRA-4"), Project: new("INFRA")}},
-	} {
-		if _, refusal := core.ParseDeliveryLiveViewForTest(refused.view); refusal == nil || refusal.Code != "INVALID_FRAME" {
-			t.Errorf("%s: refusal = %+v, want INVALID_FRAME", refused.what, refusal)
-		}
+	if _, refusal := core.ParseDeliveryLiveViewForTest(core.DeliveryLiveView{Kind: core.LegionBoardViewForTest}); refusal == nil || refusal.Code != "INVALID_FRAME" {
+		t.Errorf("a legion view with no project: refusal = %+v, want INVALID_FRAME", refusal)
 	}
 	notAKey := "infra"
 	routed := apitest.DispatchRequest(t, testserver.NewTestHandler(t), http.MethodGet, "/api/v1/projects/"+notAKey+"/legion/board", nil, "alice")

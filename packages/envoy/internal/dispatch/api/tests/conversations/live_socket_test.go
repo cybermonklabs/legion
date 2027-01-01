@@ -226,6 +226,7 @@ func TestASubscribeWithAMemberNoFrameDeclaresIsAnswered(t *testing.T) {
 func TestAViewThatWentIsUnknownAndKeepsTheSocketOpen(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	for _, view := range []string{
 		`{"kind":"timeline","window":{"preset":7},"query":"repo=a%00b"}`,
@@ -237,8 +238,8 @@ func TestAViewThatWentIsUnknownAndKeepsTheSocketOpen(t *testing.T) {
 		client.Refusal(t, "v", "UNKNOWN_VIEW")
 	}
 	rig.Sockets(t, 1)
-	client.SendText(t, []byte(`{"type":"subscribe","sub":"v","view":{"kind":"forecast"}}`))
-	client.Refusal(t, "v", "INVALID_FRAME")
+	client.Send(t, testserver.DeliverySubscribe("v", testserver.LegionView("HUB")))
+	client.Snapshot(t, "v")
 }
 
 func TestAMalformedFrameIsAnErrorFrameNotAClose(t *testing.T) {

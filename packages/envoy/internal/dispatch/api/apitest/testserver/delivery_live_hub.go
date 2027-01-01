@@ -480,6 +480,23 @@ func (c *FakeLiveConn) DeltaSent(t *testing.T, sub string) (core.DeliveryLiveDel
 	return delta, sent.At
 }
 
+func (c *FakeLiveConn) DeltasQueued(t *testing.T) map[string][]core.DeliveryLiveDelta {
+	t.Helper()
+	deltas := map[string][]core.DeliveryLiveDelta{}
+	for {
+		select {
+		case sent := <-c.Frames:
+			delta, ok := sent.Frame.(core.DeliveryLiveDelta)
+			if !ok {
+				t.Fatalf("frame %+v, want a delta", sent.Frame)
+			}
+			deltas[delta.Sub] = append(deltas[delta.Sub], delta)
+		default:
+			return deltas
+		}
+	}
+}
+
 func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub string) core.DeliveryLiveDelta {
 	t.Helper()
 	frame := c.EventNext(t, database, "a delta of "+sub)
