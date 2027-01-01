@@ -639,11 +639,12 @@ Verification view shows the tree instead: the checks are written there, under th
 
 ### The Plan timeline
 
-The timeline shows the issue's work over time: its tasks, its child issues, and its pull requests and documents.
+The timeline shows the issue's work over time: its tasks, the issues under it, and its pull requests and documents.
 An issue with no task, no child issue, and no pull request or document beyond its own spec, plan and verification has no timeline.
+Its rows follow the order of the plan's steps.
+A task outside the plan, or one the plan marks overtaken, has a row only if it ran or wrote something, and stands after the plan's tasks.
 
 On the issue page, the timeline stands at the top of **Plan**, above the plan review's approval, the plan and its steps.
-Its rows follow the order of the steps.
 Press a task's name, or press `Enter` on its row, to open that step; a task outside the plan opens its runs.
 
 On the new issue page (**New issue page** under **Preview** in Settings),
@@ -656,9 +657,9 @@ Select a task's row in the timeline to see the task in **Details**, and press `E
 An issue with no plan task says so, and shows the timeline under that message.
 
 Above the rows, one line counts the issue's tasks, such as **3 finished, 5 started, 15 not started.**
-With child issues, it counts them too:
+With issues under it, it counts them too:
 **Tasks: 3 finished, 5 started, 15 not started.
-Child issues: 103 finished, 13 started, 10 not started.**
+All issues under it: 103 finished, 13 started, 10 not started.**
 The next line says when the issue is expected to finish, such as **Expected to finish about 11 Jan (5 to 28 Jan).**
 If the issue's due date falls inside that range, the line adds **It may be late: due 8 Jan.**
 If the due date comes before the range starts, it adds **Late: due 1 Jan.**
@@ -677,7 +678,7 @@ A step is the work of one role: plan, implement, test, review, accept or merge.
 Two steps that run at once for an hour count one hour, and plan steps count none.
 The row also says how many times a test or a review sent the work back, whether no step has run for more than a day,
 and which task it waits for.
-Focus the row to see every task it waits for, the plan's own estimate, and how many agents worked on it.
+Press the row, or move to it with `j`/`k` or the arrow keys, to see every task it waits for, the plan's own estimate, and how many agents worked on it.
 More than five tasks in a row that have not started and have no estimate fold into one row.
 A press on a fold opens it, and another press closes it.
 
@@ -714,25 +715,27 @@ A task with no estimate, or in a circle of tasks that need each other, has no ex
 and neither has any task that waits for it, directly or through other tasks; each such row says why.
 A line through the rows marks the expected finish, and a flag marks the due date.
 
-#### Child issues
+#### Issues under it
 
-Below the issue's own tasks stand its child issues, and their children, up to 1,000 of them.
-Each started child issue has a row: one in **In progress**, **Testing**, **Needs review** or **Retro**, or in a status the page does not know.
+Below the issue's own tasks stand the issues under it: its child issues, their children, and so on, up to 1,000 of them.
+Each started one has a row: one in **In progress**, **Testing**, **Needs review** or **Retro**, or in a status the page does not know.
 The row shows its title, which opens the issue, its status, its key, and, from two on, its number of tasks.
-In **In progress**, **Testing** and **Needs review**, it also says how long the child issue has stood in that status, such as **Needs review for 12 days**.
+In **In progress**, **Testing** and **Needs review**, it also says how long the issue has stood in that status, such as **Needs review for 12 days**.
+Two stretches in the same status less than an hour apart count as one.
 Its bars show the times it stood in those three statuses, in the colours of the implement, test and review steps.
-The child issue that has stood longest in its status comes first.
+The issue that has stood longest in its status comes first.
 After more than 4 days in one status, that time stands on a line of its own,
-and the line of counts adds how many of the started child issues have stood that long.
+and the line of counts adds how many of the started ones have stood that long.
 If Dispatch cannot read those times in time, the line of counts says so, and the rows have no bars or times.
-The open child issues in **Triage**, **Icebox**, **Backlog** or **Todo** fold into one row, such as **10 child issues not started**.
-The done or closed ones fold into another, such as **103 child issues finished, 19 Nov to 29 Dec**,
-with a mark for each day that is as high as the number of child issues that closed on it, up to 10.
-Focus a child issue's row to see its tasks, each with its estimate and what it waits for, and press `Enter` to open the child issue.
-The tasks of child issues count neither in the line of counts nor in the finish.
-The timeline reads again when a child issue is added, removed or changes status;
-a child issue's new title or plan shows when the window gets the focus again.
-A task of the issue that needs a task of a child issue has no expected day until that child issue is closed as done.
+The open ones in **Triage**, **Icebox**, **Backlog** or **Todo** fold into one row, such as **10 issues not started**.
+The done or closed ones fold into another, such as **103 issues finished, 19 Nov to 29 Dec**,
+with a mark for each day that is as high as the number of issues that closed on it, up to 10.
+Press an issue's row, or move to it with `j`/`k` or the arrow keys, to see its tasks, each with its estimate and what it waits for.
+`Enter` on the row opens the issue, as its title does.
+Their tasks count neither in the line of counts nor in the finish.
+The timeline reads again when an issue under it is added, removed or changes status;
+a new title or plan of one of them shows when the window gets the focus again.
+A task of the issue that needs a task of an issue under it has no expected day until that issue is closed as done.
 
 #### Time shown
 

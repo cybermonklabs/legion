@@ -959,7 +959,8 @@ Database compatibility writes keep the earlier judgement, claim and current-queu
 prunes that repository's reads older than **30 days** when recording a new read. The window's
 `pull_request_window_facts` stores mergeability pairs and read times.
 It also stores when the pull request got its first approving or change-requesting review (`first_review_at`),
-from the first such review a webhook reports while Dispatch holds no review of that pull request.
+from the first such review a webhook reports while Dispatch holds no review of that pull request;
+a later report of an earlier review moves that time back.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
