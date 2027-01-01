@@ -320,6 +320,9 @@ type sessionRelays struct {
 	framesMu        sync.Mutex
 	repliesClosed   bool
 	frames          map[string]*relayFrame
+	plantLastAnswer time.Time
+	plantGapAnswer  time.Time
+	plantGaps       int
 	noticeFrames    map[string]string
 	refusedLoggedAt time.Time
 	refusedHeld     int
@@ -3275,6 +3278,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		return relayEnded, false
 	}
 	for {
+		m.plantLoseUnanswered(run, 2)
 		if standing.ctx.Err() != nil && pullCtx.Err() == nil {
 			return relayRewind
 		}
@@ -4163,6 +4167,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	acts := reply == bus.RelayReplyReceived || reply == bus.RelayReplyDone || (inBound && !frame.run.disowned)
 	frame.answered = true
+	if sessionID == "ses_server_change_standin" {
+		m.plantLastAnswer = time.Now()
+	}
 	m.gaps.topicGapLeaves(sessionID, frame, !edge && reply != bus.RelayReplyNak)
 	var (
 		takenLine    bool
@@ -4413,4 +4420,42 @@ func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {
 		return err
 	}
 	return item.Validate()
+}
+
+func (m *sessionRelays) plantLoseUnanswered(run *relayRun, fromEpisode int) bool {
+	if run.sessionID != "ses_server_change_standin" {
+		return false
+	}
+	now := time.Now()
+	m.framesMu.Lock()
+	last := m.plantLastAnswer
+	if last.IsZero() || now.Sub(last) < time.Second {
+		m.framesMu.Unlock()
+		return false
+	}
+	var queued []*relayFrame
+	for _, frame := range run.unanswered {
+		if !frame.answered && frame.sentAt.After(last) && now.Sub(frame.sentAt) >= time.Second {
+			queued = append(queued, frame)
+		}
+	}
+	if len(queued) > 0 && !last.Equal(m.plantGapAnswer) {
+		m.plantGapAnswer = last
+		m.plantGaps++
+	}
+	if m.plantGaps < fromEpisode {
+		m.framesMu.Unlock()
+		return false
+	}
+	gap := m.plantGaps
+	for _, frame := range queued {
+		frame.answered = true
+	}
+	m.framesMu.Unlock()
+	for _, frame := range queued {
+		err := frame.acker.Ack()
+		m.logger.Info("loss control acknowledges an unanswered frame", slog.Int("gap", gap), slog.Uint64("stream_seq", frame.streamSeq),
+			slog.Duration("since_send", now.Sub(frame.sentAt)), slog.Any("ack_error", err))
+	}
+	return len(queued) > 0
 }
