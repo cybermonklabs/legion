@@ -260,11 +260,12 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 // a delivered source (ProductionSource), and its slot holds it unreleased; the daemon closes the slot
 // when the check closes.
 //
-// A verified close is excluded: closeProductionChecks (api/core/issue_close.go) holds a verified
-// close while the configured check has no standing pass (LEGION's v-done,
-// dispatch://INFRA-3570/artifact/verification-md#b-v-done@v160), so a verified close with the check
-// still open came too early, and a relaunch must not hide it. A cancelled close, a fold among them,
-// is excluded as HeldRetro excludes it.
+// A verified close is excluded. While the Verification configures work after the merge (SAMI-1),
+// closeProductionChecks (api/core/issue_close.go) holds a verified close until the configured check
+// has a standing pass (LEGION's v-done, dispatch://INFRA-3570/artifact/verification-md#b-v-done@v160),
+// so a verified close with the check still open came too early, and a relaunch must not hide it.
+// Without such work the verified close is not held, and no production check is owed. A cancelled
+// close, a fold among them, is excluded as HeldRetro excludes it.
 //
 // Only an attempt whose TeamIssue names the issue holds the check after the close: the done issue's
 // daemon keeps the check's worker and relaunches it (INFRA-10393). A team of another issue holds the

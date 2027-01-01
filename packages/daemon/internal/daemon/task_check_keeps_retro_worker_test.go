@@ -340,20 +340,21 @@ func TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, words string
+		closes      int // a cancelled slot gets no close (main's releaseTaskGrant, INFRA-10405)
 		change      func(*testing.T, *checkerRig)
 	}{
-		{"a stop", "stopped", func(t *testing.T, rig *checkerRig) {
+		{"a stop", "stopped", 1, func(t *testing.T, rig *checkerRig) {
 			if _, err := rig.st.Pool().Exec(t.Context(), `update issues set stopped_by = key where key = $1`, custodyTestIssue); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"a cancel", "cancelled", func(_ *testing.T, rig *checkerRig) {
+		{"a cancel", "cancelled", 0, func(_ *testing.T, rig *checkerRig) {
 			rig.changeSlot(checkerTask.key, func(s *dispatch.WorkflowTaskSlot) { s.Cancelled = true })
 		}},
-		{"a release under way", "under way", func(_ *testing.T, rig *checkerRig) {
+		{"a release under way", "under way", 1, func(_ *testing.T, rig *checkerRig) {
 			rig.changeSlot(checkerTask.key, func(s *dispatch.WorkflowTaskSlot) { s.ReleaseRequired = true })
 		}},
-		{"a person's removal of the legion label", "the issue is done", func(_ *testing.T, rig *checkerRig) {
+		{"a person's removal of the legion label", "the issue is done", 1, func(_ *testing.T, rig *checkerRig) {
 			rig.snapshot.Labeled = false
 		}},
 	} {
@@ -363,11 +364,7 @@ func TestAStopACancelOrAReleaseUnderWayFreesTheRetroWorkersTask(t *testing.T) {
 			tc.change(t, rig)
 			why := "the reconcile after " + tc.name + " while the retro after the close works the checker"
 			rig.reconcile()
-			release := rig.requireReleased
-			if tc.name == "a cancel" {
-				release = rig.requireCancelReleased
-			}
-			release(checkerTask.key, why)
+			rig.requireReleasedWith(checkerTask.key, why, tc.closes)
 			rig.requireReleaseLine(why, map[string]string{checkerTask.key: tc.words}, nil)
 		})
 	}

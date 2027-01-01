@@ -29,10 +29,10 @@ import (
 // The rules: R13 (spec#b-w-retro-merge) "A configured production check runs for each actual merge.
 // It holds close." LEGION's check v-done (dispatch://INFRA-3570/artifact/verification-md#b-v-done@v160,
 // serving spec#b-w-done): a configured, open production check holds a verified close, which
-// closeProductionChecks (api/core/issue_close.go:464-496) enforces. R22 (spec#b-w-done):
+// closeProductionChecks (api/core/issue_close.go:529-566) enforces. R22 (spec#b-w-done):
 // "Cancellation and manual close create neither delivery nor a pass." Only the verified close runs
 // the close blockers; an ordinary close is a status write with no close request
-// (api/core/issue_close.go:176-178), so it may leave the check open, and the check is still owed.
+// (api/core/issue_close.go:191-194), so it may leave the check open, and the check is still owed.
 // launchAllowed (workflowstore/task_custody.go:317-345) and RequireCurrentTaskLaunchTeam
 // (api/core/workflow_tasks.go:167-177) are where a closed issue's launch is allowed or refused.
 func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
@@ -92,6 +92,13 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 		t.Parallel()
 		h := newHeldProductionCheck(t, false)
 		_, cancel, _ := cancelThroughParent(t, h.TaskWorkflowRig, "in_progress")
+		// Under a parent, the issue's close reads only an approved Verification (VerificationApprovalApplies,
+		// inbox/inboxsql/gates.go:44; closeCheckInputsFor, api/core/close_checks.go:215-217). Since SAMI-1
+		// the production task holds the verified close only while that Verification configures work after
+		// the merge (ConfiguresPostMergeWork and closeProductionChecks, api/core/issue_close.go:518-532). With
+		// the Verification approved, the architect's close with a reason meets the open check and the unpassed
+		// k1, so it is a cancellation (judgeVerifiedClose, api/core/issue_close.go:241-243).
+		apitest.ApproveVersion(t, h.Handler, h.verification, "alice", 1)
 		cancel()
 		h.requireNoRelaunch(t, h.check, "")
 	})
@@ -161,7 +168,7 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 
 	// R13 (spec#b-w-retro-merge) and v-done (verification-md#b-v-done@v160): a verified close while
 	// the configured production check is open came too early. Dispatch's own close refuses it
-	// (closeProductionChecks, api/core/issue_close.go:464-496), so the test records it directly, and
+	// (closeProductionChecks, api/core/issue_close.go:529-566), so the test records it directly, and
 	// no relaunch hides it.
 	t.Run("a premature verified close refuses the relaunch", func(t *testing.T) {
 		t.Parallel()
@@ -174,21 +181,25 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 	})
 
 	// The shape of staging run https://github.com/theorem-labs/agent-infra/actions/runs/52913129508/job/163815192531:
-	// a verified close after an authored Verification check passed while the generated tester still
-	// had no report. Its own fix is out of scope; v-done (verification-md#b-v-done@v160) says it is a
-	// premature close, so the relaunch does not pass it.
+	// a verified close after an authored Verification check passed while the generated tester still had no
+	// report. Since SAMI-1 (c7840af0) the production task holds the verified close only while the
+	// Verification configures work after the merge (ConfiguresPostMergeWork and closeProductionChecks,
+	// api/core/issue_close.go:518-532); while it does, Dispatch refuses that close, as "a premature verified
+	// close" shows. As in the staging run, the Verification here has only a before_merge check, so it
+	// configures no work after the merge: Dispatch takes the verified close, no production check is owed,
+	// and HeldProductionCheck, which excludes a verified close, lets nothing relaunch the check.
 	t.Run("the staging shape refuses the relaunch", func(t *testing.T) {
 		t.Parallel()
 		h := newHeldProductionCheck(t, false)
 		closing := h.closeRig()
-		closing.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+		staged := closing.Verification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
+		apitest.ApproveVersion(t, h.Handler, staged, "alice", 2)
 		// k1 names no `when`, so it is a before_merge check: its pass counts at the head of the
 		// issue's merged pull request (headBases, api/core/results_head_bases.go), as
 		// TestACloseIsTakenOnceEveryCheckPasses records it (api/tests/issues/close_checks_test.go).
 		closing.Record(t, "k1", "pass", apitest.TaskWorkflowHead)
 		closing.PassStands(t, "k1", model.PassStandsYes)
-		h.closeOrdinarily(t)
-		h.markVerified(t)
+		testserver.WantClosed(t, closing.Close(t, closing.Daemon, uuid.NewString(), closing.Revision(t)), core.CloseOutcomeClosedForTest)
 		h.requireNoRelaunch(t, h.check, "")
 	})
 }
@@ -215,6 +226,7 @@ type heldProductionCheck struct {
 	relaunchBinding string
 	holder          testserver.TourCaller
 	holderTeam      string
+	verification    string // the Verification artifact; version 1 has the after_merge check k1
 }
 
 func newHeldProductionCheck(t *testing.T, probe bool) *heldProductionCheck {
@@ -252,7 +264,7 @@ func newHeldProductionCheckHeldBy(t *testing.T, probe, outside bool) *heldProduc
 	apitest.VerifyFixturePullRepository(t, h.Database, apitest.SettlementRepo, apitest.SettlementPull)
 	// The Verification configures work after the merge, so Dispatch offers the production duty at the merge
 	// (c7840af0, SAMI-1), as TestGeneratedProductionChecksTheVerifiedProtectedDelivery uploads it.
-	apitest.UploadDocument(t, h.Handler, "/api/v1/issues/"+h.Issue.Key, "verification.md", ownCheckAfterMerge)
+	h.verification = apitest.UploadDocument(t, h.Handler, "/api/v1/issues/"+h.Issue.Key, "verification.md", ownCheckAfterMerge).Artifact.ID
 	apitest.SeedExec(t, h.Database, "credit the pull request to the issue", `update pull_request_heads set attribution_complete = true
 		where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
 	implementer := h.Worker(t, "session-held-production-input")
@@ -267,10 +279,6 @@ func newHeldProductionCheckHeldBy(t *testing.T, probe, outside bool) *heldProduc
 	}
 	apitest.WriteKnownMergeOnBase(t, h.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, h.Issue.Key, "main", h.own)
 	apitest.VerifyFixturePullRepository(t, h.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	// Since SAMI-1 (c7840af0) an issue with a merged pull request is done only when the checks of its
-	// Verification pass, so k1 passes at the merge and an ordinary close stays possible. The production
-	// task stays open: its report is not the check's result.
-	passAfterMerge(t, h.TaskSettlementFixture, "k1", h.own)
 	var slots []workflowstore.TaskSlot
 	for _, slot := range h.Workflow(t).Tasks {
 		if slot.Role == heldProductionCheckRole && slot.Serves != nil {
@@ -319,9 +327,14 @@ func (h *heldProductionCheck) closeRig() testserver.CloseRig {
 }
 
 // closeOrdinarily closes the issue with a person's status write and no close request, an ordinary
-// close (api/core/issue_close.go:176-178).
+// close (api/core/issue_close.go:191-194). Since SAMI-1 (c7840af0) a status write to done of an issue
+// with a merged pull request needs each check of its Verification to pass (closeChecksRefusal,
+// api/core/close_checks.go:428-466), so k1 first passes at the merge, as passAfterMerge records it in
+// TestGeneratedProductionChecksTheVerifiedProtectedDelivery. The production task stays open: its report
+// is not k1's result.
 func (h *heldProductionCheck) closeOrdinarily(t *testing.T) {
 	t.Helper()
+	passAfterMerge(t, h.TaskSettlementFixture, "k1", h.own)
 	person := testserver.TourPerson("alice")
 	apitest.WantStatus(t, "a person closes the issue ordinarily", h.Call(t, http.MethodPatch, "", person, map[string]any{"status": "done"}), http.StatusOK)
 	state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", h.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))

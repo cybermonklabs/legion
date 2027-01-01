@@ -1133,8 +1133,9 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 	return issueEventHint(hint, event)
 }
 
-// IssueEventHint answers the hint the issue worker gets for a stored Dispatch event of an issue, as
-// taskIssueHint builds it from the notification of that event.
+// IssueEventHint answers the hint the issue worker gets for a stored Dispatch event of an issue that is
+// not a dependency notification, as taskIssueHint builds it from the notification of that event
+// (dispatchIssueEventHint without its dependency branch).
 func IssueEventHint(raw json.RawMessage) (IssueHint, error) {
 	var event dispatchEvent
 	if err := json.Unmarshal(raw, &event); err != nil {
