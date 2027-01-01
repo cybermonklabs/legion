@@ -1,6 +1,6 @@
 import type { ReactNode, RefCallback } from "react";
 
-import { useMarginDrawsSlot } from "./margin-slot";
+import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { authorText } from "./page-structure";
 
@@ -21,7 +21,7 @@ export function IssueMarginCards({
       >
         {}
         <div className="contents" {...authorText}>
-          {children}
+          {useMarginDrawer()?.open === true ? children : null}
         </div>
       </div>
     </NoTooltips>
