@@ -1,3 +1,5 @@
+// PROBE ONLY (INFRA-9347 setup timing; never merged).
+console.error(`runner-probe module-load:${import.meta.file} ${Date.now()}`);
 import { beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {

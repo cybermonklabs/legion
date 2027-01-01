@@ -11,6 +11,9 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${LEGION_ACTION_DEADLINE_MS:-}" ] 
     { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
   export LEGION_DEADLINE_END=$((stamp / 1000 - 4)) LEGION_DEADLINE_BUDGET=$((TEST_TIMEOUT > 0 ? TEST_TIMEOUT : 0))
 fi
+# PROBE ONLY (INFRA-9347 setup timing; never merged): stamps on stderr, epoch ms.
+probe_mark() { printf 'runner-probe %s %s end=%s budget=%s\n' "$1" "$(date +%s%3N)" "${LEGION_DEADLINE_END:-}" "${LEGION_DEADLINE_BUDGET:-}" >&2; }
+probe_mark start
 
 bun="$TEST_SRCDIR/$1"
 install=$2
@@ -180,6 +183,7 @@ else
     cp -RLf --no-preserve=mode "$TEST_SRCDIR/_main/$relative/." "$ws/"
   done
 fi
+probe_mark copied
 
 if [ -n "$git_index" ]; then
   [ -f "$git_index" ] || { echo "runner.sh: --git-index: no list at $git_index" >&2; exit 2; }
@@ -198,6 +202,7 @@ if [ -n "$git_index" ]; then
       git -C "$ws" add -f --pathspec-from-file=- --pathspec-file-nul
     fi
 fi
+probe_mark indexed
 
 if [ "$install" != - ]; then
   if [ "$store_in_copy" = true ]; then
@@ -226,6 +231,7 @@ if [ "$install" != - ]; then
     done < "$TEST_SRCDIR/$install"
   fi
 fi
+probe_mark installed
 
 export HOME="$TEST_TMPDIR/home"
 mkdir -p "$HOME"
@@ -249,6 +255,7 @@ export PATH
 if [ -n "${BUN_RUNNER_BEFORE:-}" ]; then
   (cd "$ws" && bash -euo pipefail -c "$BUN_RUNNER_BEFORE")
 fi
+probe_mark before-done
 
 capped_command() {
   local script literal_bun blackhole
@@ -299,6 +306,7 @@ if [ "$junit" = true ]; then
   export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
+probe_mark bun-start
 trap '' TERM INT HUP
 status=0
 if [ "$junit" = true ]; then
@@ -307,6 +315,7 @@ else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
 trap - TERM INT HUP
+probe_mark bun-end
 if [ "$junit" = true ]; then
   if [ "$status" -eq 0 ]; then
     # Bun applies its command, preload and file defaults while the case runs. The
