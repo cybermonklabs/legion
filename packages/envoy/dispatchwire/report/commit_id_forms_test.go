@@ -71,3 +71,34 @@ func TestCommitIDFormsReviewComparisonProvesFull(t *testing.T) {
 		})
 	}
 }
+
+func TestAttestedForkRevisionAcrossRepositories(t *testing.T) {
+	t.Parallel()
+	const head = "1111111111111111111111111111111111111111"
+	const upstream = "upstream/widgets"
+	inputs := []AttemptInput{{Attempt: "work", Attests: true}}
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+		wantHead  string
+		want      bool
+	}{
+		{name: "delivered fork", delivered: true, wantHead: head, want: true},
+		{name: "undelivered fork in another repository"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(id string) (InputRevision, bool) {
+				if id != "work" {
+					return InputRevision{}, false
+				}
+				return InputRevision{Head: head, Repository: "fork/widgets", Delivered: tc.delivered}, true
+			}
+			if revision, ok := CoveringInputRevision(inputs, upstream, lookup); revision != tc.wantHead || ok != tc.want {
+				t.Errorf("selection = %q, %t, want %q, %t", revision, ok, tc.wantHead, tc.want)
+			}
+			if covers := InputRevisionCovers(inputs, upstream, head, lookup); covers != tc.want {
+				t.Errorf("settlement coverage = %t, want %t", covers, tc.want)
+			}
+		})
+	}
+}

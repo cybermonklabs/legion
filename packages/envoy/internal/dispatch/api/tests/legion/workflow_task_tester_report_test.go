@@ -386,47 +386,80 @@ func TestTaskTesterSettlesAtItsConfirmedInputAfterDelivery(t *testing.T) {
 
 func TestTaskTesterSettlesForkWorkWithAnUpstreamPull(t *testing.T) {
 	t.Parallel()
-	f := testserver.NewTaskSettlementFixture(t,
-		map[string]any{"id": "work", "role": "implementer"},
-		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
 	const upstream = "upstream/widgets"
-	const upstreamPull = apitest.SettlementPull + 1
-	const head = apitest.TaskWorkflowHead
-	f.ServeTaskPullIdentity(upstream, upstreamPull)
-	apitest.WriteHead(t, f.Database, upstream, upstreamPull, head, "open", f.Issue.Key)
-	apitest.VerifyFixturePullRepository(t, f.Database, upstream, upstreamPull)
-	apitest.SeedExec(t, f.Database, "record the upstream pull read through the worker's fork",
-		`update pull_request_heads set read_via = $3, head_ref = 'checked', attribution_complete = true where repo = $1 and number = $2`,
-		upstream, upstreamPull, apitest.SettlementRepo)
-	work := f.Take(t, "work", f.Team)
-	producer := f.Worker(t, "session-fork-producer")
-	produced := f.ReportFor(t, work, f.ConfirmRevision(t, work, producer, head), producer,
-		report.Facts{Summary: "Produced the work in the fork", Commit: head, Body: "{}"})
-	apitest.SeedExec(t, f.Database, "record the saved source report with its upstream pull",
-		`update workflow_run_reports r set result_pull_request = jsonb_build_object('repository', p.repo, 'number', p.number),
-			pull_repository_id = p.pull_repository_id, pull_request_id = p.pull_request_id, pull_identity_checked = true
-		from pull_request_heads p where r.id = $1 and p.repo = $2 and p.number = $3`, produced.ID, upstream, upstreamPull)
-	source := apitest.TaskAttemptIn(t, f.Workflow(t), work)
-	if launch := source.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.Repository != apitest.SettlementRepo ||
-		source.Report == nil || source.Report.PullRequest == nil || source.Report.PullRequest.Repository != upstream {
-		t.Fatalf("fixture did not retain the fork placement and upstream report: %+v", source)
-	}
-	test := f.Take(t, "test", f.Team)
-	worker := f.Worker(t, "session-fork-tester")
-	binding := f.ConfirmRevision(t, test, worker, head)
-	if got := apitest.TaskAttemptIn(t, f.Workflow(t), test).Inputs; !slices.Equal(got, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) {
-		t.Fatalf("tester inputs = %+v, want the saved fork attempt", got)
-	}
-	set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{
-		Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1, PullRequests: []int{upstreamPull}, Checks: []string{"proof"},
-		PullChecks: []workflowstore.PullCheckScope{{Repository: upstream, Number: upstreamPull, Branch: "checked", Checks: []string{"proof"}}},
-		States:     []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})},
-	})
-	publishTesterHeads(t, f, set)
-	receipt := f.ReportFor(t, test, binding, worker, report.Facts{Summary: "Checked the work in the fork", Commit: head, Verdict: "pass", Body: "{}"})
-	f.RequireStoredDecision(t, receipt.ID, "pass")
-	if got := apitest.TaskAttemptIn(t, f.Workflow(t), test); !got.PassStands || got.TestedCommit != head {
-		t.Fatalf("the upstream pull's check did not settle the signed report at %s: %+v", head, got)
+	for _, tc := range []struct {
+		name       string
+		repository string
+		delivered  bool
+	}{
+		{name: "open fork work", repository: apitest.SettlementRepo},
+		{name: "delivered work checked in the upstream repository", repository: upstream, delivered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := testserver.NewTaskSettlementFixture(t,
+				map[string]any{"id": "work", "role": "implementer"},
+				map[string]any{"id": "test", "role": "tester", "repository": tc.repository, "attests": []string{"work"}})
+			const upstreamPull = apitest.SettlementPull + 1
+			const head = apitest.TaskWorkflowHead
+			f.ServeTaskPullIdentity(upstream, upstreamPull)
+			apitest.WriteHead(t, f.Database, upstream, upstreamPull, head, "open", f.Issue.Key)
+			apitest.VerifyFixturePullRepository(t, f.Database, upstream, upstreamPull)
+			apitest.SeedExec(t, f.Database, "record the upstream pull read through the worker's fork",
+				`update pull_request_heads set read_via = $3, head_ref = 'checked', attribution_complete = true where repo = $1 and number = $2`,
+				upstream, upstreamPull, apitest.SettlementRepo)
+			work := f.Take(t, "work", f.Team)
+			producer := f.Worker(t, "session-fork-producer")
+			produced := f.ReportFor(t, work, f.ConfirmRevision(t, work, producer, head), producer,
+				report.Facts{Summary: "Produced the work in the fork", Commit: head, Body: "{}"})
+			apitest.SeedExec(t, f.Database, "record the saved source report with its upstream pull",
+				`update workflow_run_reports r set result_pull_request = jsonb_build_object('repository', p.repo, 'number', p.number),
+					pull_repository_id = p.pull_repository_id, pull_request_id = p.pull_request_id, pull_identity_checked = true
+				from pull_request_heads p where r.id = $1 and p.repo = $2 and p.number = $3`, produced.ID, upstream, upstreamPull)
+			if tc.delivered {
+				apitest.SeedExec(t, f.Database, "record the upstream default branch",
+					`insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())
+					 on conflict (repo) do nothing`, upstream)
+				apitest.WriteKnownMergeOnBase(t, f.Database, upstream, upstreamPull, head, f.Issue.Key, "main", strings.Repeat("e", 40))
+				apitest.VerifyFixturePullRepository(t, f.Database, upstream, upstreamPull)
+			}
+			source := apitest.TaskAttemptIn(t, f.Workflow(t), work)
+			if launch := source.LatestLaunch(); launch == nil || launch.Placement == nil || launch.Placement.Repository != apitest.SettlementRepo ||
+				source.Report == nil || source.Report.Commit != head || source.Report.PullRequest == nil ||
+				source.Report.PullRequest.Repository != upstream || source.Report.PullRequest.Number != upstreamPull {
+				t.Fatalf("source placement = %+v, report = %+v, want a fork report for %s#%d at %s",
+					launch, source.Report, upstream, upstreamPull, head)
+			}
+			if source.Delivered != tc.delivered {
+				t.Fatalf("source delivered = %t, want %t", source.Delivered, tc.delivered)
+			}
+			test := f.Take(t, "test", f.Team)
+			worker := f.Worker(t, "session-fork-tester")
+			binding := uuid.NewString()
+			apitest.WantStatus(t, "confirm a revision-only checkout in the selected repository",
+				f.Call(t, http.MethodPut, "/runs/"+test+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+					TeamRun: f.Team, Session: worker.Token, BindingID: binding, AgentKey: worker.Token,
+					Repository: tc.repository, Revision: head, ReadinessRevision: f.LaunchRevision(t, test),
+				}), http.StatusOK)
+			bound := apitest.TaskAttemptIn(t, f.Workflow(t), test)
+			if !slices.Equal(bound.Inputs, []workflowstore.AttemptInput{{Attempt: work, Attests: true}}) {
+				t.Fatalf("tester inputs = %+v, want the saved fork attempt", bound.Inputs)
+			}
+			if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil ||
+				launch.Placement.Repository != tc.repository || launch.Placement.PullRequest != 0 || launch.Placement.Revision != head {
+				t.Fatalf("tester was not bound to %s at %s without its own pull: %+v", tc.repository, head, bound)
+			}
+			set := *apidelivery.NewHeadStatesForTest(apidelivery.HeadStatesFieldsForTest{
+				Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1, PullRequests: []int{upstreamPull}, Checks: []string{"proof"},
+				PullChecks: []workflowstore.PullCheckScope{{Repository: upstream, Number: upstreamPull, Branch: "checked", Checks: []string{"proof"}}},
+				States:     []apidelivery.CheckStateAtForTest{*apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})},
+			})
+			publishTesterHeads(t, f, set)
+			receipt := f.ReportFor(t, test, binding, worker, report.Facts{Summary: "Checked the upstream pull", Commit: head, Verdict: "pass", Body: "{}"})
+			f.RequireStoredDecision(t, receipt.ID, "pass")
+			if got := apitest.TaskAttemptIn(t, f.Workflow(t), test); !got.PassStands || got.TestedCommit != head {
+				t.Fatalf("the upstream pull's check did not settle the signed report at %s: %+v", head, got)
+			}
+		})
 	}
 }
 
