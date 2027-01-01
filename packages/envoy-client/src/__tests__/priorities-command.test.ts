@@ -225,7 +225,7 @@ const server = Bun.serve({
       return Response.json({ ...issueBody(), ...readFields });
     }
     if (pathname === "/api/v2/agents/states") {
-      const items = ["ses-holder", "ses-mover"].map((id) => ({
+      const items = searchParams.getAll("id").map((id) => ({
         session_id: id,
         title: `Running ${id}`,
         state: "live",
@@ -511,6 +511,22 @@ describe("dispatch priorities", () => {
     const line = stdout.split("\n").find((each) => each.startsWith("- DSP-9 "));
     expect(line).toContain(` · claimed by Running ses-holder since ${at} · `);
     expect(line).toContain(" · moved to backlog 2026-10-01T00:00:00Z by Running ses-mover · ");
+  });
+
+  test("a fault that no session holds names the session that moved it by the start of its id, and asks for no session", async () => {
+    const issues = (recorded.priority_work_parked.issues ?? []).map((issue) => ({
+      ...issue,
+      moved_by: { kind: "session", id: "ses-mover" },
+    }));
+    priorities = {
+      ...recorded,
+      priority_work_parked: { ...recorded.priority_work_parked, issues },
+    };
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(requests.map(({ path }) => path)).toEqual(["/api/v2/priorities"]);
+    expect(stdout).toContain(" · moved to backlog 2026-10-01T00:00:00Z by session:ses-move… · ");
   });
 
   test("--project is repeated on the query, once per key", async () => {
