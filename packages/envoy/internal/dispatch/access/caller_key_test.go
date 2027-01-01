@@ -19,6 +19,7 @@ func TestTwoCallersShareAKeyOnlyWhereTheyResolveAlike(t *testing.T) {
 		"bob's token":                        {Kind: "session", Owner: &bob, Credential: &model.Credential{TokenID: "one"}},
 		"alice's token that lists a project": {Kind: "session", Owner: &alice, Credential: &model.Credential{Projects: []string{"PRIV"}}},
 		"alice's token that lost a project":  {Kind: "session", Owner: &alice, Credential: &model.Credential{LostProjects: []string{"PRIV"}}},
+		"alice's token that lost another":    {Kind: "session", Owner: &alice, Credential: &model.Credential{LostProjects: []string{"OTHER"}}},
 		"alice's token of a session":         {Kind: "session", Owner: &alice, Credential: &model.Credential{Session: "ses_1"}},
 		"alice's daemon":                     daemonToken("legion-daemon:PRIV", alice, "PRIV"),
 		"alice's worker":                     {Kind: "session", ID: "legion-daemon:PRIV", Owner: &alice, Credential: &model.Credential{Session: "legion-daemon:PRIV", Projects: []string{"PRIV"}}},
