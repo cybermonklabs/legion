@@ -184,14 +184,19 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		}
 		return fmt.Errorf("%w: %s for role %s", errCommandUnreported, command.Argv[0], m.role)
 	}
-	err = m.awaitRoleCommand(ctx, command, wait, func() {
+	return endOfUnheld(unheld, m.awaitRoleCommand(ctx, command, wait, func() {
 		_ = process.cmd.Process.Kill()
 		_ = m.endSpaces(space)
-	})
-	if unheld != nil && errors.Is(err, errCommandLeft) {
-		return fmt.Errorf("%w: %w", err, unheld)
+	}))
+}
+
+// endOfUnheld tells why the namespace of a command was not held. A command that is left is told too: nobody
+// may take back what it wrote.
+func endOfUnheld(unheld, ended error) error {
+	if unheld != nil && errors.Is(ended, errCommandLeft) {
+		return fmt.Errorf("%w: %w", ended, unheld)
 	}
-	return cmp.Or(unheld, err)
+	return cmp.Or(unheld, ended)
 }
 
 func (m *manager) roleOutput() (stdout, stderr io.Writer) {

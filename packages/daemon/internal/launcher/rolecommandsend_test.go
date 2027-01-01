@@ -297,3 +297,19 @@ func TestTheEndOfAGenerationWaitsForTheCommandsThatRanBesideIt(t *testing.T) {
 	testwait.Receive(t, "the end of generation 7 after its command ended", active.done)
 	testwait.Receive(t, "the wait of generation 7", waited)
 }
+
+func TestACommandThatIsLeftIsToldBesideAHoldThatFailed(t *testing.T) {
+	t.Parallel()
+	unheld, left := errors.New("no hold"), fmt.Errorf("%w: build", errCommandLeft)
+	if err := endOfUnheld(unheld, left); !errors.Is(err, unheld) || !errors.Is(err, errCommandLeft) {
+		t.Errorf("a command that is left, without a hold: %v, want both errors", err)
+	}
+	if err := endOfUnheld(unheld, context.Canceled); err != unheld {
+		t.Errorf("a command that ended, without a hold: %v, want %v", err, unheld)
+	}
+	for _, ended := range []error{nil, left, context.Canceled} {
+		if err := endOfUnheld(nil, ended); err != ended {
+			t.Errorf("a held command that ended with %v: %v", ended, err)
+		}
+	}
+}
