@@ -20,11 +20,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type judgeRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f judgeRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type judgeRecordingClock struct {
 	clock.Clock
@@ -65,7 +62,7 @@ func (b *judgePendingBody) Close() error { b.closed.Store(true); return nil }
 
 func TestJudgeHTTPKeepsNilProductionAndArmedBodyLifetimes(t *testing.T) {
 	t.Parallel()
-	base := judgeRoundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("not called") })
+	base := roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, errors.New("not called") })
 	for _, transport := range []http.RoundTripper{nil, base} {
 		client := judgeHTTP(transport, nil)
 		if client.Timeout != 10*time.Second || (client.Transport == nil) != (transport == nil) || client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
@@ -78,7 +75,7 @@ func TestJudgeHTTPKeepsNilProductionAndArmedBodyLifetimes(t *testing.T) {
 			timers := &judgeRecordingClock{Clock: fake}
 			body := &judgePendingBody{reading: make(chan struct{})}
 			failed := errors.New("Dispatch unavailable")
-			transport := judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+			transport := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				body.ctx = r.Context()
 				if end == "transport error" {
 					return nil, failed
@@ -144,7 +141,7 @@ func TestTheColdJudgeTradeUsesBothHTTPArmsAndTheSenderClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	entered := make(chan context.Context, 1)
-	exchange := judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	exchange := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 		entered <- r.Context()
 		<-r.Context().Done()
@@ -225,7 +222,7 @@ func TestStartupAggregateBoundsTheJudgePhaseAndHonorsEarlierParents(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			dispatch.reader.HTTP = &http.Client{Transport: judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+			dispatch.reader.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				entered <- r.Context()
 				<-r.Context().Done()
 				return nil, r.Context().Err()
@@ -269,7 +266,7 @@ func TestNilStartupKeepsItsEightySecondContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatch.reader.HTTP = &http.Client{Transport: judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	dispatch.reader.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		deadline, _ = r.Context().Deadline()
 		return nil, errors.New("no Dispatch answer")
 	})}
@@ -321,7 +318,7 @@ func TestAccessBodyRemainsArmedUntilItIsReadAndClosed(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.Held()
 	body := &judgePendingBody{reading: make(chan struct{})}
-	client := judgeHTTP(judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	client := judgeHTTP(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		body.ctx = r.Context()
 		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: body, Request: r}, nil
 	}), fake)
@@ -346,7 +343,7 @@ func TestArmedJudgeHTTPRefusesRedirectsAndReleasesTheBody(t *testing.T) {
 	fake := clocktest.Held()
 	body := &judgePendingBody{reading: make(chan struct{})}
 	calls := 0
-	client := judgeHTTP(judgeRoundTrip(func(r *http.Request) (*http.Response, error) {
+	client := judgeHTTP(roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		calls++
 		body.ctx = r.Context()
 		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"https://elsewhere.example/credential"}}, Body: body, Request: r}, nil

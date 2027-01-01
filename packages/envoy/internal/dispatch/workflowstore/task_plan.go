@@ -599,6 +599,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	return slices.Compact(runs), TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
+const retireLaunchesSQL = `update workflow_run_launches l set retired = true from workflow_task_attempts a
+	where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`
+
 func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task PlanTask) error {
 	_, err := tx.Exec(ctx, `
 		update workflow_task_attempts a
@@ -658,12 +661,8 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 		}
 	}
 	rows, err = tx.Query(ctx, `
-		with retired as (
-			update workflow_run_launches l set retired = true
-			from workflow_task_attempts a
-			where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired
-			returning a.id, a.task_id
-		)
+		with retired as (`+retireLaunchesSQL+`
+			returning a.id, a.task_id)
 		select distinct r.task_id from retired r
 		where `+AttemptStarted("$1", "r.id"),
 		issue, cancelled)

@@ -49,12 +49,15 @@ _TABLE_CLASSES = [
     "TestARefusedTableIsShownTheTablesNamedLikeIt",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
     "TestATableStatementIsRefused",
+    "TestCheckInRowSecurityHidesTheIssueFromAnOutsider",
+    "TestCheckInRowSecurityStampsInsertsFromBothRequestRoles",
     "TestEveryTableIsClassedForRowSecurity",
     "TestEveryTableStatesWhatItHolds",
     "TestEveryTableStatesWhereItsProtectionComesFrom",
     "TestEveryTriggerThatSeesAKeyAloneIsJudged",
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
+    "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
 ]
 
 # keep
