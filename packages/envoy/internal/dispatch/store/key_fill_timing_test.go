@@ -69,6 +69,7 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsPost1,
 		TestKeyFillsFinishBlocksAndDearestRowsPost2,
 		TestKeyFillsFinishBlocksAndDearestRowsPost3,
+		TestKeyFillsFinishBlocksAndDearestRowsPost4,
 		TestKeyFillsFinishBlocksAndDearestRowsProject1,
 		TestKeyFillsFinishBlocksAndDearestRowsProject2,
 		TestKeyFillsFinishBlocksAndDearestRowsProject3,
@@ -170,6 +171,9 @@ func TestKeyFillsFinishBlocksAndDearestRowsPost2(t *testing.T) { proveKeyFills(t
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsPost3(t *testing.T) { proveKeyFills(t) }
+
+//nolint:paralleltest // it measures wall-clock spans against the server's bound.
+func TestKeyFillsFinishBlocksAndDearestRowsPost4(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject1(t *testing.T) { proveKeyFills(t) }
@@ -648,6 +652,8 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", errorReceipts[fill.over].of("t", "p"))
 	case directPostBroadcastsStep, directPostRequestKeysStep:
 		source("broadcasts", `p.id = t.broadcast_id`)
+	case replyPreviewsStep:
+		source("events", `p.type like 'message.%' and p.payload ->> 'id' = t.id::text and p.payload ? 'reply_body'`)
 	case directPostsStep:
 		source("events", `p.type = 'comment.created' and p.payload ->> 'id' = t.id::text`)
 	case "definitions_answer_author":
@@ -701,6 +707,10 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 	case directPostRequestKeysStep:
 		statement = `select count(*) from public.request_keys t join public.broadcasts b on b.id::text = t.recovery ->> 'broadcast_id'
 			where exists (select from public.comments c where c.broadcast_id = b.id) and not b.target_project_keys <@ t.target_project_keys`
+	case replyPreviewsStep:
+		statement = `select count(*) from public.messages t join public.messages p on p.id = t.in_reply_to
+			join public.events e on e.type like 'message.%' and e.payload ->> 'id' = t.id::text and e.payload ? 'reply_body'
+			where not p.project_key = any(e.target_project_keys || e.subject_project)`
 	case directPostsStep:
 		statement = `select count(*) from public.events t join public.comments c on c.id::text = t.payload ->> 'id' and c.direct_session_id is not null
 			where t.type = 'comment.created' and t.subject_project is distinct from c.project_key`

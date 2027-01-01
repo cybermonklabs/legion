@@ -163,11 +163,14 @@ func LegionWaitsSeen(ctx context.Context, q store.Queryer, reader model.Viewer, 
 	seen := map[string]bool{"": true}
 	if len(asks)+len(documents) != 0 {
 		defer AuthTimeOf(ctx).Span()()
-		rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id)
-				join `+askrows.Sight("$3")+` a on a.id = `+store.CastableUUID("named.id")+` where a.sees
+		named := func(ids string) string {
+			return `(select n.id, ` + store.CastableUUID("n.id") + ` as item from unnest(` + ids + `::text[]) n(id) offset 0) named`
+		}
+		rows, err := q.Query(ctx, `select named.id from `+named("$1")+`
+				join `+askrows.Sight("$3")+` a on a.id = named.item where a.sees
 			union all
-			select named.id from unnest($2::text[]) named(id)
-				join artifacts a on a.id = `+store.CastableUUID("named.id")+` where `+access.DocumentClause("a", "$3"),
+			select named.id from `+named("$2")+`
+				join artifacts a on a.id = named.item where `+access.DocumentClause("a", "$3"),
 			asks, documents, access.VisibilityArgument(reader))
 		if err != nil {
 			return nil, fmt.Errorf("read which asks and documents the caller sees: %w", err)
@@ -344,15 +347,10 @@ func ViewerReadRefusal(err error) error {
 }
 
 func (s *Server) HoldOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
-	return s.HoldForFullMembers(message, s.RequestViewerOf, s.WriteAuthenticationError, next)
-}
-
-func (s *Server) HoldForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
-	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r, viewer, resolved, err := viewerOf(r)
+		r, viewer, resolved, err := s.RequestViewerOf(r)
 		if err != nil {
-			refuse(w, r, err)
+			s.WriteAuthenticationError(w, r, err)
 			return
 		}
 		if err := FullMemberRefusal(message, viewer); resolved && err != nil {

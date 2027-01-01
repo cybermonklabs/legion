@@ -354,7 +354,7 @@ func (s *Session) present() (Rights, int) {
 }
 
 func (s *Session) stayConnected() {
-	tries, given := 0, true
+	tries, slow, refused, given := 0, 0, false, true
 	for s.ctx.Err() == nil {
 		rights, change := s.present()
 		if has := rights.Context != ""; has != given {
@@ -394,14 +394,29 @@ func (s *Session) stayConnected() {
 		ctx, cancel := s.clock.WithTimeout(s.ctx, s.times.Dial)
 		conn, err := s.cfg.Dial(ctx, rights, events)
 		cancel()
+		if errors.Is(err, ErrOldPath) {
+			s.leavesThePath()
+			return
+		}
 		if err != nil {
 			if s.ctx.Err() == nil {
 				s.log.Warn("the session cannot connect", "error", err)
+			}
+			held, isHeld := errors.AsType[*ListHeldError](err)
+			if isHeld && !refused {
+				refused = true
+				s.tell(Word{Kind: WordSignInRefused, Reason: held.reason()})
+			}
+			if isHeld || errors.Is(err, ErrPathUnknown) {
+				s.await(nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
+				slow++
+				continue
 			}
 			s.await(nil, s.quickWait(tries))
 			tries++
 			continue
 		}
+		slow, refused = 0, false
 		l.conn = conn
 		began, broken := s.clock.Now(), false
 		s.up(l)
@@ -424,6 +439,20 @@ func (s *Session) stayConnected() {
 			tries++
 		}
 	}
+}
+
+func (s *Session) leavesThePath() {
+	s.log.Info("the session is on the old path, so it opens no connection any more")
+	for _, h := range s.holders() {
+		h.post(func() { h.given(false) })
+	}
+	if s.mail != nil {
+		s.mail.post(func() {
+			s.mail.given(false)
+			s.mail.isOnOldPath = true
+		})
+	}
+	s.tell(Word{Kind: WordOldPath})
 }
 
 func (s *Session) await(lost <-chan error, d time.Duration) (err error, broken bool) {

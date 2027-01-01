@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import {
   closeSync,
   fchmodSync,
@@ -125,6 +126,44 @@ export function codexStandbyInstallRoot(
   return configuredValue(env["PLUGIN_ROOT"])
 }
 
+const CODEX_SERVER_SETTINGS = ["HOME", ...mcpServers.envoy.env_vars]
+
+const CODEX_SERVER_DEFAULTS = ["PATH", "USER", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL"]
+
+function picked(
+  env: Readonly<Record<string, string | undefined>>,
+  names: readonly string[],
+): Record<string, string> {
+  const passed: Record<string, string> = {}
+  for (const name of names) {
+    const value = env[name]
+    if (value !== undefined) passed[name] = value
+  }
+  return passed
+}
+
+export function codexServerEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  defaults: Readonly<Record<string, string | undefined>> = env,
+): Record<string, string> {
+  return { ...picked(env, CODEX_SERVER_SETTINGS), ...picked(defaults, CODEX_SERVER_DEFAULTS) }
+}
+
+export interface CodexServerReceived {
+  readonly settings: string
+  readonly defaults: Readonly<Record<string, string>>
+}
+
+export function codexServerReceived(
+  env: Readonly<Record<string, string | undefined>>,
+): CodexServerReceived {
+  const settings = JSON.stringify(CODEX_SERVER_SETTINGS.map((name) => env[name] ?? null))
+  return {
+    settings: createHash("sha256").update(settings).digest("hex"),
+    defaults: picked(env, CODEX_SERVER_DEFAULTS),
+  }
+}
+
 export function spawnCodexEnvoyStandby(
   bundlePath: string,
   codexPid: number,
@@ -136,21 +175,7 @@ export function spawnCodexEnvoyStandby(
   let env: NodeJS.ProcessEnv | undefined
   if (starter?.kind === "hook") {
     args.push("--from-hook")
-    env = { PLUGIN_DATA: starter.stateDirectory }
-    for (const name of [
-      "HOME",
-      "PATH",
-      "USER",
-      "TMPDIR",
-      "TEMP",
-      "TMP",
-      "LANG",
-      "LC_ALL",
-      ...mcpServers.envoy.env_vars,
-    ]) {
-      const value = process.env[name]
-      if (value !== undefined) env[name] = value
-    }
+    env = { PLUGIN_DATA: starter.stateDirectory, ...codexServerEnv(process.env) }
   } else if (starter?.kind === "copy") {
     env = { ...process.env, PLUGIN_DATA: starter.stateDirectory, PLUGIN_ROOT: starter.installRoot }
   }
