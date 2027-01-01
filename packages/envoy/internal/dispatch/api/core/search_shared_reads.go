@@ -222,10 +222,7 @@ func (r *sharedReads) end(ctx context.Context) {
 	if r.beside == nil {
 		return
 	}
-	defer func() {
-		store.RollbackDetached(ctx, r.beside)
-		r.beside = nil
-	}()
+	defer func() { r.beside = nil }()
 	r.stop()
 	if err := r.awaitSecond(); err != nil && !errors.Is(err, errNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
 		slog.WarnContext(ctx, "dispatch search: the second connection of a search at a past time failed", "error", err)
