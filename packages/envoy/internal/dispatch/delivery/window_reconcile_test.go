@@ -2249,3 +2249,116 @@ func TestWindowRereadsAPageWhenAStatusReadProvesTheHead(t *testing.T) {
 		t.Fatalf("settled status after the read proof: passed=%t, held=%t, error=%v, want passed and no hold", passed, held, err)
 	}
 }
+
+func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
+	t.Parallel()
+	for _, reject := range []bool{false, true} {
+		name := "one exchange"
+		if reject {
+			name = "last write fails"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r, _ := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			seedWindowRepository(t, ctx, r.pool)
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			repo, err := settingRepo("acme/widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			const number, branch = 7, "wire-control-base"
+			const constraint = "window_wire_control_mergeable_base"
+			if reject {
+				if _, err := r.pool.Exec(ctx, `alter table pull_request_window_facts
+					add constraint window_wire_control_mergeable_base
+					check (mergeable_base_ref is distinct from 'wire-control-base')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			readStored := func() (string, string, []string) {
+				var head, mergeable string
+				var reviews []string
+				if err := r.pool.QueryRow(ctx, `select f.head_sha, coalesce(f.mergeable_base_ref, ''),
+					coalesce((select array_agg(reviewer order by reviewer) from pull_request_reviews
+						where repo = f.repo and number = f.number), '{}')
+					from pull_request_window_facts f where f.repo = $1 and f.number = $2`, repo.full, number).Scan(&head, &mergeable, &reviews); err != nil {
+					t.Fatal(err)
+				}
+				return head, mergeable, reviews
+			}
+			oldHead, oldMergeable, oldReviews := readStored()
+			var pull windowGitHubPull
+			if err := json.Unmarshal([]byte(`{"number":7,"state":"OPEN","headRefOid":"wire-control-head",
+				"headRefName":"test","baseRefName":"wire-control-base","mergeable":"MERGEABLE",
+				"latestOpinionatedReviews":{"nodes":[{"databaseId":101,"state":"APPROVED",
+				"author":{"login":"new-reviewer"},"commit":{"oid":"wire-control-head"}}]}}`), &pull); err != nil {
+				t.Fatal(err)
+			}
+			if oldHead == pull.Head || oldMergeable == branch || slices.Contains(oldReviews, "new-reviewer") {
+				t.Fatalf("fixture already has the new facts: head=%q mergeable=%q reviews=%v", oldHead, oldMergeable, oldReviews)
+			}
+			sent := new(storetest.SentStatements)
+			r.pool = storetest.SentStore(t, &store.Store{Pool: r.pool}, sent, storetest.SentStoreWithMaxConns(1)).Pool
+			var started time.Time
+			if err := r.pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
+				t.Fatal(err)
+			}
+			pull.Reviews.Nodes[0].SubmittedAt = started
+			start := sent.RoundTripCount()
+			wrote, err := r.writePull(ctx, repo, pull, true, started, nil, false)
+			trips := sent.RoundTripsSince(start)
+			if reject {
+				if wrote || err == nil || !strings.Contains(err.Error(), constraint) {
+					t.Fatalf("rejected mergeability write returned wrote=%t, error=%v", wrote, err)
+				}
+			} else if err != nil || !wrote {
+				t.Fatalf("successful pull-fact write returned wrote=%t, error=%v", wrote, err)
+			}
+			head, mergeable, reviews := readStored()
+			if reject {
+				if head != oldHead || mergeable != oldMergeable || !slices.Equal(reviews, oldReviews) {
+					t.Fatalf("rejected write kept head=%q mergeable=%q reviews=%v, want earlier head=%q mergeable=%q reviews=%v", head, mergeable, reviews, oldHead, oldMergeable, oldReviews)
+				}
+			} else if head != pull.Head || mergeable != branch || !slices.Equal(reviews, []string{"new-reviewer"}) {
+				t.Fatalf("stored pull facts head=%q mergeable=%q reviews=%v", head, mergeable, reviews)
+			}
+			if blind := sent.Blind(); len(blind) != 0 {
+				t.Fatalf("wire observer missed %v", blind)
+			}
+			var operations []string
+			var exchanges []int
+			for i, trip := range trips {
+				for _, statement := range trip.Statements {
+					sql := strings.Join(strings.Fields(statement.SQL), " ")
+					var operation string
+					switch {
+					case strings.HasPrefix(sql, "delete from pull_request_reviews "):
+						operation = "delete reviews"
+					case strings.HasPrefix(sql, "insert into pull_request_reviews "):
+						operation = "write review"
+					case strings.HasPrefix(sql, "with stamp as materialized ") && strings.Contains(sql, "update pull_request_window_facts "):
+						operation = "write facts"
+					case strings.HasPrefix(sql, "update pull_request_window_facts set conflicting_head "):
+						operation = "write mergeability"
+						if statement.Failed != reject || reject && statement.Code != "23514" {
+							t.Fatalf("mergeability write failed=%t, code=%q, want failed=%t", statement.Failed, statement.Code, reject)
+						}
+					}
+					if operation != "" {
+						operations = append(operations, operation)
+						exchanges = append(exchanges, i)
+					}
+				}
+			}
+			if !slices.Equal(operations, []string{"delete reviews", "write review", "write facts", "write mergeability"}) {
+				t.Fatalf("pull-fact write operations %v in exchanges %v", operations, exchanges)
+			}
+			if !reject && exchanges[0] != exchanges[len(exchanges)-1] {
+				t.Fatalf("pull-fact writes ran in separate exchanges %v after storing the correct facts", exchanges)
+			}
+			t.Logf("verified pull-fact write order and rollback=%t in exchanges %v", reject, exchanges)
+		})
+	}
+}
