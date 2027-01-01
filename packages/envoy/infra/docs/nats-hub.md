@@ -756,6 +756,7 @@ It needs two settings of the broker, and the broker refuses to start with one of
 - `BROKER_NATS_SERVER_NAMES`, the name of every server of this one hub, parted by commas, each as the server reports its `server_name`.
   On `gcp:ClusteredNatsHub` these are the pods' names, `<n>-0,<n>-1,<n>-2`, and on `gcp:NatsHub` the hub's `hostname`.
   Change the names in the same step as the servers: while the setting lacks a server that answers, or names one that is gone, no end counts as done, and `broker_nats_cut_overdue_total` rises once at each.
+  A second set of servers has its names in `BROKER_NATIVE_NATS_SERVER_NAMES` ([Two sets of servers](#two-sets-of-servers)).
 
 The broker also needs its own pod's token for the audience of `BROKER_NATS_K8S_AUDIENCE` in the file that `NATS_SERVICE_TOKEN_FILE` names.
 
@@ -864,10 +865,15 @@ each, with the same seed files and entries. A request belongs to the set over wh
 - **A fault of one set stops no sign-in on the other.** The start, the health of a copy and its rollout
   go by today's servers alone, because the same copy gives out every secret. A new set that is away, or
   refuses the service, is tried again until it answers.
-- **An end of a right is finished later.** Today's servers alone no longer prove that the last connection
-  of an ended login is gone, because it may have one on the new servers too, where the broker does not
-  look. So an end that today's servers have answered stays open for 16 minutes more, which is longer
-  than any login from before it lasts.
+- **An end of a right needs both sets**, once `BROKER_NATIVE_NATS_SERVER_NAMES` names the new servers. The
+  broker then cuts the connections on both within 10 seconds, and the end is finished when every server of
+  both has answered. A set that is away, or whose writer hold is held, holds up no cut on the other one, but
+  no end finishes until it answers again. Until then a session that moves waits for its old logins to end,
+  12 minutes at most, and so does one that brings another list of projects.
+- **Without these names an end is finished later.** Today's servers alone do not prove that the last
+  connection of an ended login is gone, because it may have one on the new servers too, where the broker
+  does not look. So an end that today's servers have answered stays open until it is 16 minutes old, which is
+  longer than any login from before it lasts.
 - **Each set has a writer hold of its own**, with its row, log and records in tables of its own
   ([Writer hold recovery](../README.md#writer-hold-recovery)). A hold of one set refuses nobody on the
   other.
@@ -882,15 +888,21 @@ each, with the same seed files and entries. A request belongs to the set over wh
    alias. It would then answer a part of today's sign-ins by the rules of the new set, and refuse their
    sessions.
 4. Wait until `broker_nats_callout_login_level{hub="native"}` on each auth pod is the level that the new
-   servers run at. Only then make their stores, and give the programs the second address.
-5. Leave `BROKER_NATIVE_NATS_HOLD_READ` off, its default. No command can write the first row of the new
+   servers run at. Only then make their stores.
+5. Where the broker cuts connections, set `BROKER_NATIVE_NATS_SERVER_NAMES` to the name of every new server,
+   and change it in the same step as those servers from then on. Each auth pod then logs
+   `broker: the login that cuts NATS connections signed in` once for each of them. Until then a connection
+   there stays until its login ends, also when its right has ended.
+6. Give the programs the second address.
+7. Leave `BROKER_NATIVE_NATS_HOLD_READ` off, its default. No command can write the first row of the new
    servers' hold yet. With the setting on and no row, every program there is refused `hold_unknown`, and
    only the operator and the `connection-cut` login get in. So nothing can hold the new servers yet. Once
    a command can write that row, write it `released` first, and only then turn the setting on.
 
-**To go back**, first take the second address off the programs. Empty the setting 16 minutes later, or
-run the older release then. If the setting goes first, today's servers finish an end whose connection may
-still stand on the new ones, for 15 minutes at most.
+**To go back**, first take the second address off the programs. Empty both settings 16 minutes later, or
+run the older release then. If they go first, today's servers finish an end whose connection may still stand
+on the new ones, for 15 minutes at most. `BROKER_NATIVE_NATS_SERVER_NAMES` alone can be emptied at any time,
+as when the new servers are gone for good: each end then finishes once it is 16 minutes old.
 
 **To move the sessions on `native` to the new servers**, once the steps above are done:
 
@@ -1006,8 +1018,8 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
 `from_path_ended` is `true`. Where [the cut](#the-cut-of-a-connection) is on, that comes as soon as each
-server of the hub has said that it holds no connection from before the change, about 5 to 10 seconds
-after it. While a server gives no answer, it comes at `from_path_ends` and no later.
+server of the hub, and of a second set, has said that it holds no connection from before the change, about
+5 to 10 seconds after it. While a server gives no answer, it comes at `from_path_ends` and no later.
 
 Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
 `program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
