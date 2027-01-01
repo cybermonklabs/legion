@@ -158,6 +158,9 @@ _PARTS = {
         ],
     )
     for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
+        "other_project_walk_%d" % part
+        for part in range(1, 5)
+    ] + [
         "branch_discovery",
         "carried_results",
         "defined_terms",
@@ -215,6 +218,7 @@ _PARTS = {
         "one_list_kind_scan_ends",
         "one_list_kind_scans",
         "one_list_long_texts",
+        "one_list_lookup",
         "one_list_main_asks",
         "one_list_main_comments",
         "one_list_main_documents",

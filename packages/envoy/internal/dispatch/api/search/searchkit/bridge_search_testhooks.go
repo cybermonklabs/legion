@@ -134,6 +134,17 @@ var ScanBM25ReadForTest = scanBM25Read
 
 var ScanKeywordListForTest = scanKeywordList
 
+var KeywordListArgumentsForTest = keywordListArguments
+
+const SearchConditionMetShareForTest = searchConditionMetShare
+
+func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
+	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
+	return searchConditionScan, statement, arguments
+}
+
+func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
+
 const SearchEngineReadingForTest = searchEngineReadingSQL
 
 var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead) SearchKeywordLists {
@@ -172,12 +183,12 @@ const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
 const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true, Conditions: true}, true)
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), core.SearchQueryParts{Words: true})
 }
 
 func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {
 	read := depths.Depths()
-	read.Looked = searchBM25ConditionCandidateLimit
+	read.Looked = searchConditionListed
 	return read
 }
 

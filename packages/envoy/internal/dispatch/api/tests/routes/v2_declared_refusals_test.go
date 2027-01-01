@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -24,7 +25,7 @@ func probeRoute(t *testing.T, row core.RouteRowForTest, name string, handler htt
 	mux := http.NewServeMux()
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{AgentTokens: apitest.SharedAgentTokens(t, "agent-token")})
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
-	row.Versions, row.Pattern, row.Handler = core.OnlyV2ForTest, "/probe-"+name, handler
+	row.Versions, row.Pattern, row.Handler = routing.OnlyV2, "/probe-"+name, handler
 	routes := requestkit.MountRowForTest(row)
 	if len(routes) != 1 {
 		t.Fatalf("a row served at /api/v2 alone is mounted %d times", len(routes))
@@ -52,7 +53,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 	declaring := func(plain bool) core.RouteRowForTest {
 		row := testserver.MadeUpRow()
 		row.Refusals = []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}}
-		row.OfINFRA979 = plain
+		row.Undecoded = plain
 		return row
 	}
 	violation := func(name string, scope apirefusal.Scope, code apicode.Code) apirefusal.Violation {
@@ -123,7 +124,7 @@ func TestAV2HandlerWritingAnUndeclaredCodeFails(t *testing.T) {
 				t.Parallel()
 				name := "layer-" + strings.NewReplacer(" ", "-", "'", "").Replace(layer.name)
 				row := declaring(layer.plain)
-				row.Versions, row.Pattern = core.OnlyV2ForTest, "/probe-"+name
+				row.Versions, row.Pattern = routing.OnlyV2, "/probe-"+name
 				route := requestkit.MountRowForTest(row)[0]
 				testserver.LeaveV2RouteUndocumented(route.Method, route.Pattern, testserver.MadeUpReason)
 				mux := http.NewServeMux()

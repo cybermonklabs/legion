@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // TestTheV2GuardHoldsEachRoutesRefusalToItsDocument: the guard the test binary puts around
@@ -40,7 +40,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	}
 	problem, plain := routes[index], routes[index]
 	problem.Pattern = "/api/v2/refusal-guard-probe"
-	plain.Pattern, plain.OfINFRA979, plain.Query = "/api/v2/refusal-guard-probe-plain", true, nil
+	plain.Pattern, plain.Undecoded, plain.Query = "/api/v2/refusal-guard-probe-plain", true, nil
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem, plain}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -85,7 +85,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 		route        core.ApiRouteForTest
 		contentType  string
 		undocumented bool
-	}{{problem, apirefusal.ProblemContentType, false}, {plain, "application/json", false}, {hook, "application/json", false}, {undocumented, apirefusal.ProblemContentType, true}} {
+	}{{problem, refusalform.ProblemContentType, false}, {plain, "application/json", false}, {hook, "application/json", false}, {undocumented, refusalform.ProblemContentType, true}} {
 		route := probe.route
 		served := api.WithMountedRouteForTest(route, core.LoneCRWarnerForTest{}, answer)
 		for _, body := range []string{"malformed", "well-formed"} {
@@ -120,7 +120,7 @@ func TestTheV2GuardHoldsEachRoutesRefusalToItsDocument(t *testing.T) {
 	}
 }
 
-// Controls: a policy that leaves out the rows of OfINFRA979, and a document without one operation, each
+// Controls: a policy that leaves out the rows marked Undecoded, and a document without one operation, each
 // fail on the rows they no longer read.
 func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 	t.Parallel()
@@ -142,7 +142,7 @@ func TestTheTwoRefusalChecksReadEveryV2Row(t *testing.T) {
 		switch {
 		case route.TestHook.Marked():
 			kind = "test hook"
-		case route.OfINFRA979:
+		case route.Undecoded:
 			kind = "plain"
 		}
 		read[kind]++
