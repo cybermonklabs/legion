@@ -68,6 +68,7 @@ takes back whole (read_findings) however a problem's own text reads.
 """
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import io
 import itertools
@@ -85,7 +86,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(REPO_ROOT / "bazel")]
 import bazel_patterns  # noqa: E402
 from bazel_patterns import LABEL_VARIABLE, bazel_args, flag_value, manifest_of, named_test_args  # noqa: E402
-from go_build_tags import compiled, compiled_files  # noqa: E402
+from go_build_tags import compiled, compiled_files, resolved  # noqa: E402
 
 
 
@@ -473,14 +474,15 @@ def declared_by_package(packages: set) -> tuple:
         directory = Path(package)
         if directory.is_dir():
             by_module.setdefault(module_of(directory), []).append(directory)
-    built: set = set()
-    for module, dirs in by_module.items():
-        built |= compiled_files(module, GOOS, GOARCH, dirs, CGO_ENABLED="1")
+    with ThreadPoolExecutor() as pool:
+        built = set().union(*pool.map(lambda module: compiled_files(module, GOOS, GOARCH, by_module[module],
+                                                                    CGO_ENABLED="1"), by_module))
     declared, benchmarks = {}, {}
     for package in sorted(packages):
         names, benches = set(), set()
-        for path in sorted(Path(package).glob("*_test.go")):
-            if str(path.resolve()) in built:
+        paths = sorted(Path(package).glob("*_test.go"))
+        for path, file in zip(paths, resolved(Path(package), [path.name for path in paths])):
+            if file in built:
                 tests, benchmarks_in_file = file_test_names(path)
                 names.update(tests)
                 benches.update(benchmarks_in_file)

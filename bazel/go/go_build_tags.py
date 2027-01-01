@@ -38,6 +38,7 @@ packages' declared tags and the files' build constraints against the files `go l
 selects. go_name_lists.py imports compiled_files, compiled, go and decode_stream.
 """
 
+import io
 import itertools
 import json
 import os
@@ -155,7 +156,7 @@ def constraint_lines(path: Path) -> list:
         raise SystemExit(f"go_build_tags.py: {path} is no UTF-8 Go source ({broken}), so its "
                          f"build constraint cannot be read; the go command refuses such a file too")
     text = text[1:] if text.startswith("\ufeff") else text
-    for raw in text.split("\n"):
+    for raw in io.StringIO(text):
         line = raw.strip()
         if not in_block:
             found = CONSTRAINT_LINE.match(line)
@@ -176,17 +177,17 @@ def constraint_lines(path: Path) -> list:
     return lines
 
 
-def constraint_names(path: Path) -> set:
-    return {name for line in constraint_lines(path) for name in NAME.findall(line)}
+def constraint_names(lines: list) -> set:
+    return {name for line in lines for name in NAME.findall(line)}
 
 
-def negated_only(paths: list) -> set:
-    """The names the constraints of `paths` name only right after a `!`, such as cipher_no_aws in
-    `//go:build !cipher_no_aws`. It reads the text alone, so a caller checks with go list what
+def negated_only(constraints: list) -> set:
+    """The names that `constraints` (constraint_lines of each file) name only right after a `!`, such as
+    cipher_no_aws in `//go:build !cipher_no_aws`. It reads the text alone, so a caller checks with go list what
     leaving such a tag out compiles (_first)."""
     plain, negated = set(), set()
-    for path in paths:
-        for line in constraint_lines(path):
+    for lines in constraints:
+        for line in lines:
             for match in NAME.finditer(line):
                 (negated if line[:match.start()].rstrip().endswith("!") else plain).add(match.group())
     return negated - plain
@@ -232,6 +233,12 @@ def decode_stream(text: str) -> list:
         out.append(obj)
 
 
+def resolved(directory: Path, names: list) -> list:
+    """Each file of `names` in `directory` as a resolved path. The directory is resolved once: few files are links."""
+    directory = directory.resolve()
+    return [str(path.resolve() if path.is_symlink() else path) for path in map(directory.joinpath, names)]
+
+
 def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, cache: dict = None,
              **env) -> set:
     """The files, as resolved paths, that go list compiles in `dirs` (each named as a directory,
@@ -259,10 +266,7 @@ def compiled(module: Path, goos: str, goarch: str, tags: list, dirs: list, *, ca
         names = [name for field in LISTED for name in package.get(field) or []]
         if not names:
             continue
-        directory = Path(package["Dir"]).resolve()
-        for name in names:
-            path = directory / name
-            files.add(str(path.resolve() if path.is_symlink() else path))
+        files.update(resolved(Path(package["Dir"]), names))
     if cache is not None:
         cache[key] = files
     return files
@@ -317,7 +321,7 @@ def _fold(module: Path, goos: str, goarch: str, path: Path, tags: list, sets: li
     return False
 
 
-def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs: list, cache: dict,
+def _first(module: Path, goos: str, goarch: str, constraints: list, every: list, dirs: list, cache: dict,
            **env) -> tuple:
     """(the first set, the files it compiles): every tag, less each tag the files name only as
     `!tag` whose absence still compiles every file every tag compiles. Such a tag mostly takes files
@@ -326,7 +330,7 @@ def _first(module: Path, goos: str, goarch: str, files: list, every: list, dirs:
     `!(!t || u)` names t only after a `!` and still needs it. Leaving them all out is tried first,
     with one listing, then each alone."""
     listed = compiled(module, goos, goarch, every, dirs, cache=cache, **env)
-    out = sorted(negated_only(files) & set(every))
+    out = sorted(negated_only(constraints) & set(every))
     for drop in ([out] if out else []) + ([[tag] for tag in out] if len(out) > 1 else []):
         chosen = sorted(set(every) - set(drop))
         files_of_chosen = compiled(module, goos, goarch, chosen, dirs, cache=cache, **env)
@@ -341,16 +345,17 @@ def _cover(module: Path, goos: str, goarch: str, files: list, **env) -> tuple:
     """(tag sets that cover `files`, the resolved paths compiled under them) for goos/goarch. Its
     listings are cached for this call alone: a later call may read files that changed since."""
     known = platforms(module)
-    own = {path: sorted(n for n in constraint_names(path) if is_tag(n, known)) for path in files}
+    constraints = {path: constraint_lines(path) for path in files}
+    own = {path: sorted(n for n in constraint_names(lines) if is_tag(n, known))
+           for path, lines in constraints.items()}
     dirs = sorted({path.parent for path in files})
     cache: dict = {}
-    first, files_of_first = _first(module, goos, goarch, files, sorted(set().union(*own.values())), dirs, cache,
-                                   **env)
+    first, files_of_first = _first(module, goos, goarch, list(constraints.values()),
+                                   sorted(set().union(*own.values())), dirs, cache, **env)
     sets = [first]
     listed = [files_of_first]
     for path, tags in own.items():
-        resolved = str(path.resolve())
-        if (not tags or any(resolved in files_of_set for files_of_set in listed)
+        if (not tags or any(str(path.resolve()) in files_of_set for files_of_set in listed)
                 or _fold(module, goos, goarch, path, tags, sets, listed, dirs, cache, **env)):
             continue
         chosen = _first_set(module, goos, goarch, path, tags, sets, dirs, base=sets[0], cache=cache, **env)
@@ -404,7 +409,8 @@ def covers(module: Path, goos: str, goarch: str, sets: list) -> tuple:
     set's own rot, which costs a build of the module and reads nothing new."""
     files = _module_files(module)
     known = platforms(module)
-    own = {path: sorted(name for name in constraint_names(path) if is_tag(name, known)) for path in files}
+    own = {path: sorted(name for name in constraint_names(constraint_lines(path)) if is_tag(name, known))
+           for path in files}
     configured = [sorted(tag for tag in chosen.split(",") if tag) for chosen in sets]
     dirs = sorted({path.parent for path in files})
     reached: set = set()
