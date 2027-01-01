@@ -44,17 +44,33 @@ func copyHolding(node *Node, children []*Node) *Node {
 	}
 }
 
+// ValidateEdit answers for next, which an edit made of d, what ValidateDocument does, and checks no top-level
+// block that d holds too, since d is valid. A zero d holds none.
+func (d ValidDocument) ValidateEdit(next *Node, operation string) (ValidDocument, error) {
+	if d.doc == nil || next == nil || next.Type != "doc" {
+		return ValidateDocument(next, operation)
+	}
+	schema := active.Load()
+	if err := d.validateChanged(next); err != nil {
+		return ValidDocument{}, err
+	}
+	return ValidDocument{doc: next, schema: schema}, nil
+}
+
 func (d ValidDocument) validateChanged(out *Node) error {
 	if d.schema != active.Load() {
 		return out.Validate()
 	}
-	first, end := ChangedBlocks(d.doc.Children, out.Children)
-	for _, block := range out.Children[first:end] {
-		if err := validateNode(block, 1); err != nil {
-			return err
+	broken := len(out.Children) == 0
+	for _, blocks := range besideRuns(sharedRuns(d.doc.Children, out.Children), d.doc.Children, out.Children) {
+		for _, block := range blocks {
+			if err := validateNode(block, 1); err != nil {
+				return err
+			}
 		}
+		broken = broken || len(blocks) > 0 && contentBreak(BlockContentBlocks, blocks) != ""
 	}
-	if len(out.Children) == 0 || first < end && contentBreak(BlockContentBlocks, out.Children[first:end]) != "" {
+	if broken {
 		return out.Validate()
 	}
 	return nil
@@ -64,7 +80,7 @@ func (d ValidDocument) validateChangedTransform(out *Node) error {
 	if err := d.validateChanged(out); err != nil {
 		return err
 	}
-	return refuseUncreatable(out.Children, func() *Node { return d.doc })
+	return refuseUncreatableEdit(d.doc, out)
 }
 
 // ChangedBlocks is the stretch of after that before does not hold: what stands outside of it is the

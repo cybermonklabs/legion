@@ -93,19 +93,7 @@ func (s *Service) placeOnFork(ctx context.Context, op *liveOperation, before pmd
 	if err != nil || !decision.outside {
 		return before, nil, err
 	}
-	if _, err := op.change(func() error {
-		_, err := rewriteLiveWith(op.fork, func(live *pmdoc.Node) bool {
-			kept, unmarked := pmdoc.KeepMarksWithin(live, decision.kept)
-			*live = *kept
-			return unmarked
-		}, writeJudged, func(rewrite liveRewrite) error {
-			return op.fork.TransactE(rewrite.uncounted, nil)
-		})
-		return err
-	}); err != nil {
-		return before, nil, err
-	}
-	placed, err := s.readForkTree(op.fork)
+	placed, err := s.keepMarksOnFork(op, before, decision.kept)
 	if err != nil {
 		return before, nil, err
 	}
@@ -115,4 +103,27 @@ func (s *Service) placeOnFork(ctx context.Context, op *liveOperation, before pmd
 		op.write.rendered = &rendered
 	}
 	return placed, &decision.settledPlaces, nil
+}
+
+func (s *Service) keepMarksOnFork(op *liveOperation, before pmdoc.ValidDocument, within map[pmdoc.MarkRef][]pmdoc.Range) (pmdoc.ValidDocument, error) {
+	kept, unmarked := pmdoc.KeepMarksWithin(before.Node(), within)
+	if !unmarked {
+		return before, nil
+	}
+	fragment := op.fork.GetXmlFragment(fragmentName)
+	var placed pmdoc.ValidDocument
+	if _, err := op.change(func() error {
+		valid, err := before.ValidateEdit(kept, "Update")
+		if err != nil {
+			return err
+		}
+		runs := (&pmdoc.RenderedDocument{Tree: before.Node()}).RunsTo(kept)
+		return op.fork.TransactE(func(txn *crdt.Transaction) (err error) {
+			placed, err = pmdoc.UpdateEditedDocument(txn, fragment, before, runs, valid, kept)
+			return err
+		}, nil)
+	}); err != nil {
+		return pmdoc.ValidDocument{}, err
+	}
+	return s.treeAfterWrite(op, &placed, len(op.updates))
 }

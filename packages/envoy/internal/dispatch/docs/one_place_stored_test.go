@@ -191,12 +191,16 @@ func TestAnEditIsComparedWithTheDocumentAfterItsMarksArePlaced(t *testing.T) {
 			}
 			open := stored.anchors[0]
 			const drawn = "A blue sky. | Intro. | A [blue] sky. | Other. | Tail."
+			started := readForkReads(stored.service)
 			var write batchWrite
 			err := joinedWriteContext(ctx, stored.service, func(ctx context.Context) error {
 				return stored.service.applyLiveOperation(ctx, stored.artifactID, model.Actor{Kind: "user", ID: "alice"}, write.options(),
 					func(_ *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), _ func(func(*crdt.Transaction))) error {
 						if edit.loaded.Doc != nil {
 							t.Error("the edit did not take the document that was loaded before the lock")
+						}
+						if read := readForkReads(stored.service).minus(started).read; read != 0 {
+							t.Errorf("the edit read its whole document %d times after it placed the marks, want none", read)
 						}
 						if got := drawPlaces(current.Node(), open.mark, open.id); got != drawn {
 							t.Errorf("the edit starts at %q, want %q", got, drawn)
