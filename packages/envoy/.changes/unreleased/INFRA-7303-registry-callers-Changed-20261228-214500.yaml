@@ -3,7 +3,7 @@ body: |-
   Dispatch's lock takes outside its store and API packages go through their rows of the advisory
   lock registry (`internal/dispatch/store/advisorystore`), with the keys, modes and order they
   took before, so the two builds of a roll still share every lock: delivery's change log and
-  session groups, document rooms, the conditional edit queue, the decision step, copied asks,
+  session groups, document rooms, the conditional edit queue, copied asks,
   Legion observations, duty leases, going runs, the merge window and merge bot, CI events,
   the embed queue, the HNSW freeze, board and priority ranks, dashboard assets, files, access
   groups, push waits, pull request link reads, the process registry, build announcements and the

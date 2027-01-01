@@ -72,7 +72,7 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agents in SEEN", `insert into session_projects (session_id, project_key) select unnest($1::text[]), $2`,
 		[]string{visibleAgent, limitedAgent, anotherAgent, askingAgent}, apitest.SightSeen)
 	for session, login := range map[string]string{visibleAgent: visiblePerson, limitedAgent: apitest.SightRestricted, anotherAgent: apitest.SightControl, askingAgent: apitest.SightOutsider} {
-		if err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login); err != nil {
+		if _, err := access.TieSession(t.Context(), f.Rig.Database.Pool, session, login, access.ProofHeld); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -263,19 +263,24 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
 		nobodys, answers := uuid.NewString(), map[string]*httptest.ResponseRecorder{}
-		get := func(reader messageCaller, path string) *httptest.ResponseRecorder {
-			asked := reader.who + " " + path
-			if answers[asked] == nil {
-				answers[asked] = serve(reader.request(t, http.MethodGet, path, nil))
-			}
-			return answers[asked]
+		ids := []string{nobodys}
+		for _, conversation := range conversations {
+			ids = append(ids, conversation.ids...)
 		}
+		var requests []func()
+		for _, reader := range readers {
+			for _, id := range ids {
+				request, response := reader.request(t, http.MethodGet, "/api/"+version+"/messages/"+id, nil), httptest.NewRecorder()
+				answers[reader.who+" "+id] = response
+				requests = append(requests, func() { f.Rig.Handler.ServeHTTP(response, request) })
+			}
+		}
+		sideBySide(requests)
 		for _, conversation := range conversations {
 			for _, reader := range readers {
 				expected := want(conversation, reader)
 				for at, id := range []string{conversation.ids[0], conversation.ids[conversation.hidden], conversation.ids[len(conversation.ids)-1]} {
-					path := "/api/" + version + "/messages/"
-					response, missing := get(reader, path+id), get(reader, path+nobodys)
+					response, missing := answers[reader.who+" "+id], answers[reader.who+" "+nobodys]
 					got := whole
 					switch held := strings.Contains(response.Body.String(), conversation.word); {
 					case response.Code == http.StatusOK && !held:

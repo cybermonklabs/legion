@@ -9,6 +9,11 @@ import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../.
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import {
+  askSendReadKey,
+  useInboxAskForm,
+  useInboxSendHold,
+} from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -76,7 +81,6 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
-import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
@@ -162,9 +166,7 @@ const AskReply = memo(function AskReply({
     >
       <div className={textPrimaryOnSurfaceMuted}>{words}</div>
       {failures}
-      <p
-        className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
-      >
+      <p className={`mt-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
         {}
         <span>
           <AgentName actor={comment.author} inline />
@@ -254,7 +256,7 @@ export function UnsentBox({
   }
   return (
     <div
-      className={`rounded-xl border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
+      className={`rounded-lg border p-3 ${ON_PAGE.rule} ${className ?? ""}`}
       data-testid={testId}
     >
       <p className={`text-xs ${ON_PAGE.quiet}`}>{why}</p>
@@ -533,7 +535,8 @@ export function AskReplyComposer({
   );
 }
 
-export const AFTER_RULED_THREAD = `[:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:border-t [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:pt-4 ${borderDefault}`;
+export const AFTER_RULED_THREAD =
+  "before:hidden before:border-t before:border-line before:pb-4 [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:before:block";
 
 export interface AskThreadProps {
   ask: Ask;

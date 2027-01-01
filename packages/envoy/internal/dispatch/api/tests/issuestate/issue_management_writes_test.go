@@ -138,14 +138,21 @@ func requireManagementWrites(t *testing.T, project testserver.ManagementProject,
 		}
 		each := writers(t, rig)
 		for _, write := range writes {
+			var unchanged *apitest.ManagedTree
 			for _, writer := range each {
 				t.Run(write.name+"/"+writer.Name, func(t *testing.T) {
-					tree := rig.ManagedTree(t, write.shape)
+					if unchanged == nil {
+						made := rig.ManagedTree(t, write.shape)
+						unchanged = &made
+					}
+					tree := *unchanged
+					unchanged = nil
 					before := childStatusSnapshotOf(t, rig, tree.Keys()...)
 					response := write.send(t, rig, writer.As, tree)
 					if !writer.Allowed {
 						requireChildStatusRefusal(t, response, "STATUS_WRITE_NOT_PERMITTED", "only a person or the project's controller")
 						requireChildStatusUnchanged(t, rig, before, tree.Keys()...)
+						unchanged = &tree
 						return
 					}
 					apitest.RequireTaken(t, write.name+" by "+writer.Name, response, http.StatusOK)
@@ -485,7 +492,7 @@ func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing
 	published := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
 		response := httptest.NewRecorder()
-		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
+		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+root+"/role-holder-set",
 			daemonToken, map[string]any{"holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf("ses-new-managing-architect")}}))
 		published <- response
 	})
@@ -816,7 +823,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 							root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 							holders := []issues.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
 							apitest.RequireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.Send(t, http.MethodPut,
-								"/api/v1/issues/"+root+"/role-holders", map[string]any{"holders": holders}), http.StatusOK)
+								"/api/v2/issues/"+root+"/role-holder-set", map[string]any{"holders": holders}), http.StatusOK)
 							requireDisplayHolder(t, rig, root, rootArchitect, "architect", false)
 							requireRootDisplayRefused(t, rig, root, route, architect, stage)
 

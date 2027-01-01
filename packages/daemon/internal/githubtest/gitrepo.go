@@ -177,7 +177,17 @@ type PullRequest struct {
 	Title, Body, Base, Head string
 	State                   string
 	OpenedWith              string
+	headSHA, baseSHA        string
+	updatedAt               time.Time
 	closedAt                time.Time
+}
+
+func (p *PullRequest) markUpdated() {
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if !at.After(p.updatedAt) {
+		at = p.updatedAt.Add(time.Microsecond)
+	}
+	p.updatedAt = at
 }
 
 func (g *GitRepo) PullRequests() []PullRequest {
@@ -591,7 +601,8 @@ func (g *GitRepo) openPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pull := PullRequest{Number: len(g.pulls) + 1, Title: open.Title, Body: open.Body, Base: open.Base, Head: branch, State: "open",
-		OpenedWith: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")}
+		OpenedWith: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), headSHA: head, baseSHA: base}
+	pull.markUpdated()
 	g.pulls = append(g.pulls, pull)
 	g.answer(w, http.StatusCreated, g.pullAnswer(pull, head, base, false))
 }
@@ -605,14 +616,14 @@ func (g *GitRepo) listPulls(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	listed := []map[string]any{}
-	for _, pull := range slices.Backward(g.pulls) {
+	for i, pull := range slices.Backward(g.pulls) {
 		if head := query.Get("head"); head != "" && head != g.owner+":"+pull.Head {
 			continue
 		}
 		if state != "all" && state != pull.State {
 			continue
 		}
-		answer, ok := g.pullRead(w, pull, true)
+		answer, ok := g.pullRead(w, &g.pulls[i], true)
 		if !ok {
 			return
 		}
@@ -650,28 +661,33 @@ func (g *GitRepo) updatePull(w http.ResponseWriter, r *http.Request, number stri
 		g.refuse(w, http.StatusUnprocessableEntity, "Validation Failed")
 		return
 	}
-	if g.pulls[pull.Number-1].State != "closed" {
-		g.pulls[pull.Number-1].State, g.pulls[pull.Number-1].closedAt = "closed", time.Now().UTC()
+	if pull.State != "closed" {
+		pull.markUpdated()
+		pull.State, pull.closedAt = "closed", pull.updatedAt
 	}
-	if answer, ok := g.pullRead(w, g.pulls[pull.Number-1], false); ok {
+	if answer, ok := g.pullRead(w, pull, false); ok {
 		g.answer(w, http.StatusOK, answer)
 	}
 }
 
-func (g *GitRepo) pullNumbered(number string) (PullRequest, bool) {
+func (g *GitRepo) pullNumbered(number string) (*PullRequest, bool) {
 	n, err := strconv.Atoi(number)
 	if err != nil || n < 1 || n > len(g.pulls) {
-		return PullRequest{}, false
+		return nil, false
 	}
-	return g.pulls[n-1], true
+	return &g.pulls[n-1], true
 }
 
-func (g *GitRepo) pullRead(w http.ResponseWriter, pull PullRequest, listed bool) (map[string]any, bool) {
+func (g *GitRepo) pullRead(w http.ResponseWriter, pull *PullRequest, listed bool) (map[string]any, bool) {
 	head, err := g.head(pull.Head)
 	if err == nil {
 		var base string
 		if base, err = g.head(pull.Base); err == nil {
-			return g.pullAnswer(pull, head, base, listed), true
+			if head != pull.headSHA || base != pull.baseSHA {
+				pull.headSHA, pull.baseSHA = head, base
+				pull.markUpdated()
+			}
+			return g.pullAnswer(*pull, head, base, listed), true
 		}
 	}
 	g.failed(w, "read the branches of pull request "+strconv.Itoa(pull.Number), err)
@@ -682,10 +698,11 @@ func (g *GitRepo) pullAnswer(pull PullRequest, head, base string, listed bool) m
 	repo := g.repository()
 	answer := map[string]any{
 		"number": pull.Number, "state": pull.State, "title": pull.Title, "body": pull.Body, "draft": false,
-		"html_url":  fmt.Sprintf("https://github.com/%s/%s/pull/%d", g.owner, g.name, pull.Number),
-		"base":      map[string]any{"label": g.owner + ":" + pull.Base, "ref": pull.Base, "sha": base, "repo": repo},
-		"head":      map[string]any{"label": g.owner + ":" + pull.Head, "ref": pull.Head, "sha": head, "repo": repo},
-		"merged_at": nil, "closed_at": nil, "merge_commit_sha": nil,
+		"updated_at": pull.updatedAt,
+		"html_url":   fmt.Sprintf("https://github.com/%s/%s/pull/%d", g.owner, g.name, pull.Number),
+		"base":       map[string]any{"label": g.owner + ":" + pull.Base, "ref": pull.Base, "sha": base, "repo": repo},
+		"head":       map[string]any{"label": g.owner + ":" + pull.Head, "ref": pull.Head, "sha": head, "repo": repo},
+		"merged_at":  nil, "closed_at": nil, "merge_commit_sha": nil,
 	}
 	if g.id > 0 {
 		answer["id"] = g.id*10000 + int64(pull.Number)

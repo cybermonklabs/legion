@@ -10,10 +10,11 @@ import { issueSummary } from "../../__tests__/issue-picks";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
-import { api } from "../../api/client";
+import { api, NetworkError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { documentIssueQuery } from "../../api/issue-query";
 import { liveSocketFor } from "../../api/live-socket";
+import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
 import { classifyIssueQueryParagraph, DocumentParagraphs } from "../doc/document-paragraphs";
@@ -401,6 +402,74 @@ for (const boundary of ["access revocation", "an event stream gap"] as const) {
       focusManager.setFocused(undefined);
       stale.resolve(page());
       fresh.resolve(page());
+      if (fakeClock) realClock();
+    }
+  });
+}
+
+for (const [outage, title] of [
+  ["failed", "a document query whose read failed in an outage is read again once the feed is back"],
+  ["hung", "a document query whose read hung in an outage is read again once the feed is back"],
+  ["answered", "a document query answered before the feed is back is not read again"],
+] as const) {
+  test(title, async () => {
+    const hung = Promise.withResolvers<TestPage>();
+    const signals: (AbortSignal | undefined)[] = [];
+    let away = false;
+    const get = answerIssues((_, signal) => {
+      signals.push(signal);
+      if (!away || outage === "answered") return page(`Read ${signals.length}`);
+      if (outage === "hung") return hung.promise;
+      throw new NetworkError("/api/v2/issues", new TypeError("Failed to fetch"));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    client.setQueryData(["whoami"], { event_head: "10", kind: "user", login: "reader" });
+    const sockets = installFakeLiveSockets();
+    const restoreHeight = tracksRows();
+    let mounted: MountedDocument | undefined;
+    let fakeClock = false;
+    const startFeed = () =>
+      act(async () => {
+        const socket = sockets.latest();
+        socket.open();
+        const { sub } = socket.subscribed("events");
+        socket.receive({ type: "events_start", sub, since: "10", replay_complete: true });
+      });
+    focusManager.setFocused(true);
+    try {
+      mounted = mountDocument(client, () => <LiveIssueTable />);
+      await screen.findByRole("link", { name: "CORE-1 Read 1" });
+      await startFeed();
+      jest.useFakeTimers();
+      fakeClock = true;
+      await tick(MIN_REFETCH_INTERVAL_MS);
+
+      away = true;
+      await act(async () => sockets.latest().restart());
+      await tick(2_000);
+      const sent = { failed: 4, hung: 2, answered: 2 }[outage];
+      expect(signals).toHaveLength(sent);
+      expect(screen.queryByText("Could not load issues.") !== null).toBe(outage === "failed");
+
+      away = false;
+      await startFeed();
+      for (let heartbeat = 0; heartbeat < 8; heartbeat += 1) {
+        await tick(15_000, 5_000);
+        await act(async () => sockets.latest().receive({ type: "heartbeat" }));
+      }
+      const last = outage === "answered" ? sent : sent + 1;
+      expect(signals).toHaveLength(last);
+      expect(screen.getByRole("link", { name: `CORE-1 Read ${last}` })).toBeDefined();
+      expect(screen.queryByText("Could not load issues.")).toBeNull();
+    } finally {
+      mounted?.stop();
+      liveSocketFor(client).close();
+      client.clear();
+      sockets.restore();
+      get.mockRestore();
+      restoreHeight();
+      focusManager.setFocused(undefined);
+      hung.resolve(page());
       if (fakeClock) realClock();
     }
   });

@@ -12,7 +12,6 @@ _PENDING = [
     # keep: dead-only-legion
     "internal/dispatch/lanerepair",
     "internal/dispatch/legion",
-    "internal/dispatch/legion/metrics",
     "internal/dispatch/legion/statetoken",
     "internal/dispatch/processes",
     "internal/dispatch/roles",
@@ -38,7 +37,6 @@ _PENDING = [
     "internal/dispatch/subjectnames",
     # keep: delivery
     "internal/dispatch/delivery",
-    "internal/dispatch/delivery/measures",
     # keep: embedqueue
     "internal/dispatch/embedqueue",
     "internal/dispatch/textversions",
@@ -59,10 +57,7 @@ _PENDING = [
     "cmd/dispatch",
     "internal/dispatch/routes",
     # keep: api
-    "internal/dispatch/api/core",
     # keep: apirefusal
-    "internal/dispatch/api/apicode",
-    "internal/dispatch/apirefusal",
 ]
 
 _PROGRAMS = [

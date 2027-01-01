@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -167,7 +167,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 		} else {
 			ask("the parent's approval of the visible issue", post, v+"/issues/{key}/parent-approvals", on+"/parent-approvals", map[string]any{"spec_version": 1})
 		}
-		planned := w.send(sightCaller{login: "alice"}, sightWrite{step: "a plan", method: post, path: "/api/v1/issues/" + visible + "/artifacts", body: map[string]any{"name": "plan.md", "content": "# Plan\n\nThe plan for " + short + "." + cite + "\n"}})
+		uploads := "/api/v1/issues/" + visible + "/artifacts"
+		planned := w.send(sightCaller{login: "alice"}, sightWrite{step: "a plan", method: post, path: uploads, body: map[string]any{
+			"name": "plan.md", "content": "# Plan\n\nThe plan for " + short + "." + cite + "\n",
+			"precondition": apitest.UploadBaseNamed(w.t, w.f.Rig.Handler, uploads, "plan.md"),
+		}})
 		if plan := sightMadeAt(planned, "artifact", "id"); plan != "" {
 			settled(plan)
 			var version int
@@ -182,7 +186,7 @@ func (w *sightWalk) documents(writer sightCaller) {
 			settled(choices)
 			sum := ""
 			read := apitest.DispatchRequest(w.t, w.f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+visible+"/decisions", nil, "alice")
-			for _, held := range apitest.DecodeBody[apiMoveIssues.IssueDecisionsForTest](w.t, read).Decisions {
+			for _, held := range apitest.DecodeBody[apiissues.IssueDecisionsForTest](w.t, read).Decisions {
 				if held.BlockID == "keep-"+short {
 					sum = held.TextSHA256
 				}
@@ -252,9 +256,11 @@ func (w *sightWalk) documents(writer sightCaller) {
 			rank([]string{visible, w.f.SeenWaiting}, []string{w.f.Seen.Issue}, []string{visible}, []string{w.f.Seen.Issue, w.f.SeenWaiting}))
 		pair("the rank order of visible and hidden issues", post, v+"/projects/{key}/delivery-rank", v+"/projects/"+apitest.SightSeen+"/delivery-rank",
 			rank([]string{visible, w.routed.above.Key, w.routed.below.Key}, []string{w.routed.waiting.Key}, []string{visible}, []string{w.routed.below.Key}))
-		w.try(writer, "", sightWrite{step: "a hidden follower's end on the visible issue", method: remove, pattern: v + "/issues/{key}/subscribers/{session_id}",
-			path: on + "/subscribers/" + sightVisibleIssueFollower, twin: on + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited, hidden}})
-		pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		if !first {
+			w.try(writer, "", sightWrite{step: "a hidden follower's end on the visible issue", method: remove, pattern: v + "/issues/{key}/subscribers/{session_id}",
+				path: on + "/subscribers/" + sightVisibleIssueFollower, twin: on + "/subscribers/" + sightNobodysFollower, headers: trees, sent: []string{cited, hidden}})
+			pair("a hidden agent's end on the visible issue", remove, v+"/issues/{key}/subscribers/{session_id}", on+"/subscribers/"+hidden, nil)
+		}
 	}
 	w.reset()
 }

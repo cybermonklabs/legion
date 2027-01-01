@@ -66,14 +66,7 @@ func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer
 		if artifact.Kind != kind {
 			return documentkit.ArtifactKindMismatch(name, artifact, kind)
 		}
-		if input.Precondition == nil {
-			return nil
-		}
-		standing, err := newestFileVersion(ctx, q, kind, artifact.ID)
-		if err != nil {
-			return err
-		}
-		return FileBaseRefusal(kind, name, input.Precondition, standing)
+		return standingFileRefusal(ctx, q, kind, artifact.ID, input)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
@@ -140,6 +133,7 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 		core.WriteError(w, r, refusal.Code, refusal.Message)
 		return
 	}
+	httpanswer.DeclareReadBound(w, core.FileOpenReadBound)
 	object, err := s.Deps.Files.Get(r.Context(), *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {

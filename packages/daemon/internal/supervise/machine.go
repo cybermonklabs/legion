@@ -669,7 +669,7 @@ type Machine struct {
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
 	podRoundWakeOwed      bool
-	podRoundWakeIssue     string
+	podRoundWakeDue       bool
 	awaitsPod             *podRoundWait
 	credentialWaits       int
 	credentialSince       time.Time
@@ -1319,7 +1319,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
 	// is, and charges no launch, or an issue with several new task agents runs out of launches.
 	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound) {
+		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) {
 		m.claim.State = StateQueued
 		if freshPodWait {
 			m.wantPodRound()
@@ -2021,10 +2021,10 @@ func (m *Machine) unlock() {
 }
 
 func (m *Machine) unlockAndWakePodRound() {
-	issue := m.podRoundWakeIssue
-	m.podRoundWakeIssue = ""
+	due, issue := m.podRoundWakeDue, m.claim.Issue
+	m.podRoundWakeDue = false
 	m.mu.Unlock()
-	if issue != "" {
+	if due {
 		m.deps.PodRoundWanted(issue)
 	}
 }
@@ -2703,7 +2703,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
 		m.recordCutStartWithoutProcess(starting, err)
-		if errors.Is(err, runtime.ErrProcessStartStopped) {
+		if errors.Is(err, runtime.ErrProcessStartStopped) || errors.Is(err, runtime.ErrReportsWait) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
 		if !errors.Is(err, runtime.ErrAwaitingPodRound) {
@@ -3063,7 +3063,7 @@ func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
-		m.podRoundWakeIssue = m.claim.Issue
+		m.podRoundWakeDue = true
 	}
 }
 
@@ -3625,8 +3625,13 @@ func (m *Machine) taskProcessDied(ctx context.Context, cause runtime.DeathCauseK
 	if !m.claim.DeathCharged {
 		m.claim.DeathCharged = true
 		o := m.endOutcome(runtime.OutcomeProcessDied, "died")
+		if Charges(o) && slices.Contains(unready, m.claim.State) {
+			// Its start failed, so it counts, and the next one waits, as after each other failed start.
+			m.claim.PendingCause = ""
+			return m.finishTaskLaunchFailure(ctx, o)
+		}
 		spent := m.chargeDeath(o)
-		m.taskProcessEnded(o)
+		m.processLost(o)
 		if spent {
 			return m.persistEndedClaim(ctx, StateExhausted, CauseDied, "deaths with work outstanding ran out")
 		}
