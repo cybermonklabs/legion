@@ -874,7 +874,7 @@ func TestNoRoleBindsTheFencesTriggerFunctions(t *testing.T) {
 	const version, down = 20261231163500, "20261231163500_fence_trigger_functions_closed.down.sql"
 	ctx := t.Context()
 	database := openMigratedTestStore(t, migrationBefore(t, version))
-	execFixture(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
+	execScript(t, ctx, database, "let the reader make temporary tables", readerMakesTemporaryTables)
 	requireBindable := func(when string, want bool) {
 		t.Helper()
 		bindable := functionsTheReaderCanBind(t, database)
