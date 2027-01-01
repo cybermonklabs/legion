@@ -502,25 +502,6 @@ func (s *Store) ExpectPlanAgents(issue string, agents map[claim.Agent]claim.Role
 	s.plannedAgents.Store(issue, maps.Clone(agents))
 }
 
-// OpenRetroClaims reads the claim of each retro of the issue whose launch is reserved and has not ended. After the
-// issue's close such a claim is over like every other one, and its retro still starts.
-func (s *Store) OpenRetroClaims(ctx context.Context, issue string) ([]claim.Token, error) {
-	what := fmt.Sprintf("read the open retros of %s", issue)
-	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
-		rows, err := tx.Query(ctx, `select distinct l.claim_token from task_agent_launches l
-			join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
-			where l.issue = $1 and starts_with(l.task_key, $2) and l.ended_at is null order by l.claim_token`, issue, claim.RetroTaskPrefix)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", what, err)
-		}
-		retros, err := pgx.CollectRows(rows, pgx.RowTo[claim.Token])
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", what, err)
-		}
-		return retros, nil
-	})
-}
-
 // PlannedRole is a role that a plan defines, for the agents of one issue.
 type PlannedRole struct {
 	Issue               string
@@ -563,6 +544,25 @@ func (s *Store) PlannedRoleOf(issue string, role claim.Role) (PlannedRole, bool)
 		return true
 	})
 	return chosen, from != "" && len(types) == 1
+}
+
+// OpenRetroClaims reads the claim of each retro of the issue whose launch is reserved and has not ended. After the
+// issue's close such a claim is over like every other one, and its retro still starts.
+func (s *Store) OpenRetroClaims(ctx context.Context, issue string) ([]claim.Token, error) {
+	what := fmt.Sprintf("read the open retros of %s", issue)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
+		rows, err := tx.Query(ctx, `select distinct l.claim_token from task_agent_launches l
+			join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+			where l.issue = $1 and starts_with(l.task_key, $2) and l.ended_at is null order by l.claim_token`, issue, claim.RetroTaskPrefix)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		retros, err := pgx.CollectRows(rows, pgx.RowTo[claim.Token])
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		return retros, nil
+	})
 }
 
 func (s *Store) RunningTaskBranches(ctx context.Context, project, issue string) ([]string, error) {
