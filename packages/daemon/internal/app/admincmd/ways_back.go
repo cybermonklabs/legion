@@ -55,11 +55,15 @@ sequence of the database, so a daemon that starts during the run waits for its e
 
 Where it refuses for nothing but a way back that holds <PROJECT>, an optional block or block A of
 20261201223437_done_by_checks, run the rollback by hand instead of this command, with every daemon
-still stopped, through psql -X -v ON_ERROR_STOP=1: each procedure that --plan names, then the delete
-of the queued rows it names, then the way back of each migration it lists, in its order, from the
-last paragraph of the migration's header. Run a way back that holds <PROJECT> once for each project,
-with the project's key in its place; run a part that an inner comment marks only where that comment
-says; run block A of 20261201223437_done_by_checks once for each project, at the place of
+still stopped, through psql -X -v ON_ERROR_STOP=1 -c 'set search_path = public, pg_temp' -f FILE,
+with the statements below in FILE: that search path is the one the runner sets on each of its
+sessions (name the schema that holds schema_version in place of public where it is another), so
+each name in a way back finds what the runner read, pg_catalog first, and what a way back creates
+with no schema goes into that schema. Run each procedure that --plan names, then the
+delete of the queued rows it names, then the way back of each migration it lists, in its order, from
+the last paragraph of the migration's header. Run a way back that holds <PROJECT> once for each
+project, with the project's key in its place; run a part that an inner comment marks only where that
+comment says; run block A of 20261201223437_done_by_checks once for each project, at the place of
 20261201223437 in that order; and run in one transaction the ways back whose headers ask for one.
 Every other refusal stops the rollback until what it names is resolved. A migration that
 waysback.NoWayBack names Restore has no way back: a rollback past it restores the project's database

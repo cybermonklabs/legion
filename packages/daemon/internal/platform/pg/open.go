@@ -12,10 +12,11 @@ import (
 )
 
 type options struct {
-	tracer  pgx.QueryTracer
-	log     *slog.Logger
-	gate    Gate
-	notices func(*pgconn.Notice)
+	tracer     pgx.QueryTracer
+	log        *slog.Logger
+	gate       Gate
+	notices    func(*pgconn.Notice)
+	searchPath string
 }
 
 type Option func(*options)
@@ -34,6 +35,13 @@ func WithNotices(fn func(*pgconn.Notice)) Option {
 	return func(o *options) { o.notices = fn }
 }
 
+// WithSearchPath starts each session of the pool with path as its search path, in place of the one
+// the DSN names: a setting of the startup packet outranks the role's and the database's, and
+// DISCARD ALL returns to it.
+func WithSearchPath(path string) Option {
+	return func(o *options) { o.searchPath = path }
+}
+
 func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
 	var o options
 	for _, opt := range opts {
@@ -50,6 +58,9 @@ func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
 	}
 	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
 		config.ConnConfig.RuntimeParams[idleBoundParam] = strconv.FormatInt(idleBound.Milliseconds(), 10)
+	}
+	if o.searchPath != "" {
+		config.ConnConfig.RuntimeParams["search_path"] = o.searchPath
 	}
 	raw, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {

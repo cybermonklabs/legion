@@ -227,13 +227,18 @@ func (r *runner) run(ctx context.Context) int {
 		}
 		return r.fail(err)
 	}
-	defer pool.Close()
+	defer func() { pool.Close() }()
 	if outcome {
+		// The one query of --outcome names pg_catalog's function and type, so no search path
+		// changes what it reads.
 		var status *string
 		err = pool.ReadWaysBack(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
-			return tx.QueryRow(ctx, `select pg_xact_status($1::xid8)`, r.o.Outcome).Scan(&status)
+			return tx.QueryRow(ctx, `select pg_catalog.pg_xact_status($1::pg_catalog.xid8)`, r.o.Outcome).Scan(&status)
 		})
 		return r.sayOutcome(status, err)
+	}
+	if pool, err = pinnedPool(ctx, pool, r.o.DSN, r.notice); err != nil {
+		return r.fail(err)
 	}
 	mode := "run"
 	if r.o.Plan {
@@ -286,6 +291,55 @@ func (r *runner) run(ctx context.Context) int {
 		_, _ = fmt.Fprintln(r.out, "committed")
 	}
 	return ExitDone
+}
+
+// pinnedSearchPath is the search path of each session of the runner, where schema is the store's
+// schema, quoted where it must be: the store's schema, then pg_temp, which PostgreSQL searches
+// first for a table where the path leaves it out. The path does not name pg_catalog, so PostgreSQL
+// searches it ahead of both, and no function, operator or type of the store's schema, or of a
+// schema ahead of it in the search path that the runner's session would start with, stands in for
+// a builtin that the runner or a way back names. The store's schema comes first, so a way back
+// creates there what it names with no schema; a path that named pg_catalog first would create it
+// in pg_catalog. The help of legiond ways-back gives the psql command that sets it for a rollback
+// by hand.
+func pinnedSearchPath(schema string) string {
+	return schema + ", pg_temp"
+}
+
+// storeSchema reads, quoted where it must be, the schema that holds schema_version and that the
+// search path finds first, as the store finds it (pg.SchemaVersionExists). It names pg_catalog's
+// objects alone, so the search path it runs under changes nothing it reads.
+const storeSchema = `select pg_catalog.quote_ident(n.nspname) from pg_catalog.pg_class c
+	join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
+	where c.relname operator(pg_catalog.=) 'schema_version' and n.nspname operator(pg_catalog.=) any (pg_catalog.current_schemas(true))
+	order by pg_catalog.array_position(pg_catalog.current_schemas(true), n.nspname) limit 1`
+
+// pinnedPool is a pool of the database at dsn whose sessions start with the search path
+// pinnedSearchPath of the store's schema, whatever the DSN, the role or the database sets, in place
+// of pool, which it closes. It reads nothing else before, so each read of the runner, and each way
+// back it runs, finds each name as the psql command of the help finds it. Where no schema of the
+// search path holds schema_version, it keeps pool: the run then refuses, as the database records no
+// migration. On an error it returns pool, which the caller still closes.
+func pinnedPool(ctx context.Context, pool *pg.Pool, dsn string, notice func(*pgconn.Notice)) (*pg.Pool, error) {
+	var schema string
+	err := pool.ReadWaysBack(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+		if err := tx.QueryRow(ctx, storeSchema).Scan(&schema); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return pool, fmt.Errorf("look for the schema that holds schema_version: %w", err)
+	}
+	if schema == "" {
+		return pool, nil
+	}
+	pinned, err := pg.Open(ctx, dsn, pg.WithNotices(notice), pg.WithSearchPath(pinnedSearchPath(schema)))
+	if err != nil {
+		return pool, fmt.Errorf("connect to the database with the search path %s: %w", pinnedSearchPath(schema), err)
+	}
+	pool.Close()
+	return pinned, nil
 }
 
 // checkFiles holds each SQL file of the store to its rule, and reads which procedures apply.
