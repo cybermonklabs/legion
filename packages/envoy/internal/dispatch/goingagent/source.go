@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -37,6 +38,8 @@ const (
 	commentsRead = 50
 	textUnits    = 24000
 	projectsPath = "/api/v2/projects"
+
+	namedProjectsRead = 8
 )
 
 var _ changeplan.Source = (*Work)(nil)
@@ -58,6 +61,23 @@ func (w *Work) answer(ctx context.Context, path string, query url.Values) (agent
 
 func (w *Work) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
 	answer, err := w.answer(ctx, path, query)
+	return decoded(path, answer, err, into)
+}
+
+func (w *Work) readList(ctx context.Context, path string, query url.Values, into any) (listed, restricted bool, err error) {
+	answer, err := w.answer(ctx, path, query)
+	var refused struct {
+		Code string `json:"code"`
+	}
+	if err == nil && answer.Status == http.StatusForbidden && json.Unmarshal(answer.Body, &refused) == nil &&
+		refused.Code == apicode.RestrictedMember.Name() {
+		return false, true, nil
+	}
+	listed, err = decoded(path, answer, err, into)
+	return listed, false, err
+}
+
+func decoded(path string, answer agentwire.CallAnswer, err error, into any) (bool, error) {
 	switch {
 	case err != nil:
 		return false, err
@@ -361,21 +381,26 @@ func (w *Work) comments(ctx context.Context, key string, offset int) (readCommen
 	return found, err
 }
 
-// People reads the people the person may list. A row can move or leave between two pages, so each
-// page after the first starts at the last row of the page before it, and a reading counts only where
-// nothing moved; it is made again otherwise, peopleReads times at most.
-func (w *Work) People(ctx context.Context) ([]changeplan.Person, error) {
+// People reads the people the person may list, and whether they may list every person. A row can move
+// or leave between two pages, so each page after the first starts at the last row of the page before
+// it, and a reading counts only where nothing moved; it is made again otherwise, peopleReads times at
+// most. The list of people refuses a restricted member (403 RESTRICTED_MEMBER): for one they are the
+// member and the people that the access record of each project of sight names, the project's owner.
+func (w *Work) People(ctx context.Context) ([]changeplan.Person, bool, error) {
 	for range peopleReads {
-		people, whole, err := w.readPeople(ctx)
-		if err != nil || whole {
-			return people, err
+		people, whole, restricted, err := w.readPeople(ctx)
+		switch {
+		case restricted:
+			seen, err := w.sight(ctx)
+			return seen.people, false, err
+		case err != nil || whole:
+			return people, true, err
 		}
 	}
-	return nil, fmt.Errorf("the list of people changed in each of the %d times that it was read", peopleReads)
+	return nil, false, fmt.Errorf("the list of people changed in each of the %d times that it was read", peopleReads)
 }
 
-func (w *Work) readPeople(ctx context.Context) ([]changeplan.Person, bool, error) {
-	var people []changeplan.Person
+func (w *Work) readPeople(ctx context.Context) (people []changeplan.Person, whole, restricted bool, err error) {
 	seen, total := make(map[string]bool), 0
 	for {
 		var answer struct {
@@ -385,17 +410,17 @@ func (w *Work) readPeople(ctx context.Context) ([]changeplan.Person, bool, error
 			} `json:"items"`
 			Total int `json:"total"`
 		}
-		listed, err := w.read(ctx, "/api/v2/users",
+		listed, restricted, err := w.readList(ctx, "/api/v2/users",
 			url.Values{"limit": {strconv.Itoa(pageLimit)}, "offset": {strconv.Itoa(max(len(people)-1, 0))}}, &answer)
 		if err != nil || !listed {
-			return people, true, err
+			return people, true, restricted, err
 		}
 		added := answer.Items
 		if len(people) == 0 {
 			total = answer.Total
 		} else {
 			if len(added) == 0 || added[0].Login != people[len(people)-1].Email {
-				return nil, false, nil
+				return nil, false, false, nil
 			}
 			added = added[1:]
 		}
@@ -409,19 +434,25 @@ func (w *Work) readPeople(ctx context.Context) ([]changeplan.Person, bool, error
 		}
 		switch {
 		case answer.Total != total || len(seen) != len(people) || len(people) > total:
-			return nil, false, nil
+			return nil, false, false, nil
 		case len(people) == total:
-			return people, true, nil
+			return people, true, false, nil
 		case len(added) == 0:
-			return nil, false, nil
+			return nil, false, false, nil
 		}
 	}
 }
 
-// Projects reads the projects the person may list.
+// Projects reads the projects the person may list. The list of projects refuses a restricted member
+// (403 RESTRICTED_MEMBER): for one they are the projects that the run's page or words name and whose
+// access record (GET /api/v2/projects/{key}/access) the member reads.
 func (w *Work) Projects(ctx context.Context) ([]string, error) {
 	var answer struct{ Items []struct{ Key, Name string } }
-	_, err := w.read(ctx, projectsPath, url.Values{"limit": {strconv.Itoa(pageLimit)}}, &answer)
+	_, restricted, err := w.readList(ctx, projectsPath, url.Values{"limit": {strconv.Itoa(pageLimit)}}, &answer)
+	if restricted {
+		seen, err := w.sight(ctx)
+		return seen.projects, err
+	}
 	keys := make([]string, len(answer.Items))
 	for i, project := range answer.Items {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)
@@ -581,4 +612,68 @@ func writeShownWords(node *pmdoc.Node, into *strings.Builder) {
 		}
 		into.WriteString("\n")
 	}
+}
+
+type memberSight struct {
+	projects []string
+	people   []changeplan.Person
+}
+
+var namedProject = regexp.MustCompile(`(?i)\b(` + keyshape.ProjectKeyShape + `)(-[1-9][0-9]*)?\b`)
+
+func (w *Work) sight(ctx context.Context) (memberSight, error) {
+	w.sightMu.Lock()
+	defer w.sightMu.Unlock()
+	if w.seen != nil {
+		return *w.seen, nil
+	}
+	var seen memberSight
+	add := func(login string) {
+		if login != "" && !slices.ContainsFunc(seen.people, func(person changeplan.Person) bool { return person.Email == login }) {
+			seen.people = append(seen.people, changeplan.Person{Email: login})
+		}
+	}
+	add(w.run.Person)
+	for _, key := range w.runProjectKeys() {
+		var record struct {
+			Owner  string   `json:"owner"`
+			People []string `json:"people"`
+		}
+		found, err := w.read(ctx, "/api/v2/projects/"+url.PathEscape(key)+"/access", nil, &record)
+		if err != nil {
+			return memberSight{}, err
+		}
+		if !found {
+			continue
+		}
+		seen.projects = append(seen.projects, key)
+		add(record.Owner)
+		for _, login := range record.People {
+			add(login)
+		}
+	}
+	w.seen = &seen
+	return seen, nil
+}
+
+func (w *Work) runProjectKeys() []string {
+	var named []string
+	name := func(words string) {
+		for _, found := range namedProject.FindAllStringSubmatch(words, -1) {
+			key := strings.ToUpper(found[1])
+			if (found[2] != "" || found[1] == key) && text.IsProjectKey(key) && !slices.Contains(named, key) && len(named) < namedProjectsRead {
+				named = append(named, key)
+			}
+		}
+	}
+	if page := w.run.Page; page != nil {
+		name(page.Project)
+		name(page.Issue)
+		name(strings.Join(page.Issues, " "))
+	}
+	name(w.run.Words)
+	for _, turn := range w.run.Earlier {
+		name(turn.Words)
+	}
+	return named
 }

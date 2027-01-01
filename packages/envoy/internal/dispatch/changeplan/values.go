@@ -312,6 +312,8 @@ func (p *planner) fieldChanges(found answers, key string, words []string) error 
 	}
 	if person, moved := picked("assignee"); moved {
 		switch {
+		case person == unlisted:
+			return unlistedAsk()
 		case person == nobody && issue.Assignee != nil:
 			if err := update("assignee", nil); err != nil {
 				return err

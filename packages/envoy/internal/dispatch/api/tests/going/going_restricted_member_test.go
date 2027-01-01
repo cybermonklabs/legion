@@ -83,8 +83,8 @@ func TestARestrictedMemberWhoMayEditAnIssueGetsThePlanAFullMemberGets(t *testing
 		if run := w.Reaches(t, path, "done"); run.Plan != nil {
 			t.Fatalf("a restricted member's change for a person she may not list made a plan: %+v", run.Plan)
 		}
-		if got := w.Replies(t, path); !strings.Contains(got, "may not list") {
-			t.Errorf("reply = %q, want it to say that she may not list that person", got)
+		if got := w.Replies(t, path); !strings.Contains(got, "I cannot read every person for you") {
+			t.Errorf("reply = %q, want it to say that not every person could be read for her", got)
 		}
 	})
 	t.Run("a question", func(t *testing.T) {

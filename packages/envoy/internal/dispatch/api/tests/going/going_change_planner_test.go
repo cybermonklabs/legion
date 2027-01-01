@@ -443,16 +443,16 @@ func TestThePlannerReadsAsItsPerson(t *testing.T) {
 	if err != nil || !strings.HasPrefix(told, "\ncomment by "+apitest.CommandWitnessBob+": Remark 52.") || !strings.Contains(told, "Remark 3.") || strings.Contains(told, "Remark 2.") {
 		t.Fatalf("the issue's text is %q, %v; want its newest 50 comments, the newest first", told, err)
 	}
-	people, err := work.People(ctx)
+	people, everyone, err := work.People(ctx)
 	named := slices.IndexFunc(people, func(person changeplan.Person) bool {
 		return person.Email == "crew7@d.example" && person.Name == "Crew member 7"
 	})
-	var everyone int
-	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&everyone); err != nil {
+	var stored int
+	if err := w.Db.Pool.QueryRow(ctx, `select count(*) from people`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
-	if err != nil || len(people) != everyone || everyone <= core.MaxListLimit || named < 0 {
-		t.Fatalf("read %d people, %v, crew7 at %d; want all %d with their names", len(people), err, named, everyone)
+	if err != nil || !everyone || len(people) != stored || stored <= core.MaxListLimit || named < 0 {
+		t.Fatalf("read %d people, every one %t, %v, crew7 at %d; want all %d with their names", len(people), everyone, err, named, stored)
 	}
 
 	if _, err := work.Closest(ctx, apitest.CommandWitnessProject, "hull paint"); err != nil {
@@ -507,7 +507,7 @@ func TestGoingChangePlannerReadsEveryPageOfPeople(t *testing.T) {
 		routes.ServeHTTP(rw, r)
 	})
 	work := goingagent.NewWork(agent, *claim.Run)
-	people, err := work.People(ctx)
+	people, _, err := work.People(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1368,7 +1368,7 @@ func TestThePlannersAnswersHoldTextOnlyInTextFields(t *testing.T) {
 	if _, err := work.Projects(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := work.People(ctx); err != nil {
+	if _, _, err := work.People(ctx); err != nil {
 		t.Fatal(err)
 	}
 	project := "/api/v2/projects/" + apitest.CommandWitnessProject

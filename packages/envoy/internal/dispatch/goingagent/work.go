@@ -81,6 +81,9 @@ type Work struct {
 	holding bool
 	held    []heldRead
 	looked  map[string]agentloop.Decision
+
+	sightMu sync.Mutex
+	seen    *memberSight
 }
 
 // NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources
