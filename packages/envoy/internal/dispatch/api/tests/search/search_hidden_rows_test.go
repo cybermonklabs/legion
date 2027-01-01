@@ -375,7 +375,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 	}
 	if meaning != hiddenRowsArmsOff {
 		searchkit.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
-		indexes, err := store.ReadMeaningVectorIndexes(t.Context(), database.Pool, nil)
+		indexes, err := store.ReadMeaningVectorIndexes(t.Context(), database.Pool)
 		if err != nil || len(indexes) == 0 {
 			t.Fatalf("%s: read the prewarmed graphs: %v (found %d)", side, err, len(indexes))
 		}
@@ -384,7 +384,7 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 				t.Fatalf("%s: the %s graph of %s is not resident after the prewarm", side, index.Kind, index.Project)
 			}
 		}
-		served.BeforeMeaningItem = w.sawItem
+		served.Hooks.BeforeMeaningItem = w.sawItem
 	}
 	b := w.base
 	for item, label := range map[string]string{
@@ -455,7 +455,7 @@ func hiddenRowsMeaningBounds(t *testing.T, worlds ...*hiddenTwinWorld) {
 			continue
 		}
 		(*api.ServerSearchBoundForTest(w.served)) = bound
-		w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+		w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
 			(*core.MeaningFilteredBudgetAllowanceForTest(&budget)) = bound
 			return budget
 		}
@@ -1401,7 +1401,7 @@ func hiddenRowsMadeReadableAppear(t *testing.T, lists searchkit.SearchKeywordLis
 	if !slices.ContainsFunc(found.named, func(item string) bool { return slices.Contains(every, item) }) {
 		t.Errorf("the answerer finds %s once PRIV is public, want a row of PRIV among them", w.labelled(found.named))
 	}
-	w.served.ForceMeaningVectorWalk = false
+	w.served.Hooks.ForceMeaningVectorWalk = false
 	requireSearchesHold(t, w, "once the rows are readable, with small slices read exactly", every, every)
 }
 
