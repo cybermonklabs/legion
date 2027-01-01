@@ -197,20 +197,24 @@ func TestTaskRetakeKeepsTheClosedRoundFindingAfterInputReplacement(t *testing.T)
 		t.Fatalf("the confirmed peer's passing report did not settle in the same round: %+v", settled.FailureRounds)
 	}
 	findings := []string{receipt.ID}
+	joinFindings := []string{receipt.ID, passed.ID}
 	pendingJoin := takeReturnedTask(t, f.TaskWorkflowRig, "join", "", joinReceipt, findings)
 	newWork := takeReturnedTask(t, f.TaskWorkflowRig, "work", "", workReceipt, findings)
 	closed := f.Workflow(t)
 	pending := apitest.TaskAttemptIn(t, closed, pendingJoin)
 	if len(closed.FailureRounds) != 0 || apitest.TaskSlotIn(t, closed, "work").Attempt != newWork ||
 		apitest.TaskSlotIn(t, closed, "join").Attempt != pendingJoin || pending.Previous != join ||
-		!slices.Equal(pending.Inputs, []workflowstore.AttemptInput{{Attempt: work}}) || !slices.Equal(pending.Findings, findings) {
-		t.Fatalf("the signed returns did not close the round with the original join input and exact finding: %+v", pending)
+		!slices.Equal(pending.Inputs, []workflowstore.AttemptInput{{Attempt: work}}) || !slices.Equal(pending.Findings, joinFindings) {
+		t.Fatalf("the signed returns did not close the round with the original join input and both receipts %v: %+v", joinFindings, pending)
+	}
+	if returned := apitest.TaskAttemptIn(t, closed, newWork); !slices.Equal(returned.Findings, findings) {
+		t.Fatalf("the passing peer's receipt entered the work's findings: %+v", returned)
 	}
 	reportWork(newWork, strings.Repeat("b", 40))
 	replacement := f.Take(t, "join", f.Team)
 	after := apitest.TaskAttemptIn(t, f.Workflow(t), replacement)
-	if after.ID == pendingJoin || after.Previous != pendingJoin || !slices.Equal(after.Findings, findings) ||
+	if after.ID == pendingJoin || after.Previous != pendingJoin || !slices.Equal(after.Findings, joinFindings) ||
 		!slices.Equal(after.Inputs, []workflowstore.AttemptInput{{Attempt: newWork}}) {
-		t.Fatalf("retaking the unopened join lost the original finding or kept its old input: %+v", after)
+		t.Fatalf("retaking the unopened join did not keep its original receipts %v with the new input: %+v", joinFindings, after)
 	}
 }

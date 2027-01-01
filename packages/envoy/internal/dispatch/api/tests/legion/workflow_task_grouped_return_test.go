@@ -769,3 +769,109 @@ func TestTransitiveRejectedInputBlocksNewWork(t *testing.T) {
 		report.Facts{Summary: "A needs a correction", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireLaunchReady(t, c, false)
 }
+
+func TestQualifiedTransitiveRejectedInputBlocksNewWork(t *testing.T) {
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	source := testserver.NewDependencyPlanIssue(t, tour, "a", "b", "review")
+	consumer := testserver.NewDependencyPlanIssue(t, tour, "c", "control")
+	if core.LegionProjectOfForTest(source.Issue.Key) == core.LegionProjectOfForTest(consumer.Issue.Key) {
+		t.Fatal("the source and consumer must be in different projects")
+	}
+	apitest.WantStatus(t, "select B to use A and the review to attest A", tour.Serve(source.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("a"), apitest.GraphTask("b", "a"),
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"a"}})), http.StatusOK)
+	need := source.Need("b")
+	consumerPlan := uuid.NewString()
+	apitest.WantStatus(t, "select the qualified need on the consumer issue", tour.Serve(consumer.Selection(t, consumerPlan, 2,
+		apitest.GraphTask("c", need), apitest.GraphTask("control", need))), http.StatusOK)
+
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: source.TaskWorkflowRig, Team: uuid.NewString()}
+	start := func(task string) (string, string, testserver.TourCaller) {
+		t.Helper()
+		path := "/tasks/" + testserver.SelectedDependencyTaskPath(t, source, task) + "/take"
+		grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "take source task "+task,
+			source.Call(t, http.MethodPost, path, source.Daemon, apitest.TakeTaskBody(f.Team, uuid.NewString(), source.Revision(t, task))), http.StatusOK))
+		worker := source.Worker(t, "session-qualified-transitive-"+task)
+		return grant.Attempt, source.Confirm(t, grant.Attempt, f.Team, worker), worker
+	}
+	const head = apitest.TaskWorkflowHead
+	a, binding, worker := start("a")
+	f.ReportFor(t, a, binding, worker, report.Facts{Summary: "Completed A", Commit: head, Body: "{}"})
+	b, binding, worker := start("b")
+	f.ReportFor(t, b, binding, worker, report.Facts{Summary: "Completed B", Commit: head, Body: "{}"})
+	review, binding, worker := start("review")
+	produced := daemonTaskWorkflow(t, source.TaskWorkflowRig)
+	aResult, bResult := apitest.TaskAttemptIn(t, produced, a), apitest.TaskAttemptIn(t, produced, b)
+	if !aResult.PassStands || !bResult.PassStands || !slices.Equal(bResult.Inputs, []workflowstore.AttemptInput{{Attempt: a}}) {
+		t.Fatalf("A and B must have standing passes and B must have used A: A %+v, B %+v", aResult, bResult)
+	}
+	reviewAttempt := apitest.TaskAttemptIn(t, produced, review)
+	if !slices.Equal(reviewAttempt.Inputs, []workflowstore.AttemptInput{{Attempt: a, Attests: true}}) {
+		t.Fatalf("the review must attest only A: %+v", reviewAttempt.Inputs)
+	}
+
+	readConsumer := func() workflowstore.TaskWorkflow {
+		t.Helper()
+		view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read readiness as the consumer daemon",
+			consumer.Call(t, http.MethodGet, "/workflow", consumer.Daemon, nil), http.StatusOK))
+		if view.TaskWorkflow == nil || view.Plan == nil || view.Plan.ID != consumerPlan {
+			t.Fatalf("the consumer daemon must see its selected plan %s: %+v", consumerPlan, view.Plan)
+		}
+		want := []model.TaskNeed{{Reference: need, Issue: source.Issue.Key, TaskKey: bResult.TaskKey}}
+		for _, task := range view.Plan.Tasks {
+			if task.ID == "c" && slices.Equal(task.QualifiedNeeds, want) {
+				return *view.TaskWorkflow
+			}
+		}
+		t.Fatalf("the consumer daemon must see C's qualified need %+v in %+v", want, view.Plan.Tasks)
+		return workflowstore.TaskWorkflow{}
+	}
+	consumerTeam := uuid.NewString()
+	take := func(slot workflowstore.TaskSlot) *httptest.ResponseRecorder {
+		t.Helper()
+		return consumer.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(slot.Key)+"/take", consumer.Daemon, report.TaskTake{
+			TeamRun: consumerTeam, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
+			DependencyInputs: slot.DependencyInputs,
+		})
+	}
+	before := readConsumer()
+	old := apitest.TaskSlotIn(t, before, "c")
+	if !old.Ready || old.ReadinessRevision <= 0 || old.Attempt != "" || len(old.DependencyInputs) != 1 {
+		t.Fatalf("C must be ready for its first take with one qualified result: %+v", old)
+	}
+	if input := old.DependencyInputs[0]; input.Issue != source.Issue.Key || input.TaskKey != bResult.TaskKey || input.Attempt != b || input.Revision != head {
+		t.Fatalf("C must consume B's exact result: %+v", input)
+	}
+	control := apitest.TaskSlotIn(t, before, "control")
+	if !slices.Equal(control.DependencyInputs, old.DependencyInputs) {
+		t.Fatalf("the control task must have the same qualified evidence as C: %+v", control)
+	}
+	apitest.WantStatus(t, "the consumer daemon takes the control task using B's result", take(control), http.StatusOK)
+
+	f.ReportFor(t, review, binding, worker, report.Facts{Summary: "A needs a correction", Verdict: "fail", Commit: head, Body: "{}"})
+	rejected := apitest.TaskAttemptIn(t, daemonTaskWorkflow(t, source.TaskWorkflowRig), review)
+	if rejected.Decision != report.TaskFail {
+		t.Fatalf("the signed review must have failed A: %+v", rejected)
+	}
+	fresh := apitest.TaskSlotIn(t, readConsumer(), "c")
+	if fresh.Key != old.Key || fresh.ReadinessRevision <= 0 || fresh.Attempt != "" || fresh.Cancelled || fresh.ClosedAt != nil {
+		t.Fatalf("the fresh snapshot must describe the same untouched C slot: before %+v, after %+v", old, fresh)
+	}
+	requireRefusal := func(basis string, slot workflowstore.TaskSlot) {
+		t.Helper()
+		refused := apitest.WantStatus(t, "refuse C's signed take with "+basis+" readiness after A failed", take(slot), http.StatusConflict)
+		if code, reason := testserver.RefusalOf(t, refused); code != "RUN_REPORT_CONFLICT" || reason != workflowstore.ErrTaskStale.Error() {
+			t.Fatalf("C's take with %s readiness was refused for the wrong reason: %s", basis, refused.Body)
+		}
+	}
+	requireRefusal("fresh", fresh)
+	requireRefusal("old", old)
+	if fresh.Ready || len(fresh.DependencyInputs) != 0 {
+		t.Fatalf("C still advertises B's result after A failed: %+v", fresh)
+	}
+	if after := readConsumer(); taskAttemptCount(after, "c") != 0 {
+		t.Fatalf("the refused takes created an attempt for C: %+v", apitest.TaskSlotIn(t, after, "c"))
+	}
+}

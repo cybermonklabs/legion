@@ -938,7 +938,8 @@ func (w *TaskWorkflow) currentCIResult(source *TaskAttempt, failure TaskCIFailur
 		return nil
 	}
 	pull := w.currentCIPull(source)
-	if pull == nil || !strings.EqualFold(failure.Repository, pull.Repository) || pull.Head != failure.Head || w.retroHolds(source, pull) {
+	if pull == nil || !strings.EqualFold(failure.Repository, pull.Repository) || pull.Head != failure.Head ||
+		w.retroHolds(source, pull) && !w.mergerReportedCIReturn(source, failure) {
 		return nil
 	}
 	set, ids, known := w.producerCIChecks(pull)
@@ -955,6 +956,25 @@ func (w *TaskWorkflow) currentCIResult(source *TaskAttempt, failure TaskCIFailur
 		}
 	}
 	return nil
+}
+
+func (w *TaskWorkflow) mergerReportedCIReturn(source *TaskAttempt, failure TaskCIFailure) bool {
+	for _, round := range w.FailureRounds {
+		if round.ID != failure.Round || !w.roundInputsCurrent(round) || !slices.Contains(round.Failed, source.ID) {
+			continue
+		}
+		findings := w.roundFindings(round, source.ID)
+		return slices.ContainsFunc(round.Members, func(id string) bool {
+			merger := w.Attempt(id)
+			if merger == nil || merger.Decision != report.TaskFail || merger.Report == nil ||
+				merger.Report.Commit != failure.Head || !slices.Contains(findings, merger.Report.ID) {
+				return false
+			}
+			merged := w.MergedWork(merger)
+			return merged != nil && merged.ID == source.ID
+		})
+	}
+	return false
 }
 
 func (w *TaskWorkflow) currentCIReturns(source *TaskAttempt) []report.TaskCIResult {

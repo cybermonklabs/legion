@@ -158,7 +158,12 @@ Review the change.
 	}
 	decision := merger.submit(t, client, report.Facts{Summary: "The required build failed on the assigned pull.",
 		Commit: head, Verdict: "fail", FailedTasks: []string{workSlot.Key}})
-	settled := readTypedPlan(t, client, r.key)
+	var settled dispatch.WorkflowSnapshot
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the daemon to return the work from the merger's report", func() bool {
+		settled = readTypedPlan(t, client, r.key)
+		id := typedPlanSlot(t, settled, "work").Attempt
+		return id != "" && id != work.start.Run
+	})
 	fixID := typedPlanSlot(t, settled, "work").Attempt
 	fix := attestationAttempt(t, settled, fixID)
 	mergerAttempt := attestationAttempt(t, settled, merger.start.Run)
