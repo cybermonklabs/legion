@@ -2275,7 +2275,6 @@ func renderReportMarkdown(r report) string {
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
-	renderLateJobsMarkdown(&b, r.Background.LateJobs)
 	renderArtifactsMarkdown(&b, r.Measures)
 	renderLayoutMarkdown(&b, r.Layout)
 	renderBackgroundMarkdown(&b, r.Background)

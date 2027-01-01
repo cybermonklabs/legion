@@ -1417,7 +1417,6 @@ func judgeShapeRun(arg shapeRunArg, opts judgeOptions) (shapeRun, shapePrice, er
 		return run, price, where(err)
 	}
 	run.IndexUpkeep = upkeepInHour(settings.IndexUpkeep, rep.Run.Window)
-	run.LateJobs = rep.Background.LateJobs
 	if run.neighbourCPU != nil {
 		run.DiskReads = shapeDiskReadsOf(rep.Readings, *run.neighbourCPU)
 	}

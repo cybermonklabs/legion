@@ -455,7 +455,6 @@ shape_run() {
   else
     copy_visibility_check shape public "no server was started; this run's clone goes with it, so give the next command a run whose up names $prepared, which the clone was made from"
   fi
-  shape_late_jobs
   reuse_copy_run "$reuse"
   [ -z "${OPT[drop-neighbours]:-}" ] || shape_drop_neighbours
   scratch_settings

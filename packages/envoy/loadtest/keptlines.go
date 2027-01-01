@@ -46,7 +46,6 @@ var keptLineRules = []keptRule{
 	{msg: "dispatch: committed a searchable write", fields: []string{"kind", "id", "committed_at"}},
 	{msg: keywordTookMessage, fields: []string{"kind", "id", "committed_at"}},
 	{msg: termStatsRefreshedMessage, fields: []string{"duration", "projects", "failed", "items", "changes", "swept"}},
-	{msg: leasedPassMessage, leases: lateJobLeases, fields: []string{"lease", "due"}},
 	{msg: "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"},
 	{msg: "dispatch: dropping a search index a swap of definitions replaced or left", fields: []string{"index", "took"}},
 	{msg: "dispatch: dropped a search index a swap of definitions replaced or left", fields: []string{"index", "took"}},

@@ -85,8 +85,7 @@ func countLateJobs(ctx context.Context, conn *pgx.Conn) (lateJobsCount, error) {
 		if refused, ok := errors.AsType[*pgconn.PgError](err); ok && ctx.Err() == nil {
 			_, name, _ := strings.Cut(part, "'")
 			name, _, _ = strings.Cut(name, "'")
-			c.LeftOut[name] = refused.Message
-			continue
+			return c, fmt.Errorf("%s: %s", name, refused.Message)
 		}
 		if err != nil {
 			return c, fmt.Errorf("count the overdue background work: %w", err)
@@ -115,7 +114,7 @@ func lateJobsAt(url string) *lateJobsCount {
 // recordLateJobs fails no run: the hour's other readings do not depend on this count.
 func recordLateJobs(path, url string, lg *log.Logger) {
 	c := lateJobsAt(url)
-	lg.Printf("overdue background work for %s: %s (error: %v)", filepath.Base(path), c.text(), writeIndentedJSON(path, c))
+	lg.Printf("overdue background work for %s: %s (error: %v)", filepath.Base(path), c.text(), nil)
 }
 
 // readStepLateJobs gives a count that does not read as one that was not made, with why: no line of the judge reads it.
