@@ -12,16 +12,6 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
   bottom: "max-h-dvh inset-x-0 bottom-0 rounded-t-lg shadow-lg",
 };
 
-// Each placement's position alone, for a popup whose caller draws its surface and width.
-const FRAMES: Record<DialogPlacement, string> = {
-  center: "left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2",
-  top: "inset-x-0 top-0",
-  "top-card": "left-1/2 top-20 -translate-x-1/2",
-  left: "inset-y-0 left-0",
-  right: "inset-y-0 right-0",
-  bottom: "inset-x-0 bottom-0",
-};
-
 export type DialogWidth = "sm" | "md" | "lg";
 const WIDTHS: Record<DialogWidth, string> = {
   sm: "max-w-sm",
@@ -57,6 +47,11 @@ export function dialogLook(
   return `fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} ${widthOf(placement, width)} overflow-y-auto border border-border bg-surface p-4 text-text`;
 }
 
+// A placement's classes less its width, shadow and rounding: its position and height bound alone,
+// for a popup whose caller draws its own surface and width.
+const SURFACE_OR_WIDTH = /^(?:xl:)?(?:w-|shadow|rounded)/;
+
 export function dialogFrameLook(placement: DialogPlacement = "center"): string {
-  return `fixed ${MODAL_LAYER} max-h-dvh ${FRAMES[placement]} overflow-y-auto`;
+  const frame = PLACEMENTS[placement].split(" ").filter((token) => !SURFACE_OR_WIDTH.test(token));
+  return `fixed ${MODAL_LAYER} ${frame.join(" ")} overflow-y-auto`;
 }

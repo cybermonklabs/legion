@@ -232,30 +232,33 @@ test("a Dialog backdrop of 50 replaces the default background classes", () => {
   expect(custom.sort()).toEqual([...structural, "bg-backdrop/50"].sort());
 });
 
-test("a Dialog without a surface keeps its position and drops panel styling", () => {
-  const { rerender } = render(
-    <Dialog defaultOpen>
-      <DialogPopup placement="left">
-        <DialogClose>Dismiss fixture</DialogClose>
-      </DialogPopup>
-    </Dialog>
-  );
-  const defaults = [...screen.getByRole("dialog").classList];
-  const panelStyle = /^(?:rounded|border|bg-|p-|text-|shadow-|w-|max-w-)/;
-  const structural = defaults.filter((token) => !panelStyle.test(token));
-  expect(structural.length).toBeLessThan(defaults.length);
+test.each(["center", "top", "top-card", "left", "right", "bottom"] as const)(
+  "a Dialog at %s without a surface keeps its position and height bound and drops panel styling",
+  (placement) => {
+    const { rerender } = render(
+      <Dialog defaultOpen>
+        <DialogPopup placement={placement}>
+          <DialogClose>Dismiss fixture</DialogClose>
+        </DialogPopup>
+      </Dialog>
+    );
+    const defaults = [...screen.getByRole("dialog").classList];
+    const panelStyle = /^(?:xl:)?(?:rounded|border|bg-|p-|text-|shadow|w-|max-w-)/;
+    const structural = defaults.filter((token) => !panelStyle.test(token));
+    expect(structural.length).toBeLessThan(defaults.length);
 
-  const className = "custom-panel";
-  rerender(
-    <Dialog defaultOpen>
-      <DialogPopup placement="left" surface="none" className={className}>
-        <DialogClose>Dismiss fixture</DialogClose>
-      </DialogPopup>
-    </Dialog>
-  );
-  const custom = [...screen.getByRole("dialog").classList];
-  expect(custom.sort()).toEqual([...structural, className].sort());
-});
+    const className = "custom-panel";
+    rerender(
+      <Dialog defaultOpen>
+        <DialogPopup placement={placement} surface="none" className={className}>
+          <DialogClose>Dismiss fixture</DialogClose>
+        </DialogPopup>
+      </Dialog>
+    );
+    const custom = [...screen.getByRole("dialog").classList];
+    expect(custom.sort()).toEqual([...structural, className].sort());
+  }
+);
 
 test("a tab list draws the line below its tabs unless its caller draws one", () => {
   render(
