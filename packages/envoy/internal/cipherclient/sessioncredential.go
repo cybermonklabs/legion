@@ -205,8 +205,6 @@ func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) 
 		client.Client.key, client.Client.holderKey = previous.key, previous.holderKey
 		client.Client.held.Store(previous.held.Load())
 		client.Client.gate.Store(previous.gate.Load())
-	} else {
-		c.held, c.refused = nil, ""
 	}
 	c.client, c.clientKey = client, key
 	now := client.Client.Now()
