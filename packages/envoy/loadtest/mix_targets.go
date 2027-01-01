@@ -83,7 +83,7 @@ var (
 			from (select distinct issue_key, check_artifact_id, check_issue_key from public.check_results where session <> '') r
 			join public.artifacts a on a.id = r.check_artifact_id
 			where not exists (select 1 from public.issues i where i.key in (r.issue_key, r.check_issue_key) and i.closed_at is not null)
-				and ` + mixVerificationDocument + ` and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
+				and ` + mixLiveDocument + ` and ` + mixSharedTokenResult + `
 				and (a.issue_key = r.issue_key or a.issue_key in (select unnest(` + refs.IssueAncestorsTerm(`(select parent_key from public.issues where key = r.issue_key)`) + `)))
 			offset 0) checked
 		join public.check_results r on r.issue_key = checked.issue_key and r.check_artifact_id = checked.check_artifact_id
