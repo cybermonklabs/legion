@@ -938,7 +938,7 @@ func (w *TaskWorkflow) currentCIResult(source *TaskAttempt, failure TaskCIFailur
 		return nil
 	}
 	pull := w.currentCIPull(source)
-	if pull == nil || !strings.EqualFold(failure.Repository, pull.Repository) || pull.Head != failure.Head {
+	if pull == nil || !strings.EqualFold(failure.Repository, pull.Repository) || pull.Head != failure.Head || w.retroHolds(source, pull) {
 		return nil
 	}
 	set, ids, known := w.producerCIChecks(pull)

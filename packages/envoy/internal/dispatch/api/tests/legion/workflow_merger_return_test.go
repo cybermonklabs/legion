@@ -468,6 +468,66 @@ func TestAnEndedRetrospectiveReleasesOnlyACurrentCIFailure(t *testing.T) {
 	}
 }
 
+func TestALateRetrospectiveHoldsThePendingCIReturn(t *testing.T) {
+	t.Parallel()
+	m := reviewedWorkAt(t, apitest.TaskWorkflowHead, "")
+	slots := generatedRoleSlots(m.Workflow(t), "work", "review")
+	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "retro" && slot.Ready })
+	if at < 0 {
+		t.Fatalf("the reviewed work has no ready retrospective: %+v", slots)
+	}
+	retro := testserver.TakeGeneratedRolesTask(t, m.TaskSettlementFixture, slots[at])
+	m.publish("no", "fail", "failure")
+	work := apitest.TaskAttemptIn(t, m.Workflow(t), m.work)
+	slot, input := readTaskRetry(t, m.TaskWorkflowRig, "work", "", *work.Report, nil, "startup")
+	worker := m.Worker(t, "session-retrospective")
+	binding := m.ConfirmAt(t, retro, worker, apitest.TaskWorkflowHead)
+	live := apitest.TaskAttemptIn(t, m.Workflow(t), retro)
+	if launch := live.LatestLaunch(); launch == nil || launch.Session == "" || launch.Retired || live.Report != nil {
+		t.Fatalf("the retrospective did not start on the failed work: %+v", live)
+	}
+
+	held := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read Return evidence during the retrospective",
+		m.Call(t, http.MethodGet, "/workflow", m.Daemon, nil), http.StatusOK))
+	if len(held.CIFailures) != 1 || held.CIFailures[0].Source != work.ID || held.CIFailures[0].Check != "startup" ||
+		held.CIFailures[0].Fix != "" || held.CIFailures[0].Current != nil {
+		t.Errorf("the live retrospective must keep the failed check recorded without offering it for Return: %+v", held.CIFailures)
+	}
+	path := "/tasks/" + url.PathEscape(slot) + "/take?return=true"
+	refused := m.Call(t, http.MethodPost, path, m.Daemon, input)
+	apitest.RequireRefused(t, refused, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if current := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; current != work.ID {
+		t.Fatalf("the refused return replaced attempt %s with %s", work.ID, current)
+	}
+	if count := apitest.CountRows(t, m.Database, `select count(*) from workflow_task_take_requests
+		where issue_key = $1 and request_id = $2 and refusal is not null and attempt is null and event_id is null`,
+		m.Issue.Key, input.RequestID); count != 1 {
+		t.Fatalf("the in-flight request %s has %d stored refusals, want one", input.RequestID, count)
+	}
+
+	m.ReportFor(t, retro, binding, worker, report.Facts{Summary: "Reviewed the workflow of the change."})
+	_, fresh := readTaskRetry(t, m.TaskWorkflowRig, "work", "", *work.Report, nil, "startup")
+	if !slices.Equal(fresh.Retry.CI, input.Retry.CI) || fresh.ReadinessRevision <= input.ReadinessRevision {
+		t.Errorf("ending the retrospective must renew readiness for the same failure: before %+v at %d, after %+v at %d",
+			input.Retry.CI, input.ReadinessRevision, fresh.Retry.CI, fresh.ReadinessRevision)
+	}
+	replay := m.Call(t, http.MethodPost, path, m.Daemon, input)
+	if replay.Code != refused.Code || replay.Body.String() != refused.Body.String() {
+		t.Fatalf("the original refusal replayed as HTTP %d %s, want HTTP %d %s", replay.Code, replay.Body, refused.Code, refused.Body)
+	}
+	grant := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "return with a fresh request after the retrospective",
+		m.Call(t, http.MethodPost, path, m.Daemon, fresh), http.StatusOK))
+	repeated := apitest.DecodeBody[report.TaskGrant](t, apitest.WantStatus(t, "replay the fresh Return request",
+		m.Call(t, http.MethodPost, path, m.Daemon, fresh), http.StatusOK))
+	if repeated.Attempt != grant.Attempt {
+		t.Fatalf("replaying the fresh request gave attempt %s, want %s", repeated.Attempt, grant.Attempt)
+	}
+	m.requireOneFixStarted(t)
+	if current := apitest.TaskSlotIn(t, m.Workflow(t), "work").Attempt; current != grant.Attempt {
+		t.Fatalf("the fresh request granted %s but the task holds %s", grant.Attempt, current)
+	}
+}
+
 // TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure publishes a failed required check while a
 // generated merger's launch is live, so the merger holds the work it merges (R7a). The daemon then
 // closes the merger's task, and no fix starts before the open. The daemon opens the task with the
