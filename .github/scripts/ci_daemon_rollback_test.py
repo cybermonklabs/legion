@@ -641,11 +641,11 @@ class WorkflowMoveTest(PlanJobCase):
         new_path = f".github/workflows/{self.new}"
         # 1. Add the new file, with a concurrency group of its own, and keep the old one: the base's wait reads
         # the old one. A group is shared across workflows, so the same group would cancel one of the two runs.
-        # The new group is a literal here, not derived from the live one, which a move itself changes.
-        new_text, count = re.subn(r"(?m)^  group: .*$", "  group: moved-rollback-pr-${{ github.event.pull_request.number }}",
-                                  WORKFLOW_TEXT)
+        # The new group is the live one with a suffix of its own, so it differs whatever the live one is; GitHub
+        # compares group names without regard to case.
+        new_text, count = re.subn(r"(?m)^(  group: .*)$", r"\1-move-fixture", WORKFLOW_TEXT)
         self.assertEqual(1, count)
-        self.assertNotEqual(self.group(WORKFLOW_TEXT), self.group(new_text))
+        self.assertNotEqual(self.group(WORKFLOW_TEXT).lower(), self.group(new_text).lower())
         self.assertIn("a concurrency group of its own", rollback.WORKFLOW_MOVE)
         first = self.stage({new_path: new_text})
         result, calls, printed = self.wait(rollback, self.base, first)
@@ -656,7 +656,8 @@ class WorkflowMoveTest(PlanJobCase):
         self.assertIn(f"WORKFLOW to the new file's name and WORKFLOW_PATH in .github/scripts/{Path(__file__).name} to "
                       "its path from the repository root, and add the new file to that test's data in BUILD.bazel",
                       rollback.WORKFLOW_MOVE)
-        self.assertIn("its entry in that data, and the docs and comments that name it", rollback.WORKFLOW_MOVE)
+        self.assertIn("then delete this one and its entry in that data, and update the docs and comments that name it",
+                      rollback.WORKFLOW_MOVE)
         self.base, second = first, self.stage({COPY: self.moved()})
         self.assertEqual(["migrations=true", "templates=true"], self.run_plan(second))
         result, calls, printed = self.wait(rollback, first, second)
@@ -960,16 +961,16 @@ class WorkflowTest(unittest.TestCase):
         model = expressions()
         job = yaml.safe_load((WORKFLOWS / "ci.yaml").read_text())["jobs"]["ci"]
         step = wait_step()
-        self.assertNotRegex(step["if"], r"\benv\.")
+        self.assertNotRegex(step["if"], r"\benv\b")
         condition = job["if"].strip().removeprefix("${{").removesuffix("}}")
         if not any(f"{name}(" in condition for name in model.STATUS_FUNCTIONS):
             condition = f"success() && ({condition})"  # GitHub adds success() to an if: with no status function
 
-        def context(fork=False, result="skipped", event="pull_request", selection=None):
+        def context(fork=False, result="skipped", event="pull_request", selection=None, job_id="ci"):
             pull_request = {"number": 5, "draft": False, "user": {"login": "someone"},
                             "head": {"sha": "a" * 40, "repo": {"full_name": "fork/r" if fork else "o/r"}}}
             return {"github": {"event_name": event, "event": {"pull_request": pull_request} if event == "pull_request" else {},
-                               "repository": "o/r", "job": "ci"},
+                               "repository": "o/r", "job": job_id},
                     "inputs": {} if selection is None else {"selection": selection}, "vars": {},
                     "needs": {name: {"result": result} for name in job["needs"]},
                     "status": {"needs": [result for _ in job["needs"]], "cancelled": False}}
@@ -982,9 +983,10 @@ class WorkflowTest(unittest.TestCase):
                 self.assertTrue(runs(condition, context(fork, result)), condition)
                 self.assertTrue(runs(step["if"], context(fork, result)), step["if"])
         self.assertTrue(runs(step["if"], context(selection="required")), step["if"])
-        # ci-full.yaml calls ci.yaml with the larger selection; a push is the merge bot's staging run.
+        # ci-full.yaml calls ci.yaml with the larger selection; a push is the merge bot's staging run; package-part
+        # runs the same steps.
         for case, given in {"larger": context(selection="larger"), "affected": context(selection="affected"),
-                            "a push": context(event="push")}.items():
+                            "a push": context(event="push"), "package-part": context(job_id="package-part")}.items():
             with self.subTest(case=case):
                 self.assertFalse(runs(step["if"], given), step["if"])
 
