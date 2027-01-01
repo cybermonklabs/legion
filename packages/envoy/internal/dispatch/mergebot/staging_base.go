@@ -2,55 +2,79 @@ package mergebot
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 )
 
-func (b *Bot) baseFiles(ctx context.Context, repo, sha string, cache *causeCache) []BaseFile {
-	if sha == "" {
+func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) []BaseFile {
+	if s.BaseSHA == "" || t.MainRunsAt == nil {
 		return nil
 	}
-	ahead, err := b.Stagings.StagingRunsAt(ctx, repo, sha)
-	if err != nil {
-		b.log().Warn("cannot list staging runs at the base", "repo", repo, "base", sha, "error", err)
+	read := func(ref BuildRunRef) (BuildRead, bool, error) {
+		if !ref.valid() || ref.Staging == s.ID {
+			return BuildRead{}, false, nil
+		}
+		events, err := t.Journal.BuildEvents(ctx, s.Repo, ref.Staging, ref.Push)
+		if err != nil {
+			t.log().Warn("cannot read the base build", "repo", s.Repo, "base", s.BaseSHA, "staging", ref.Staging, "push", ref.Push, "error", err)
+			return BuildRead{}, false, err
+		}
+		i := slices.IndexFunc(events, BuildEvent.ReplayableResult)
+		if i < 0 {
+			return BuildRead{}, false, nil
+		}
+		event := events[i]
+		if event.Repo != s.Repo || event.Staging != ref.Staging || event.Push != ref.Push || !mainRunAt(events[:i], event, s.BaseSHA) {
+			return BuildRead{}, false, nil
+		}
+		result, _ := replayResult(events)
+		if result.State != BuildPassed && result.State != BuildFailed {
+			return BuildRead{}, false, nil
+		}
+		return result, true, nil
 	}
-	main, err := b.StagingGitHub.MainRunsAt(ctx, repo, sha)
+	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
 	if err != nil {
-		b.log().Warn("cannot list main runs at the base", "repo", repo, "base", sha, "error", err)
+		t.log().Warn("cannot list full builds on main at the base", "repo", s.Repo, "base", s.BaseSHA, "error", err)
+		return nil
+	}
+	var accepted BuildRunRef
+	var result BuildRead
+	for _, ref := range main {
+		run, ok, err := read(ref)
+		if err != nil {
+			return nil
+		}
+		if !ok {
+			continue
+		}
+		if accepted.valid() {
+			return nil
+		}
+		accepted, result = ref, run
+	}
+	return buildBaseFilesOf(accepted, result)
+}
+
+func mainRunAt(before []BuildEvent, result BuildEvent, commit string) bool {
+	i := slices.IndexFunc(before, func(e BuildEvent) bool { return e.Kind == BuildMainIntent })
+	if i < 0 || result.MainCommit != commit || result.MainBase == "" || result.MainTree == "" || result.MainBase == result.MainCommit {
+		return false
+	}
+	intent := before[i]
+	return intent.MainCommit == result.MainCommit && intent.MainBase == result.MainBase && intent.MainTree == result.MainTree
+}
+
+func buildBaseFilesOf(ref BuildRunRef, run BuildRead) []BaseFile {
+	if !ref.valid() || run.State != BuildFailed || run.MissingTestOutput != "" || FindCause(run.Failures.Jobs, nil).Unknown != "" {
+		return nil
 	}
 	var files []BaseFile
-	seen := make(map[int64]bool, len(ahead)+len(main))
-	read := func(id int64, dispatch bool) {
-		if id <= 0 || seen[id] {
-			return
+	for _, job := range run.Failures.Jobs {
+		file := job.Evidence.File
+		if job.SetupOnly || job.Name == "" || file.Version != FailedTargetsVersion || file.TargetsOnly || len(file.BazelOptions) == 0 {
+			return nil
 		}
-		seen[id] = true
-		run, err := b.StagingGitHub.RunState(ctx, repo, sha, id)
-		if err != nil {
-			b.log().Warn("cannot read base run status", "repo", repo, "run", id, "error", err)
-			return
-		}
-		if run.ID != id || !run.Completed || run.Attempt <= 0 {
-			return
-		}
-		if dispatch {
-			inputs, err := b.StagingGitHub.MainRunInputs(ctx, repo, sha, id)
-			if err != nil || !eligibleMainInputs(inputs) {
-				return
-			}
-		}
-		failures, err := readRunFailures(ctx, b.StagingGitHub, repo, run, cache)
-		if err != nil {
-			b.log().Warn("cannot read base run's failed targets", "repo", repo, "run", id, "attempt", run.Attempt, "error", err)
-			return
-		}
-		files = append(files, BaseFilesOf(BaseRun{Run: id, Attempt: run.Attempt}, failures.Jobs)...)
-	}
-	for _, id := range ahead {
-		read(id, false)
-	}
-	for _, run := range main {
-		read(run.ID, true)
+		files = append(files, BaseFile{Build: ref, Job: job.Name, File: file})
 	}
 	return files
 }
@@ -72,30 +96,4 @@ func (f RunFailures) hasFailureRecords() bool {
 			return t.Status == "FAILED" && len(t.Records) > 0
 		})
 	})
-}
-
-func eligibleMainInputs(raw json.RawMessage) bool {
-	var inputs map[string]json.RawMessage
-	if json.Unmarshal(raw, &inputs) != nil || inputs == nil {
-		return false
-	}
-	for name, value := range inputs {
-		switch name {
-		case "request_id", "migration-base":
-			if len(value) == 0 || value[0] != '"' {
-				return false
-			}
-		case "fresh", "daily-comparison":
-			if string(value) != `false` && string(value) != `"false"` {
-				return false
-			}
-		case "job", "two-builds-previous":
-			if string(value) != `""` {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
 }
