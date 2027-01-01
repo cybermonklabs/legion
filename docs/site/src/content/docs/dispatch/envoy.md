@@ -700,7 +700,7 @@ It is a request, not the end of the subscription:
   The report is a `subscription.removed` event with `reported: true` and the request's event in `request_event_id`.
   Dispatch sends it to no agent.
 
-A person asks it for any session, at a browser or with a credential that holds the `person` scope.
+A person asks it for any session that they may see, at a browser or with a credential that holds the `person` scope.
 A session asks it for itself alone, with a credential that proves the session.
 A credential that neither holds that scope nor proves a session, such as the shared token, gets `403 OAUTH_SCOPE_REQUIRED`, whether or not it names one in `actor`, and Dispatch records nothing.
 The session's subscription then ends in the agent's own program, or a person unsubscribes the agent on the page.
@@ -713,7 +713,7 @@ Where the listener refuses, the request stays open, the agent is told once, and 
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
-A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
+A reader who may not see a session, by the rule of the agents list, gets no row for it, and a request to unsubscribe it answers as for a session that follows nothing: `404 SUBSCRIBER_NOT_FOUND`, or the listener's own failure.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions
