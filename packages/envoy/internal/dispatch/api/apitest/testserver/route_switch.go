@@ -419,7 +419,7 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) (
 					asked.Method, asked.Target, strings.Join(by, ", "), served.Pattern, field, entry.Name), false
 			}
 		}
-		return "", false
+		return "", true
 	}
 	chosen, err := served.By.Pick(request, sent, func() (model.Viewer, error) {
 		looked = true

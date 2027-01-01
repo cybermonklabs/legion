@@ -396,7 +396,7 @@ func AnsweringWithRows(routes []ApiRoute) iter.Seq[AnsweringRoute] {
 func RoutesAndEntries(routes []ApiRoute) []ApiRoute {
 	judged := make([]ApiRoute, 0, len(routes))
 	for answering := range AnsweringWithRows(routes) {
-		if route := answering.Named(); route.OtherForm || answering.standsForItsName() {
+		if route := answering.Named(); answering.standsForItsName() {
 			judged = append(judged, route)
 		}
 	}
