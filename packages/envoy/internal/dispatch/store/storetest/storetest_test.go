@@ -140,6 +140,7 @@ func TestAFillMayReturnWhileItsStoreMakesAConnectionThatNoCallerWaitsFor(t *test
 
 func TestAFillThatHoldsAConnectionFailsThoughItIsGivenBackWhileItsStoreMakesAnother(t *testing.T) {
 	t.Parallel()
+	Open(t) // claims the run that the name of a template takes
 	err := eagerError(Filled{Key: filledKey(t), Fill: func(ctx context.Context, database *store.Store) error {
 		kept, err := database.Pool.Acquire(ctx)
 		if err != nil {
