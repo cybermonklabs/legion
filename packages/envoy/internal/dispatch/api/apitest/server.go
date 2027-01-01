@@ -408,6 +408,7 @@ var eventsUnhashed = []string{"published_at", "published_destinations", "refused
 
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
+	defer Timed("snapshot: fingerprint")()
 	ctx := context.Background()
 	// Each row names a table. The row of events also names every column of events but
 	// eventsUnhashed, in order, as e.<column>.

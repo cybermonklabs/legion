@@ -205,11 +205,13 @@ func borrowedRaiseRequest(t *testing.T, rig *testserver.DelegationAPIRig, epoch 
 
 func borrowedRaise(t *testing.T, rig *testserver.DelegationAPIRig, epoch int64) {
 	t.Helper()
+	defer apitest.Timed("raise")()
 	requireFenceAnswer(t, "the daemon's raise", rig.Serve(borrowedRaiseRequest(t, rig, epoch)), "ACME", epoch)
 }
 
 func borrowedTie(t *testing.T, rig *testserver.DelegationAPIRig, want bool) {
 	t.Helper()
+	defer apitest.Timed("tie")()
 	var tied bool
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from session_owners where session_id = $1 and login = $2)`, rig.Subject, rig.Person).Scan(&tied); err != nil {
 		t.Fatal(err)
@@ -226,6 +228,7 @@ func borrowedTie(t *testing.T, rig *testserver.DelegationAPIRig, want bool) {
 
 func borrowedSnapshot(t *testing.T, rig *testserver.DelegationAPIRig) map[string]string {
 	t.Helper()
+	defer apitest.Timed("snapshot")()
 	testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 	testserver.AwaitBackgroundWrites(t, rig.Served)
 	state := apitest.DatabaseFingerprint(t, rig.Database)
@@ -268,6 +271,7 @@ func borrowedUse(t *testing.T, rig *testserver.DelegationAPIRig) {
 
 func borrowedComputationUnchanged(t *testing.T, rig *testserver.DelegationAPIRig, before map[string]string, operation apitest.DelegationOperation, key string) {
 	t.Helper()
+	defer apitest.Timed("computation unchanged")()
 	mux := http.NewServeMux()
 	routes := map[string]core.ApiRouteForTest{}
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
@@ -294,6 +298,7 @@ func TestABorrowedTokensWriteIsTheDaemons(t *testing.T) {
 	t.Parallel()
 	borrowedRouteInventory(t)
 	lanes := lanesFromEnvironment()
+	t.Cleanup(apitest.PrintTimes)
 	for _, version := range []string{"v1", "v2"} {
 		for lane := range lanes {
 			t.Run(fmt.Sprintf("%s/lane %d", version, lane+1), func(t *testing.T) {

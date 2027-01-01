@@ -19,6 +19,7 @@ import (
 
 func SettledCommentDeliveries(t *testing.T, database *store.Store, commentID string) []model.CommentDelivery {
 	t.Helper()
+	defer apitest.Timed("scene: comment deliveries")()
 	return WaitForCommentDeliveries(t, database, commentID, "no attempt pending", apitest.AttemptsSettled)
 }
 

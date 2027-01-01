@@ -536,6 +536,7 @@ func JoinOf(served *api.ServerForTest) func() {
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
+	defer apitest.Timed("snapshot: background writes")()
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -750,6 +751,7 @@ func QuietServersOn(name string) []*QuietServer {
 
 func RelayBesideOnce(t *testing.T, database *store.Store) {
 	t.Helper()
+	defer apitest.Timed("scene: relay beside")()
 	name := database.Pool.Config().ConnConfig.Database
 	var held bool
 	if err := database.Pool.QueryRow(context.Background(),

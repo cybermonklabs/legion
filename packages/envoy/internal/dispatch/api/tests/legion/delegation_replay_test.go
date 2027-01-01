@@ -28,6 +28,7 @@ func delegationOrdinarySubjectToken(t *testing.T, rig *testserver.DelegationAPIR
 
 func delegationSecondSubject(t *testing.T, rig *testserver.DelegationAPIRig, session, account string) *testserver.DelegationAPIRig {
 	t.Helper()
+	defer apitest.Timed("subject")()
 	subject := rig.BrokerFixture.RegisterSubject(t, session, account)
 	response := rig.BrokerFixture.Trade(t, subject.Session)
 	if response.Status != http.StatusOK || response.AccessToken == "" {

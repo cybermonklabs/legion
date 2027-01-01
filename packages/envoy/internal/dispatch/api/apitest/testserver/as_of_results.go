@@ -45,6 +45,7 @@ func ReadChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut 
 
 func SettlePendingDocuments(t *testing.T, database *store.Store, served *api.ServerForTest) {
 	t.Helper()
+	defer apitest.Timed("snapshot: settle documents")()
 	documents := RoutedDocuments(t, served)
 	owed := apitest.PendingSettlementIDs(t, database)
 	for _, id := range owed {
