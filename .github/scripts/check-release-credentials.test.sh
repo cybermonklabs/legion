@@ -273,8 +273,8 @@ jobs:
       id-token: write
       attestations: write
   envoy_publish:
-    needs: [plan_and_reserve, envoy_image_build, merge_window_docker, intake_receiver_docker, envoy_archive_build]
-    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' && needs.intake_receiver_docker.result == 'success'
+    needs: [plan_and_reserve, envoy_image_build, merge_window_docker, intake_receiver_docker, intake_backlog_docker, envoy_archive_build]
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.envoy_image_build.result == 'success' && needs.merge_window_docker.result == 'success' && needs.intake_receiver_docker.result == 'success' && needs.intake_backlog_docker.result == 'success'
     uses: ./.github/workflows/release-envoy-listener.yaml
     secrets:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
@@ -372,6 +372,12 @@ jobs:
     permissions: *read_only
     steps: *plain_build
   intake_receiver_docker:
+    needs: [plan_and_reserve, image_source]
+    if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success') || github.event_name == 'workflow_dispatch') && needs.image_source.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  intake_backlog_docker:
     needs: [plan_and_reserve, image_source]
     if: always() && ((github.event_name == 'push' && needs.plan_and_reserve.result == 'success') || github.event_name == 'workflow_dispatch') && needs.image_source.result == 'success'
     runs-on: ubuntu-24.04

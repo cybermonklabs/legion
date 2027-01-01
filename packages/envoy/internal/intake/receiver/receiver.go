@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -74,17 +75,18 @@ const (
 const UnverifiedHook = "unverified"
 
 type Config struct {
-	GitHubSecret string
-	SlackSecret  string
-	CI, Other    queue.Queue
-	BodyBudget   int64
-	RoomWait     time.Duration
-	GitHubBound  time.Duration
-	SlackBound   time.Duration
-	Clock        clock.Clock
-	Logger       *slog.Logger
-	Metrics      *metrics.Registry
-	Backlog      backlog.Report
+	GitHubSecret  string
+	SlackSecret   string
+	CI, Other     queue.Queue
+	BodyBudget    int64
+	RoomWait      time.Duration
+	GitHubBound   time.Duration
+	SlackBound    time.Duration
+	Clock         clock.Clock
+	Logger        *slog.Logger
+	PublishLogger *slog.Logger
+	Metrics       *metrics.Registry
+	Backlog       backlog.Report
 }
 
 type Receiver struct {
@@ -93,8 +95,6 @@ type Receiver struct {
 	deliveries, refusals *metrics.Counter
 	answers              *metrics.Histogram
 }
-
-const responseBudget = 200 * time.Millisecond
 
 func New(config Config) (*Receiver, error) {
 	if config.CI == nil || config.Other == nil {
@@ -110,10 +110,10 @@ func New(config Config) (*Receiver, error) {
 		config.RoomWait = time.Second
 	}
 	if config.GitHubBound == 0 {
-		config.GitHubBound = 8*time.Second - responseBudget
+		config.GitHubBound = 7 * time.Second
 	}
 	if config.SlackBound == 0 {
-		config.SlackBound = 2500*time.Millisecond - responseBudget
+		config.SlackBound = 2 * time.Second
 	}
 	if config.Clock == nil {
 		config.Clock = clock.Real()
@@ -156,11 +156,17 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	webhook := func(result eventline.WebhookResult) {
 		eventline.NewWebhook(eventline.WebhookRoute(route), kind, action, hook, result, size).Write()
 	}
+	var lane delivery.Lane
+	var lastStart atomic.Int64
 	refuse := func(reason Reason, err error) {
 		if signed {
 			webhook(eventline.WebhookRefused)
 		}
-		r.refused(w, route, sender, hook, reason, err)
+		startID := ""
+		if at := lastStart.Load(); at != 0 {
+			startID = backlog.StartID(lane, time.Unix(0, at))
+		}
+		r.refused(w, route, sender, hook, reason, err, startID)
 	}
 	if request.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -240,7 +246,7 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if sender == "" {
 		sender = bodyToken(body)
 	}
-	lane := delivery.LaneOf(route, kind)
+	lane = delivery.LaneOf(route, kind)
 	out := r.config.Other
 	if lane == delivery.LaneCI {
 		out = r.config.CI
@@ -250,10 +256,20 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		return
 	}
 	stored := make(chan error, 1)
+	answered := make(chan struct{})
+	defer close(answered)
 	owned = false
 	go func() {
-		defer release()
-		stored <- r.put(ctx, out, lane, d.Message())
+		var failures []queue.WorkPublishFailure
+		err := r.put(ctx, out, lane, d.Message(), &lastStart, func(failure queue.WorkPublishFailure) {
+			failures = append(failures, failure)
+		})
+		release()
+		stored <- err
+		if len(failures) > 0 {
+			<-answered
+			r.logPublishFailures(lane, failures)
+		}
 	}()
 	select {
 	case err = <-stored:
@@ -274,14 +290,13 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	}
 	r.count(route, hook, "stored")
 	webhook(eventline.WebhookStored)
+	attrs := []slog.Attr{slog.String("sender_id", sender), slog.String("outcome", "stored")}
 	if route == delivery.GitHub {
-		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", "stored",
-			"X-GitHub-Hook-ID", hook,
-			"X-GitHub-Hook-Installation-Target-Type", d.Header.Get("X-GitHub-Hook-Installation-Target-Type"),
-			"X-GitHub-Hook-Installation-Target-ID", d.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
-	} else {
-		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", "stored")
+		attrs = append(attrs, slog.String("X-GitHub-Hook-ID", hook),
+			slog.String("X-GitHub-Hook-Installation-Target-Type", d.Header.Get("X-GitHub-Hook-Installation-Target-Type")),
+			slog.String("X-GitHub-Hook-Installation-Target-ID", d.Header.Get("X-GitHub-Hook-Installation-Target-ID")))
 	}
+	logAnswer(r.config.Logger, slog.LevelInfo, "intake stored", attrs...)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))
 }
@@ -315,30 +330,48 @@ func slackKind(payload map[string]json.RawMessage) string {
 	return eventline.SlackKind(stringField(event, "type"))
 }
 
-func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message) error {
-	var err error
-	mayBeStored := false
-	backoff, replyRoom := 50*time.Millisecond, 200*time.Millisecond
-	deadline, bounded := ctx.Deadline()
-	for ctx.Err() == nil {
-		attemptedAt := r.config.Clock.Now()
-		if err != nil && !mayBeStored && bounded && deadline.Sub(attemptedAt) < replyRoom {
+func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane, msg delivery.Message, lastStart *atomic.Int64, observe func(queue.WorkPublishFailure)) error {
+	counts := r.config.Backlog
+	if counts != nil {
+		counts = func(op backlog.Operation, lane delivery.Lane, at time.Time) error {
+			err := r.config.Backlog.Record(op, lane, at)
+			if err == nil && op == backlog.StoreStarted {
+				lastStart.Store(at.UnixNano())
+			}
 			return err
 		}
-		err = queue.PutWork(ctx, out, msg, lane, r.config.Backlog)
+	}
+	var err error
+	mayBeStored := false
+	const replyRoom = 200 * time.Millisecond
+	// Two count records per definite refusal must fit the qualified denial load.
+	const maxDefiniteAttempts = 18
+	backoff := 50 * time.Millisecond
+	deadline, bounded := ctx.Deadline()
+	for attempt := 1; ctx.Err() == nil; attempt++ {
+		if err != nil && !mayBeStored && bounded && deadline.Sub(r.config.Clock.Now()) < replyRoom {
+			return err
+		}
+		err = queue.PutWork(ctx, out, msg, lane, counts, observe)
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err
 		}
 		mayBeStored = mayBeStored || !queue.DefinitelyNotStored(err)
+		if !mayBeStored && attempt == maxDefiniteAttempts {
+			return err
+		}
+		delay := backoff
 		if !mayBeStored && bounded {
-			now := r.config.Clock.Now()
-			replyRoom = max(replyRoom, now.Sub(attemptedAt))
 			// Keep a definite refusal if another publish would start too late to hear its answer.
-			if deadline.Sub(now) < backoff+replyRoom {
+			room := deadline.Sub(r.config.Clock.Now()) - replyRoom
+			if room <= 0 {
 				return err
 			}
+			if delay >= room {
+				delay = max(time.Nanosecond, room/2)
+			}
 		}
-		if pauseErr := r.config.Clock.Sleep(ctx, backoff); pauseErr != nil {
+		if pauseErr := r.config.Clock.Sleep(ctx, delay); pauseErr != nil {
 			return pauseErr
 		}
 		backoff = min(2*backoff, 500*time.Millisecond)
@@ -346,12 +379,30 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, lane delivery.Lane,
 	return ctx.Err()
 }
 
+func (r *Receiver) logPublishFailures(lane delivery.Lane, failures []queue.WorkPublishFailure) {
+	if r.config.PublishLogger == nil {
+		return
+	}
+	for _, failure := range failures {
+		startID := backlog.StartID(lane, failure.StartedAt)
+		if failure.CountErr != nil {
+			r.config.PublishLogger.Warn("intake Pub/Sub count correction failed", "start_id", startID, "lane", lane, "error", failure.CountErr)
+			continue
+		}
+		logger := r.config.PublishLogger
+		if failure.GRPCStatus != "" {
+			logger = logger.With("grpc_status", failure.GRPCStatus)
+		}
+		logger.Warn("intake Pub/Sub publish unconfirmed", "start_id", startID, "lane", lane, "error", failure.PublishErr)
+	}
+}
+
 func (r *Receiver) count(route delivery.Route, hook, outcome string) {
 	r.deliveries.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"outcome", outcome})
 }
 
-func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, hook string, reason Reason, err error) {
-	r.record(route, sender, hook, reason, err)
+func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, hook string, reason Reason, err error, startID string) {
+	r.record(route, sender, hook, reason, err, startID)
 	status := http.StatusServiceUnavailable
 	switch reason {
 	case Method:
@@ -370,7 +421,7 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 
 func (r *Receiver) RefusedByServer(route delivery.Route, status int) {
 	reason, err := serverRefusal(status)
-	r.record(route, "", UnverifiedHook, reason, err)
+	r.record(route, "", UnverifiedHook, reason, err, "")
 }
 
 func serverRefusal(status int) (Reason, error) {
@@ -380,8 +431,22 @@ func serverRefusal(status int) (Reason, error) {
 	return Malformed, fmt.Errorf("net/http answered %d %s before any handler ran", status, http.StatusText(status))
 }
 
-func (r *Receiver) record(route delivery.Route, sender, hook string, reason Reason, err error) {
+func (r *Receiver) record(route delivery.Route, sender, hook string, reason Reason, err error, startID string) {
 	r.count(route, hook, "refused")
 	r.refusals.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"reason", string(reason)})
-	r.config.Logger.Warn(RefusedLine, "sender_id", sender, "route", route, "hook", hook, "reason", reason, "error", err)
+	attrs := []slog.Attr{slog.String("sender_id", sender), slog.String("route", string(route)),
+		slog.String("hook", hook), slog.String("reason", string(reason)), slog.Any("error", err)}
+	if startID != "" {
+		attrs = append(attrs, slog.String("start_id", startID))
+	}
+	logAnswer(r.config.Logger, slog.LevelWarn, RefusedLine, attrs...)
+}
+
+func logAnswer(logger *slog.Logger, level slog.Level, message string, attrs ...slog.Attr) {
+	if !logger.Enabled(context.Background(), level) {
+		return
+	}
+	record := slog.NewRecord(time.Now(), level, message, 0)
+	record.AddAttrs(attrs...)
+	eventline.Hand(logger.Handler(), record)
 }

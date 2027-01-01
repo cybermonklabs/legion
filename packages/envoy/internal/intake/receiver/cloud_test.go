@@ -3,13 +3,17 @@ package receiver_test
 import (
 	"context"
 	"errors"
+	"io"
 	"math/rand/v2"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/queue"
@@ -17,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type cloudFixture struct {
@@ -60,6 +66,133 @@ func takeStored(t *testing.T, q queue.Queue) delivery.Stored {
 	require.NoError(t, err)
 	require.NoError(t, messages[0].Confirm(ctx))
 	return stored
+}
+
+type failedCountLog struct{}
+
+func (failedCountLog) Write([]byte) (int, error) {
+	return 0, errors.New("count log unavailable")
+}
+
+func TestReceiverDoesNotPublishWithoutARecordedStart(t *testing.T) {
+	t.Parallel()
+	var writes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			writes.Add(1)
+		}
+		return nil
+	})
+	ci, _ := fixture.Queue(t, "ci")
+	other, _ := fixture.Queue(t, "other")
+	ciAddress, _ := fixture.Addresses(t, "ci")
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Other = ci, other
+		config.GitHubBound = 300 * time.Millisecond
+		config.Backlog = backlog.ForQueues(failedCountLog{}, backlog.Receiver, ciAddress, "")
+	})
+	answer := rig.serve(intaketest.GitHubRequest(t, "/webhook/github", "status", "missing-start", []byte(`{}`), nil))
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Zero(t, writes.Load(), "an operation without its start must never reach Pub/Sub")
+}
+
+func TestReceiverCorrectsAStartRecordedAfterTheDeadline(t *testing.T) {
+	t.Parallel()
+	var writes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			writes.Add(1)
+		}
+		return nil
+	})
+	ci, _ := fixture.Queue(t, "ci")
+	other, _ := fixture.Queue(t, "other")
+	held, unblock := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(unblock) })
+	defer release()
+	type count struct {
+		op backlog.Operation
+		at time.Time
+	}
+	recorded := make(chan count, 2)
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Other = ci, other
+		config.GitHubBound = 300 * time.Millisecond
+		config.Backlog = func(op backlog.Operation, _ delivery.Lane, at time.Time) error {
+			if op == backlog.StoreStarted {
+				close(held)
+				<-unblock
+			}
+			recorded <- count{op, at}
+			return nil
+		}
+	})
+	request := intaketest.GitHubRequest(t, "/webhook/github", "status", "blocked-start", []byte(`{}`), nil)
+	answered := make(chan int, 1)
+	go func() { answered <- rig.serve(request).Code }()
+	testwait.Receive(t, "start writer to be blocked", held)
+	require.Equal(t, http.StatusServiceUnavailable, testwait.Receive(t, "deadline response", answered))
+	release()
+	start := testwait.Receive(t, "start write", recorded)
+	require.Equal(t, backlog.StoreStarted, start.op)
+	require.Eventually(t, func() bool {
+		select {
+		case correction := <-recorded:
+			require.Equal(t, count{backlog.NotStored, start.at}, correction)
+			return true
+		default:
+			return false
+		}
+	}, time.Second, 5*time.Millisecond, "a publish skipped before the RPC must correct its start")
+	require.Zero(t, writes.Load(), "no work publish can start after the receiver's deadline")
+}
+
+type advanceOnSleep struct{ *clocktest.Fake }
+
+func (c advanceOnSleep) Sleep(ctx context.Context, delay time.Duration) error {
+	if ctx.Err() == nil {
+		c.Advance(delay)
+	}
+	return ctx.Err()
+}
+
+func TestFastDefinitePubSubRefusalsStayWithinTheQualifiedCountRate(t *testing.T) {
+	t.Parallel()
+	const budget = 7 * time.Second
+	start := time.Now()
+	c := advanceOnSleep{clocktest.New(start)}
+	var publishes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			publishes.Add(1)
+			c.Advance(500 * time.Microsecond)
+			return status.Error(codes.PermissionDenied, "work queue denies every publish")
+		}
+		return nil
+	})
+	ci, _ := fixture.Queue(t, "ci")
+	var starts, corrections int
+	rig := newRouteRig(t, func(config *receiver.Config) {
+		config.CI, config.Clock, config.GitHubBound = ci, c, budget
+		config.Backlog = func(op backlog.Operation, _ delivery.Lane, _ time.Time) error {
+			switch op {
+			case backlog.StoreStarted:
+				starts++
+			case backlog.NotStored:
+				corrections++
+			}
+			return nil
+		}
+	})
+	ctx, cancel := context.WithDeadline(t.Context(), start.Add(budget))
+	defer cancel()
+	request := intaketest.GitHubRequest(t, "/webhook/github", "status", "fast-definite-denial", []byte(`{}`), nil)
+	answer := rig.serve(request.WithContext(ctx))
+	require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
+	require.Greater(t, starts, 1, "the receiver must exercise retries")
+	require.Equal(t, int(publishes.Load()), starts)
+	require.Equal(t, starts, corrections, "every refusal must correct its matching start")
+	require.LessOrEqual(t, starts, 18, "110 requests/s with two count records per attempt must fit the qualified denial rate")
 }
 
 func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
@@ -131,10 +264,12 @@ func TestIntakeStoredOnBothCloudQueues(t *testing.T) {
 					address := "http://" + serveOnReceiverServer(t, rig, clock.Real())
 					request := signedRequest(t, row.route, address+"/webhook/"+string(row.route), eventBody(t, row.route))
 					before := time.Now()
-					response, err := (&http.Client{Timeout: row.bound}).Do(request)
+					response, err := (&http.Client{Timeout: row.bound + time.Second}).Do(request)
 					require.NoError(t, err)
 					defer response.Body.Close()
-					took := time.Since(before)
+					_, err = io.Copy(io.Discard, response.Body)
+					require.NoError(t, err)
+					took := time.Since(before) + testIngressDelay(row.route)
 					require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
 					require.Positive(t, writes.Load(), "cloud did not exercise the silent write")
 					require.GreaterOrEqual(t, took, row.bound-250*time.Millisecond)

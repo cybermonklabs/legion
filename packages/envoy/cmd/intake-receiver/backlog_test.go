@@ -52,11 +52,14 @@ func TestDuplicatePublishAndAcknowledgementsKeepBacklogCountBalanced(t *testing.
 			handled <- r.Header.Get("X-GitHub-Delivery")
 			w.WriteHeader(http.StatusNoContent)
 		}),
-		Backlog: func(op backlog.Operation, lane delivery.Lane, at time.Time) {
-			records.Record(op, lane, at)
+		Backlog: func(op backlog.Operation, lane delivery.Lane, at time.Time) error {
+			if err := records.Record(op, lane, at); err != nil {
+				return err
+			}
 			if op == backlog.Acknowledged {
 				settled <- struct{}{}
 			}
+			return nil
 		},
 	})
 	ctx, cancel := context.WithCancel(t.Context())
@@ -180,6 +183,33 @@ func TestReceiverCountsAndCorrectsEachPublishAttempt(t *testing.T) {
 	}
 }
 
+func TestReceiverRetriesAfterASlowDefinitePubSubRefusal(t *testing.T) {
+	t.Parallel()
+	var publishes atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, operation, _ string) error {
+		if operation != "Publish" || publishes.Add(1) != 1 {
+			return nil
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			return status.Error(codes.FailedPrecondition, "test needs the provider deadline")
+		}
+		timer := time.NewTimer(time.Until(deadline) - 245*time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return status.Error(codes.PermissionDenied, "the first attempt stored nothing")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	process, public, observations := shortBoundsProcess(t, fixture)
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusOK)
+	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "retry-after-slow-denial", []byte(`{}`), nil)
+	require.Equal(t, http.StatusOK, intaketest.Send(t, request), "the second publish can confirm before the request deadline")
+	require.EqualValues(t, 2, publishes.Load())
+}
+
 func TestReceiverCorrectsAPermissionRefusalNearItsDeadline(t *testing.T) {
 	t.Parallel()
 	var attempts, refusals atomic.Int32
@@ -229,6 +259,51 @@ func TestReceiverCorrectsAPermissionRefusalNearItsDeadline(t *testing.T) {
 		}
 		return false
 	}, time.Second, 5*time.Millisecond, "the refusal log lost the provider's answer")
+}
+
+func TestReceiverTiesUnconfirmedPublishToCountStart(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, operation, _ string) error {
+		if operation != "Publish" {
+			return nil
+		}
+		attempts.Add(1)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	process, public, observations := shortBoundsProcess(t, fixture)
+	awaitCLIHealth(t, process, observations, "/readyz", http.StatusOK)
+	request := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "silent-publish", []byte(`{}`), nil)
+	require.Equal(t, http.StatusServiceUnavailable, intaketest.Send(t, request))
+	refusal := waitForRefusal(t, process, 1)
+	require.Equal(t, "store_timeout", refusal["reason"])
+	require.EqualValues(t, 1, attempts.Load())
+	counts := receiverBacklogRecords(t, process.Output.String())
+	require.Len(t, counts, 1, "an unanswered publish must leave its start counted")
+	start := counts[0]
+	require.Equal(t, "store_started", start["operation"])
+	startID := start["lane"] + "/" + start["time"]
+	require.Equal(t, startID, refusal["start_id"], "the refusal must identify the observed physical start")
+	var unknown map[string]any
+	require.Eventually(t, func() bool {
+		for line := range strings.Lines(process.Output.String()) {
+			var record map[string]any
+			if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == "intake Pub/Sub publish unconfirmed" {
+				unknown = record
+				return true
+			}
+		}
+		return false
+	}, time.Second, 5*time.Millisecond, "the physical attempt's uncertain outcome must be logged")
+	require.Equal(t, startID, unknown["start_id"])
+	require.Equal(t, "other", unknown["lane"])
+	if rpcStatus, received := unknown["grpc_status"]; received {
+		require.Equal(t, "DeadlineExceeded", rpcStatus)
+		require.Contains(t, unknown["error"], "code = DeadlineExceeded")
+	} else {
+		require.Equal(t, context.DeadlineExceeded.Error(), unknown["error"])
+	}
 }
 
 func receiverBacklogRecords(t *testing.T, output string) []map[string]string {

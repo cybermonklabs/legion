@@ -1,0 +1,57 @@
+kind: Added
+body: |-
+  The opt-in Pulumi components `gcp:WebhookIntake` and `aws:WebhookIntake`
+  deploy a webhook receiver, separate queues for continuous integration (`ci`)
+  and `other` events, a `failed` queue, and their access grants and alerts.
+  To enable queue intake in the listener, provision `envoy_webhook_handled`
+  with `envoy-infra topology apply --webhook-intake`, then set
+  `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER`, and `ENVOY_INTAKE_FAILED`.
+  On Google, set `ENVOY_INTAKE_PUBSUB_REGION` to the region the listener uses
+  for the two exactly-once Pub/Sub work subscriptions. Set
+  `kubernetesReceiver.member` and `kubernetesReceiver.container` to use a
+  receiver you run on Google Kubernetes Engine.
+
+  The release publishes `envoy-intake-backlog` for `linux/amd64` and `linux/arm64`.
+  Set the required `gcp:WebhookIntake` input `backlogImage` to that image
+  pinned by digest. Its count relay preserves Kubernetes operation times and
+  Cloud Logging entry identities separately. The evaluator can open a backlog
+  page when counts arrive late, and a loss of count coverage can open the
+  blind page. A refreshed preview preserves the evaluator’s live checkpoint
+  contents. Amazon uses visible and in-flight queue counts from CloudWatch
+  and denies use of the intake queues as dead-letter targets.
+
+  The receiver allows 7 seconds for GitHub and 2 seconds for Slack to
+  verify and store a request, leaving time to reply within the external
+  deadlines of 8 and 2.5 seconds. It retries even after a slow definite
+  refusal when there is time for another attempt and reply.
+  The receiver queues response and Pub/Sub diagnostics so writes to standard
+  error cannot delay the HTTP reply. The listener queues its Pub/Sub
+  diagnostics through the same event log. The receiver counts each refusal.
+
+  A Pub/Sub publish attempt stops before sending if its `store_started` count
+  cannot be written. If recording keeps failing, the receiver returns HTTP
+  503 without a publish. `envoy-infra intake resend` reports the write failure
+  and leaves the delivery in the failed queue when its start record cannot be
+  written. Receiver refusals include the most recent recorded Pub/Sub
+  attempt's `start_id` when available. The receiver writes
+  `intake Pub/Sub publish unconfirmed` and `intake Pub/Sub count correction failed`
+  diagnostics to standard output.
+
+  Pulumi protects these resources from deletion.
+
+  - Amazon Simple Queue Service (SQS) queues `<name>-ci`, `<name>-other`,
+    and `<name>-failed`.
+  - Google Pub/Sub delivery subscriptions `<name>-ci`, `<name>-other`,
+    and `<name>-failed`.
+  - Google Pub/Sub raw count subscription `<name>-backlog-counts` and
+    batch count subscription `<name>-backlog-batches`.
+  - Google Cloud Storage checkpoint bucket and its `checkpoint.json`
+    object. Both have the logical name `<name>-backlog-checkpoint` and
+    each has its own Pulumi uniform resource name (URN).
+
+  For a planned trial destroy, save the stack inventory and run
+  `pulumi state unprotect '<urn>'` for each listed resource in that stack
+  before destroying it.
+time: 2026-12-31T00:47:24Z
+custom:
+  Issue: INFRA-7056

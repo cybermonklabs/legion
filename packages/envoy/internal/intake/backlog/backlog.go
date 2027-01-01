@@ -12,6 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
+const (
+	CIPageThreshold    = 1000
+	OtherPageThreshold = 20
+	PageHoldMinutes    = 5
+)
+
 type Operation string
 
 const (
@@ -29,12 +35,18 @@ const (
 )
 
 // Report records an operation at its effective time. Its zero value discards records.
-type Report func(Operation, delivery.Lane, time.Time)
+type Report func(Operation, delivery.Lane, time.Time) error
 
-func (r Report) Record(op Operation, lane delivery.Lane, at time.Time) {
-	if r != nil {
-		r(op, lane, at)
+func (r Report) Record(op Operation, lane delivery.Lane, at time.Time) error {
+	if r == nil {
+		return nil
 	}
+	return r(op, lane, at)
+}
+
+// StartID labels a counted publish start with its lane and original log timestamp.
+func StartID(lane delivery.Lane, at time.Time) string {
+	return string(lane) + "/" + at.UTC().Format(time.RFC3339Nano)
 }
 
 // ForQueues writes count-only lines for the Pub/Sub lanes among the validated addresses.
@@ -49,9 +61,9 @@ func ForQueues(w io.Writer, producer Producer, ciAddr, otherAddr string) Report 
 	}
 	var mu sync.Mutex
 	unterminated := false
-	return func(op Operation, lane delivery.Lane, at time.Time) {
+	return func(op Operation, lane delivery.Lane, at time.Time) error {
 		if !(ci && lane == delivery.LaneCI || other && lane == delivery.LaneOther) {
-			return
+			return nil
 		}
 		line, err := json.Marshal(struct {
 			Message   string        `json:"msg"`
@@ -64,7 +76,7 @@ func ForQueues(w io.Writer, producer Producer, ciAddr, otherAddr string) Report 
 		})
 		if err != nil {
 			slog.Warn("intake backlog count encode failed", "operation", op, "lane", lane, "producer", producer, "error", err)
-			return
+			return err
 		}
 		line = append(line, '\n')
 		mu.Lock()
@@ -82,5 +94,6 @@ func ForQueues(w io.Writer, producer Producer, ciAddr, otherAddr string) Report 
 		if err != nil {
 			slog.Warn("intake backlog count write failed", "operation", op, "lane", lane, "producer", producer, "error", err)
 		}
+		return err
 	}
 }

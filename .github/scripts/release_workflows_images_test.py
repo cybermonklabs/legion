@@ -67,6 +67,8 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
              "envoy-merge-window-amd64.oci.tar", "envoy-merge-window-arm64.oci.tar"),
             ("index-archives", f"{LISTENER_IMAGE}-intake-receiver",
              "envoy-intake-receiver-amd64.oci.tar", "envoy-intake-receiver-arm64.oci.tar"),
+            ("index-archives", f"{LISTENER_IMAGE}-intake-backlog",
+             "envoy-intake-backlog-amd64.oci.tar", "envoy-intake-backlog-arm64.oci.tar"),
             ("index-archives", self.image, self.archive),
         ])
         [build] = [row for row in present.ledger("image-input") if row[1] == "merge_proofs_docker"]
@@ -86,15 +88,115 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
+    def test_intake_backlog_requires_both_archives_before_publishing_an_attested_commit_index(self):
+        world = self.world("intake-backlog")
+        image = f"{LISTENER_IMAGE}-intake-backlog"
+        archives = {
+            "intake-backlog-image-oci-amd64": "envoy-intake-backlog-amd64.oci.tar",
+            "intake-backlog-image-oci-arm64": "envoy-intake-backlog-arm64.oci.tar",
+        }
+        for artifact, archive in archives.items():
+            with self.subTest(missing=archive):
+                missing = WorkflowRun(artifact, world, plant={artifact: lambda _: {}})
+                self.assertIn(archive, missing.artifacts.get(artifact, {}))
+                self.assertEqual(missing.results["envoy_publish"]["result"], "failure", missing.ledger("failure"))
+                self.assertIn(archive, str(missing.ledger("failure")))
+                self.assertEqual(missing.ledger("index"), [])
+                self.assertFalse(any(row[1].startswith(LISTENER_IMAGE) for row in missing.ledger("image", "attest-image")))
+
+        present = WorkflowRun("present", world)
+        self.assertEqual(present.results["envoy_publish"]["result"], "success", present.ledger("failure"))
+        self.assertEqual({name: tuple(files) for name, files in present.artifacts.items()
+                          if name.startswith("intake-backlog-image-oci-")},
+                         {name: (archive,) for name, archive in archives.items()})
+        builds = [row for row in present.ledger("image-input") if row[1] == "intake_backlog_docker"]
+        self.assertCountEqual(builds, [
+            ("image-input", "intake_backlog_docker", present.sha, present.sha, "false",
+             f"LEGION_COMMIT={present.sha}", platform, "mode=min")
+            for platform in ("linux/amd64", "linux/arm64")
+        ])
+        self.assertIn(("index-archives", image, *archives.values()), present.ledger("index-archives"))
+        rows = present.ledger()
+        self.assertLess(rows.index(("index", image)), rows.index(("attest-image", image, IMAGE_DIGEST)))
+        self.assertLess(rows.index(("attest-image", image, IMAGE_DIGEST)), rows.index(("image", f"{image}:{present.sha}")))
+
+    def test_intake_backlog_build_failure_skips_listener_publication(self):
+        world = self.world("intake-backlog-failed")
+        for name, step in (
+            ("export", "Export the intake backlog image with provenance"),
+            ("smoke", "intake_backlog_smoke"),
+        ):
+            with self.subTest(step=step):
+                failed = WorkflowRun(name, world, failures=[f"intake_backlog_docker.1:{step}"])
+                self.assertIn("intake-backlog-image-oci-amd64", failed.artifacts)
+                self.assertNotIn("intake-backlog-image-oci-arm64", failed.artifacts)
+                self.assertEqual(failed.results["intake_backlog_docker"]["result"], "failure")
+                self.assertEqual(failed.results["envoy_publish"]["result"], "skipped")
+                self.assertEqual(failed.ledger("index"), [])
+
+    def test_intake_backlog_smoke_requires_the_embedded_revision_and_configuration_refusal(self):
+        job = load_workflow("release.yaml")["jobs"]["intake_backlog_docker"]
+        step, = [step for step in job["steps"] if step.get("id") == "intake_backlog_smoke"]
+        bin_dir = self.work / "bin"
+        bin_dir.mkdir()
+        skopeo = bin_dir / "skopeo"
+        skopeo.write_text("""#!/bin/bash
+set -eu
+source=${@: -2:1}
+destination=${@: -1}
+[[ $source == oci-archive:* && $destination == docker-daemon:* ]]
+cp -- "${source#oci-archive:}" "${destination#docker-daemon:}"
+""")
+        skopeo.chmod(0o755)
+        docker = bin_dir / "docker"
+        docker.write_text("""#!/bin/bash
+set -eu
+[[ $1 == run && " $* " == *" --network none "* && " $* " == *" --pull never "* ]]
+cat -- "${@: -1}"
+exit "$FIXTURE_EXIT"
+""")
+        docker.chmod(0o755)
+
+        revision = "4f61fb44557783232d4fffb9a05c1a7689300cabe"
+        start = {"level": "INFO", "msg": "intake backlog evaluator starting", "build": f"legion@{revision}"}
+        refusal = {"level": "ERROR", "msg": "intake backlog evaluator stopped",
+                   "error": "ENVOY_INTAKE_BACKLOG_PROJECT must name the Google Cloud project"}
+        for arch in ("amd64", "arm64"):
+            for name, rows, status, accepted in (
+                ("expected stamp and refusal", [start, refusal], 1, True),
+                ("wrong stamp", [start | {"build": "legion@" + "a" * 40}, refusal], 1, False),
+                ("no stamp", [{"level": "INFO", "msg": start["msg"]}, refusal], 1, False),
+                ("other error", [start, refusal | {"error": "open checkpoint client failed"}], 1, False),
+                ("successful exit", [start, refusal], 0, False),
+            ):
+                with self.subTest(arch=arch, case=name):
+                    case_dir = self.work / arch / name
+                    case_dir.mkdir(parents=True)
+                    archive = case_dir / f"envoy-intake-backlog-{arch}.oci.tar"
+                    archive.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    env = os.environ | {
+                        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                        "RUNNER_TEMP": str(case_dir),
+                        "RELEASE_SHA": revision,
+                        "OCI_ARCHIVE": "envoy-intake-backlog",
+                        "FIXTURE_EXIT": str(status),
+                    } | {key: rendered(value, {"matrix": {"arch": arch}})
+                         for key, value in step["env"].items()}
+                    result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
+                                            cwd=case_dir, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+
     def test_manual_images_use_selected_sources_and_trusted_judges(self):
         world = self.world("manual")
         workflow, selected = world.source_sha, world.base_sha
-        jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker", "intake_receiver_docker",
-                "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
+        jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker",
+                "intake_receiver_docker", "intake_backlog_docker", "nats_hub_build", "postgres_fixture_test",
+                "loadtest_image_build", "dist_build")
         required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
         optional = {
             "bazel/images/postgres/BUILD.bazel": ("postgres-fixture-oci",),
             "packages/envoy/docker/loadtest.Dockerfile": ("loadtest-oci-amd64",),
+            "packages/envoy/docker/intake-backlog.Dockerfile": ("intake-backlog-image-oci-amd64", "intake-backlog-image-oci-arm64"),
             "bazel/images/legion-dist/BUILD.bazel": ("legion-dist-oci", "legion-dist-inventory"),
         }
         def reached(run):
@@ -102,7 +204,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         for name, missing in (("present", ()), ("absent", tuple(optional))):
             with self.subTest(name=name):
                 world.missing = {selected: (*missing, ".github/release-version-args.json", ".github/scripts/release-plan.sh")} if missing else {}
-                run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected)
+                failures = ["intake_backlog_docker:intake_backlog_smoke"] if missing else []
+                run = WorkflowRun(name, world, event="workflow_dispatch", source_commit=selected, failures=failures)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success"))
                 self.assertEqual(run.ledger("rollback-target"), [("rollback-target", "legion-v", workflow, selected, "")])

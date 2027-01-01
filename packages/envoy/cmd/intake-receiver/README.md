@@ -36,12 +36,14 @@ See the [listener settings](../listener/README.md#cloud-webhook-intake) for the 
 
 The public port accepts HTTP/1.1 and cleartext HTTP/2 with prior knowledge.
 
-- `POST /webhook/github` checks the HMAC-SHA256 signature over the raw body. Its request limit is 25 MiB and its time limit is 8 seconds.
-- `POST /webhook/slack` checks the Slack v0 signature and a timestamp within five minutes. Its request limit is 1 MiB and its time limit is 2.5 seconds. A signed `url_verification` request returns its JSON challenge and stores nothing. A signed body that is malformed or isn't a JSON object gets 400.
+- `POST /webhook/github` checks the HMAC-SHA256 signature over the raw body. Its request limit is 25 MiB.
+- `POST /webhook/slack` checks the Slack v0 signature and a timestamp within five minutes. Its request limit is 1 MiB. A signed `url_verification` request returns its JSON challenge and stores nothing. A signed body that is malformed or isn't a JSON object gets 400.
 
 The stored message contains the compressed raw body, selected headers, and the time the request arrived.
 The queue must confirm the write before the receiver replies 2xx.
-A refused write is retried until the request's deadline. A delivery without confirmation by then gets 503.
+The receiver allows 7 seconds for GitHub and 2 seconds for Slack to verify and store a request, leaving time to reply within the external deadlines of 8 and 2.5 seconds.
+It can retry a refused write, including a slow definite refusal, when the work budget leaves enough time for another attempt and answer.
+A delivery without a confirmed write at the end of that work gets 503.
 The compressed limits are 9,500,000 bytes for Pub/Sub and 750,000 bytes for SQS. The receiver answers 413 for an oversize delivery before sending it to the provider.
 A wrong signature gets 401. When the receiver's body memory is full, it can return 503 with `Retry-After: 1`.
 
@@ -57,12 +59,15 @@ The observations port also serves `GET /metrics` in Prometheus text format.
 | `envoy_intake_refusals_total` | `route`, `hook`, `reason` (`store_timeout`, `store_error`, `no_room`, `bad_signature`, `bad_request`, `too_large`, `method`, `headers_too_large`, `malformed`) |
 | `envoy_intake_answer_seconds` | `route` |
 
-Each counted refusal writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
+The receiver queues an `intake refused` entry with `sender_id`, `route`, `hook`, `reason` and `time`.
+A Pub/Sub refusal includes `start_id` when a publish attempt's start was recorded. It identifies the most recent recorded attempt for that request.
 For GitHub, a refusal before signature verification contains at most the first 128 bytes of `X-GitHub-Delivery` in `sender_id`.
-Every stored delivery writes `intake stored` with the sender ID, outcome and time.
+It queues `intake stored` with the sender ID, outcome and time after a confirmed store.
 GitHub's entry also carries the hook ID and the hook installation target type and ID.
 The hook label comes from the verified `X-GitHub-Hook-ID`. An unverified request uses `unverified`.
 A signed Slack delivery without an event ID, including a signed invalid body, uses a receipt token derived from the raw body. A Slack refusal before verification has no sender ID.
+The diagnostic queue can drop entries when standard error is blocked and the queue fills.
+The metrics counters still record each response outcome.
 
 An HTTP/1.1 `headers_too_large` or `malformed` refusal written by the HTTP server before it runs the handler uses the route from the connection's first request line when available. It uses `none` for unknown paths and later requests on a kept-alive connection.
 Native HTTP/2 refusals before the handler appear in the platform's request metrics when the platform records them.
@@ -72,6 +77,8 @@ For Pub/Sub work queues, the receiver writes an `intake backlog count` JSON line
 It writes `store_started` before sending and `not_stored` if the answer confirms that the attempt stored no copy.
 Both records carry that attempt's start time, so a late refusal corrects the minute when it began. An attempt with an unknown outcome stays counted because Pub/Sub may have stored a copy.
 The line contains only `msg`, `operation`, `lane`, `producer`, and the UTC `time`.
+If the `store_started` line cannot be written, the receiver stops that attempt before it calls Pub/Sub.
+The receiver logs the `intake Pub/Sub publish unconfirmed` and `intake Pub/Sub count correction failed` diagnostics to standard output after the HTTP handler returns. Each includes the `start_id` of the attempt.
 
 Each valid signature produces an `envoy.webhook` event line with the route, event, action, hook, body size and result (`stored`, `refused`, or `ignored` for Slack's challenge).
 Logs and event lines are JSON and omit raw request bodies.
