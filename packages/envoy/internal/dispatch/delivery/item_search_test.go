@@ -113,12 +113,12 @@ func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 			err = tx.QueryRow(rig.ctx, `select cardinality(cited_addresses) = $3 from public.settled_pull_request_item_claims($1, $2)`, gadgetsRepo, citing, len(cited)).Scan(&found)
 			return found, err
 		}},
-		{"the admission of a pull request that Dispatch never saw", func(tx pgx.Tx) (refused bool, err error) {
+		{"the admission of a pull request that Dispatch never saw", func(tx pgx.Tx) (admitted bool, err error) {
 			if err := store.SetViewer(rig.ctx, tx, store.Viewer{Person: "reader@example.com", Sees: sees, Open: true}); err != nil {
 				return false, err
 			}
-			err = tx.QueryRow(rig.ctx, `select not admitted from public.pull_request_items_admission(array[$1::text], array[$2::integer])`, gadgetsRepo, unknown).Scan(&refused)
-			return refused, err
+			err = tx.QueryRow(rig.ctx, `select admitted from public.pull_request_items_admission(array[$1::text], array[$2::integer])`, gadgetsRepo, unknown).Scan(&admitted)
+			return admitted, err
 		}},
 		{"the use of a pull request under a former name of its repository", func(tx pgx.Tx) (bool, error) {
 			uses, err := ReadPullRequestItemUses(rig.ctx, tx, []PullRequestKey{{Repo: "acme/present", Number: unknown}}, sees, false, true)
@@ -129,6 +129,7 @@ func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 		claimMarkExec(t, tx, `set local session_replication_role = replica`)
 		claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
 			select $1, 'https://github.com/acme/linked/pull/' || n, 'url' from generate_series(1, $2::integer) n order by md5(n::text)`, hiddenIssue, links)
