@@ -64,7 +64,8 @@ func (w wornPartitions) remove(partition string, rows int) {
 	}
 }
 
-// cleanings is the lines of the vacuum step in output, each as "table outcome index_scans".
+// cleanings is the lines of the vacuum step in output, each as "table outcome index_scans", and with
+// "freeze" behind it where the vacuum froze the partition too.
 func cleanings(output string) (lines []string) {
 	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
 		if line.Message != "dispatch: meaning graph vacuum" {
@@ -73,7 +74,11 @@ func cleanings(output string) (lines []string) {
 		table, _ := line.Field("table")
 		outcome, _ := line.Field("outcome")
 		scans, _ := line.Field("index_scans")
-		lines = append(lines, strings.TrimSpace(table+" "+outcome+" "+scans))
+		text := strings.TrimSpace(table + " " + outcome + " " + scans)
+		if freeze, _ := line.Field("freeze"); freeze == "true" {
+			text += " freeze"
+		}
+		lines = append(lines, text)
 	}
 	return lines
 }
@@ -136,6 +141,7 @@ func TestAPassFreezesAMeaningPartitionWithItsGraph(t *testing.T) {
 	const due = "meaning_vectors_p_due"
 	partitions := newWornPartitions(t, db)
 	partitions.make(due, 50)
+	partitions.exec(`vacuum public.` + due)
 	partitions.remove(due, 10)
 	frozenXID := func() (xid string) {
 		t.Helper()
@@ -167,14 +173,14 @@ func TestAPassFreezesAMeaningPartitionWithItsGraph(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table public.`+due+` in share update exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
-	pass("with the partition locked", " lock_not_taken")
+	pass("with the partition locked", " lock_not_taken freeze")
 	if after := frozenXID(); after != before {
 		t.Fatalf("control: a pass that left the locked partition moved its relfrozenxid from %s to %s", before, after)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	pass("with the lock free", " done 1")
+	pass("with the lock free", " done 1 freeze")
 	if after := frozenXID(); after == before {
 		t.Fatalf("the vacuum left the partition's relfrozenxid at %s", after)
 	}
