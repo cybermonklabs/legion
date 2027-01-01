@@ -46,23 +46,6 @@ export function heldPress(
   };
 }
 
-export function heldOrDisabled(
-  held: boolean,
-  idle: boolean
-): {
-  "aria-disabled": true | undefined;
-  "data-acts-at-once": "";
-  disabled: boolean;
-  onClickCapture: ((event: MouseEvent<HTMLElement>) => void) | undefined;
-} {
-  return {
-    "aria-disabled": held || undefined,
-    "data-acts-at-once": "",
-    disabled: !held && idle,
-    onClickCapture: held || idle ? undefined : armHeldClick,
-  };
-}
-
 export function refusedFor<Reason>(reason: Reason | undefined): {
   refused: Reason | undefined;
   tabIndex: -1 | undefined;

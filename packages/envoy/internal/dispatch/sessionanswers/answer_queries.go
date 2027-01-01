@@ -1,6 +1,7 @@
 package sessionanswers
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -171,7 +172,7 @@ var asOfFilter = sourceFilter{movedPosts: "$5::text[]"}
 // bound is not empty, its sources narrowed by filter.
 func presentQuery(commandOutcomes bool, bound string, filter sourceFilter) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(false, bound) + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(false, bound) + `
 	), ` + itemSources(presentAnswerEvents, commandOutcomes, false, filter, bound) + itemRows("$3", false, bound) + itemOrder
 }
 
@@ -187,7 +188,7 @@ var commandCutQuery = queryAtCut(true)
 
 func queryAtCut(commandOutcomes bool) string {
 	return `
-	with reached_by_destination as (` + recipientsArm(true, "") + `
+	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(true, "") + `
 	), ` + itemSources(cutAnswerEvents, commandOutcomes, true, cutSources, "") + itemRows("$4", true, "") + itemOrder
 }
 

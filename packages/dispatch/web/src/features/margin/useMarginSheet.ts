@@ -416,7 +416,7 @@ export function useMarginSheet(
       if (!thread.anchor?.orphaned) {
         const markId = threadMarkId(thread);
         if (markId !== undefined) {
-          documentBridge?.focusMark(markId);
+          requestAnimationFrame(() => documentBridge?.focusMark(markId));
         }
       }
       if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {

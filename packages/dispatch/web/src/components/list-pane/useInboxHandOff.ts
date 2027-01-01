@@ -367,14 +367,9 @@ export function useInboxHandOff<Row extends ListRow>({
     }
   });
 
-  const controlAt = (element: Element): Element => {
-    const inbox = inboxRef.current;
-    return (inbox === null ? null : controlBehind(inbox, element)) ?? element;
-  };
-
   const noteFocus = useFocusPlace(
     (element) => {
-      const control = controlAt(element);
+      const control = controlBehind(inboxRef.current, element);
       return paneRef.current?.contains(control) ? null : closestMatching(control, ROW_SELECTOR);
     },
     (container) => (container instanceof HTMLElement && container.isConnected ? container : null),
@@ -390,7 +385,7 @@ export function useInboxHandOff<Row extends ListRow>({
 
   const noteItemFocus = (event: FocusEvent) => {
     const element = event.target;
-    const control = controlAt(element);
+    const control = controlBehind(inboxRef.current, element);
     if (paneSelection.paneId !== undefined && paneRef.current?.contains(control)) {
       const id = paneSelection.paneId;
       const item = byId.get(id) ?? paneSelection.retainedRow(id);
