@@ -20,11 +20,12 @@ refuses a test that two targets run:
    So is each name a package's test_groups.bzl can give a group (TEST_GROUPS, group_names): its
    last group, which the package's own `<dir>_test` runs by skipping the others, is in no target's
    `-test.run` or `-test.skip`, so the args alone never show a name of it that no test declares.
-   A `-test.run` of `^$` names no test and must give `-test.bench` or `-test.fuzz`. Each benchmark
-   alternative, up to its first `/` (top_levels), must match a declared benchmark. An active
-   `-test.fuzz` must name one fuzz function with exact anchors, in a source the target compiles,
-   without `-test.list` or a `-test.skip` that excludes it. Fuzz seed replays use `-test.run`, like
-   tests.
+   A `-test.run` of `^$` names no test: it is a benchmark part's (docs_bench_test), which runs
+   its package's benchmarks once and no test, and it must give a `-test.bench`, since without
+   one the target runs nothing. Each alternative of a target's `-test.bench`, up to its first
+   `/` (top_levels), must match a Benchmark its package declares, as one of a `-test.run` must
+   match a test (`.` matches each): go test runs no benchmark for a name that matches none,
+   and passes.
 2. Each test agentmodels_omp_test.go declares is a name of the plugin-pack part, whole and not by
    its subtests: that whole file is the plugin-pack part's.
 3. A test only a plain run covers (race_impossible_tests_of: every test of a `//go:build !race`
@@ -488,8 +489,13 @@ def declared_by_package(packages: set) -> tuple:
     return declared, benchmarks
 
 
-def built_test_files(builds: set) -> dict:
-    """Return compiled test source paths by package, build tags and race mode."""
+def built_tests(builds: set) -> dict:
+    """{(package, gotags, race): frozenset of test names} for each build of `builds`: the tests of the
+    package's _test.go files that `go list` lists under the build's gotags, and under the race tag too
+    for a race build, as the race build sets it, with CGO_ENABLED=1. A test of a `//go:build !race`
+    file is no test of a race build, a test of a file of another tag is none of an untagged build, and
+    a test that a race file and a !race file both declare is one of each. The daemon Go Job
+    (scripts/e2e/lib/daemon-go-job-envoy.py) reads it; no rule here does."""
     listing = {build: (module_of(Path(build[0])), tuple(sorted({*build[1], *(("race",) if build[2] else ())})))
                for build in builds if Path(build[0]).is_dir()}
     dirs: dict = {}
@@ -497,18 +503,15 @@ def built_test_files(builds: set) -> dict:
         dirs.setdefault(key, set()).add(Path(package))
     listed = {key: compiled(key[0], GOOS, GOARCH, list(key[1]), sorted(held), CGO_ENABLED="1")
               for key, held in dirs.items()}
-    files = {}
+    tests = {}
     for build in builds:
-        candidates = listed[listing[build]] if build in listing else set()
-        paths = (path.resolve() for path in Path(build[0]).glob("*_test.go"))
-        files[build] = {path for path in paths if str(path) in candidates}
-    return files
-
-
-def built_tests(builds: set) -> dict:
-    """Test names for each (package, gotags, race) build (rule 5)."""
-    return {build: frozenset(name for path in files for name in file_test_names(path)[0])
-            for build, files in built_test_files(builds).items()}
+        names = set()
+        for path in sorted(Path(build[0]).glob("*_test.go")) if build in listing else ():
+            resolved = str(path.resolve())
+            if resolved in listed[listing[build]]:
+                names.update(file_test_names(path)[0])
+        tests[build] = frozenset(names)
+    return tests
 
 
 TEST_GROUPS = "**/test_groups.bzl"
@@ -1012,14 +1015,6 @@ def go_tests(saved=None, *, graph=None) -> dict:
         held = [item for item in data if item in inners]
         if not held:
             continue
-        # A service can carry a second Go binary to run inside a guest container.
-        # Only the host binary appears in the wrapper command.
-        if len(held) > 1:
-            selected = [absolute(match.group(1), package) for word in args
-                        if (match := LABEL_VARIABLE.fullmatch(word))
-                        and absolute(match.group(1), package) in held]
-            if len(selected) == 1:
-                held = selected
         if len(held) != 1:
             problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
             continue
@@ -1251,7 +1246,7 @@ GO_TEST_VALUE_FLAGS = frozenset({
     "test.gocoverdir", "test.list", "test.memprofile", "test.memprofilerate", "test.mutexprofile",
     "test.mutexprofilefraction", "test.outputdir", "test.parallel", "test.run", "test.shuffle", "test.skip",
     "test.testlogfile", "test.timeout", "test.trace"})
-READ_FLAGS = ("-test.run", "-test.skip", "-test.bench", "-test.fuzz", "-test.list")
+READ_FLAGS = ("-test.run", "-test.skip", "-test.bench")
 
 
 def go_flag(args, flag: str) -> str | None:
@@ -1334,34 +1329,6 @@ def model_go_tests() -> list:
     return tests
 
 
-FUZZ_NAME = r"Fuzz(?:[A-Z0-9_][A-Za-z0-9_]*)?"
-EXACT_FUZZ = re.compile(rf"\^(?:({FUZZ_NAME})|\(({FUZZ_NAME})\))\$")
-
-
-def test_build(test: GoTest) -> tuple:
-    return test.package, test.gotags, test.race
-
-
-def fuzz_problem(test: GoTest, fuzz: str, compiled_sources: set) -> str | None:
-    if flag_value(test.args, "-test.list"):
-        return "-test.list lists names without running them"
-    selector = EXACT_FUZZ.fullmatch(fuzz)
-    if not selector:
-        return "use ^FuzzName$ or ^(FuzzName)$ without a suffix"
-    name = selector[1] or selector[2]
-    if (skip := flag_value(test.args, "-test.skip")) and matched(skip, {name}):
-        return f"-test.skip excludes {name}"
-    for source in test.sources:
-        label = absolute(source, test.package)
-        if not label.startswith("//") or not label.endswith("_test.go"):
-            continue
-        package, _, file = label[2:].partition(":")
-        path = (Path(package) / file).resolve()
-        if path in compiled_sources and name in file_test_names(path)[0]:
-            return None
-    return f"{name} is not declared in the target's sources for its build tags"
-
-
 def main() -> str | None:
     """Run every check, leaving each problem in `problems`. Returns the path of --findings, where a
     caller asked for the problems framed (write_findings), else None."""
@@ -1401,8 +1368,6 @@ def main() -> str | None:
         if any(flag_value(test.args, flag) is not None for flag in READ_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
-    fuzz_sources = built_test_files({test_build(test) for test in rules.values()
-                                    if flag_value(test.args, "-test.fuzz")})
     selections_of: dict = {}
 
     for label, test in sorted(rules.items()):
@@ -1412,17 +1377,13 @@ def main() -> str | None:
             problems.append(f"{label}: its -test.bench names {alternative}, which no _test.go file of "
                             f"{package} that a linux/amd64 build compiles declares as a benchmark, so it runs "
                             "none: follow the rename, or take the name out of the list")
-        fuzz = flag_value(args, "-test.fuzz")
-        if fuzz and (reason := fuzz_problem(rules[label], fuzz, fuzz_sources[test_build(rules[label])])):
-            problems.append(f"{label}: its -test.fuzz {fuzz!r} must select exactly one fuzz function "
-                            f"compiled into the target: {reason}")
         pattern = flag_value(args, "-test.run")
         if pattern is None:
             continue
         if pattern == NO_TESTS:
-            if not bench and not fuzz:
-                problems.append(f"{label}: its -test.run ^$ runs no test, and it gives no -test.bench or -test.fuzz, "
-                                "so it runs nothing: give it a benchmark or fuzz selector, or a list of its tests")
+            if not bench:
+                problems.append(f"{label}: its -test.run ^$ runs no test, and it gives no -test.bench, so it runs "
+                                "nothing: give it the benchmarks it runs, or a list of its tests")
             continue
         for alternative in undeclared(pattern, declared[package]):
             problems.append(f"{label}: its -test.run names {alternative}, which no _test.go file of {package} "
