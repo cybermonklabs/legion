@@ -239,8 +239,9 @@ func settlingAProposedNodeIsOneWriteByAPersonOrItsAuthorOn(t *testing.T, routes 
 	requireRefusedMove := func(name, address, storeID, held string, move func() *httptest.ResponseRecorder) {
 		t.Helper()
 		before := stateTuples(storeID)
-		if before == 0 {
-			t.Fatalf("the store holds no state tuple of %s at the store id %s: the test's premise is the id its tuples are keyed by", address, storeID)
+		if placed := apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`,
+			refs.BlockNodeKind, storeID, graphstore.TuplePartOf); placed == 0 {
+			t.Fatalf("the store holds no part_of tuple of %s at the store id %s: the test's premise is the id its tuples are keyed by", address, storeID)
 		}
 		response := move()
 		t.Logf("%s: status=%d body=%s", name, response.Code, response.Body.String())
