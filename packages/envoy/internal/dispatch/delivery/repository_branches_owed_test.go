@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -578,20 +577,14 @@ func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSche
 	broker := events.NewBroker()
 	in := &Intake{pool: pool, events: broker, attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	learned = -1
+	shift := branchClockShift(t, ctx, pool)
 	for at := range branchPathSteps {
 		step.Store(int32(at))
 		if at > 0 {
-			if err := storetest.RunScript(ctx, pool, `do $$
-				declare c record;
-				begin
-					for c in select table_name, column_name from information_schema.columns
-						where table_schema = any(current_schemas(false)) and data_type = 'timestamp with time zone'
-							and table_name in ('repository_default_branches', 'repository_default_branch_read_retries')
-					loop
-						execute format('update %I set %I = %I - interval ''5 minutes''', c.table_name, c.column_name, c.column_name);
-					end loop;
-				end $$`); err != nil {
-				t.Fatal(err)
+			for _, statement := range shift {
+				if _, err := pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("shift the clock of the default-branch tables: %v", err)
+				}
 			}
 		}
 		if at == path.namedAt {
@@ -632,4 +625,35 @@ func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSche
 		}
 	}
 	return branchRequests{reads: int(reads.Load()), notModified: int(notModified.Load()), all: int(all.Load())}, learned
+}
+
+func branchClockShift(t *testing.T, ctx context.Context, pool *store.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(ctx, `
+		select format('update %I set %s', table_name,
+			string_agg(format('%I = %I - interval ''5 minutes''', column_name, column_name), ', ' order by column_name))
+		from information_schema.columns
+		where table_schema = any(current_schemas(false)) and data_type = 'timestamp with time zone'
+			and table_name in ('repository_default_branches', 'repository_default_branch_read_retries')
+		group by table_name
+		order by table_name`)
+	if err != nil {
+		t.Fatalf("read the time columns of the default-branch tables: %v", err)
+	}
+	defer rows.Close()
+	var shift []string
+	for rows.Next() {
+		var statement string
+		if err := rows.Scan(&statement); err != nil {
+			t.Fatalf("read the time columns of the default-branch tables: %v", err)
+		}
+		shift = append(shift, statement)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the time columns of the default-branch tables: %v", err)
+	}
+	if len(shift) != 2 {
+		t.Fatalf("the clock shift names %d of the 2 default-branch tables: %q", len(shift), shift)
+	}
+	return shift
 }
