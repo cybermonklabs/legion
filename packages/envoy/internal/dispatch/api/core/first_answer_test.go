@@ -9,7 +9,7 @@ import (
 func TestARepeatIsJudgedByWhatTheLastRoundOfItsFirstRunWasTold(t *testing.T) {
 	t.Parallel()
 	ctx, asked := withFirstAnswers(context.Background()), 0
-	answers := []string{"open", "closed"}
+	answers := []string{"open", "closed", "a third answer"}
 	write := func(staleRounds int) (string, error) {
 		return ResolveThenLock(ctx, func(ctx context.Context) (string, error) {
 			return FirstAnswer(ctx, "the pull request", func() (string, error) {

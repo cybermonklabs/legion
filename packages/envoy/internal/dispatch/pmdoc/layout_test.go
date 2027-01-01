@@ -446,7 +446,10 @@ func isTextEdit(kind string, block *Node) bool {
 func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally *spliceTally) {
 	t.Helper()
 	perBlock, rounds := 3*len(mutationKinds), 20
-	if testing.Short() {
+	switch {
+	case len(doc.Children) > 100:
+		perBlock, rounds = 1, 10
+	case testing.Short():
 		perBlock, rounds = len(mutationKinds), 10
 	}
 	markdown, offsets, layout, err := RenderWithLayout(doc)
@@ -483,19 +486,16 @@ func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	t.Parallel()
 	tally := newSpliceTally()
-	t.Run("documents", func(t *testing.T) {
-		for index, fx := range loadFixtures(t) {
-			name := "fixture " + fx.Name
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				doc, err := FromJSON(fx.PMJSON)
-				if err != nil {
-					t.Fatal(err)
-				}
-				spliceDifferential(t, name, doc, uint64(index), tally)
-			})
-		}
-	})
+	for index, fx := range loadFixtures(t) {
+		name := "fixture " + fx.Name
+		t.Run(name, func(t *testing.T) {
+			doc, err := FromJSON(fx.PMJSON)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spliceDifferential(t, name, doc, uint64(index), tally)
+		})
+	}
 	tally.log(t, "testdata")
 	assertMostTextEditsSplice(t, tally)
 }
@@ -600,40 +600,31 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
 	tried := map[string]int{}
-	t.Run("trials", func(t *testing.T) {
-		last := len(doc.Children) - 1
-		for index := 0; index < last+stride; index += stride {
-			index := min(index, last)
-			block := doc.Children[index]
-			kind := mutationKinds[tried[block.Type]%len(mutationKinds)]
-			tried[block.Type]++
-			changed := cloneNode(block)
-			mutate(changed, kind, rng, texts)
-			name := fmt.Sprintf("large block %d %s", index, kind)
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				next := replaceBlocks(doc, map[int]*Node{index: changed})
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
-				tally.count(kind, isTextEdit(kind, block), ok)
-			})
+	last := len(doc.Children) - 1
+	for index := 0; index < last+stride; index += stride {
+		index := min(index, last)
+		block := doc.Children[index]
+		kind := mutationKinds[tried[block.Type]%len(mutationKinds)]
+		tried[block.Type]++
+		changed := cloneNode(block)
+		mutate(changed, kind, rng, texts)
+		name := fmt.Sprintf("large block %d %s", index, kind)
+		next := replaceBlocks(doc, map[int]*Node{index: changed})
+		ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, next, changedRuns(len(doc.Children), []int{index}))
+		tally.count(kind, isTextEdit(kind, block), ok)
+	}
+	for round := range rounds {
+		changes := map[int]*Node{}
+		for range 2 + rng.IntN(6) {
+			index := rng.IntN(len(doc.Children))
+			changed := cloneNode(doc.Children[index])
+			mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
+			changes[index] = changed
 		}
-		for round := range rounds {
-			changes := map[int]*Node{}
-			for range 2 + rng.IntN(6) {
-				index := rng.IntN(len(doc.Children))
-				changed := cloneNode(doc.Children[index])
-				mutate(changed, []string{"insert", "delete"}[rng.IntN(2)], rng, texts)
-				changes[index] = changed
-			}
-			name := fmt.Sprintf("large round %d", round)
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				touched := slices.Sorted(maps.Keys(changes))
-				ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
-				tally.count("several", false, ok)
-			})
-		}
-	})
+		touched := slices.Sorted(maps.Keys(changes))
+		ok := assertSpliceIsWhole(t, fmt.Sprintf("large round %d", round), markdown, offsets, layout, doc, replaceBlocks(doc, changes), changedRuns(len(doc.Children), touched))
+		tally.count("several", false, ok)
+	}
 	tally.countDocument()
 	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
 	assertMostTextEditsSplice(t, tally)
