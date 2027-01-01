@@ -76,7 +76,7 @@ export const ROWS = {
   moves:
     "the Review group's state, Approve and Request changes do not move after a load or a reload",
   noTitles:
-    "no element of the drawer's groups carries a title, and Release and Opened by say in their names what their titles said",
+    "no element of the drawer's groups carries a title, Release is named by the issue it releases, and Opened by names the agent",
   openedBy: "About gives Opened by with its time",
   openClose:
     "by its button and by Shift+M the drawer opens, closes, resizes and folds its groups, and the page keeps the focus where it was",
