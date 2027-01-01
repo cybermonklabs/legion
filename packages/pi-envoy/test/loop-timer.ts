@@ -8,7 +8,7 @@ export interface LoopBlock {
 
 const TICK_MS = 50;
 
-const SHORTEST_BLOCK_MS = 300;
+const SHORTEST_BLOCK_MS = 120;
 
 export function startLoopTimer(report: string): void {
   const blocks: LoopBlock[] = [];
