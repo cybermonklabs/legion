@@ -14,10 +14,18 @@ import (
 type rosterSight struct {
 	viewer model.Viewer
 	seen   map[string]bool
-	every  bool
+}
+
+type sightQuestion func(ids []string, viewer model.Viewer) (map[string]bool, error)
+
+func (s *Server) sightQuestion(ctx context.Context) sightQuestion {
+	return func(ids []string, viewer model.Viewer) (map[string]bool, error) {
+		return askVisibleSessions(ctx, s.Database(), ids, viewer)
+	}
 }
 
 func (r RouteRoster) readBy(ctx context.Context) RouteRoster {
+	r.sight = nil
 	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
 		r.sight = &rosterSight{viewer: viewer}
 	}
@@ -40,8 +48,13 @@ func RouteAndClaimOf(issue *displaymodel.IssueSummary) RouteAndClaim {
 	return RouteAndClaim{Route: issue.Route, Claim: issue.Claim}
 }
 
+// NamesAgent reports whether the answer judges a roster for it: it has a route, or a claim of a session.
+func (shown RouteAndClaim) NamesAgent() bool {
+	return shown.Route != nil || shown.Claim != nil && shown.Claim.Actor.Kind == "session"
+}
+
 func (r RouteRoster) agentsOf(shown []RouteAndClaim) []string {
-	var ids []string
+	ids := make([]string, 0, len(shown))
 	for _, each := range shown {
 		if each.Route != nil {
 			ids = append(ids, r.holderOf(*each.Route))
@@ -55,47 +68,54 @@ func (r RouteRoster) agentsOf(shown []RouteAndClaim) []string {
 	return slices.Compact(ids)
 }
 
-func (r RouteRoster) seeing(ids []string, every bool, read func(ids []string, viewer model.Viewer) (map[string]bool, error)) (RouteRoster, error) {
-	if !r.AwaitsSight() || len(ids) == 0 {
-		return r, nil
-	}
-	seen, err := read(ids, r.sight.viewer)
+func (r RouteRoster) seeing(ids []string, ask sightQuestion) (RouteRoster, error) {
+	seen, err := ask(ids, r.sight.viewer)
 	if err != nil {
 		return RouteRoster{}, err
 	}
-	r.sight = &rosterSight{viewer: r.sight.viewer, seen: seen, every: every}
+	r.sight = &rosterSight{viewer: r.sight.viewer, seen: seen}
 	return r, nil
 }
 
-func (s *Server) visibleAgents(ctx context.Context) func(ids []string, viewer model.Viewer) (map[string]bool, error) {
-	return func(ids []string, viewer model.Viewer) (map[string]bool, error) {
-		return s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer)
+func (r RouteRoster) seeingAgentsOf(ctx context.Context, shown []RouteAndClaim, ask sightQuestion) (RouteRoster, error) {
+	if r.settled {
+		return r, nil
 	}
+	r = r.readBy(ctx)
+	if r.sight == nil || len(r.Sessions) == 0 || !slices.ContainsFunc(shown, RouteAndClaim.NamesAgent) {
+		return r, nil
+	}
+	return r.seeing(r.agentsOf(shown), ask)
 }
 
-// SeeAgentsOf returns roster for an answer that shows those routes and claims and no others. It reads which of their
-// agents the caller sees, in one statement that names the listed ones alone; a caller who sees every agent costs none.
-// Before it a roster hides every agent from its caller, so an answer that leaves it out shows too little, never too much.
+// SeeAgentsOf returns roster for an answer that shows those routes and claims and no others, to the caller whom ctx
+// names now. It reads which of their agents the caller sees, in one statement that names the listed ones alone and that
+// runs for each answer with a route or a claim of a session, also where it names none. A caller who sees every agent
+// costs none. Before it a roster hides every agent from its caller, so an answer that leaves it out shows too little,
+// never too much.
 func (s *Server) SeeAgentsOf(ctx context.Context, roster RouteRoster, shown []RouteAndClaim) (RouteRoster, error) {
-	return roster.seeing(roster.agentsOf(shown), false, s.visibleAgents(ctx))
+	return roster.seeingAgentsOf(ctx, shown, s.sightQuestion(ctx))
 }
 
 // SeeAgentsOfIn is SeeAgentsOf for a read that holds tx open, which stays usable where the statement fails.
 func (s *Server) SeeAgentsOfIn(ctx context.Context, tx pgx.Tx, roster RouteRoster, shown []RouteAndClaim) (RouteRoster, error) {
-	return roster.seeing(roster.agentsOf(shown), false, func(ids []string, viewer model.Viewer) (seen map[string]bool, err error) {
-		err = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
-			seen, err = s.ProjectVisibleSessions(ctx, savepoint, ids, viewer)
-			return err
-		})
-		return seen, err
+	return roster.seeingAgentsOf(ctx, shown, func(ids []string, viewer model.Viewer) (map[string]bool, error) {
+		return askVisibleSessionsIn(ctx, tx, ids, viewer)
 	})
 }
 
 // SeeEveryAgent returns roster for a read that picks issues by who holds their routes, so that it needs each agent
-// before it knows the issues.
+// before it knows the issues. What the roster shows stays as this read found it, so a page agrees with its picks.
 func (s *Server) SeeEveryAgent(ctx context.Context, roster RouteRoster) (RouteRoster, error) {
-	return roster.seeing(roster.byID, true, s.visibleAgents(ctx))
+	if roster.sight != nil && len(roster.Sessions) != 0 {
+		var err error
+		if roster, err = roster.seeing(roster.byID, s.sightQuestion(ctx)); err != nil {
+			return RouteRoster{}, err
+		}
+	}
+	roster.settled = true
+	return roster, nil
 }
 
 // AwaitsSight reports whether SeeAgentsOf can still read something for an answer from roster.
-func (r RouteRoster) AwaitsSight() bool { return r.sight != nil && !r.sight.every }
+func (r RouteRoster) AwaitsSight() bool { return r.sight != nil && !r.settled }

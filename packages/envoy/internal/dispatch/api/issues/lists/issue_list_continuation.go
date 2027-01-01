@@ -93,11 +93,11 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 			items, err = s.readFirstPageItems(ctx, tx, read, pageKeys)
 			return err
 		})
+		if err == nil {
+			err = s.enrichIssueListV2(ctx, items, read.known)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if !s.enrichIssueListV2(ctx, w, r, items, read.known) {
 			return
 		}
 	} else {
@@ -518,11 +518,11 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	} else {
 		page, err = readLaterIssuePage(ctx, s.Deps.Store.Pool, r, token, owner, viewer, filters)
 	}
+	if err == nil {
+		err = s.enrichIssueListV2(ctx, page.items, nil)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !s.enrichIssueListV2(ctx, w, r, page.items, nil) {
 		return
 	}
 	place := int(token.Place)

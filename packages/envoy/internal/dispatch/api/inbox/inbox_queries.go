@@ -21,7 +21,7 @@ func (s *Server) askRouteReachReader(ctx context.Context, reads []InboxAskRead) 
 			for index := range reads {
 				shown[index].Route = reads[index].Thread.Route
 			}
-			roster = s.RouteRosterOrUnknown(ctx, shown...)
+			roster = s.RouteRosterOrUnknown(ctx, shown)
 			loaded = true
 		}
 		reach.IssueRouteReach = roster.Reach(reach.Route)

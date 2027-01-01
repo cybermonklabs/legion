@@ -161,7 +161,8 @@ func (stream *IssueStream) next(ctx context.Context, read *issueListRead) (issue
 		return nil, false, err
 	}
 	stream.read = to
-	roster, err := stream.S.SeeAgentsOfIn(ctx, read.tx, stream.roster, routesAndClaimsOf(stream.issues))
+	roster, err := stream.S.SeeAgentsOfIn(ctx, read.tx, stream.roster,
+		routesAndClaimsOf(len(stream.issues), func(index int) *displaymodel.IssueSummary { return &stream.issues[index] }))
 	roster = core.RouteRosterOrUnknown(ctx, roster, err)
 	for index := range stream.issues {
 		roster.Judge(&stream.issues[index], stream.now)

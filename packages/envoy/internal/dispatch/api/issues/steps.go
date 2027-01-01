@@ -430,7 +430,7 @@ func (s *Server) openStepConversations(ctx context.Context, w http.ResponseWrite
 		return open, nil
 	}
 
-	roster := s.RouteRosterOrUnknown(ctx)
+	roster := s.RouteRosterOrUnknown(ctx, nil)
 	var listed []string
 	if roster.Answered {
 		for _, session := range roster.Sessions {

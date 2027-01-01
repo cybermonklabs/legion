@@ -33,6 +33,7 @@ type RouteRoster struct {
 	newest     []string
 	byID       []string
 	sight      *rosterSight
+	settled    bool
 	Err        error `json:"-" dispatch:"private"`
 	sent       time.Time
 }
@@ -276,7 +277,7 @@ func (s *Server) startRouteRosterFetch(now, ahead time.Time) *rosterFetch {
 
 // RouteRosterOrUnknown returns the listener's answer for an answer that shows those routes and claims (SeeAgentsOf),
 // and one that knows of no agent where it could not be read.
-func (s *Server) RouteRosterOrUnknown(ctx context.Context, shown ...RouteAndClaim) RouteRoster {
+func (s *Server) RouteRosterOrUnknown(ctx context.Context, shown []RouteAndClaim) RouteRoster {
 	roster, err := s.ReadRouteRosterOnArrival(ctx)
 	if err == nil {
 		roster, err = s.SeeAgentsOf(ctx, roster, shown)

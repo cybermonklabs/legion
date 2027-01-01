@@ -9,9 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type shownAgentRead struct {
@@ -23,6 +26,7 @@ type shownAgents struct {
 	routes []*heldRoute
 	routed string
 	open   string
+	vacant string
 	reads  []shownAgentRead
 	picks  []string
 }
@@ -33,9 +37,9 @@ func (w *reasonWorld) seedShownAgents(t *testing.T) *shownAgents {
 		l.roles = map[string][]string{apitest.SightHiddenSession: {"hidden-live"}, reasonOpenAgent: {"open"}}
 	})
 	(*api.ServerIssueStreamBlockSizeForTest(w.Rig.Served)), (*api.ServerIssueStreamBlockCapForTest(w.Rig.Served)) = 1, 1
-	s := &shownAgents{routes: []*heldRoute{{route: "role:hidden-live"}, {route: "role:open"}}}
+	s := &shownAgents{routes: []*heldRoute{{route: "role:hidden-live"}, {route: "role:open"}, {route: "role:vacant"}}}
 	w.routedIssues(t, s.routes)
-	s.routed, s.open = s.routes[0].issue, s.routes[1].issue
+	s.routed, s.open, s.vacant = s.routes[0].issue, s.routes[1].issue, s.routes[2].issue
 	apitest.SeedExec(t, w.Rig.Database, "claim the routed issue", `
 		update issues set claimed_at = now(), claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text) where key = $1`, s.routed, reasonOtherAgent)
 	apitest.SeedExec(t, w.Rig.Database, "hand the open issue on from a session with no conversation", `
@@ -51,13 +55,15 @@ func (w *reasonWorld) seedShownAgents(t *testing.T) *shownAgents {
 	s.reads = []shownAgentRead{
 		{"/api/v1/issues/" + s.routed, both},
 		{"/api/v2/issues/" + s.routed + "?include=reach", both},
+		{"/api/v1/issues/" + s.vacant, [][]string{nil}},
 		{"/api/v1/issues?limit=50&" + project, page},
-		{"/api/v1/issues?" + project, [][]string{both[0], {reasonOpenAgent}}},
+		{"/api/v1/issues?" + project, [][]string{both[0], {reasonOpenAgent}, nil}},
 		{"/api/v2/issues?" + project, page},
 		{"/api/v2/issues?changed_after=0&" + project, page},
 		{"/api/v2/issues?key=" + s.routed + "&" + project, both},
 		{"/api/v2/issues?claim=takeable&" + project, [][]string{{reasonOpenAgent}}},
 		{"/api/v1/asks/" + s.routes[0].ask, [][]string{{holder}}},
+		{"/api/v1/asks/" + s.routes[2].ask, [][]string{nil}},
 		{"/api/v2/asks/" + s.routes[0].ask + "?include=thread", [][]string{{holder}}},
 		{"/api/v2/asks?include=thread&" + project, asks},
 		{"/api/v1/inbox?" + project, asks},
@@ -125,13 +131,39 @@ func TestAReadThatCannotTellWhichAgentsItsReaderSeesShowsNone(t *testing.T) {
 				t.Errorf("%s reads %s as %q while nobody can tell what its reader sees, want unknown", read.path, route, reach)
 			}
 		}
-		if states := livenessIn(t, body, apitest.StepStart); strings.Contains(read.path, "/issues") && !slices.Equal(states, []string{"unknown null null"}) {
+		if states := livenessIn(t, body, apitest.StepStart); strings.Contains(read.path, "/issues") && !strings.Contains(read.path, s.vacant) && !slices.Equal(states, []string{"unknown null null"}) {
 			t.Errorf("%s reads the claim's holder as %q, want unknown", read.path, states)
 		}
 	}
 	for _, path := range append(slices.Clone(s.picks), "/api/v2/issues?claim=takeable&project="+apitest.SightSeen) {
 		if answer := w.send(t, w.outsider, http.MethodGet, path, nil, ""); answer.Code < http.StatusInternalServerError {
 			t.Errorf("%s while nobody can tell what its reader sees: %d %s, want a refusal", path, answer.Code, answer.Body)
+		}
+	}
+}
+
+func TestAPageOfTakeableIssuesShowsAgentsByTheAccessThatItWasReadBy(t *testing.T) {
+	t.Parallel()
+	hook := &apitest.AfterTheViewerRead{}
+	held := &heldRoute{route: "session:" + apitest.SightHiddenSession}
+	w := newReasonWorld(t, hook, func(w *reasonWorld) { w.routedIssues(t, []*heldRoute{held}) })
+	hook.Act = func() {
+		apitest.AccessWrite(t, w.Rig.Database, "make HIDDEN private again", func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, w.Rig.Deps.Events, apitest.SightHidden, model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	for _, list := range []string{"", "changed_after=0&"} {
+		path := "/api/v2/issues?claim=takeable&include=check_in&" + list + "project=" + apitest.SightSeen
+		reach := func() string { return reachesIn(t, w.read(t, w.outsider, path).Body.Bytes())[held.route] }
+		w.HiddenNoLonger(t)
+		if got, want := reach(), "live "+apitest.SightHiddenSession; got != want {
+			t.Fatalf("control: %s reads %s as %q while no project is private, want %q", path, held.route, got, want)
+		}
+		hook.Ran.Store(false)
+		hook.Armed.Store(true)
+		if got, want := reach(), "no_holder null"; !hook.Ran.Load() || got != want {
+			t.Errorf("%s reads %s as %q once the agent's project is private before the page (made so: %t), want %q", path, held.route, got, hook.Ran.Load(), want)
 		}
 	}
 }
