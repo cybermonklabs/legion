@@ -433,7 +433,6 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, project := range projects {
 		publish = append(publish, bus.LegionReportSubject(project))
 	}
-	publish = append(publish, bus.EdgeControllerClaimPrefix+bus.EdgeControllerStateProject+"."+bus.ListenerSpelling(machineID))
 	publish = append(publish,
 		bus.DeliverSubjectPrefix+"*",
 		bus.RelayReplyPrefix+">",
