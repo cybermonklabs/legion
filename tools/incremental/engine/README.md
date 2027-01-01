@@ -319,22 +319,9 @@ Use them only if the new result is the same as one from nothing.
   So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
-- `read` gives files whose bytes you read whole for the unit, so that the engine need not read them again:
-  `[{"path": "lib/a.py", "before": {…}, "after": {…}, "at": 1798608000000000000, "written_to": false, "content": "…"}]`.
-  `path` is as in a question.
-  `before` and `after` are what `fstat` said of the open file right before and right after the read: `device`, `inode`, `size`, `mode`, and `changed` and `modified` as `[seconds, nanoseconds]`.
-  `at` is the system clock in nanoseconds right before the `fstat` that gave `before`.
-  `written_to` is `true` where somebody had the file open for writing, and also where you cannot tell.
-  `content` is the SHA-256 of the bytes in lowercase hex, as the engine writes it, with ` x` behind it where the owner may execute the file.
-  The engine takes such a content as its own read only where its own rules let it keep a read for that stamp: `before` and `after` are the same, nobody wrote to the file, and it changed at least 50 ms (on a file system of whole seconds, 2 s more) before `at`.
-  That nobody wrote to it is not enough on each file system ([when it is](#when-the-time-of-a-file-is-enough)).
-  It reads each other file itself, and only its own look says whether a file still has that stamp, so a content that is given never stands for a look.
-  What changed after the unit began counts as before: the record of a unit that read such a file is not used.
-  A part that is missing or not as described ends the run with an error that names the file.
-
 - `left` says what the run left at an output, by the output's name, as you saw it once the unit was over: `"left": {"o": {"digest": "…"}, "p": {"stamp": {…}}}`.
   A `digest` is the content as the engine writes it: of a file the SHA-256 of its bytes in lowercase hex, with or without ` x` behind it; of a directory or a link only the engine's own content of it (`tree …`, `link …`).
-  A `stamp` is what `fstat` said of a plain file at the place of the output itself, in the form of `before` in `read`, with `changed` and `modified` as `[seconds, nanoseconds]`.
+  A `stamp` is what `fstat` said of a plain file at the place of the output itself: `device`, `inode`, `size`, `mode`, and `changed` and `modified` as `[seconds, nanoseconds]`.
   A stamp never holds for a directory or a link, also not for a link into your cache.
   The engine keeps such an output only where its store reads that there; a stamp has to be that of the file right before the store's read and right after it.
   Else somebody wrote in the place of the output between the end of the unit and that read: the record is not complete (gap `output_not_left`), and the next run starts the unit and says why.

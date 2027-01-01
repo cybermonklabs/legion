@@ -1802,77 +1802,6 @@ impl World {
         self.remember(stamps);
     }
 
-    /// Takes what a plug-in read whole for a unit ([`crate::message::Ran::read`]): each file as one that this one read itself,
-    /// where the rules of its own reads let it keep what was read for that stamp ([`World::known`]). The stamp was the same
-    /// before and after the read; nobody had the file open for writing; it changed long enough before the moment of the read
-    /// that a later write moves the stamp ([`crate::clock::is_young`]); it is no file that the host keeps open and never reads;
-    /// it is on no file system that the kernel makes up; and that nobody had it open says enough there ([`nobody_stands_after`]).
-    /// Each other one it reads itself, where a question asks about it. Where only two reads say enough, this was the first.
-    /// Only a look of its own says whether a file still has that stamp, and what is taken here is never one. Where this one knows
-    /// another content for the same stamp, it forgets both and reads the file again. A part that is not as the engine writes it
-    /// fails, naming the file.
-    pub fn learn_read(&self, read: &[crate::message::Read]) -> std::result::Result<(), String> {
-        let now = SystemTime::now();
-        let (mut files, mut once) = (HashMap::with_capacity(read.len()), HashMap::new());
-        for one in read {
-            let digest = one.content.strip_suffix(" x").unwrap_or(&one.content);
-            if digest.len() != 64 || !digest.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
-                return Err(format!("{}: {:?} is no content of a file as the engine writes it", one.path, one.content));
-            }
-            let (before, after) = (Stamp::given(&one.before), Stamp::given(&one.after));
-            if before.mode & libc::S_IFMT != libc::S_IFREG {
-                return Err(format!("{}: its stamp is of no file, with the mode {:o}", one.path, before.mode));
-            }
-            if (before.mode & 0o100 != 0) != (digest.len() < one.content.len()) {
-                let what = "says otherwise than its mode whether it may be executed";
-                return Err(format!("{}: {:?} {what}, {:o}", one.path, one.content, before.mode));
-            }
-            let at = (SystemTime::UNIX_EPOCH + Duration::from_nanos(one.at)).min(now);
-            let path = self.place(&one.path);
-            let is_made_up =
-                || Some(before.file.0) != self.device() && path.canonicalize().is_ok_and(|real| is_made_up(&real));
-            if before != after
-                || one.written_to
-                || crate::clock::is_young(before.changed, at)
-                || is_never_opened(&path)
-                || is_made_up()
-            {
-                continue;
-            }
-            let content = one.content.clone();
-            match nobody_stands_after(&path) {
-                Some(age) => {
-                    let is_enough = age == 0
-                        || !crate::clock::is_since(before.changed, at - Duration::from_millis(age.unsigned_abs()));
-                    if is_enough {
-                        files.insert(path, Known::content(before, content));
-                    }
-                }
-                // Nobody says when that read was over. It was by now.
-                None => drop(once.insert(path, ReadOnce { stamp: before, content, at: millis(now) })),
-            }
-        }
-        let mut differ = Vec::new();
-        let seen = self.seen.borrow();
-        for (path, known) in &mut files {
-            let Some(was) = seen.files.get(path).filter(|was| self.latest(was.stamp) == known.stamp) else { continue };
-            if was.content.is_some() && was.content != known.content {
-                differ.push(path.clone());
-            }
-            known.may = was.may;
-        }
-        drop(seen);
-        for path in &differ {
-            files.remove(path);
-            self.seen.borrow_mut().files.remove(path);
-            self.learned.set(true);
-        }
-        if !files.is_empty() || !once.is_empty() {
-            self.learn(Stamps { files, once, ..Stamps::default() });
-        }
-        Ok(())
-    }
-
     /// What this one saw, with what it took.
     pub fn seen(&self) -> Ref<'_, Stamps> {
         self.settle_names();
@@ -4135,33 +4064,22 @@ mod tests {
         is_shown
     }
 
-    /// What a plug-in read whole, and what the store read of an output to keep it, stands for the stamp by the same rule as what the
-    /// engine read: at once, once the file is old enough, or after one more read.
+    /// What the store read of an output to keep it stands for the stamp by the same rule as what the engine read: at once, once the
+    /// file is old enough, or after one more read.
     #[test]
-    fn what_another_one_read_of_a_file_holds_for_its_stamp_only_where_one_read_is_enough() {
-        use crate::message::{Read, Stamped};
+    fn what_the_store_read_of_a_file_holds_for_its_stamp_only_where_one_read_is_enough() {
         let root = std::env::temp_dir().join(format!("incremental-read-by-another-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("file");
         fs::write(&path, "a").unwrap();
         std::thread::sleep(6 * TICK);
         let there = fs::metadata(&path).unwrap();
-        let Stamp { file: (device, inode), size, mode, changed, modified } = Stamp::of(&there);
-        let stamped = Stamped { device, inode, size, mode, changed, modified };
         let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos();
         let content = content(&path, &mut |object| object.digest()).unwrap();
-        let read = Read {
-            path: "file".to_owned(),
-            before: stamped,
-            after: stamped,
-            at: u64::try_from(at).unwrap(),
-            written_to: false,
-            content: content.clone(),
-        };
         // Whether it holds now, and whether it is kept as the first of two reads.
-        let taken = |by: &dyn Fn(&World)| {
+        let taken = || {
             let world = World::new(&root);
-            by(&world);
+            world.kept(&path, &there, &content);
             let seen = world.seen().clone();
             assert!(seen.files.values().all(|known| known.content.as_ref() == Some(&content)), "{seen:?}");
             assert!(seen.once.values().all(|once| once.content == content && u128::from(once.at) >= at / 1_000_000));
@@ -4169,16 +4087,11 @@ mod tests {
             assert_eq!(world.learned(), is.0 || is.1);
             is
         };
-        let by_plug_in = |world: &World| world.learn_read(std::slice::from_ref(&read)).unwrap();
-        let by_store = |world: &World| world.kept(&path, &there, &content);
-        for (stands_after, plug_in, store) in [
-            (Some(0), (true, false), (true, false)),
-            (Some(1), (true, false), (false, false)),
-            (Some(60_000), (false, false), (false, false)),
-            (None, (false, true), (false, true)),
-        ] {
+        for (stands_after, store) in
+            [(Some(0), (true, false)), (Some(1), (false, false)), (Some(60_000), (false, false)), (None, (false, true))]
+        {
             NOBODY_STANDS.set(Some(stands_after));
-            assert_eq!((taken(&by_plug_in), taken(&by_store)), (plug_in, store), "{stands_after:?}");
+            assert_eq!(taken(), store, "{stands_after:?}");
         }
         NOBODY_STANDS.set(None);
         fs::remove_dir_all(&root).unwrap();

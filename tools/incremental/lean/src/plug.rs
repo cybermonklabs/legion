@@ -760,7 +760,6 @@ fn not_done(unit: &str) -> Ran {
         complete: Complete::Unsaid,
         observed_by: None,
         took_ms: 0,
-        read: Vec::new(),
         said_at: None,
     }
 }

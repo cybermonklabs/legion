@@ -388,7 +388,6 @@ impl Names {
             complete: ran.complete,
             observed_by: ran.observed_by,
             took_ms: ran.took_ms,
-            read: ran.read,
             said_at: ran.said_at,
         })
     }
