@@ -550,10 +550,12 @@ test("Select all dismisses every row of the group in one request that names each
     await expect(bar).toContainText("2 selected");
     const restoring = nextDismiss(page);
     await bar.getByRole("button", { name: "Move to Inbox selected threads" }).click();
-    const restore = (await restoring).postDataJSON() as { restore: boolean; threads: string[] };
-    expect(Object.keys(restore).sort()).toEqual(["restore", "threads"]);
-    expect(restore.restore).toBe(true);
-    expect([...restore.threads].sort()).toEqual([firstId, secondId].sort());
+    const restore = await restoring;
+    expect(Object.keys(restore.postDataJSON())).toEqual(["items"]);
+    expect(dismissedRows(restore)).toEqual({
+      [firstId]: { dismissed: false },
+      [secondId]: { dismissed: false },
+    });
     await expect.poll(async () => dismissedThreads()).toBe(THREADS - 2);
     expect(await inboxThreads()).toBe(2);
     await pressDone(page, "inbox");
