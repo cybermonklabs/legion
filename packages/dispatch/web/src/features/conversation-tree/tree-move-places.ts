@@ -3,6 +3,8 @@ import { kindsUnder, placeAmong, underAddress } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import type { NodePlace } from "./useNodeActs";
 
+export type MoveWay = "indent" | "outdent" | "up" | "down";
+
 export interface MovePlaces {
   readonly address: string;
   readonly to: NodePlace;
@@ -20,7 +22,7 @@ export interface MoveGround {
 export function movePlaces(
   { issueKey, mayWrite, reader, tree, zoom }: MoveGround,
   row: TreeRow,
-  way: "indent" | "outdent"
+  way: MoveWay
 ): MovePlaces | string {
   const kind = row.kind;
   const writes = kind === "requirement" || kind === "check";
@@ -58,6 +60,10 @@ export function movePlaces(
   const above = at > 0 ? (siblings[at - 1] ?? null) : null;
   const back = placeIn(row.parent, above);
   if (back === undefined) return TREE_WORDS.reports.standsNowhere;
+  if (way === "up" || way === "down") {
+    const to = stepPlace(tree, row, way, siblings, placeIn);
+    return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
+  }
   if (way === "indent") {
     if (above === null) return TREE_WORDS.reports.firstUnderIt;
     const target = tree.rows.get(above);
@@ -76,4 +82,21 @@ export function movePlaces(
   if (!takes(over)) return TREE_WORDS.reports.standsNowhere;
   const to = placeIn(out, parent.id);
   return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
+}
+
+function stepPlace(
+  tree: AssembledTree,
+  row: TreeRow,
+  way: "up" | "down",
+  siblings: readonly string[],
+  placeIn: (parent: string | null, above: string | null) => NodePlace | undefined
+): NodePlace | undefined {
+  const sorted = row.parent !== null && tree.rows.get(row.parent)?.kind === "requirement";
+  const isCheck = (id: string) => tree.rows.get(id)?.kind === "check";
+  const beside = siblings.filter(
+    (id) => tree.rows.get(id)?.kind !== "answer" && (!sorted || isCheck(id) === isCheck(row.id))
+  );
+  const at = beside.indexOf(row.id);
+  if (at === -1 || (way === "up" ? at === 0 : at === beside.length - 1)) return undefined;
+  return placeIn(row.parent, way === "up" ? (beside[at - 2] ?? null) : (beside[at + 1] ?? null));
 }

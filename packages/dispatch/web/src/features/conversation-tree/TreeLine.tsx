@@ -7,6 +7,8 @@ import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
+import type { BulletAct, BulletItem } from "./TreeBulletMenu";
+import { TreeLineBullet } from "./TreeLineBullet";
 import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
 import { TreeLineLabel } from "./TreeRowLabel";
 import {
@@ -50,6 +52,9 @@ export interface LineHands {
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
   pickKind(key: string, kind: LineKind): void;
+  menuItems(key: string): readonly BulletItem[];
+  menuAct(key: string, act: BulletAct): void;
+  closeMenu(key: string): void;
 }
 
 export interface TreeLineProps {
@@ -67,6 +72,8 @@ export interface TreeLineProps {
   readonly issueKey: string;
   readonly hands: LineHands;
   readonly pickRows: readonly RefPickerRow[];
+  readonly menuItems: readonly BulletItem[];
+  readonly menuOpen: boolean;
 }
 
 function TreeLineView({
@@ -84,6 +91,8 @@ function TreeLineView({
   issueKey,
   hands,
   pickRows,
+  menuItems,
+  menuOpen,
 }: TreeLineProps): ReactNode {
   const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
   const live = chosen && !waits;
@@ -133,17 +142,14 @@ function TreeLineView({
       {...point.row}
     >
       <span className="col-start-1 row-start-1" />
-      <span
-        aria-hidden
-        className="col-start-2 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6"
-      >
+      <TreeLineBullet hands={hands} items={menuItems} line={line} open={menuOpen}>
         <span
           className={`grid size-4 place-items-center rounded-full ${point.ring}`}
           {...point.bullet}
         >
           <span className={`block size-[7px] ${BULLET[line.kind]} ${LINE_FILL[line.kind]}`} />
         </span>
-      </span>
+      </TreeLineBullet>
       <div
         // biome-ignore lint/plugin/literal-style: a field under 16 px makes a phone zoom the page when it takes the focus, so every field is 16 px below 80rem (styles.css), and the words of a row are drawn at that size there too
         className={`col-start-3 row-start-1 flex min-w-0 flex-wrap text-sm leading-prose max-xl:text-base max-xl:leading-6`}

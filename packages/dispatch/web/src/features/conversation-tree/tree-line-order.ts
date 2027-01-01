@@ -20,6 +20,23 @@ export function withOpened(lines: readonly Line[], line: Line): readonly Line[] 
   return at === -1 ? [...lines, line] : [...lines.slice(0, at), line, ...lines.slice(at)];
 }
 
+export function movedLine(
+  lines: readonly Line[],
+  key: string,
+  place: { readonly parent: string | null; readonly after: string | null }
+): readonly Line[] {
+  const line = lines.find((each) => each.key === key);
+  if (line === undefined) return lines;
+  const rest = lines
+    .filter((each) => each.key !== key)
+    .map((each) =>
+      each.after === key ? { ...each, after: line.after, parent: line.parent } : each
+    );
+  const moved: Line = { ...line, after: place.after, parent: place.parent };
+  const at = place.after === null ? -1 : rest.findIndex((each) => each.after === place.after);
+  return at === -1 ? [...rest, moved] : [...rest.slice(0, at), moved, ...rest.slice(at)];
+}
+
 export function withoutLine(lines: readonly Line[], key: string): readonly Line[] {
   const gone = lines.find((each) => each.key === key);
   if (gone === undefined) return lines;

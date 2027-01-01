@@ -20,7 +20,7 @@ import {
 import { mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
 import { waitsForItsHalf } from "./tree-cut";
-import { placedFirst, withOpened, withoutLine } from "./tree-line-order";
+import { movedLine, placedFirst, withOpened, withoutLine } from "./tree-line-order";
 import {
   afterAddress,
   asSaved,
@@ -1308,8 +1308,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     login,
     move: (key, place) => {
       const line = lineOf(key);
-      if (line === undefined || line.stored !== undefined || line.create !== undefined) return;
-      patch(key, place);
+      if (line === undefined || line.create !== undefined) return;
+      commit((before) => movedLine(before, key, place));
     },
     open: (line) =>
       commit((before) => {

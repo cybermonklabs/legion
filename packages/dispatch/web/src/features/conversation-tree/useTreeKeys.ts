@@ -1,3 +1,4 @@
+import { moveKeys } from "@legion/proof-editor/outliner-keys";
 import { useEffect, useRef } from "react";
 
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
@@ -5,6 +6,7 @@ import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { IN_ANSWER } from "./TreeAnswer";
+import type { MoveWay } from "./tree-move-places";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
@@ -20,6 +22,8 @@ export interface TreeKeys {
   readonly cut: (event: KeyboardEvent) => boolean;
   readonly unsaved: ReadonlySet<string>;
   readonly editing: false | "proposal" | "own";
+  readonly edited: string | undefined;
+  readonly mayMove: (id: string, way: MoveWay) => boolean;
   readonly enter: () => void;
   readonly folded: ReadonlySet<string>;
   readonly leave: () => void;
@@ -36,7 +40,7 @@ export interface TreeKeys {
   readonly startEdit: (row: TreeRow) => void;
   readonly toggleFold: (id: string, open?: boolean) => void;
   readonly tree: AssembledTree;
-  readonly moveRow: (id: string, way: "indent" | "outdent") => void;
+  readonly moveRow: (id: string, way: MoveWay) => void;
   readonly zoom: string | null;
   readonly zoomTo: (id: string | null) => void;
 }
@@ -160,6 +164,23 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         moveRow(selected, "outdent");
       },
     },
+    ...(["up", "down"] as const).map(
+      (way): KeyBinding => ({
+        effect: "moves nothing",
+        id: `tree-move-${way}`,
+        keys: moveKeys()[way],
+        label:
+          way === "up"
+            ? "Move the row up past the row above it"
+            : "Move the row down past the row below it",
+        palette: false,
+        run: () => {
+          const { moveRow, selected, tree } = keys();
+          if (selected === null || !tree.rows.has(selected)) return;
+          moveRow(selected, way);
+        },
+      })
+    ),
     {
       effect: "moves the reader",
       id: "tree-next-waiting",
@@ -346,6 +367,26 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
       when: () => keys().editing !== false && caretAtStart(),
     },
+    ...(["up", "down"] as const).map(
+      (way): KeyBinding => ({
+        effect: "moves nothing",
+        help: false,
+        id: `tree-move-${way}-editing`,
+        inEditable: true,
+        keys: moveKeys()[way],
+        label:
+          "Move the row whose words are being edited; where it cannot move, the key is the field's",
+        palette: false,
+        run: () => {
+          const { edited, moveRow } = keys();
+          if (edited !== undefined) moveRow(edited, way);
+        },
+        when: () => {
+          const { edited, mayMove } = keys();
+          return edited !== undefined && mayMove(edited, way);
+        },
+      })
+    ),
   ];
 }
 
