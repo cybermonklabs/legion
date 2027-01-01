@@ -478,11 +478,12 @@ func TestTheHistoricalMigrationMarksTheRowsItMakes(t *testing.T) {
 		{"session_id":"listed","title":"Listed","dir":"/work","machine_id":"m1","host":"h1","roles":[],"capabilities":["btw"],"last_seen":1700000000000,"state":"live"}
 	]', now(), now())`)
 	applyHistoricalSessions(t, database)
+	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	wantHistoricalSession(t, database, "held", "- - inside {} new")
 	if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "listed", Person: "outside"}); err != nil {
 		t.Fatalf("record a use of the listed session: %v", err)
 	}
-	wantHistoricalSession(t, database, "listed", "- - - {} seen before")
+	wantHistoricalSession(t, database, "listed", "- - outside {} seen before")
 }
 
 const liveSessionsEachLocked = `set local lock_timeout = '3s';`
@@ -578,6 +579,7 @@ func TestANewSessionIsNotMarkedOnceItHasWritten(t *testing.T) {
 	t.Parallel()
 	database := openBeforeHistoricalSessions(t)
 	applyHistoricalSessions(t, database)
+	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	use := func(person string) {
 		t.Helper()
 		if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "fresh", Person: person}); err != nil {

@@ -61,9 +61,9 @@ type SessionUse struct {
 // no person (used_without_list_by). Such a use sees the public projects, and a limited member's only those that the member
 // sees. A row that the key fill or an older build made keeps null, for no recorded use, until such a use. A credential
 // that lost its whole list is a use by its person and never one without a list.
-// Each use leaves a person, a project or a list in the row, except one by no person whose list is lost. That is how
-// dispatch_session_recorded tells it from the row that a migration made for a session of the listener's list. Such a row
-// takes the person of the first use after it, as a row that the use makes does.
+// Each use leaves a person, a project or a list in the row, except one whose list is lost and that is by no person, or by
+// another person than the row names. That is how dispatch_session_recorded tells it from the row that a migration made for
+// a session of the listener's list. Such a row takes the person of the first use after it, as a row that the use makes does.
 // The row names the only person whose credentials used the session, and nobody once another person's
 // credential, or one of no person, has, or where Dispatch held writes or an owner of the session
 // before the row.
