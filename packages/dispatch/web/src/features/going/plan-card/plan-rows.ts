@@ -716,6 +716,21 @@ export function cannotUndo(row: PlanRow): boolean {
   return row.undoable === undefined ? row.class === "send" : !row.undoable;
 }
 
+export type LastingAt = "waiting" | "done" | "kept";
+
+function delivers(row: PlanRow): boolean {
+  return (
+    row.class === "send" ||
+    (row.values ?? []).some((value) => value.in === "body" && value.name === "delivery")
+  );
+}
+
+export function lastingWords(row: PlanRow, at: LastingAt): string {
+  if (row.stays === true) return "Stays after Undo";
+  if (delivers(row)) return at === "waiting" ? "Cannot be undone once sent" : "Sent, not undone";
+  return at === "kept" ? "Not undone" : "Cannot be undone";
+}
+
 function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {
   const said = says?.trim() ?? "";
   const [first] = values.filter((value) => value.head !== true);

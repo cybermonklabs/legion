@@ -86,6 +86,9 @@
       ],
       "type": "string"
     },
+    "stays": {
+      "type": "boolean"
+    },
     "tool": {
       "type": "string"
     },

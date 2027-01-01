@@ -1288,7 +1288,7 @@ test("a comment's and a message's words are edited in the plan and go with the a
     ).toBe("Keep the handle in view.");
     expect(planRowElement(0).textContent).not.toContain("Cannot be undone");
     expect(planRowElement(1).querySelector("[data-plan-chips]")?.textContent).toBe(
-      "Cannot be undoneDelivery: Aside"
+      "Cannot be undone once sentDelivery: Aside"
     );
     const words = within(planRowElement(1)).getByRole("textbox", { name: "The message" });
     await bar.user.clear(words);
