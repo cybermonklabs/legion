@@ -84,7 +84,7 @@ func TestTheHubRefusesAnEndedOrigin(t *testing.T) {
 		requireCutInTime(t, conn, ended, old.name)
 		s.requireSessionOut(t, old, token, "after the end of its account")
 		s.awaitCutOf(t, number)
-		s.requireLogged(t, "session/"+old.name, "account_ended", "n2", number)
+		s.requireLogged(t, "session/"+old.name, "credential_retired,account_ended", "n2", number)
 		issued := at.Truncate(time.Second).Add(time.Second)
 		awaitTime(t, issued)
 		newer, newerToken := s.sessionOfFleet(t, "ses_newer_token", issued)

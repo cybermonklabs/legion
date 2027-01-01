@@ -6,17 +6,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 func TestOpenCallsOfAnEndedPodClose(t *testing.T) {
 	const endingPod, otherPod = "ending-pod", "other-pod"
-	m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: privateRow(nil, slackPerson, slackInsider)})
+	m := newSlackMachine(t, slackName, nil, nil)
 	r, streams, registry := newLossRig(t, m.Machine, m)
 	streamIn := func(pod, person string) openCall {
-		holder := m.session(t, person, privToken, privKey)
+		holder := m.session(t, person, slackName, []string{}...)
 		if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set kind = 'pod', runtime_id = $1 where operator = $2`, pod, person); err != nil {
 			t.Fatal(err)
 		}

@@ -200,7 +200,7 @@ func TestAPaneRegistrarCannotRegisterASessionAnEntryFixes(t *testing.T) {
 	f := fixedPaneFixture(t)
 	jkt := thumbprint(t, newKey(t))
 	daemon := kubernetes.Principal(daemonAccount)
-	stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, fixedSession, jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, serviceends.Origin{}, fixedSession, jkt, 1)
 	if !errors.Is(err, exchange.ErrSessionInvalid) {
 		t.Errorf("the ordinary registrar's pane registration of %s = %+v, %v; want exchange.ErrSessionInvalid", fixedSession, stored, err)
 	}

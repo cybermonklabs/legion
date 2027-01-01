@@ -443,7 +443,8 @@ either: its connections stay until their logins end, 10 minutes at most.
 - **One log line for each cut**, `broker: cut a NATS connection`, names the `server`, the number of the
   `connection` there, its `user`, the `cause` (`path_changed`, `pod_ended`,
   `account_ended`, `access_lost`, `token_revoked`, `credential_revoked`, `credential_retired` or
-  `session_moved`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
+  `session_moved`, and with a comma between them where more than one right ended at once, such as
+  `credential_retired,account_ended`), the `pending_bytes` that the server had not sent it yet, and the `outcome`. Two
   brokers can find the same connection, and then one of them logs `outcome=not_cut`, since the server no longer had it. The line
   `broker: the login that cuts NATS connections signed in` comes each time a broker has a new connection of
   its own to a server: once for each server at a start, and again every few minutes, since that login ends too.

@@ -308,7 +308,7 @@ func TestEachKindOfSessionHasTheOwnerThatItsTokensTradeFixed(t *testing.T) {
 			{otherAccount, "pane-2", `["` + otherProject + `"]`, "", "person:" + otherPerson, "named:" + otherProject + ":" + otherPerson},
 		} {
 			key, machine := newKey(t), kubernetes.Principal(row.machine)
-			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, row.session, thumbprint(t, key), 1); err != nil {
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, row.session, thumbprint(t, key), 1); err != nil {
 				t.Fatal(err)
 			}
 			trade := narrowingTrade{form: exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, row.session), key: key}
