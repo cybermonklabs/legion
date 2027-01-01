@@ -665,6 +665,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A transaction that no document hook knows hands its signals to its writer, which publishes them once the commit has returned.
   A failed or rolled-back commit publishes no room signal.
 
+- A writer of events hands them to the broker once, all of them in one call, as soon as its transaction has committed (`Publish` or `Committed`), because the broker takes that moment as their commit time.
+  A writer with work to do between the two reads `CommitReturned` right after the commit and passes that time to `PublishAt`; a write through the documents' ledger has it as `Ledger.CommittedAt`.
+  A later time makes their live deliveries look faster than they were, or leaves them untimed (`events.LiveDelivery`).
+  Each process sends its events' commit times to every process on one Postgres channel until it is told to stop: a send that the database does not answer gives its connection back late, which the shutdown would read as an answer.
+  It makes one last send once its requests have drained, before its pools close and by the exit deadline, since a drain still commits events.
+
 - A schema-dependent document write step returns all of its decisions before it changes shared state.
   `docs.UnderWriteSchema` checks the schema after the step and runs the whole step again as often as an install overtakes it, discarding each overtaken result and its staged effects.
   The runs end, because each further run needs another install that changes the schema; once the caller's context has ended, an overtaken run answers the context's error in place of another run.
@@ -795,7 +801,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A change that no single subject can make is a use case (`internal/dispatch/usecases`).
   It opens the transaction and takes the owner's lock, or runs under its caller's where the change is a part of a larger one, as the asks of a closing issue are.
-  It calls each subject and returns the events to publish; it names no table and imports no database driver.
+  It calls each subject and returns the events to publish, with the time when its own commit returned; it names no table and imports no database driver.
   The web server gives it what only a request knows: what the caller may see, and the rules of subjects that have no package yet.
 
 - An issue's close or reopen, heard on the room bus or found by the stored-state reread, makes each document process read current state; the message carries no transition identity.
@@ -1588,6 +1594,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The access log tells this deadline from a client's close by the context's cause, and an error line that a client's close skips is skipped for it too (`accesslog.ClosedByClient`, and `store.EndedByClient` where the code holds no response).
 
 - Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
+  The boundary writes that 500 and the read deadline's 503 through `internal/dispatch/apirefusal`, in the form of the request's path, because it stands outside the routes and sees no route's form.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
   The answer boundary completes the request's own access-log row after recovery and final flushing, so a cut or a failed final flush shows on that row.
   The row reads one outcome, the highest of those that happened, in this order: a recovered panic's 500, a write-deadline cut, the boundary's abort of a panic after commitment, the read deadline's 503, a client close, a plain abort (`http.ErrAbortHandler` or a failed write).
@@ -1845,7 +1852,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Where there is none, a request takes the keys of readable rows from a function that runs as the owner and applies the policy's rule before any limit (the store's README, "The policies and the look-ups").
   No statement of the server calls one yet.
 
-- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
+- A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that neither it nor `everyRouteOwnerRules` lists is refused at run time.
+  `everyRouteOwnerRules` holds the rules that any route can need, such as the one under which a text's references are written for a writer who does not see what it cites.
   A route that checks the credential of a command-bar run declares the rule for it, as the review of a plan does.
   The start of a run has a rule for the two limits on a person's runs, because a policy hides the runs of a project that the person no longer sees, and a limit that misses a run lets one more through.
   Its statement also resolves what the asker sees, so a start about a project or an issue costs a full member none of its own while every project is public.
@@ -1874,6 +1882,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A result's check can stand on the issue's parent, in another project, so its kept answer needs the caller's sight of the check's issue too.
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `KeptMembers` (`internal/dispatch/api/core/requestkit/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
+  A kept approval request of `/api/v2` is held to the rule that the next sentence gives for v1.
   A kept plan loses each reference to an issue that its caller no longer sees, and a kept approval request on v1 loses `spec_form`, which names the root of the document's tree (`keptAnswerFor`).
   A kept review of a command run's plan loses what a fresh read of the plan leaves out for its person now, and the route's own judge (`AuthorizeStoredSuccess`) cuts it after it refuses what that read refuses, in that read's order, with the one reading of the person's sight that its rows are judged by.
   It loses a hidden issue in a row's value before or after and its title, and a reason that names one says "Dispatch refused this change."
@@ -2049,6 +2058,19 @@ The four share one module, which pins their dependency versions, and one image; 
   These `/api/v1` reads hold it too: the issue list, `issues/resolve`, the issue map, and an issue's own read with its parent, its children and its blockers.
   They leave out a blocker that their reader may not read, and `eligible` of `/api/v2` still counts it.
 
+- A strategic priority belongs to no project, so every full member reads each one, and a limited member, who reads only what their projects hold, reads none.
+  An issue goes to a limited member with `advances` empty and `advances_revision` 0, since a revision would tell that the issue has had a priority (`core.WithholdPriorities`).
+  That holds while every project is public too, in each answer about an issue and in a kept answer that is repeated.
+  The lists of an issue's events and an events view empty an `issue.*` event in the same way: its `changed` still says that the priorities changed.
+  The rule `idle` of a closed pull request still says that the issue has a priority; neither says which.
+  No copy of an issue's event that goes to the hub holds the two members, whoever gets it (`outbox.unpublishedFields`), so an agent that wants an issue's priorities reads the issue with its own login.
+  The `/api/v2` issue list filters by what its reader reads, so `advances=none` keeps every issue for a limited member and any other value keeps none.
+  A limited member's write of an issue leaves the issue's own priorities as they are, whatever it names, and so does their undo of a command run.
+  The priorities that an issue takes from its parent follow the parent, also when a limited member moves the issue.
+  A plan stored while its person was a full member goes out without the priorities in what it shows once they are a limited member (`PlanBackend.ReleaseRow`, `PlanBackend.TellKeptForAPI`).
+  The ids that the plan's own arguments name stay.
+  An issue's own rank, P0 to P3, is no strategic priority, and every reader of the issue reads it.
+
 - A document write hands its parsed tree and prepared task-run metadata to version recording in the same document-serialized transaction.
   Recording parses neither the new text nor an earlier version's.
   A version's task runs continue those of the version before it alone, stored or queued by the same write; after a version with text that stores no task runs, it stores none.
@@ -2064,7 +2086,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Each such loop's wake is registered on that hub in `cmd/dispatch`'s `configureWakes`, before the hub runs, and passed to the loop, so the wiring of every loop is in one place and a test hands a loop wakes of its own.
   The delivery live hub hears its channels there too, on a goroutine that also serves the document rooms and the access checks, so its handlers only decode and keep what they heard, and never take its lock.
   A loop's own timer checks liveness at constant cost, and does not rescan or rebuild what a change source can name.
-  Two loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
+  Three loops do that work on a timer: the refresh of the search term statistics (`search.RunSearchTermStatsRefresh`), the count of the lengths of the search items (`search.RunSearchItemLengths`), and the announcer of deploys (`delivery.RunDeployFanOut`), which also looks once a minute for one that no wake named.
   The readers of the event log need a timer that does more: each process reads the newest event id every 125 ms and wakes them (`events.LogWaker`), because a NOTIFY for each event write would take one lock of the whole instance, because the readers of an event run in other processes than its writer once the roles are split, and because the rollback of a transaction that held the event horizon back sends no notification.
   Neither an append nor an insert into the search queue notifies `dispatch_events`, so only that read, and each new connection of the process's listener hub, wakes those readers, the relay of the live feeds among them.
   So the relay nominally reads an event for the open pages within 125 ms of its commit.
@@ -2804,6 +2826,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Writers that share a lock hold each other up only where one of them stands at that lock.
   A write that needs several locks has a place at each of them while it waits for one, but only for the first 10 s of its request's waits (`store.TurnLimits.Release`).
   After that it keeps its place at the busy lock alone, in memory and in Postgres, and takes the others anew once that one is free, so that one stuck issue does not stop the writes of free ones.
+  Where it needs a lock alone that others may share, it leaves Postgres's line for that lock and tries again until nobody has it, because its place there would stop all who share it.
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
   `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
@@ -4102,7 +4125,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It builds a role's topic there too (`subjectnames.RoleTopic`), under the role's own project or `_` and never under the project of the issue that the message is about, because the listener refuses a Legion role under another project and takes any other role there for a different one.
   A copy's publication id and order key stay in the old form, because two builds that write different forms of one topic can run at once, and a second form there would send a copy twice or let a later message to the role overtake an earlier one.
   A role's kept lane stays in the old form too.
-  It keeps an issue's old and project names as two names, because Dispatch publishes an issue's event under both and the stream stores both copies.
+  It keeps an issue's old and project names as two names: Dispatch publishes an issue's event once, under its project's name, and an event that an earlier build sent can have a copy recorded under each.
   A session's answers bind no recorded name: they read the rows of `event_recipients`, which hold the session's id.
   The recipients' catch-up pass reads that id off a recorded name in any of its forms (`subjectnames.SessionOfSubject`).
 
@@ -5017,6 +5040,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The transaction that takes the access away at Dispatch writes a row for the loss beside it (`access_losses`), so no loss commits without one.
   A worker of Dispatch (`internal/dispatch/access/lossnotes`) tells the broker of each row and deletes it only once the broker has said yes, so none is lost while the broker is away.
   The broker ends the tokens and the stored grants that the loss names.
+  A release that commits more than five seconds after the start of its check is checked again first (`requests.CheckLife`), and a request through the airlock that leaves more than four seconds after its own (`lastLookAfter`).
   It also turns each kept answer that shows the lost project (`project_standing`), and the one that there is no such project, into one that hides it, so nobody sees the project by it while Dispatch is away.
   An answer that shows a project, or that there is no such project, is stored only while the losses of the person and of the project are as many as before the question, so one that a loss overtook does not show the project again.
   Of a yes that a loss overtook, the broker stores only that the project exists and whether it was public, so an older answer that there is no such project, or that it is public, does not count again.
@@ -5076,6 +5100,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is finished only once every named server has said that it holds none, and by no time, so a server that is silent is told of and never taken for an empty one.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
+
+- An open call through the broker's airlock also ends within ten seconds of a loss of access: a stream, a WebSocket, a tunnel or a plain forward.
+  The proxy (`internal/cipher/proxy`) looks at the grant of each open call every 4 seconds (`watchInterval`) and gives each look 3 seconds (`watchReadBound`).
+  No look waits for an earlier one, so one that hangs hides no end from the next.
+  The first look that counts for a call comes 4 seconds after the call's own check at the latest, so what a request waits before it leaves adds nothing to the ten seconds.
+  A look goes by no answer from before a loss, so no message about the loss has to reach the process that carries the call.
+  A person on hold keeps an open call for up to about 40 seconds: Dispatch sends no note of a hold yet, so a look goes by an answer of up to 30 seconds ago.
+  With such a note, a hold will end the call within ten seconds too.
+  A look that fails ends no call, so a failover of the database cuts none.
+  A call whose grant could not be read for ten minutes ends (`lostContact`), since nobody can say any longer whether it may go on.
 
 - A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.

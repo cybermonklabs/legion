@@ -209,10 +209,8 @@ func (b *BlockIndexing) planBlockNodes(
 	}
 	for _, id := range gone {
 		for _, ask := range copies[id] {
-			b.stated.Tuples = append(b.stated.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, id), Kind: graphstore.LinkCopiedFrom,
-				ToKind: graphstore.KindAsk, ToID: ask, At: versionAt, Who: writer, Asserted: false,
-			}})
+			b.stated.Tuples = append(b.stated.Tuples, retractedLink(BlockNodeKind, blockNodeAddress(refKey, id), graphstore.LinkCopiedFrom,
+				Target{Kind: graphstore.KindAsk, ID: ask}, versionAt, writer))
 		}
 	}
 	return statement, typedTuples, nil
@@ -435,11 +433,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 		if !graphstore.AddressFits(address) || !graphstore.AddressFits(link.target.ID) {
 			continue
 		}
-		tuples = append(tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-			FromKind: fromKind, FromID: address, Kind: graphstore.WithdrawnLink(link.kind.String()),
-			ToKind: link.target.Kind, ToID: link.target.ID,
-			At: b.versionAt, Who: writer, Asserted: false,
-		}})
+		tuples = append(tuples, retractedLink(fromKind, address, graphstore.WithdrawnLink(link.kind.String()), link.target, b.versionAt, writer))
 	}
 	var cited map[Target]citedRef
 	var heldTargets map[Target]bool
@@ -595,11 +589,7 @@ func (b *BlockIndexing) rehome(link indexedLink, pair blockPair, writer model.Ac
 	if link.named {
 		heldKind, held := link.from(b.refKey)
 		_, wanted := pair.from(b.refKey)
-		stated = append(stated, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-			FromKind: heldKind, FromID: held, Kind: graphstore.WithdrawnLink(link.kind.String()),
-			ToKind: link.target.Kind, ToID: link.target.ID,
-			At: b.versionAt, Who: writer, Asserted: false,
-		}})
+		stated = append(stated, retractedLink(heldKind, held, graphstore.WithdrawnLink(link.kind.String()), link.target, b.versionAt, writer))
 		named = graphstore.AddressFits(wanted)
 	}
 	link.nodeKind, link.nodeAddress, link.named = pair.nodeKind, pair.nodeAddress, named
@@ -617,7 +607,7 @@ type blockPublication struct {
 }
 
 func blockPublications(ctx context.Context, q store.Queryer, artifactID string) (map[blockPairKey]blockPublication, error) {
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
 		select b.block_id, b.kind, b.to_kind, b.to_id, newest.legacy_source_seq, newest.source_event
 		from block_refs b
 		cross join lateral (`+graphstore.CurrentTupleRead(
@@ -652,7 +642,7 @@ type citedRef struct {
 }
 
 func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[Target]citedRef, error) {
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerWritesTextReferences, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text
 	`, artifactID)
@@ -672,6 +662,10 @@ func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[
 	return cited, rows.Err()
 }
 
+func retractedLink(fromKind, from string, kind graphstore.LinkKind, to Target, at time.Time, writer model.Actor) graphstore.UncausedTuple {
+	return graphstore.UncausedTuple{Tuple: graphstore.Tuple{FromKind: fromKind, FromID: from, Kind: kind, ToKind: to.Kind, ToID: to.ID, At: at, Who: writer}, Derived: true}
+}
+
 func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
 	fromKind, address := link.from(b.refKey)
 	return graphstore.UncausedTuple{
@@ -681,6 +675,7 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 			At: link.createdAt, Who: writer, LegacySourceSeq: link.sourceSeq, Asserted: true,
 		},
 		LegacyFromCause: b.publicationSeq == nil,
+		Derived:         true,
 	}
 }
 
@@ -710,6 +705,10 @@ const isLinkOfItsBlock = `r.block_id = p.block_id
 const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
 
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, b.queueOwnBlockRefs)
+}
+
+func (b BlockIndexing) queueOwnBlockRefs(batch *store.WriteBatch) {
 	if len(b.dropped) > 0 {
 		blockIDs, kinds, toKinds, toIDs := pairColumns(b.dropped)
 		batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
