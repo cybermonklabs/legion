@@ -1116,14 +1116,14 @@ func (p SearchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-func (p SearchParameters) countScan() (set, reset []string) {
+func (p SearchParameters) countScan(plansAfter string) (set, reset []string) {
 	switch {
 	case p.countsAuthorFirst() && p.builtin:
 		return searchAuthorCountScan, []string{searchCountWorkMemReset}
 	case p.countsAuthorFirst():
 		return searchAuthorCountScan, searchAuthorCountReset
 	case p.lists == SearchOneKeywordList:
-		set, reset = []string{searchCustomPlans}, []string{core.SearchDefaultPlans}
+		set, reset = []string{searchCustomPlans}, []string{cmp.Or(plansAfter, core.SearchDefaultPlans)}
 		if p.namesProjects() {
 			set, reset = append(set, searchCountWorkMem), append(reset, searchCountWorkMemReset)
 		}
@@ -1935,7 +1935,11 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		if err != nil {
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
-		arguments = searchBM25StatementArguments(arguments, parameters.beforeCount(read), s.Deps.SearchAddedIssues)
+		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
+		if err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
+		}
+		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 		broadened = read.broadened
 	}
 	pageStarted := clock.Now()
@@ -1953,9 +1957,6 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 		return searchPage{}, SearchEndedAt(err, bound)
 	}
 	response.Query.Broadened = broadened
-	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
-		return searchPage{}, SearchEndedAt(err, bound)
-	}
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
 }
@@ -2101,6 +2102,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		if err != nil {
 			return searchPage{}, SearchEndedAt(err, bound)
 		}
+		read.plansAfter = searchCustomPlans
+		read, err = countBM25Recorded(ctx, tx, parameters, read, outcome)
+		if err != nil {
+			return searchPage{}, SearchEndedAt(err, bound)
+		}
 	}
 	degraded := ""
 	var arguments []any
@@ -2144,7 +2150,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		}
 	}
 	if parameters.Versions == nil {
-		arguments = searchBM25StatementArguments(arguments, parameters.beforeCount(read), s.Deps.SearchAddedIssues)
+		arguments = searchBM25StatementArguments(arguments, read, s.Deps.SearchAddedIssues)
 	}
 	if meaning && queue != nil {
 		if parameters.Versions == nil {
@@ -2194,9 +2200,6 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	response.Query.Broadened = read.broadened
 	s.Hooks.AfterSearchScan(response.SearchResponse)
-	if err := countAfterPage(ctx, tx, parameters, read, &response, outcome); err != nil {
-		return searchPage{}, SearchEndedAt(err, bound)
-	}
 	if meaning && queue != nil {
 		queue.markMoved(ctx, tx)
 		for _, cause := range queue.degraded() {

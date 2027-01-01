@@ -178,7 +178,7 @@ func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (r
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
 func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
-	return parameters.countScan()
+	return parameters.countScan("")
 }
 
 type SearchParametersFieldsForTest struct {

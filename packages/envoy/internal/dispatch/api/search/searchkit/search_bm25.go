@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -802,7 +801,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read
 	if !parameters.countsAfter(read) {
 		return read, nil
 	}
-	matched, err := countMatched(ctx, tx, parameters, read.engine)
+	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline, read.plansAfter)
 	if err != nil {
 		return searchBM25Read{}, err
 	}
@@ -814,42 +813,19 @@ func (p SearchParameters) countsAfter(read searchBM25Read) bool {
 	return read.matched == nil && p.bm25Count() != ""
 }
 
-func (p SearchParameters) beforeCount(read searchBM25Read) searchBM25Read {
-	if p.countsAfter(read) {
-		read.matched = new(int64)
-	}
-	return read
-}
-
-func countAfterPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, page *searchPage, outcome func(error) string) error {
-	if parameters.Versions != nil || !parameters.countsAfter(read) {
-		return nil
+func countBM25Recorded(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, outcome func(error) string) (searchBM25Read, error) {
+	if !parameters.countsAfter(read) {
+		return read, nil
 	}
 	clock := parameters.boundClock()
 	started := clock.Now()
-	err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, 0)
-	if err == nil {
-		read, err = countBM25(ctx, tx, parameters, read)
-	}
-	ended := outcome(err)
-	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		ended = core.SearchOutcomeTimedOut
-	}
-	SearchTraceOf(ctx).recordPart(searchStepCount, clock.Now().Sub(started), ended)
-	switch {
-	case err == nil:
-		page.Total += int(min(*read.matched, searchTotalCap))
-		page.TotalCapped = *read.matched > searchTotalCap
-	case page.holdsCallersPage(parameters) && ended == core.SearchOutcomeTimedOut:
-		page.Total, page.TotalCapped = page.Reachable, true
-	default:
-		return err
-	}
-	return nil
+	read, err := countBM25(ctx, tx, parameters, read)
+	SearchTraceOf(ctx).recordPart(searchStepCount, clock.Now().Sub(started), outcome(err))
+	return read, err
 }
 
-func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine) (*int64, error) {
-	scan, reset := parameters.countScan()
+func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time, plansAfter string) (*int64, error) {
+	scan, reset := parameters.countScan(plansAfter)
 	batch := &pgx.Batch{}
 	for _, setting := range scan {
 		store.QueueExec(batch, "set the capped count's settings", setting)
@@ -862,6 +838,9 @@ func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, e
 		store.QueueExec(batch, "set the capped count's settings back", setting)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(parameters.boundClock().Now()))); err != nil {
 		return nil, err
 	}
 	return &matched, nil
@@ -1039,6 +1018,7 @@ type searchBM25Read struct {
 	matched           *int64
 	broadened         bool
 	path              string
+	plansAfter        string
 }
 
 func searchBM25CountArguments(parameters SearchParameters, engine searchEngine) []any {

@@ -32,7 +32,7 @@ export function dispatch_search() {
       "If the server enables it, live search can also add the issue when the issue itself does not match and the query has no quoted phrase, exclusion or OR. " +
       "If any of the issue's matching documents are on the page, the issue shows the matched passage of the highest-ranked one on that page instead of its title. " +
       "Ask matches show their state and any answer, with its author, time, options and text. A closed ask can show its last answer.\n\n" +
-      `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a count that stopped there or ran out of time. ` +
+      `Dispatch caps the live keyword count at ${SEARCH_TOTAL_CAP} and adds results the keyword count misses. A + marks a capped count. ` +
       "Continue with the offset in `Next page:` until that line is absent. Narrow the query or name a project to reach other matches. " +
       "Changes between pages can repeat or skip a match. " +
       "On SEARCH_BUSY or SEARCH_TIMEOUT, continue without a search result. Do not retry or reword that search. " +

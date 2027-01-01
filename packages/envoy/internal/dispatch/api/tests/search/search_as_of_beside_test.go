@@ -201,9 +201,7 @@ func (p *textsPlannedAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn,
 }
 
 func (p *textsPlannedAhead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
-	if !conn.PgConn().IsClosed() {
-		conn.PgConn().Frontend().Untrace()
-	}
+	conn.PgConn().Frontend().Untrace()
 	p.StatementCounter.TraceQueryEnd(ctx, conn, data)
 	p.mu.Lock()
 	failed := p.hooks.secondFailed
