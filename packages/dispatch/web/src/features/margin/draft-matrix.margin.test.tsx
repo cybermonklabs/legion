@@ -30,10 +30,12 @@ import {
   threadB,
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
+import { composerNameOf } from "../conversation/composer-names";
 import type { SentRequest } from "../conversation/send-request";
+import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { DetailsDrawerShell } from "../issue-page/details-drawer-fixture";
 import { type MarginFill, useFillMarginSlot, useMarginDrawer } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -85,6 +87,13 @@ const ANOTHER_ANCHOR = {
   quote: "quick brown",
 };
 
+const CELLS_ANCHOR = {
+  apart: true,
+  artifact: specArtifact.id,
+  mark_id: "m-11",
+  quote: MARK_ANCHOR.quote,
+} as const;
+
 const QUOTE_ANCHOR = { artifact: specArtifact.id, occurrence: 0, quote: MARK_ANCHOR.quote };
 
 const closedIssue: IssueDetails = { ...issue, closed_at: "2026-09-21T00:00:00Z" };
@@ -123,6 +132,9 @@ function ComposeOnMark(): ReactNode {
       </button>
       <button onClick={() => composeOn(MARK_ANCHOR)} type="button">
         Compose on the selection
+      </button>
+      <button onClick={() => composeOn(CELLS_ANCHOR)} type="button">
+        Compose on several cells
       </button>
       <button onClick={() => composeOn(QUOTE_ANCHOR)} type="button">
         Compose on the quote
@@ -444,9 +456,13 @@ const stoppedCompose = (held: Held) =>
     ? { key: marginComposeSendKey(specArtifact.id), request: request("compose") }
     : undefined;
 
-async function holdInCompose(page: Page, held: Held): Promise<HTMLElement> {
+async function holdInCompose(
+  page: Page,
+  held: Held,
+  press = "Compose on the selection"
+): Promise<HTMLElement> {
   if (held !== "stopped") {
-    await page.user.click(screen.getByRole("button", { name: "Compose on the selection" }));
+    await page.user.click(screen.getByRole("button", { name: press }));
     const field = await screen.findByRole("textbox", { name: "Comment" });
     await page.user.click(field);
     await page.user.paste(BODY);
@@ -592,6 +608,74 @@ for (const held of HELD) {
     }
   });
 }
+
+for (const { comesBack, held, name, send } of [
+  {
+    comesBack: async (page: Page) => {
+      await page.user.click(screen.getByRole("button", { name: "Open second issue" }));
+      await waitFor(() => expect(screen.queryByTestId(`margin-comment-${threadA.id}`)).toBe(null));
+      await page.user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+    },
+    held: "typed",
+    name: "document left, then back",
+    send: "Send",
+  },
+  {
+    comesBack: (page: Page) => page.reload(),
+    held: "refused",
+    name: "the page reloaded, then back",
+    send: "Retry",
+  },
+] as const) {
+  test(`${HOST} · ${name} (the margin's compose on several cells) · ${held}`, async () => {
+    const remarkMark = spyOn(ROUTE_DOCUMENTS.first, "remarkMark").mockReturnValue({
+      refused: "unplaceable",
+    });
+    const page = await openMargin(false, undefined, "route", true);
+    try {
+      await holdInCompose(page, held, "Compose on several cells");
+      await comesBack(page);
+      await screen.findByTestId(`margin-comment-${threadA.id}`);
+      await waitFor(() => expect(composeShown()).toEqual(backAtItsWords(held)));
+
+      page.createComment.mockRejectedValue(
+        new ApiError(409, { code: "ANCHOR_MISSING", error: "anchor mark is not in the document" })
+      );
+      const form = composeForm();
+      if (form === null) throw new Error("expected the compose form");
+      await page.user.click(within(form).getByRole("button", { name: send }));
+      await waitFor(() =>
+        expect(remarkMark.mock.calls).toEqual([
+          [CELLS_ANCHOR.mark_id, "comment", CELLS_ANCHOR.quote, "apart"],
+        ])
+      );
+      expect(page.createComment.mock.lastCall?.[1].anchor).toEqual({
+        artifact: CELLS_ANCHOR.artifact,
+        mark_id: CELLS_ANCHOR.mark_id,
+      });
+      expect(composeShown().text).toBe(BODY);
+    } finally {
+      page.restore();
+      remarkMark.mockRestore();
+    }
+  });
+}
+
+test(`${HOST} · another selection commented on after a refused send on several cells (the margin's compose) · refused`, async () => {
+  const page = await openMargin(false);
+  try {
+    await holdInCompose(page, "refused", "Compose on several cells");
+    await page.user.click(screen.getByRole("button", { name: "Compose on another selection" }));
+    await screen.findByText(ANOTHER_ANCHOR.quote);
+    await waitFor(() => expect(offeredOnScreen()).toBe(true));
+    const name = composerNameOf(marginComposeSendKey(specArtifact.id));
+    expect(unsentDraftsOf(page.queryClient).readAway(name, null, CELLS_ANCHOR)?.anchor).toEqual(
+      CELLS_ANCHOR
+    );
+  } finally {
+    page.restore();
+  }
+});
 
 function offeredOnScreen(): boolean {
   return screen.queryAllByRole("status").some((line) => {

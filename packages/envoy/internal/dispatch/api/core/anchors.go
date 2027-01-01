@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -57,11 +58,11 @@ func (s *Server) resolveAnchor(ctx context.Context, tx pgx.Tx, owner Owner, inpu
 		}
 	} else {
 		anchor.MarkID = *input.MarkID
-		anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID)
-		if err != nil {
+		if anchored, err = s.Deps.Docs.VerifyMark(ctx, artifact.ID, kind, anchor.MarkID); err != nil {
 			return nil, "", err
 		}
-		if err := s.Deps.Docs.JoinWrite(ctx, artifact.ID); err != nil {
+		anchored, err = s.Deps.Docs.JoinMark(ctx, artifact.ID, kind, anchor.MarkID, anchored)
+		if err != nil {
 			return nil, "", err
 		}
 	}
@@ -99,6 +100,20 @@ func AnchorTheWriteLeft(ledger *docs.Ledger, id string, anchor *model.Anchor) *m
 	left := *anchor
 	left.Quote, left.Orphaned, left.BlockID = refreshed.Quote, refreshed.Orphaned, refreshed.BlockID
 	return &left
+}
+
+func (s *Server) claimAnchorDocument(ctx context.Context, tx pgx.Tx, owner Owner, input *model.AnchorInput, kind docs.MarkKind) error {
+	if input == nil {
+		return nil
+	}
+	artifact, err := s.anchorDocument(ctx, tx, owner, input, kind)
+	if refused := (*apicode.Refused)(nil); errors.As(err, &refused) || errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return ClaimDocument(tx, artifact)
 }
 
 func quoteSnapshotBytes(value string) ([]byte, error) {

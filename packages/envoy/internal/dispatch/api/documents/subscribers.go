@@ -32,15 +32,3 @@ func (s *Server) requireProjectDocument(w http.ResponseWriter, r *http.Request, 
 	}
 	return true
 }
-
-func (s *Server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.PathDocument(w, r)
-	if !ok {
-		return
-	}
-	actor, ok := s.SubscriptionRemoverV1(w, r)
-	if !ok || !s.requireProjectDocument(w, r, artifact) {
-		return
-	}
-	s.UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
-}

@@ -1,0 +1,5 @@
+kind: Added
+body: The Dispatch Finished tab lists closed issues with their recorded plan selections, duration, attempts, failures, fixes and retrospective ratings. Steps and History link a recorded run to its agent session only when the reader can open that conversation. A Finished page or Steps tab clears its records and reads them again when the reader's access changes.
+time: 2026-12-25T05:14:39Z
+custom:
+  Issue: INFRA-3570

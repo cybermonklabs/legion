@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const uploadFilePart = "file"
@@ -488,16 +487,10 @@ func decodeUploadForm(typ reflect.Type, values map[string][]string) (any, error)
 }
 
 func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {
+	members := map[string]reflect.Type{}
+	core.EachDeclaredMember(typ, func(name string, member reflect.Type) { members[name] = member })
 	object := map[string]json.RawMessage{}
-	for index := range typ.NumField() {
-		field := typ.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if !apiform.OnWire(field) || name == "-" {
-			continue
-		}
-		if name == "" {
-			name = field.Name
-		}
+	for _, name := range slices.Sorted(maps.Keys(members)) {
 		given, ok := values[name]
 		if !ok {
 			continue
@@ -505,7 +498,7 @@ func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) 
 		if len(given) != 1 {
 			return nil, core.Errorf(apicode.InvalidBody, "the upload's field %s is given %d times; it takes one value", name, len(given))
 		}
-		member := field.Type
+		member := members[name]
 		if member.Kind() == reflect.Pointer {
 			member = member.Elem()
 		}
@@ -529,6 +522,11 @@ func undecodableRoutes(routes []core.ApiRoute) []string {
 	var faults []string
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
+		if (!route.Decoded() || route.Body.Sensitive ||
+			(route.Body.Kind != core.BodyJSONForAPI && route.Body.Kind != core.BodyStateUnionForAPI && route.Body.Kind != core.BodyKindUnionForAPI)) &&
+			core.AddressesSessions(route.Body) {
+			faults = append(faults, name+": its Body implements routing.SessionAddressing, which requires a non-sensitive JSON body decoded before the authority gate")
+		}
 		switch {
 		case route.Decoded():
 			decoder, err := newV2Decoder(route)

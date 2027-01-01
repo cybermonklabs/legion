@@ -16,9 +16,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -445,9 +442,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 
 func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[string]any) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, patch, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("patch %s %v: status = %d, body = %s", key, patch, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, key, patch, "alice")
 }
 
 func prNaming(n int, merged time.Time, issue string) delivery.DeliveryPullRequest {
@@ -708,14 +703,10 @@ func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 			created = testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Production is down", "priority": 0})
 		}},
 		{"a P0 claimed", func() {
-			if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+created+"/claim", map[string]any{}, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("claim: status = %d, body = %s", response.Code, response.Body.String())
-			}
+			apitest.ClaimIssue(t, rig.Handler, created, map[string]any{}, "alice")
 		}},
 		{"a claimed P0 released", func() {
-			if response := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/issues/"+created+"/claim", nil, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("release: status = %d, body = %s", response.Code, response.Body.String())
-			}
+			apitest.ReleaseIssueClaim(t, rig.Handler, created, nil, "alice")
 		}},
 		{"a P0 closed", func() { patchHubIssue(t, rig.Handler, created, map[string]any{"status": "done"}) }},
 		{"a P1 raised to P0", func() { patchHubIssue(t, rig.Handler, seed, map[string]any{"priority": 0}) }},
@@ -1774,38 +1765,16 @@ func TestALongReconcileErrorReachesThePageWhole(t *testing.T) {
 	})
 }
 
-func listenWithNoRights(t *testing.T, database *store.Store, channel string) *pgx.Conn {
-	t.Helper()
-	ctx := testwait.Context(t)
-	role, password := "listener_"+strings.ReplaceAll(uuid.NewString(), "-", ""), uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
-		t.Fatalf("create the listening login (this test needs a role that may create roles): %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
-			t.Errorf("drop the listening login: %v", err)
-		}
-	})
-	config := database.Pool.Config().ConnConfig.Copy()
-	config.User, config.Password = role, password
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect the listening login: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
-		t.Fatalf("listen on %s: %v", channel, err)
-	}
-	return conn
-}
-
 func TestALoginThatListensHearsNoReconcileErrorAndThePageShowsItWhole(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := testserver.NewHubRig(t, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	pool := rig.Database.Pool
-	login := listenWithNoRights(t, rig.Database, "delivery_freshness")
+	login := storetest.LoginWithNoRights(t, rig.Database)
+	if _, err := login.Exec(ctx, "listen delivery_freshness"); err != nil {
+		t.Fatalf("listen on delivery_freshness: %v", err)
+	}
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
 	conn.Snapshot(t, "m")
@@ -2284,11 +2253,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	rig.Clock.Advance(core.ViewQuietForTest)
 	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, held, conn.Delta(t, "b"), "")
 
-	patched := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/INFRA-4",
-		map[string]any{"title": "The reviewer's child"}, "alice")
-	if patched.Code != http.StatusOK {
-		t.Fatalf("retitle the card's issue: status=%d body=%s", patched.Code, patched.Body.String())
-	}
+	apitest.ChangeIssue(t, rig.Handler, "INFRA-4", map[string]any{"title": "The reviewer's child"}, "alice")
 	rig.PassQuiet(t)
 	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, held, conn.EventDelta(t, rig.Database, "b"), "")
 	if !strings.Contains(string(held), "The reviewer's child") {

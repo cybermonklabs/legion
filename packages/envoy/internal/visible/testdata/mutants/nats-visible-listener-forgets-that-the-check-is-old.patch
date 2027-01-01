@@ -1,0 +1,14 @@
+# nats-visible-listener-forgets-that-the-check-is-old: the listener does not say that the project check is too old.
+# package: ./cmd/listener/
+# must fail: TestThePrivateFrameVerdict
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -41,7 +41,7 @@
+ func privateReader(sessionID string, held mailAccess) visible.Reader {
+ 	return visible.Reader{
+ 		Session: sessionID, Projects: held.receives, RightsKnown: held.known, Member: visible.FullMember, ScopeOpensMail: true,
+-		TokenProjects: held.named, CheckTooOld: held.stale, NoToken: held.noToken,
++		TokenProjects: held.named, NoToken: held.noToken,
+ 	}
+ }
+ 

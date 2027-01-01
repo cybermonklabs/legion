@@ -18,20 +18,20 @@ import (
 func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		form   core.RefusalForm
-		broker bool
-		marked bool
+		name    string
+		problem bool
+		broker  bool
+		marked  bool
 	}{
-		{"plain-v2", core.RefusalPlain, false, false},
-		{"problem-v2", core.RefusalProblem, false, true},
-		{"plain-broker-v2", core.RefusalPlain, true, true},
+		{"plain-v2", false, false, false},
+		{"problem-v2", true, false, true},
+		{"plain-broker-v2", false, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 			pattern := "/api/v2/marker-" + row.name
 			route := api.V1RouteForTest(served, testserver.KeyedRigRoute(pattern))
-			route.Version, route.RefusalForm = core.ApiV2ForTest, row.form
+			route.Version, route.Columns = core.ApiV2ForTest, row.problem
 			if row.broker {
 				route.Refusals = []apicode.Refusal{core.BrokerUnconfiguredRefusalForTest}
 			}
@@ -62,8 +62,8 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			if _, disclosed := repeat.Header()[api.StoredOwnRefusalForTest]; disclosed {
 				t.Error("the private marker reached the replay's response headers")
 			}
-			if row.form == core.RefusalPlain && !row.broker {
-				route.RefusalForm = core.RefusalProblem
+			if !row.problem && !row.broker {
+				route.Columns = true
 				converted := apitest.KeyedRequest(t, mux, http.MethodPost, pattern, map[string]any{}, "alice", row.name)
 				if converted.Code != first.Code || converted.Header().Get("Content-Type") != apirefusal.ProblemContentType {
 					t.Fatalf("a later problem-form route replayed %d %s %s, want the earlier refusal converted to a problem", converted.Code, converted.Header().Get("Content-Type"), converted.Body)

@@ -276,7 +276,7 @@ type keepsLink struct {
 	launcher *keepsLauncher
 }
 
-func (k *keepsLink) SendReport(ctx context.Context, file json.RawMessage) (int, string, error) {
+func (k *keepsLink) SendReport(ctx context.Context, _ string, file json.RawMessage) (int, string, error) {
 	k.launcher.tries.Add(1)
 	runs := k.launcher.runs.current()
 	if runs == nil {

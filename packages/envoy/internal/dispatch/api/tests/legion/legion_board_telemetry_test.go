@@ -791,10 +791,10 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 
 	mark := hub.Mark()
 	testserver.SeedMember(t, rig.Database, hub.Deps, bobLogin, "restricted", "")
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/INFRA/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/INFRA/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove INFRA's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
-	hub.WaitFor(t, mark, "the hub to route the removal of INFRA's daemon", notified(legion.StateChannel, "INFRA"))
+	hub.WaitFor(t, mark, "the hub to route the removal of INFRA's daemon", notified(legion.StateChannel, ""))
 	hub.PassQuiet(t)
 	bob.Refusal(t, "board", "PROJECT_NOT_FOUND")
 	alice.Refusal(t, "board", "LEGION_NOT_CONFIGURED")
@@ -803,7 +803,7 @@ func TestALiveBoardsReaderWhoLostItsProjectIsNotToldThatItsDaemonIsGone(t *testi
 	mark = hub.Mark()
 	apitest.SeedLegionObservation(t, rig.Database, "INFRA", "INFRA-4", legion.FieldPhase, `"reviewing"`, clock.Now())
 	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
-	hub.WaitFor(t, mark, "the hub to route the naming of INFRA's daemon", notified(legion.StateChannel, "INFRA"))
+	hub.WaitFor(t, mark, "the hub to route the naming of INFRA's daemon", notified(legion.StateChannel, ""))
 	hub.PassQuiet(t)
 	alice.Delta(t, "board")
 	hub.Settle(t)

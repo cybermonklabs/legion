@@ -3,7 +3,12 @@ import { postDeletion } from "../refs/post-marks";
 import { ownWords } from "../threads/quote-reply";
 import { SendStoppedError } from "../writes/keyed-write";
 import type { ComposerKind, ReplyListing, ReplyParent, ReplyTarget } from "./composer-model";
-import { COMPOSER_WORDS, type ComposerWords, DISCARD_DRAFT_LABEL } from "./composer-words";
+import {
+  COMPOSER_WORDS,
+  type ComposerWords,
+  DISCARD_DRAFT_LABEL,
+  OFFER_REFUSAL,
+} from "./composer-words";
 import {
   addressWords,
   commandWithoutTextRefusal,
@@ -102,7 +107,7 @@ export function resolveSubmitReason(
     deletedReply ??
     elsewhereReason ??
     (changed === undefined ? undefined : refusalWords.editChanged) ??
-    (offered === undefined ? undefined : "Use your draft or discard it before you send.") ??
+    (offered === undefined ? undefined : OFFER_REFUSAL) ??
     preparedRefusal ??
     (awaitingSeed ? undefined : draftRefusal(kind, body, replacement, outbound, refusalWords))
   );

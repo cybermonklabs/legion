@@ -285,7 +285,7 @@ function pointerOnCellText(event: MouseEvent): boolean {
   return false;
 }
 
-export const proofTableEditingPlugin = (quoteText: boolean) =>
+export const proofTableEditingPlugin = (selectsWords?: (view: EditorView) => boolean) =>
   $prose(() => {
     const tables = tableEditing({ allowTableNodeSelection: ALLOW_TABLE_NODE_SELECTION });
     const keyDown = tables.spec.props?.handleKeyDown;
@@ -295,13 +295,13 @@ export const proofTableEditingPlugin = (quoteText: boolean) =>
       ...tables.spec,
       props: {
         ...tables.spec.props,
-        handleDOMEvents: quoteText
+        handleDOMEvents: selectsWords
           ? {
               ...tableEvents,
               mousedown(view, event) {
                 textStart = null;
                 if (
-                  !view.editable &&
+                  selectsWords(view) &&
                   event.button === 0 &&
                   !event.shiftKey &&
                   !event.ctrlKey &&

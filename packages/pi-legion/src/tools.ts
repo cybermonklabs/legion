@@ -735,6 +735,7 @@ export function createLegionTool(deps: {
   readonly branchHead: PhaseOpRuntime["branchHead"];
   readonly dispatch: (sessionID?: string) => Promise<DispatchClient | undefined>;
   readonly tellAgent?: NonNullable<PhaseOpRuntime["tellAgent"]>;
+  readonly publishWait?: PhaseOpRuntime["publishWait"];
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
   const {
@@ -763,10 +764,13 @@ export function createLegionTool(deps: {
         PHASE_OP_SENTENCES.reportDefect +
         PHASE_OP_SENTENCES.readBuild +
         "### Architect operations\n\n" +
-        "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. Copy the ID from `report_defect`. " +
+        "- `withdraw_defect (issue, defect, reason)`: Withdraw a defect on an issue you own. " +
+        "Copy the ID from `report_defect`. Legion records some reasons itself, such as one for an unmerged task commit, and gives no ID for them: " +
+        "call `withdraw_defect` with an ID the issue does not hold, such as `list`. The `DEFECT_NOT_FOUND` refusal names the ID and kind of each open defect, and changes nothing. " +
         "Give a brief reason without a decision block. On `DEFECT_REASON_TOO_LONG`, shorten the reason and retry. " +
         "For a failed check, change the Verification document and obtain approval instead. " +
-        "If the defect records an unmerged task commit, it needs proof that a merge contains that commit. " +
+        "If the defect records an unmerged task commit, you can withdraw it only when Dispatch shows each pull request of that commit closed without a merge, " +
+        "and shows the commit of each other open or merged pull request of the issue. Otherwise merge that commit. " +
         "An ordinary defect already carried by a merged change cannot be withdrawn. " +
         "Ask the person who requested new work to mark the issue done if that request should end without a pull request. " +
         "A successful withdrawal returns the defect ID and `withdrawn` state.\n" +
@@ -829,7 +833,7 @@ export function createLegionTool(deps: {
         "For a plan with ordered steps, registering the version in force again adds you to the list of agents who registered it. " +
         "On `PLAN_STALE_GENERATION`, read the new run before registering the plan again. " +
         "Legion refuses registrations for a closed tree whose record is still present. " +
-        "If the issue's experiment group is `default` or `owner-alone`, change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other change with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
+        "If the issue's newest plan records experiment group `default` or `owner-alone`, register only a version for the same run that matches it in all but the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. Legion answers any other version with `PLAN_REFUSED`, and repeating it changes nothing.\n" +
         "- `take_task (issue, task)`: As the current architect, take one ready task on another issue for your team. " +
         "Give the source issue and the original task key or slug. Use `@plan` to take work on its plan. " +
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
@@ -872,12 +876,12 @@ export function createLegionTool(deps: {
         "The child stays open for verified close. You can return a child parked by your session to `todo` if it can run and the parent is unchanged. " +
         "To request verified close for a child you own, use `close_root`.\n" +
         "  - If the child has unfinished work you need to cancel, use the current parent's proven session. " +
-        "Read the child's `last_seq` with `dispatch api --path /api/v1/issues/<child>`. " +
+        "Read the child's `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. " +
         "Send `dispatch api --method POST --path /api/v2/issues/<child>/close --body-file <file>`. " +
         "Give the JSON body a new UUID `request_id`, the `last_seq` as `expected_revision`, and a nonblank `reason`. " +
         "Dispatch records a cancellation when it finds unfinished work and no open child. " +
         "Cancellation leaves the child's tasks in the plan and supplies no delivery or passing result.\n" +
-        "  - To fold a child, read its `last_seq` with `dispatch api --path /api/v1/issues/<child>`. From the current parent's proven session run " +
+        "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
@@ -887,9 +891,9 @@ export function createLegionTool(deps: {
         "  - For an administrative close, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
-        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro and a merged child's production check. " +
-        "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
-        "- Say why in a Dispatch comment on the child. Leave children already at `done` unchanged, because a move out of `done` ends an open production check.\n" +
+        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
+        "The notice to the retro worker ends its phase work and tells it that the retro follows.\n" +
+        "- Say why in a Dispatch comment on the child. Leave children already at `done` unchanged.\n" +
         "- Read the child with `dispatch read --issue <KEY>` to confirm its status. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
         "For a child Legion never recorded, use Dispatch: `done` and `icebox` stop it holding the parent. `backlog` and `triage` do not. " +
         "If a child cannot finish or take one of these moves, ask a person and wait for the answer before accepting or closing.\n" +
@@ -907,7 +911,7 @@ export function createLegionTool(deps: {
         "- Use the ranked Dispatch issue board as your work list. Read the relevant issues and plans directly. " +
         "Use the `person-request` label to find open board requests from people, not as a list of all work.\n" +
         "- Change an issue's status in Dispatch with `dispatch issue-update --issue <KEY> --status <STATUS>`. " +
-        "For a conditional write, read `last_seq` with `dispatch api --path /api/v1/issues/<KEY>` and pass `--expected-sequence <last_seq>`. " +
+        "For a conditional write, read `last_seq` with `dispatch api --path '/api/v2/issues/<KEY>?exclude=artifacts'` and pass `--expected-sequence <last_seq>`. " +
         "A new root is eligible for admission only when it is `todo` and has the `legion` label. " +
         "For backlog or icebox, follow the controller's role and deployment instructions and cite the reason on the issue. " +
         "When Dispatch accepts your `done`, `backlog`, `icebox` or `triage` write, Legion applies the exit and drops the issue's queued status writes. " +
@@ -1035,6 +1039,7 @@ export function createLegionTool(deps: {
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.tellAgent === undefined ? {} : { tellAgent: deps.tellAgent }),
+              publishWait: deps.publishWait,
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
             parameters

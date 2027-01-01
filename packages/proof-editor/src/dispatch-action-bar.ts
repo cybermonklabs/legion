@@ -3,14 +3,14 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
-import { comment, deleteMark, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
+import { createCellsApartNotice } from "./cells-apart-notice";
 import { pressOnDefinedWords, selectionToDefine } from "./define-press";
 import type { MarkAction, SelectionBarActionKind } from "./dispatch-marks";
-import { createAskMark, removeAskMark } from "./dispatch-marks";
 import { createFrameRead } from "./frame-read";
 import { coordsOutsideFolds } from "./outliner-folds";
 import { activateQuoteTouch, documentQuoteRange } from "./quote-selection";
-import { placementOf } from "./record-mark-retype";
+import { createRecordMark, placementOf, removeRecordMark } from "./record-mark-retype";
+import { oneRun, quoteOf, selectedText, severalCells, type TextRanges } from "./selected-text";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
 const MARGIN = 12;
@@ -33,25 +33,26 @@ function getSelectionRange(view: EditorView): MarkRange | null {
   return { from, to };
 }
 
-function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkRange {
-  if (!range) return false;
-  return range.from >= 0 && range.to > range.from && range.to <= view.state.doc.content.size;
+function isRangeValid(view: EditorView, ranges: TextRanges | null): ranges is TextRanges {
+  if (!ranges) return false;
+  const { size } = view.state.doc.content;
+  return ranges.every(({ from, to }) => from >= 0 && to > from && to <= size);
 }
 
-function getAnchorBox(view: EditorView, range: MarkRange) {
-  const from = coordsOutsideFolds(view, range.from);
-  const to = coordsOutsideFolds(view, range.to);
+function getAnchorBox(view: EditorView, ranges: TextRanges) {
+  const ends = ranges.flatMap(({ from, to }) => [from, to]);
+  const boxes = ends.map((end) => coordsOutsideFolds(view, end));
   return {
-    top: Math.min(from.top, to.top),
-    bottom: Math.max(from.bottom, to.bottom),
-    left: Math.min(from.left, to.left),
-    right: Math.max(from.right, to.right),
+    top: Math.min(...boxes.map((box) => box.top)),
+    bottom: Math.max(...boxes.map((box) => box.bottom)),
+    left: Math.min(...boxes.map((box) => box.left)),
+    right: Math.max(...boxes.map((box) => box.right)),
   };
 }
 
-export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange | Range): void {
+export function positionBar(bar: HTMLElement, view: EditorView, range: TextRanges | Range): void {
   try {
-    const quoted = !("from" in range);
+    const quoted = "getBoundingClientRect" in range;
     const anchorBox = quoted ? range.getBoundingClientRect() : getAnchorBox(view, range);
     if (typeof bar.getBoundingClientRect !== "function") return;
     if (typeof view.dom.getBoundingClientRect !== "function") return;
@@ -131,16 +132,17 @@ function placeTouchBar(bar: HTMLElement): void {
 const controllers = new WeakMap<EditorView, ActionBarController>();
 const accesses = new WeakMap<EditorView, ProofEditorAccess>();
 
-function accessOf(view: EditorView): ProofEditorAccess {
+export function accessOf(view: EditorView): ProofEditorAccess {
   if (view.editable) return "edit";
   return accesses.get(view) === "comment" ? "comment" : "read";
 }
 
-function holdsText(view: EditorView, range: MarkRange): boolean {
-  return view.state.doc.textBetween(range.from, range.to, "", "").trim() !== "";
+function holdsText(view: EditorView, ranges: TextRanges): boolean {
+  const { doc } = view.state;
+  return ranges.some(({ from, to }) => doc.textBetween(from, to, "", "").trim() !== "");
 }
 
-function offersActions(view: EditorView, range: MarkRange, defines: boolean): boolean {
+function offersActions(view: EditorView, range: TextRanges, defines: boolean): boolean {
   const access = accessOf(view);
   if (access === "edit") return true;
   return (access === "comment" || defines) && holdsText(view, range);
@@ -153,7 +155,7 @@ function sameRange(left: MarkRange | null, right: MarkRange | null): boolean {
 class ActionBarController {
   private view: EditorView;
   private readonly bar: HTMLDivElement;
-  private lastRange: MarkRange | null = null;
+  private lastRange: TextRanges | null = null;
   private readonly options: ActionBarOptions;
   private readonly defines: boolean;
   private lastPointerType: string | null = null;
@@ -164,6 +166,8 @@ class ActionBarController {
   private selectionSettleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly editButtons: HTMLButtonElement[] = [];
   private commentButton: HTMLButtonElement | undefined;
+  private suggestButton: HTMLButtonElement | undefined;
+  private readonly cellsApart: ReturnType<typeof createCellsApartNotice>;
   private quoteButton: HTMLButtonElement | undefined;
   private quoteShortcut: HTMLElement | undefined;
   private lastQuote: Range | undefined;
@@ -187,7 +191,7 @@ class ActionBarController {
       this.update(this.view);
       return;
     }
-    const range = getSelectionRange(this.view);
+    const range = selectedText(this.view.state);
     if (!this.isTouchSelection()) {
       if (range) this.lastRange = range;
       return;
@@ -249,6 +253,7 @@ class ActionBarController {
     this.bar = document.createElement("div");
     this.bar.className = "dispatch-action-bar";
     this.bar.style.display = "none";
+    this.cellsApart = createCellsApartNotice(this.bar);
     this.bar.addEventListener("pointerdown", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -294,18 +299,20 @@ class ActionBarController {
   update(view: EditorView): void {
     this.view = view;
     const access = accessOf(view);
-    const range = getSelectionRange(view);
+    const range = selectedText(view.state);
     const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
     const offersMarks = range !== null && offersActions(view, range, this.defines);
     for (const button of this.editButtons) button.hidden = !offersMarks || access !== "edit";
     if (this.commentButton) this.commentButton.hidden = !offersMarks || access === "read";
+    if (this.suggestButton) this.suggestButton.hidden ||= severalCells(view.state);
     if (this.quoteButton && this.quoteShortcut) {
       this.quoteButton.hidden = quote === undefined;
       this.quoteShortcut.hidden = view.editable;
       if (view.editable) this.quoteButton.removeAttribute("aria-keyshortcuts");
       else this.quoteButton.setAttribute("aria-keyshortcuts", "q");
     }
-    if (!sameRange(range, this.definedRange)) this.definedRange = null;
+    this.cellsApart.keepOnlyFor(access === "comment" ? view.state.selection : null);
+    if (!sameRange(getSelectionRange(view), this.definedRange)) this.definedRange = null;
     this.lastRange = range;
     this.lastQuote = quote;
     if (this.definedRange || this.lostFocus() || (!offersMarks && quote === undefined)) {
@@ -382,12 +389,14 @@ class ActionBarController {
     this.bar.style.display = "none";
   }
 
-  act(kind: BarActionKind, range: MarkRange | null): boolean {
+  act(kind: BarActionKind, range: TextRanges | null): boolean {
     if (!isRangeValid(this.view, range)) return false;
+    if (kind === "suggest" && severalCells(this.view.state)) return false;
     if (kind === "define") {
       const onDefine = this.options.onDefine;
-      if (!onDefine || !holdsText(this.view, range)) return false;
-      this.definedRange = range;
+      const defined = getSelectionRange(this.view);
+      if (!onDefine || !defined || !holdsText(this.view, [defined])) return false;
+      this.definedRange = defined;
       this.hideBar();
       onDefine();
       return true;
@@ -399,7 +408,13 @@ class ActionBarController {
     if (kind !== "comment" || accessOf(this.view) !== "comment" || !holdsText(this.view, range)) {
       return false;
     }
-    void this.reportQuoteComment(range);
+    const run = oneRun(this.view.state.doc, range);
+    if (run) {
+      void this.reportQuoteComment(run);
+    } else {
+      this.cellsApart.show(this.view.state.selection);
+      this.positionRead.schedule();
+    }
     return true;
   }
 
@@ -411,21 +426,10 @@ class ActionBarController {
     }
   }
 
-  private async runAction(kind: SelectionBarActionKind, range: MarkRange): Promise<void> {
-    const quote = this.view.state.doc.textBetween(range.from, range.to, "\n", "\n");
-    let markId: string;
-
-    if (kind === "comment") {
-      markId = comment(this.view, quote, this.options.by, "", range).id;
-    } else if (kind === "suggest") {
-      const mark = suggestReplace(this.view, quote, this.options.by, "", range);
-      if (!mark) return;
-      markId = mark.id;
-    } else {
-      const created = createAskMark(this.view, range, this.options.by);
-      if (!created) return;
-      markId = created.id;
-    }
+  private async runAction(kind: SelectionBarActionKind, range: TextRanges): Promise<void> {
+    const quote = quoteOf(this.view.state.doc, range);
+    const markId = createRecordMark(this.view, kind, range, quote, this.options.by);
+    if (markId === null) return;
 
     const onMarkAction = this.options.onMarkAction;
     if (!onMarkAction) return;
@@ -434,15 +438,14 @@ class ActionBarController {
       kind,
       markId,
       quote,
-      from: range.from,
-      to: range.to,
+      from: range[0].from,
+      to: range[range.length - 1].to,
       placement: placementOf(this.view.state.doc, range, quote),
     };
     try {
       await onMarkAction(action);
     } catch (error) {
-      if (kind === "ask") removeAskMark(this.view, markId);
-      else deleteMark(this.view, markId);
+      removeRecordMark(this.view, markId);
       console.warn(
         `[@sjawhar/proof-editor] onMarkAction(${kind}) rejected; removed the local mark`,
         error
@@ -468,7 +471,7 @@ class ActionBarController {
                 action,
                 isRangeValid(this.view, this.lastRange)
                   ? this.lastRange
-                  : getSelectionRange(this.view)
+                  : selectedText(this.view.state)
               );
             }
       );
@@ -477,7 +480,8 @@ class ActionBarController {
 
     this.commentButton = makeButton("Comment", "comment");
     this.bar.appendChild(this.commentButton);
-    this.editButtons.push(makeButton("Suggest", "suggest"), makeButton("Ask", "ask"));
+    this.suggestButton = makeButton("Suggest", "suggest");
+    this.editButtons.push(this.suggestButton, makeButton("Ask", "ask"));
     for (const button of this.editButtons) this.bar.appendChild(button);
     if (this.defines) this.bar.appendChild(makeButton("Define", "define"));
     const quote = this.options.onQuoteReply;
@@ -508,11 +512,12 @@ class ActionBarController {
 }
 
 export function commentOnSelection(view: EditorView): boolean {
-  return controllers.get(view)?.act("comment", getSelectionRange(view)) ?? false;
+  return controllers.get(view)?.act("comment", selectedText(view.state)) ?? false;
 }
 
 export function defineSelection(view: EditorView): boolean {
-  return controllers.get(view)?.act("define", selectionToDefine(view)) ?? false;
+  const range = selectionToDefine(view);
+  return controllers.get(view)?.act("define", range && [range]) ?? false;
 }
 
 export function setAccess(view: EditorView, access: ProofEditorAccess): void {

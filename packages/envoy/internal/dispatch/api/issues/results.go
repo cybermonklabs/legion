@@ -75,7 +75,7 @@ type checkResultDryRun struct {
 type resultRequest struct {
 	issueKey       string
 	input          core.ResultWrite
-	callerProject  string
+	callerProject  core.ProjectTie
 	actor          model.Actor
 	check          ResolvedCheck
 	repo           *string
@@ -108,7 +108,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if request.input.CarriedFrom == nil {
+	// The read is of the check issue's pull requests, which can be an ancestor's: ask that issue
+	// whether its pull requests come only from events.
+	if request.input.CarriedFrom == nil && !s.RunsTaskWorkflow(r.Context(), request.check.IssueKey) {
 		readThrough := request.repo
 		if written.result.CommitRepo != nil {
 			readThrough = written.result.CommitRepo
@@ -116,6 +118,9 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
 	s.Publish(r.Context(), written.event)
+	if written.result.Verdict == "fail" && written.check.Attributes.When == core.CheckWhenAfterMerge {
+		s.SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
+	}
 	s.StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
 	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{
@@ -124,6 +129,21 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		RoleNotice:   notice,
 		RoleNotTaken: notTaken,
 	})
+}
+
+// RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
+// only from GitHub's pull_request events: a result for a check of that issue reads no pull request
+// from GitHub. Where the answer cannot be read, it reads none either.
+func (s *Server) RunsTaskWorkflow(ctx context.Context, issue string) bool {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return false
+	}
+	runs, err := core.RunsTaskWorkflow(ctx, s.Deps.Store.Pool, issue)
+	if err != nil {
+		slog.Warn("dispatch: read whether a result's issue runs as tasks", "issue", issue, "error", err)
+		return true
+	}
+	return runs
 }
 
 func (s *Server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
@@ -195,7 +215,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if request.input.CarriedFrom != nil {
-		if _, err := s.PrepareResultCarry(r.Context(), pool, request.check, &request.input); err != nil {
+		if _, err := s.PrepareResultCarry(r.Context(), pool, request.issueKey, request.actor, request.check, &request.input); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -259,7 +279,7 @@ func (s *Server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		return refused(err)
 	}
@@ -317,8 +337,8 @@ func (s *Server) ResultCheckRepository(ctx context.Context, q core.Queryer, chec
 }
 
 // refuseUncoveredCheck asks, for a result on a check of the issue checkIssue, whether the
-func RefuseUncoveredCheck(ctx context.Context, q core.Queryer, caller, checkIssue, check string) error {
-	if caller == "" {
+func RefuseUncoveredCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, check string) error {
+	if !caller.Tied() {
 		return nil
 	}
 	project, private, err := core.CheckIssueProject(ctx, q, caller, checkIssue)
@@ -339,7 +359,7 @@ func freshResultViewer(ctx context.Context, q core.Queryer) (context.Context, er
 	return readCtx, err
 }
 
-func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, project string, private bool, value string) error {
+func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller core.ProjectTie, project string, private bool, value string) error {
 	readCtx, err := freshResultViewer(ctx, q)
 	if err != nil {
 		return err
@@ -350,7 +370,7 @@ func refuseHiddenResultProject(ctx context.Context, q core.Queryer, caller, proj
 	return nil
 }
 
-func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller, checkIssue, value string) error {
+func RefuseHiddenResultCheck(ctx context.Context, q core.Queryer, caller core.ProjectTie, checkIssue, value string) error {
 	project, private, err := core.IssueProject(ctx, q, checkIssue)
 	if err != nil {
 		return err
@@ -473,7 +493,7 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 }
 
 func (s *Server) recordResultUnderOwnerLocks(
-	ctx context.Context, issueKey, callerProject string, check CheckBlockRef, resolved checkResolution,
+	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
 	input core.ResultWrite, actor model.Actor,
 ) (recordedCheckResult, error) {
 	tx, err := s.Begin(ctx)
@@ -520,7 +540,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}
 	current := ResolvedCheck{CheckBlockRef: check, checkResolution: resolved}
 	if input.CarriedFrom != nil {
-		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, current, &input)
+		resolved.commitRepo, err = s.PrepareResultCarry(ctx, tx, issueKey, actor, current, &input)
 	} else {
 		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
 	}
@@ -540,6 +560,10 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
+	attemptID, err := checkResultAttempt(ctx, tx, check, input.RequestID)
+	if err != nil {
+		return recordedCheckResult{}, err
+	}
 	result := displaymodel.CheckResult{
 		ID: uuid.NewString(), IssueKey: issueKey, CheckIssueKey: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID,
@@ -552,11 +576,13 @@ func (s *Server) recordResultUnderOwnerLocks(
 		Failed: input.Failed, Skipped: input.Skipped, Excluded: input.Excluded,
 		Verdict: input.Verdict, Screenshots: core.NonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
+		RequestID: input.RequestID, AttemptID: attemptID, Ran: input.Ran,
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event(actor), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
+		RequestID: result.RequestID, AttemptID: result.AttemptID, Ran: result.Ran,
 	}))
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -576,6 +602,20 @@ func (s *Server) recordResultUnderOwnerLocks(
 		check:  ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
 		role:   role,
 	}, nil
+}
+
+func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, request string) (string, error) {
+	if request == "" {
+		return "", nil
+	}
+	var before int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from check_results
+		where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
+	`, check.ArtifactID, check.BlockID, request).Scan(&before); err != nil {
+		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
+	}
+	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, before+1), nil
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
@@ -600,11 +640,17 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
+	exclude := query["exclude"]
+	if len(exclude) > 0 && (len(exclude) != 1 || exclude[0] != "results" || len(standing) != 0 || len(check) != 0) {
+		core.WriteError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
+		return
+	}
 	view := core.ResultsView{
-		Standing:      len(standing) == 1,
-		NoComparisons: len(comparisons) == 1,
-		Check:         query.Get("check"),
-		QueueWriters:  true,
+		Standing:       len(standing) == 1,
+		NoComparisons:  len(comparisons) == 1,
+		Check:          query.Get("check"),
+		ExcludeResults: len(exclude) == 1,
+		QueueWriters:   true,
 	}
 	if at != core.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,

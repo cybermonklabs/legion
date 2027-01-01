@@ -16,6 +16,14 @@ function rows(view: EditorView): string[][] {
   );
 }
 
+function offered(view: EditorView): (string | null)[] {
+  const bar = view.dom.parentElement?.querySelector<HTMLElement>(".dispatch-action-bar");
+  if (bar == null || bar.style.display === "none") return [];
+  return [...bar.querySelectorAll("button")]
+    .filter((button) => !button.hidden)
+    .map((button) => button.textContent);
+}
+
 function dragDownTheFirstColumn(view: EditorView): void {
   const places = [FROM, TO].map((words) => endOfText(view.state.doc, words));
   const cells = [FROM, TO].map((words) => {
@@ -53,12 +61,7 @@ test("where a document can be edited, a drag from one cell's words to another's 
       dragDownTheFirstColumn(view);
       expect(view.state.selection).toBeInstanceOf(CellSelection);
       expect(view.dom.querySelectorAll(".selectedCell")).toHaveLength(2);
-      const quote = [
-        ...view.dom.ownerDocument.querySelectorAll<HTMLButtonElement>(
-          ".dispatch-action-bar button"
-        ),
-      ].find((button) => button.textContent?.startsWith("Quote reply"));
-      expect(quote?.hidden).toBe(true);
+      expect(offered(view)).toEqual(["Comment", "Ask"]);
 
       withDomGlobals(["Element", "HTMLElement"], () => press("Backspace"));
       expect(rows(view)).toEqual([
@@ -71,17 +74,27 @@ test("where a document can be edited, a drag from one cell's words to another's 
   );
 });
 
-test.each(["comment", "read"] as const)(
-  "where a document allows only %s access, such a drag leaves the browser's selection of words",
-  async (access) => {
-    await withMarksEditor(
-      TABLE,
-      ({ view }) => {
-        dragDownTheFirstColumn(view);
-        expect(view.state.selection).toBeInstanceOf(TextSelection);
-        expect(view.dom.querySelectorAll(".selectedCell")).toHaveLength(0);
-      },
-      { access, blockSchema: serverBlockSchema, onQuoteReply: () => {} }
-    );
-  }
-);
+test("where a document allows only comments, such a drag selects the cells for Comment and offers no quote", async () => {
+  await withMarksEditor(
+    TABLE,
+    ({ view }) => {
+      dragDownTheFirstColumn(view);
+      expect(view.state.selection).toBeInstanceOf(CellSelection);
+      expect(view.dom.querySelectorAll(".selectedCell")).toHaveLength(2);
+      expect(offered(view)).toEqual(["Comment"]);
+    },
+    { access: "comment", blockSchema: serverBlockSchema, onQuoteReply: () => {} }
+  );
+});
+
+test("where a document can only be read, such a drag leaves the browser's selection of words", async () => {
+  await withMarksEditor(
+    TABLE,
+    ({ view }) => {
+      dragDownTheFirstColumn(view);
+      expect(view.state.selection).toBeInstanceOf(TextSelection);
+      expect(view.dom.querySelectorAll(".selectedCell")).toHaveLength(0);
+    },
+    { access: "read", blockSchema: serverBlockSchema, onQuoteReply: () => {} }
+  );
+});

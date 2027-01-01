@@ -658,6 +658,33 @@ test("a held reply keeps the mentions its box wrote across a reload, one kept wi
   }
 });
 
+test("a held comment on several table cells keeps its anchor across a reload", async () => {
+  const tab = keptTab();
+  const createComment = spyOn(api, "createComment").mockReturnValue(
+    Promise.withResolvers<Comment>().promise
+  );
+  const key: MutationKey = ["margin-composer", "send-apart"];
+  const anchor = {
+    apart: true,
+    artifact: "artifact-1",
+    mark_id: "mark-1",
+    quote: "b1\nb2",
+  } as const;
+  try {
+    heldOf(tab).held.send(key, { ...request, anchor, sendKey: "send-apart" });
+    await settle();
+    pressedLongAgo(tab, "send-apart");
+
+    const { held: after, writes } = heldOf(tab);
+    writes.resume("alice");
+    await settle();
+    expect(after.get(key)?.request.anchor).toEqual(anchor);
+  } finally {
+    createComment.mockRestore();
+    tab.close();
+  }
+});
+
 test("a keep over a refused reply writes the mentions its box holds into the request, across a reload", async () => {
   const tab = keptTab();
   const createComment = spyOn(api, "createComment").mockRejectedValue(verdict);

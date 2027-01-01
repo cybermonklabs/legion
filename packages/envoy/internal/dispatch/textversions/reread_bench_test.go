@@ -64,7 +64,7 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 		fill := NewFiller(traced.Pool, nil, clock.Real(), clock.Real().Sleep, 0, versions.HeadForm)
 		b.StartTimer()
 		for {
-			result, err := fill.batch(ctx, newest)
+			result, err := fill.batch(ctx, newest, "")
 			if err != nil {
 				b.Fatalf("a re-read batch: %v", err)
 			}

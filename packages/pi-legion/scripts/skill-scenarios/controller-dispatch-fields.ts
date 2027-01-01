@@ -397,8 +397,12 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/projects/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
+      ["POST", "/api/v2/projects/{key}/spec-check-results"],
     ]),
-    fields: exclusions(["verdict", "state or routing tags"]),
+    fields: exclusions(
+      ["verdict", "state or routing tags"],
+      ["request_id", "keys, selectors or scope codes"]
+    ),
   },
   {
     match: routes([["POST", "/api/v1/issues/{key}/artifacts/{slug}/premortem-convert"]]),
@@ -412,14 +416,20 @@ const SCOPED_BODY = [
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"],
+      ["POST", "/api/v2/issues/{key}/nodes/{id}/pointers"],
+    ]),
     fields: exclusions(
       ["from to", "references to other records"],
       ["action", "state or routing tags"]
     ),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/risks"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/risks"],
+      ["POST", "/api/v2/issues/{key}/risks"],
+    ]),
     fields: exclusions(["lens prevented_by", "references to other records"]),
   },
   {
@@ -613,6 +623,14 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([
+      ["PATCH", "/api/v1/comments/{id}"],
+      ["PATCH", "/api/v2/comments/{id}"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["words_revision", "write precondition, not the replacement"]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],
@@ -670,7 +688,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/session-moves/consume"],
     ]),
     fields: exclusions([
-      "generation person registration_proof sandbox_uid session_id",
+      "generation legacy_source_sandbox_uid person registration_proof sandbox_uid session_id",
       "session move identifiers, proof, timestamp and owner login",
     ]),
   },

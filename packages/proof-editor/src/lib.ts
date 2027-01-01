@@ -77,7 +77,6 @@ import {
   assertCreatable,
   type BlockSchema,
   creatableDomParser,
-  createsImageLinks,
   type HostBlockRenderer,
   writingClipboardMarkdown,
 } from "./block-schema";
@@ -96,6 +95,7 @@ import { copySelectionPlugin } from "./copy-selection";
 import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
+  accessOf,
   commentOnSelection,
   defineSelection,
   dispatchActionBarPlugin,
@@ -116,11 +116,7 @@ import { type DocumentLoadOptions, loadDocument } from "./document-load";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
-import {
-  type NativeLinkPath,
-  withoutImageLinkRules,
-  withoutImageLinks,
-} from "./editor/schema/linked-image";
+import type { NativeLinkPath } from "./editor/schema/linked-image";
 import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import {
   setChangeDecorations as applyChangeDecorations,
@@ -274,6 +270,7 @@ export type {
   RetryPlace,
 } from "./file-insertion";
 export type { LinkPreviewDrawer } from "./link-previews";
+export { documentContainsSnapshot } from "./parking";
 export { createProofDoc } from "./proof-doc";
 export type {
   RemarkOutcome,
@@ -370,7 +367,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
     markId: string,
     kind: SelectionBarActionKind,
     quote: string,
-    placement: RecordMarkPlacement | null
+    placement: RecordMarkPlacement | "apart" | null
   ): RemarkOutcome;
   commentOnSelection(): boolean;
   defineSelection(): boolean;
@@ -379,7 +376,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   focusComment(anchor: {
     mark_id?: string;
     occurrence?: number;
-    placement?: RecordMarkPlacement;
+    placement?: RecordMarkPlacement | "apart";
     quote: string;
   }): void;
   focusMark(markId: string, options?: { reveal?: boolean }): boolean;
@@ -479,13 +476,10 @@ function installSelfHealingParser(ctx: Ctx): void {
 
 function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
   const schema = ctx.get(schemaCtx);
-  const keepsImageLinks = createsImageLinks(blockSchema);
-  const domParser = creatableDomParser(schema, blockSchema);
-  schema.cached.domParser = keepsImageLinks ? domParser : withoutImageLinkRules(domParser);
+  schema.cached.domParser = creatableDomParser(schema, blockSchema);
   const parse = ctx.get(parserCtx);
   ctx.set(parserCtx, (markdown) => {
-    const parsed = parse(markdown);
-    const doc = keepsImageLinks ? parsed : withoutImageLinks(parsed);
+    const doc = parse(markdown);
     assertCreatable(blockSchema, doc.content);
     return doc;
   });
@@ -580,7 +574,11 @@ async function theConstruction(
     .use(
       gfmPreset.map((plugin) =>
         plugin === tableEditingPlugin
-          ? proofTableEditingPlugin(proofMarks && opts.onQuoteReply !== undefined)
+          ? proofTableEditingPlugin(
+              proofMarks && opts.onQuoteReply !== undefined
+                ? (view) => accessOf(view) === "read"
+                : undefined
+            )
           : plugin
       )
     )
@@ -839,7 +837,7 @@ async function theConstruction(
       markId: string,
       kind: SelectionBarActionKind,
       quote: string,
-      placement: RecordMarkPlacement | null
+      placement: RecordMarkPlacement | "apart" | null
     ): RemarkOutcome {
       if (view.isDestroyed) return { refused: "gone" };
       return remarkRecordMark(view, markId, kind, opts.user.name, quote, placement);
@@ -867,7 +865,7 @@ async function theConstruction(
           : resolveRecordMarkRange(state, markId, quote, placement ?? null);
       const position =
         marked !== undefined && !("refused" in marked)
-          ? marked.from
+          ? marked[0].from
           : occurrence === undefined
             ? undefined
             : quotePosition(state.doc, { occurrence, quote });

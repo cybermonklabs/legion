@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
@@ -32,8 +33,8 @@ import (
 const MaxInstructions = 2_000
 
 const (
-	rewriteRoute    = "/api/v1/asks/{id}/rewrites"
-	instructedRoute = "/api/v1/asks/{id}/instructed-rewrites"
+	rewriteRoute    = "/api/v2/asks/{id}/rewrites"
+	instructedRoute = "/api/v2/asks/{id}/instructed-rewrites"
 )
 
 // AskRewriteInput are a person's instructions to the model that rewords an ask.
@@ -191,7 +192,7 @@ func instructionsOf(input AskRewriteInput, body []byte, undeclared []string) (st
 }
 
 // StreamRewrite streams what a model wrote so far of the words of an ask.
-func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
+func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request, selector *string) {
 	caller, ok := h.caller(w, r)
 	if !ok {
 		return
@@ -204,9 +205,19 @@ func (h *Routes) StreamRewrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	person, _ := apiform.PersonLogin(caller.Actor)
+	var started *time.Time
+	var invalid bool
+	if selector != nil {
+		at, err := time.Parse(time.RFC3339Nano, *selector)
+		started = &at
+		invalid = err != nil
+	}
 	options := draftstream.Options{Poll: draftstream.Poll, Bound: h.Asks.Reads.RewriteBound, Clock: h.Clock}
 	r, source := h.Kit.Stream(r, func(ctx context.Context) (json.RawMessage, bool, error) {
-		draft, running, err := h.Asks.Reads.DraftFor(ctx, id, person)
+		if invalid {
+			return nil, true, nil
+		}
+		draft, running, err := h.Asks.Reads.DraftFor(ctx, id, person, started)
 		if err != nil || draft == nil {
 			return nil, err == nil && !running, err
 		}
