@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "handlers_access_losses.go",
         "handlers_actor_bindings.go",
         "handlers_app_operations.go",
         "handlers_containers.go",
@@ -93,6 +94,7 @@ go_test(
     name = "api_test",
     size = "medium",  # keep
     srcs = [
+        "access_losses_test.go",
         "account_google_test.go",
         "account_limit_test.go",
         "actor_bindings_test.go",
@@ -241,6 +243,7 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/accesscount",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/appops",

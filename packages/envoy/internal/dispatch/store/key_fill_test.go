@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -130,13 +131,17 @@ func TestAKeyFillGoesOnFromTheBatchThatCommittedLast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopping := strings.Replace(statement, "where t.row_place", "where 1 / (case when $1::tid >= '(128,0)'::tid then 0 else 1 end) = 1 and t.row_place", 1)
-	if err := database.fillKeys(ctx, discardLog, classes, []keyFill{{table: "issue_sessions", statement: stopping}}); err == nil {
-		t.Fatal("the fill ran to its end, want it to stop at its third batch")
+	const stopCrossing = "1 / (case when $2::tid > '(128,0)'::tid then 0 else 1 end) = 1"
+	stopping := strings.Replace(statement, "where t.row_place", "where "+stopCrossing+" and t.row_place", 1)
+	if _, err := database.Pool.Exec(ctx, "select $1::tid, $2::tid, "+stopCrossing, "(112,0)", "(176,0)"); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("a batch crossing block 128 answered %v, want division by zero", err)
+	}
+	if err := database.fillKeys(ctx, discardLog, classes, []keyFill{{table: "issue_sessions", statement: stopping}}); !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
+		t.Fatalf("the fill answered %v, want division by zero before a batch crosses block 128", err)
 	}
 	first := readKeyFill(t, database, "issue_sessions")
 	if first.done || first.next == 0 || first.filled == 0 || first.filled >= rows {
-		t.Fatalf("after 2 batches key_fills holds %+v, want a place past the first block and part of the rows", first)
+		t.Fatalf("the interrupted fill leaves key_fills at %+v, want a place past the first block and part of the rows", first)
 	}
 	if err := database.fillKeys(ctx, discardLog, classes, []keyFill{{table: "issue_sessions"}}); err != nil {
 		t.Fatalf("go on with the fill: %v", err)
