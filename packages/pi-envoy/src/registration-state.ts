@@ -59,6 +59,8 @@ export interface RegistrationStateDeps {
   readonly client: () => SessionRegistry;
   readonly subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
   readonly sessionOpen: (id: string) => boolean;
+  /** Whether the session that is open now continues session `id`, or can still turn out to. */
+  readonly mayContinue: (id: string) => boolean;
   readonly visit: () => RegistrationVisit;
   readonly stopping: () => boolean;
   readonly deadlineMs: () => number;
@@ -452,7 +454,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       }
       if (!deps.sessionOpen(id)) {
         if (result.claimed) {
-          await moveHold({ topic, id }, previous);
+          if (deps.mayContinue(id)) await moveHold({ topic, id }, previous);
+          else holds.recordEndedHold(topic, id);
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);

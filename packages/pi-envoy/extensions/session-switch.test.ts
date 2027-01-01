@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import {
   mockScheduledFileSystem,
   mockScheduledTimers,
@@ -18,6 +19,8 @@ mockScheduledTimers();
 const entry: EnvoyModule = await import("./envoy.ts?session-switch");
 
 useExtensionHarness();
+
+type World = Awaited<ReturnType<typeof switchWorld>>;
 
 const TOLD = "Envoy inbound unavailable";
 const RESTORED = "Envoy inbound restored";
@@ -252,6 +255,7 @@ describe("topics that only the listener's list names", () => {
   const LISTED = "notifications.team.switch-listed";
   const U = "notifications.team.switch-own";
   const V = "notifications.team.switch-left";
+  const D = "notifications.dispatch.issue.SWITCH-1";
   const reads = ({ op }: { readonly op: string }): boolean => op === "read";
 
   /** A session whose saved list an older plugin wrote, or one with the mark, at a listener that answers each read of its list with `status` first. */
@@ -261,12 +265,12 @@ describe("topics that only the listener's list names", () => {
       entries: [
         recordEntry(A, "follow-change", {
           operation: "replace",
-          topics: [U, V],
+          topics: [U, V, D],
           ...(isMarked ? { rowTaken: true } : {}),
         }),
       ],
       before(listener) {
-        listener.seedRow(A, [U, V, LISTED]);
+        listener.seedRow(A, [U, V, D, LISTED]);
         listener.holdEvery(
           (arrival) => failing.on && reads(arrival),
           "before-apply",
@@ -314,6 +318,111 @@ describe("topics that only the listener's list names", () => {
     ]);
     await w.stop();
   });
+
+  const unfollows = (w: World, topic: string) =>
+    w.does(w.host, "leave", () => w.host.tool("envoy_unsubscribe", { topics: [topic] }));
+  const follows = (w: World, topic: string) =>
+    w.does(w.host, "follow", () => w.host.tool("envoy_subscribe", { topics: [topic] }));
+  const removes = async (w: World, topic: string) => {
+    dispatchRemoval(w.host, "removed", 7, w.now(), [topic]);
+    await takeEveryFrame(w.scheduler, w.host);
+    await w.scheduler.settle();
+  };
+
+  test.each([
+    ["the agent left", V, false, unfollows],
+    ["the agent left, and that only the list names,", LISTED, false, unfollows],
+    ["a person took off", D, false, removes],
+    [
+      "the agent left and followed again",
+      V,
+      true,
+      async (w: World, topic: string) => {
+        await unfollows(w, topic);
+        await follows(w, topic);
+      },
+    ],
+  ] as const)(
+    "a topic that %s while a repeated read of the list ran: %s, followed after it: %p",
+    async (_what, topic, isFollowed, change) => {
+      const { w, failing } = await unreadWorld(`ses_list_slow_${isFollowed}_${topic}`, 500);
+      failing.on = false;
+      const held = w.listener.holdNext(reads, "after-apply");
+      await w.lapse(DEFAULT_HEARTBEAT_MS);
+      await held.reached;
+      await change(w, topic);
+      held.release();
+      await w.beat();
+      expect({
+        isFollowed: await w.follows(topic),
+        isRegistered: w.listener.row(w.A)?.topics.includes(topic),
+        listed: await w.follows(LISTED),
+      }).toEqual({
+        isFollowed,
+        isRegistered: isFollowed,
+        listed: topic !== LISTED,
+      });
+      await w.stop();
+    }
+  );
+
+  test("a topic that a person took off before a repeated read of the list, and whose removal is saved while the read runs, does not come back", async () => {
+    const { w, failing } = await unreadWorld("ses_list_removed_before", 500);
+    failing.on = false;
+    const held = w.listener.holdNext(reads, "after-apply");
+    await w.lapse(DEFAULT_HEARTBEAT_MS - 2_000);
+    const saved = Promise.withResolvers<void>();
+    const manager = w.host.context.sessionManager;
+    manager.ensureOnDisk = async () => {};
+    manager.flushSyncThenConfirm = () => saved.promise;
+    await removes(w, D);
+    await w.lapse(2_000);
+    await held.reached;
+    const isSaving = await w.follows(D);
+    saved.resolve();
+    await w.scheduler.settle();
+    const isLeft = [await w.follows(D), w.listener.row(w.A)?.topics.includes(D)];
+    held.release();
+    await w.beat();
+    expect({
+      isSaving,
+      isLeft,
+      isFollowed: await w.follows(D),
+      isRegistered: w.listener.row(w.A)?.topics.includes(D),
+    }).toEqual({
+      isSaving: true,
+      isLeft: [false, false],
+      isFollowed: false,
+      isRegistered: false,
+    });
+    await w.stop();
+  });
+
+  test.each([
+    ["taken off, where the list still names it", false],
+    ["followed, where the listener had taken it off and the list names it again", true],
+  ])(
+    "a topic that was left before a repeated read of the list began is %s",
+    async (_what, isBack) => {
+      const { w, failing } = await unreadWorld(`ses_list_left_before_${isBack}`, 500);
+      let isRefused = !isBack;
+      w.listener.holdEvery(names("unsubscribe", V), "before-apply", ({ fail, release }) =>
+        isRefused ? fail(503) : release()
+      );
+      await unfollows(w, V);
+      isRefused = false;
+      const isNamed = w.listener.row(w.A)?.topics.includes(V);
+      if (isBack) w.listener.seedRow(w.A, [`notifications.agent.${w.A}`, U, V, LISTED]);
+      failing.on = false;
+      await w.beat();
+      expect({
+        isNamed,
+        isFollowed: await w.follows(V),
+        isRegistered: w.listener.row(w.A)?.topics.includes(V),
+      }).toEqual({ isNamed: !isBack, isFollowed: isBack, isRegistered: isBack });
+      await w.stop();
+    }
+  );
 
   test("are followed at the return to a session with an empty file, whose first start asks for no list", async () => {
     const w = await switchWorld(entry, "ses_list_empty");

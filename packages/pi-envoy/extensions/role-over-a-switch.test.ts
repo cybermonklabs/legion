@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
+import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
 import {
   mockScheduledFileSystem,
   mockScheduledTimers,
 } from "@legion/envoy-client/test/harness-scheduler";
 import type { Arrival } from "@legion/envoy-client/test/listener-model";
-import { subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
-import { names, switchWorld } from "../test/switch-world";
+import { type Arriving, names, switchWorld } from "../test/switch-world";
 
 mockScheduledFileSystem();
 mockScheduledTimers();
@@ -70,29 +71,104 @@ test.each([
   }
 );
 
-test.each(["new", "resume"] as const)(
-  "a role that a session asked for behind another claim is not claimed for the one that a %s opens",
-  async (how) => {
-    const first = await world(`ses_queued_${how}`);
-    const other = `${first.A}_x`;
-    const waiting = first.listener.holdNext(asks("claim", OTHER_ROLE), "before-apply");
+test.each([
+  ["new", ["new"]],
+  ["resume", ["resume"]],
+  ["fork", ["fork"]],
+  ["new, and then another new", ["new", "new"]],
+  ["fork, and then a new", ["fork", "new"]],
+  ["new, and then a fork of it", ["new", "fork"]],
+  ["fork, and then a fork of it", ["fork", "fork"]],
+] as const)(
+  "a role that is granted only after a %s goes along, with its topics, into a fork alone, and one asked for behind it is not claimed",
+  async (_what, moves: readonly Arriving[]) => {
+    const first = await world(`ses_queued_${moves.join("_")}`);
+    const opened = moves.map((_, at) => `${first.A}_${at}`);
+    const isForked = moves.every((how) => how === "fork");
+    await first.lapse(DEFAULT_HEARTBEAT_MS - 1_000);
+    const beating = first.listener.holdNext(
+      names("subscribe", `notifications.agent.${first.A}`, first.A),
+      "after-apply"
+    );
+    const waiting = first.listener.holdNext(asks("claim", OTHER_ROLE), "after-apply");
     const one = await first.opens("one", "envoy_role_set", { role: OTHER_ROLE });
     await waiting.reached;
     const two = await first.opens("two", "envoy_role_set", { role: ROLE });
-    await first.scheduler.settle();
+    await first.lapse(1_500);
+    await beating.reached;
     const since = first.mark();
-    const leaving = await first.leave(other, how);
-    await first.scheduler.settle();
+    const leaving: Promise<unknown>[] = [];
+    for (const [at, how] of moves.entries()) {
+      leaving.push((await first.leave(opened[at] as string, how)).pending);
+      await first.scheduler.settle();
+    }
     waiting.release();
+    await first.scheduler.settle();
+    beating.release();
     const ended = await first.clocked("the calls", Promise.all([one.pending, two.pending]));
-    await first.clocked("the move", leaving.pending);
+    await first.clocked("the moves", Promise.all(leaving));
     await first.beat();
+    const last = opened.at(-1) as string;
+    const registered = (topic: string) =>
+      opened.filter((session) => first.asked("subscribe", topic, session, since));
     expect({
       failed: ended.map(({ isError }) => isError),
-      isAsked: first.asked("claim", `notifications.role.${ROLE}`, other, since),
+      isAsked: opened.some((session) =>
+        first.asked("claim", `notifications.role.${ROLE}`, session, since)
+      ),
+      holders: [first.holder(OTHER_ROLE), first.holder(ROLE)],
+      isGivenBack: first.asked("unsubscribe", `notifications.role.${OTHER_ROLE}`, first.A, since),
+      registered: [registered(S_TOPIC), registered(R_TOPIC)],
+      isFollowed: [await first.follows(S_TOPIC), await first.follows(R_TOPIC)],
+    }).toEqual({
+      failed: [true, true],
+      isAsked: false,
+      holders: [isForked ? last : undefined, undefined],
+      isGivenBack: !isForked,
+      registered: [isForked ? [last] : [], []],
+      isFollowed: [isForked, false],
+    });
+    await first.stop();
+  }
+);
+
+test.each(["new", "fork"] as const)(
+  "a role that a plugin claims, granted after the host moved by %s and before it says so, goes along into a fork alone",
+  async (how) => {
+    const first = await world(`ses_untold_${how}`);
+    const other = `${first.A}_x`;
+    const waiting = first.listener.holdNext(asks("claim", ROLE), "after-apply");
+    const claiming = Promise.allSettled([
+      first.host.process.run(() => claimEnvoyRole(first.A, ROLE, first.host.context)),
+    ]);
+    await waiting.reached;
+    const since = first.mark();
+    await first.does(first.host, "leaving", () =>
+      first.host.handle("session_before_switch", { reason: how })
+    );
+    // The host keeps one session manager, which names the next session before its event comes.
+    const manager = first.host.context.sessionManager;
+    const named = manager.getSessionId;
+    manager.getSessionId = () => other;
+    waiting.release();
+    const [claimed] = await first.clocked("the claim", claiming);
+    manager.getSessionId = named;
+    await first.move(other, how);
+    await first.beat();
+    const isForked = how === "fork";
+    expect({
+      claimed: claimed.status,
       holder: first.holder(ROLE),
+      isGivenBack: first.asked("unsubscribe", `notifications.role.${ROLE}`, first.A, since),
+      isCarried: first.asked("subscribe", R_TOPIC, other, since),
       isFollowed: await first.follows(R_TOPIC),
-    }).toEqual({ failed: [true, true], isAsked: false, holder: undefined, isFollowed: false });
+    }).toEqual({
+      claimed: "rejected",
+      holder: isForked ? other : undefined,
+      isGivenBack: !isForked,
+      isCarried: isForked,
+      isFollowed: isForked,
+    });
     await first.stop();
   }
 );

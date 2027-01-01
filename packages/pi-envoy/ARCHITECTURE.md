@@ -62,6 +62,7 @@ claude-envoy is the same design for Claude Code.
   A claim that the listener refuses for such a session hands the role back itself and asks once more.
   A role goes on over a move only into a fork of the session and from there back: a new session registers no topic of it, also where the role was only recorded and its claim had no answer yet.
   `envoy_role_set` claims for the session that called it, so a call whose turn comes after a move to another session claims nothing.
+  A grant that comes after a move to a session that does not continue the one that asked opens no topic of the role, and the next pass hands it back.
   A grant that comes after a move away and back answers a visit that has ended: the next pass hands it back, unless the session's records name the role.
   A role that the listener answers to hold for another session of the lineage, as after the return from a fork, is booked on that session, so a hand-back names the session that has the claim.
   The process keeps the number that the listener gave the last claim it granted for a role, and the hand-back of that claim names it, also at a stop (`src/hand-back-ledger.ts`).
@@ -152,6 +153,7 @@ claude-envoy is the same design for Claude Code.
   A session that never saved a follow therefore keeps a closed role's topic whose removal got no answer, and gets that topic's messages.
   Until the listener has answered that read, each pass asks again, and a message on a topic that the session neither follows nor has left goes back to the stream, since the row may name its topic.
   A listener that has no row for the session has answered too.
+  A topic that was left while the read ran does not come back with its answer, and is taken out of the row again.
   The file of a session that was opened and left can still be empty, so a return to it reads the row as well; the first start of such a session does not.
 
 - Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.

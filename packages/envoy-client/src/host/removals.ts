@@ -98,6 +98,7 @@ export interface TopicTurns {
   newest(): number;
   forgetFollowTimes(): void;
   isFollowedAgain(topic: string, turn: number): boolean;
+  isLeftSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   expectLateCall(sessionID: string, topics: readonly string[]): void;
   awaited(): readonly string[];
@@ -172,6 +173,8 @@ interface TopicWish {
   readonly followed: number;
   readonly asked?: number;
   readonly removed: number;
+  /** When it ended. A removal that waited for its save has an earlier number in `removed`. */
+  readonly leftAt?: number;
   readonly followedAt?: number;
 }
 
@@ -262,7 +265,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         }
       }
       if (removed > asked) continue;
-      wishes.set(interest, { followed, removed: asked });
+      wishes.set(interest, { followed, removed: asked, leftAt: turn });
       if (now() >= (lateCallsUntil.get(interest) ?? 0)) lateCallsUntil.delete(interest);
     }
   };
@@ -338,6 +341,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         turn: asked.turn,
         end(removed) {
           session.removing.delete(asked);
+          turn += 1;
           removeAt(removed, asked.turn, asked.spares, session);
         },
       };
@@ -372,6 +376,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       for (const [interest, { followedAt: _, ...wish }] of wishes) wishes.set(interest, wish);
     },
     isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
+    isLeftSince: (topic, turn) => (wishFor(topic).leftAt ?? 0) > turn,
     isFollowedAfter(topic, askedAt) {
       const { followed, removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
       return followed > removed && askedAt < followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;

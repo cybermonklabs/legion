@@ -1294,7 +1294,6 @@ interface EnvoyExtensionLater {
   typedPictures: TypedPictures;
   cardWake: CardWake;
   unwritten: UnwrittenFrames;
-  parentFollowSince: Map<string, number>;
   leaveSubagentTopics: () => void;
   undoPendingFollows: () => void;
   pendingFollowSubjects: () => {
@@ -5602,7 +5601,6 @@ function installDelivery(
   const directSubagents = new Map<string, DirectSubagent>();
   const attachedSubagents = new Map<string, SubagentTopicTarget>();
   const parentFollowSince = new Map<string, number>();
-  later.parentFollowSince = parentFollowSince;
   const pendingSubagentRemovals = new Set<string>();
   const refusedFollows = new RefusedFollows();
   const pendingFollows = new Set<PendingFollow>();
@@ -8635,6 +8633,8 @@ function installRegistration(
     ledgerFollowedChanged,
     takeDeliveryAnswer,
     transcriptSources,
+    continuedBy,
+    hostSessionID,
     sessionOpen,
   } = scope;
   const ensureHeartbeat: EnvoyExtensionLater["ensureHeartbeat"] = (...args) =>
@@ -8728,6 +8728,11 @@ function installRegistration(
     client: sessionRegistry,
     subscribe: (input) => requireEnvoy().client.subscribe(input),
     sessionOpen,
+    mayContinue: (id) => {
+      const host = hostSessionID();
+      // A move that is not taken in yet has no lineage; `endUnwantedRole` decides when it is.
+      return host !== vars.sessionID || continuedBy(host).includes(id);
+    },
     visit: () => registrations.visit(),
     stopping: () => vars.shuttingDown,
     deadlineMs: passDeadlineMs,
@@ -10028,6 +10033,7 @@ function installReconcile(
     context: SessionContext,
     native: NativeMail | undefined
   ): Promise<boolean> => {
+    const began = topicTurns.newest();
     const registry = await handle.readInterest(vars.sessionID);
     const controllerRetires = publishedInterface?.roleClaim.controllerProcess === true;
     const { topics: registered, shortKeys } = registrySubscriptionTopics(
@@ -10048,6 +10054,7 @@ function installReconcile(
       if (topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)) return "lane";
       if (own.has(topic)) return "follow";
       if (roleTopics.names(topic)) return "role";
+      if (topicTurns.isLeftSince(topic, began)) return "gone";
       if (state?.rowTaken) return isInboxOrRoleTopic(topic) ? "lane" : "gone";
       const isRetired =
         controllerRetires &&

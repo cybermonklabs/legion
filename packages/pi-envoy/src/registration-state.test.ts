@@ -111,6 +111,8 @@ const busOutageAnswer = (status: number): EnvoyApiError =>
 
 interface HarnessControl {
   open: string;
+  /** The sessions that the open one continues. */
+  continued: readonly string[];
   deadlineMs: number;
   subscribe: (input: SubscribeInput) => Promise<SubscribeResult>;
   setRole: (input: SetRoleInput) => Promise<SetRoleResult>;
@@ -181,6 +183,7 @@ function createHarness(
     set open(session: string) {
       if (visit.session !== session) visit = { session };
     },
+    continued: [],
     deadlineMs: 60_000,
     subscribe: async (input) => subscribeResultFor(input.sessionID),
     setRole: async () => grantFor("ses_a"),
@@ -225,6 +228,7 @@ function createHarness(
     client: () => client,
     subscribe: client.subscribe,
     sessionOpen: (id) => id === control.open,
+    mayContinue: (id) => control.continued.includes(id),
     visit: () => visit,
     stopping: () => false,
     deadlineMs: () => control.deadlineMs,
@@ -1342,8 +1346,11 @@ describe("adoptClaimAfterSessionMoved", () => {
     expect(handBacks).toEqual([]);
   });
 
-  test("a claim that landed after the session moved is adopted under the id the listener names", async () => {
-    const { state, control } = createHarness();
+  test.each([
+    ["adopted under the id the listener names, where the open session continues it", true],
+    ["given back, where the open session does not continue it", false],
+  ])("a claim that landed after the session moved is %s", async (_what, isContinued) => {
+    const { state, control, handBacks } = createHarness();
     control.open = "ses_a";
     const claiming = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -1362,11 +1369,14 @@ describe("adoptClaimAfterSessionMoved", () => {
     );
     await claiming.promise;
     control.open = "ses_b";
+    control.continued = isContinued ? ["ses_a"] : [];
     release.resolve();
     expect(await running).toBeUndefined();
-    expect(state.heldRole()).toBe("alpha");
-    expect(state.holdSessionID()).toBe("ses_a");
+    expect(state.heldRole()).toBe(isContinued ? "alpha" : undefined);
+    expect(state.holdSessionID()).toBe(isContinued ? "ses_a" : undefined);
     expect(refusals).toEqual([true]);
+    await state.passes.run((handle) => handle.settleEndedHolds(undefined));
+    expect(handBacks).toEqual(isContinued ? [] : [`${ALPHA}@ses_a`]);
   });
 
   test("a claim the listener refused while the session moved carries no adoption", async () => {

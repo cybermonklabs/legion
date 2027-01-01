@@ -12901,7 +12901,7 @@ describe("envoy OMP extension", () => {
         context,
         handedBack,
         holders,
-        lastSeen,
+        holderInstances,
         roleTool,
         failHandBacks,
         gateRoleRead,
@@ -12922,7 +12922,7 @@ describe("envoy OMP extension", () => {
       fixture.pi.appendEntry("envoy-role-claim", { role });
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
       expect(holders.get(role)).toBe("ses_nr");
-      lastSeen.set("ses_nr", (lastSeen.get("ses_nr") ?? 1) + 1);
+      holderInstances.set(role, "another-process");
 
       const reading = gateRoleRead(role);
       tick();
