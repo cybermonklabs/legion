@@ -120,7 +120,7 @@ func (w CommandWitness) AnswerFirstWrite(code apicode.Code, words string) *atomi
 // HoldFirstWrite stops the first write of a going run before its route and hands over on held the
 // function that lets it go on.
 func (w CommandWitness) HoldFirstWrite() (writes *atomic.Int32, held <-chan func()) {
-	routes, first, reached := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux(), make(chan func(), 1)
+	routes, first, reached := w.writes.Load(), http.NewServeMux(), make(chan func(), 1)
 	writes = new(atomic.Int32)
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if writes.Add(1) == 1 {
@@ -130,7 +130,7 @@ func (w CommandWitness) HoldFirstWrite() (writes *atomic.Int32, held <-chan func
 		}
 		routes.ServeHTTP(out, r)
 	})
-	*api.ServerGoingWritesForTest(w.Server) = first
+	w.writes.Store(first)
 	return writes, reached
 }
 
