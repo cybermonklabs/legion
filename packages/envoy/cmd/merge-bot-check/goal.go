@@ -28,7 +28,7 @@ func goalCommand() subcommand {
 		collectGoal, checkGoal)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		actionsConfigFlag(fs, o)
-		fs.StringVar(&o.mainRecordWorkflow, "main-record-workflow", "", "repository-relative workflow path that publishes main-record artifacts")
+		fs.StringVar(&o.mainRecordWorkflow, "main-record-workflow", "", "repository-relative workflow path that publishes main-record artifacts: the merge bot's "+mergebotgithub.MainRecordWorkflow)
 		fs.StringVar(&o.mainCacheWorkflow, "main-cache-workflow", "", "workflow filename for historical main-branch Bazel evidence")
 		fs.StringVar(&o.mainCacheJob, "main-cache-job", "", "job display name or matrix job name before the part suffix for historical main-branch Bazel evidence")
 		fs.StringVar(&o.from, "from", "", "the time the window starts, RFC 3339 (2026-01-02T15:04:05Z); for a first reading, the time the bot took over merging")
@@ -48,6 +48,9 @@ func goalCommand() subcommand {
 		}
 		if o.mainCacheWorkflow != "" && !isWorkflowFilename(o.mainCacheWorkflow) {
 			return errors.New("--main-cache-workflow must be a .yml or .yaml filename under .github/workflows")
+		}
+		if o.mainRecordWorkflow != "" && o.mainRecordWorkflow != mergebotgithub.MainRecordWorkflow {
+			return fmt.Errorf("--main-record-workflow %q is not the merge bot's %q", o.mainRecordWorkflow, mergebotgithub.MainRecordWorkflow)
 		}
 		return nil
 	}
@@ -1036,6 +1039,13 @@ func checkGoal(record *goalRecord, o options) result {
 		return out
 	}
 	r := &replay
+	if failBotNames(&out, r.Actions) {
+		return out
+	}
+	if r.MainRecordWorkflow != "" && r.MainRecordWorkflow != mergebotgithub.MainRecordWorkflow {
+		out.fail("the recorded main_record_workflow %q is not the merge bot's %q", r.MainRecordWorkflow, mergebotgithub.MainRecordWorkflow)
+		return out
+	}
 	if r.From.IsZero() || r.Days < 1 {
 		out.unread("the record names no window")
 		return out

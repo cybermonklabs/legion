@@ -213,6 +213,9 @@ func checkCause(record *causeRecord, o options) result {
 			out.unread("%v", err)
 			return out
 		}
+		if failBotNames(&out, actions) {
+			return out
+		}
 		if record.Run.Path != workflowPath(actions.Workflow) {
 			out.unread("staging run %d has workflow path %q, need %s", record.Run.ID, record.Run.Path, workflowPath(actions.Workflow))
 			return out

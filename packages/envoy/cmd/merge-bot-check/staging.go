@@ -316,6 +316,9 @@ func checkStaging(r *stagingRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
+	if failBotNames(&out, actions) {
+		return out
+	}
 	forbid, err := replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
 	if err != nil {
 		out.unread("%v", err)

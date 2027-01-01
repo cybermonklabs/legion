@@ -249,6 +249,9 @@ func checkUntouched(r *untouchedRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
+	if failBotNames(&out, actions) {
+		return out
+	}
 	if r.RunFacts != nil {
 		if err := untouchedRun(r, *actions); err != nil {
 			out.unread("%v", err)

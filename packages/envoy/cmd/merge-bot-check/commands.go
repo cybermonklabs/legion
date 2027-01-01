@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -78,7 +79,7 @@ func validWorkflowPath(file string) bool {
 }
 
 func actionsConfigFlag(fs *flag.FlagSet, o *options) {
-	fs.Func("actions-config", "JSON file with the workflow, job and step names of the recorded runs", func(path string) error {
+	fs.Func("actions-config", "JSON file with the workflow, job and step names of the recorded runs; each must be the merge bot's own name", func(path string) error {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
@@ -88,6 +89,9 @@ func actionsConfigFlag(fs *flag.FlagSet, o *options) {
 		}
 		if o.actions == nil {
 			return fmt.Errorf("%s does not contain Actions settings", path)
+		}
+		if faults := o.actions.botNameFaults(); len(faults) > 0 {
+			return errors.New(strings.Join(faults, "; "))
 		}
 		return nil
 	})

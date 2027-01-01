@@ -301,6 +301,9 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
+	if failBotNames(&out, actions) {
+		return out
+	}
 	bot, err := replayBot(w.Bot, o)
 	if err != nil {
 		out.unread("%v", err)
