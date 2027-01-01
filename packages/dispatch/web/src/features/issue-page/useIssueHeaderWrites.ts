@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createContext, createElement, type ReactNode, useContext } from "react";
+import { createContext, createElement, memo, type ReactNode, useContext } from "react";
 
 import {
   api,
@@ -232,6 +232,8 @@ export function useIssueHeaderWrites(
 
 const IssueWritesContext = createContext<IssueHeaderWrites | null>(null);
 
+const IssueWritesChildren = createContext<ReactNode>(null);
+
 export function IssueWritesProvider({
   children,
   issue,
@@ -239,9 +241,25 @@ export function IssueWritesProvider({
   readonly children: ReactNode;
   readonly issue: IssueDetails;
 }): ReactNode {
+  return createElement(
+    IssueWritesChildren.Provider,
+    { value: children },
+    createElement(IssueWritesHost, { issue })
+  );
+}
+
+const IssueWritesHost = memo(function IssueWritesHost({
+  issue,
+}: {
+  readonly issue: IssueDetails;
+}): ReactNode {
   const state = useQuery(userStateQuery()).data;
   const writes = useIssueHeaderWrites(issue, stateForIssue(state, issue.key));
-  return createElement(IssueWritesContext.Provider, { value: writes }, children);
+  return createElement(IssueWritesContext.Provider, { value: writes }, createElement(HeldChildren));
+});
+
+function HeldChildren(): ReactNode {
+  return useContext(IssueWritesChildren);
 }
 
 export function useIssueWrites(): IssueHeaderWrites {
