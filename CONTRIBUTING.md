@@ -291,6 +291,10 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 
+- Register `pmdoc_comparison_proxy` and `skew_packs` (`bazel/skew_packs.bzl`) after the existing `use_repo_rule` declarations in `MODULE.bazel` to preserve their canonical repository names.
+  Bazel 8.9 assigns those names in declaration order.
+  Moving either of them ahead of other declarations can rename unrelated repositories and change the input paths of actions that use them.
+
 - When updating `bazel/tools/alpine-tools.lock.json`, push the proposed lock and run **Publish Alpine tools mirror** on `main` with the proposed commit SHA as `lock_sha`.
   If Alpine has removed a pinned APK, supply an HTTPS `archive_url` for a gzip tar archive with the original APK bytes at `files/<sha256>`.
   The publisher verifies each APK against the lock and tags a manifest that retains every digest.
