@@ -29,8 +29,8 @@
 # and in the case daemon-restart, with the same "work" call, as
 #   FAULT read daemon-restart ISSUE   prints {"session": ID of the implementer's conversation, "heard": [TEXT...] of
 #                               each person's message that this conversation holds}; it is called each second
-#                               while the daemon is down, so it reads the conversation that the agent program
-#                               keeps on disk and never asks the daemon
+#                               while the daemon is down and must end within 2 seconds there, so it reads the
+#                               conversation that the agent program keeps on disk and never asks the daemon
 # The person's own dispatch login sends the message, as in agent-stop.sh.
 #
 # Exit 0: the case holds. Exit 1: it does not. Exit 2: UNKNOWN, the run did not show the case.
@@ -42,9 +42,10 @@ unknown() { printf 'UNKNOWN %s\n' "$*" >&2; exit 2; }
 runtime=pods config='' down='' turn_dir='' port='' before=''
 
 # start_of PID prints the start time of a process that runs, field 22 of /proc/PID/stat, and nothing for one that ended.
+# It and parent_of read with the shell's own read, since a scan calls them for many processes each second.
 start_of() {
-  local state
-  state=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  local state=''
+  { IFS= read -r -d '' state || [ -n "$state" ]; } 2>/dev/null <"/proc/$1/stat" || return 0
   # shellcheck disable=SC2086
   set -- ${state##*) }
   case $1 in [XZ]) return 0 ;; esac
@@ -52,40 +53,101 @@ start_of() {
 }
 
 parent_of() {
-  local state
-  state=$(cat "/proc/$1/stat" 2>/dev/null) || state='x) X 0'
+  local state=''
+  { IFS= read -r -d '' state || [ -n "$state" ]; } 2>/dev/null <"/proc/$1/stat" || state='x) X 0'
   # shellcheck disable=SC2086
   set -- ${state##*) }
   printf '%s\n' "$2"
 }
 
-# daemons_of CONFIG prints PID:START of each legiond of this machine that runs with --config CONFIG, one a line.
+# one_daemon PID CONFIG prints PID:START when the process PID runs on and was started with --config CONFIG, a real
+# path. It prints nothing for a process that ended or has another config, and fails for one that runs on whose
+# config nobody can read: its arguments, or the directory of a config that it names by a relative path.
+one_daemon() {
+  local start path i
+  local -a argv
+  start=$(start_of "$1")
+  [ -n "$start" ] || return 0
+  if ! mapfile -d '' -t argv 2>/dev/null <"/proc/$1/cmdline"; then
+    [ "$(start_of "$1")" != "$start" ]
+    return
+  fi
+  for ((i = 1; i < ${#argv[@]}; i++)); do
+    case ${argv[i]} in
+      --config) path=${argv[i + 1]:-} ;;
+      --config=*) path=${argv[i]#--config=} ;;
+      *) continue ;;
+    esac
+    if [[ $path != /* ]]; then
+      if ! realpath -e -- "/proc/$1/cwd" >/dev/null 2>&1; then
+        [ "$(start_of "$1")" != "$start" ]
+        return
+      fi
+      path=/proc/$1/cwd/$path
+    fi
+    # A path that names no file now is not CONFIG, which does.
+    if [ "$(realpath -e -- "$path" 2>/dev/null)" = "$2" ]; then
+      printf '%s:%s\n' "$1" "$start"
+      return 0
+    fi
+  done
+}
+
+# daemons_of CONFIG prints PID:START of each legiond of this machine that runs with --config CONFIG, one a line. It
+# fails where that list may be incomplete: the one scan of /proc did not see the shell that runs it, it stopped on an
+# error other than a process that ended or that it may not read, or it left a process named legiond that runs on and
+# whose config nobody can read. So an empty list says that no daemon of the config runs, and a failure says nothing.
+# The scan prints only each legiond, each program it cannot read, and the shell itself; its errors go to a file of
+# their own, since they would break the lines of the list where both shared one pipe.
 daemons_of() {
-  local want each path i
-  local -a argv exes
+  local want own=$BASHPID seen='' status='' errors refused pid link scan comm
+  local passed="^([^:]*/)?find: '/proc/([0-9]+)(/[^/']+)?': (No such file or directory|No such process|Permission denied)\$"
+  local -a named=()
+  local -A unread=()
   want=$(realpath -e -- "$1") || return 1
-  mapfile -t exes < <(find /proc -mindepth 2 -maxdepth 2 -name exe \( -lname '*/legiond' -o -lname '*/legiond (deleted)' \) 2>/dev/null)
-  for each in "${exes[@]}"; do
-    each=${each%/exe}
-    [[ ${each#/proc/} =~ ^[0-9]+$ ]] || continue
-    mapfile -d '' -t argv 2>/dev/null <"$each/cmdline" || continue
-    for ((i = 1; i < ${#argv[@]}; i++)); do
-      case ${argv[i]} in
-        --config) path=${argv[i + 1]:-} ;;
-        --config=*) path=${argv[i]#--config=} ;;
-        *) continue ;;
-      esac
-      [[ $path == /* ]] || path=$each/cwd/$path
-      [ "$(realpath -e -- "$path" 2>/dev/null)" != "$want" ] || printf '%s:%s\n' "${each#/proc/}" "$(start_of "${each#/proc/}")"
-    done
+  errors=$(mktemp) || return 1
+  scan=$(LC_ALL=C find /proc -mindepth 2 -maxdepth 2 -name exe \( -lname '*/legiond' -o -lname '*/legiond (deleted)' \
+    -o -path "/proc/$own/exe" -o ! -lname '*' \) -printf '%h\t%l\n' 2>"$errors"
+    printf 'status\t%s\n' "$?")
+  refused=$(<"$errors")
+  rm -f -- "$errors"
+  while IFS=$'\t' read -r pid link; do
+    if [ "$pid" = status ]; then
+      status=$link
+      continue
+    fi
+    pid=${pid#/proc/}
+    [[ $pid =~ ^[0-9]+$ ]] || return 1
+    case $link in
+      '') unread[$pid]=1 ;;
+      */legiond | */'legiond (deleted)') named+=("$pid") ;;
+    esac
+    [ "$pid:${link:+read}" != "$own:read" ] || seen=yes
+  done <<<"$scan"
+  if [ -n "$refused" ]; then
+    while read -r link; do
+      [[ $link =~ $passed ]] || return 1
+      unread[${BASH_REMATCH[2]}]=1
+    done <<<"$refused"
+  fi
+  [ "$seen" = yes ] || return 1
+  [ "$status" = 0 ] || { [ "$status" = 1 ] && [ -n "$refused" ]; } || return 1
+  for pid in ${named[@]+"${named[@]}"}; do one_daemon "$pid" "$want" || return 1; done
+  # Each process can read the name of each other one it sees; a name that cannot be read is of a process that ended.
+  for pid in "${!unread[@]}"; do
+    comm=''
+    IFS= read -r comm 2>/dev/null <"/proc/$pid/comm" || continue
+    [ "$comm" != legiond ] || one_daemon "$pid" "$want" || return 1
   done
 }
 
 # daemon_of CONFIG prints PID:START of the one legiond of this machine that runs with --config CONFIG. It fails where
-# none or more than one runs.
+# none or more than one runs, or where the scan is not whole.
 daemon_of() {
-  local -a found
-  mapfile -t found < <(daemons_of "$1")
+  local list
+  local -a found=()
+  list=$(daemons_of "$1") || return 1
+  [ -z "$list" ] || mapfile -t found <<<"$list"
   [ "${#found[@]}" = 1 ] || return 1
   printf '%s\n' "${found[0]}"
 }
@@ -161,17 +223,32 @@ ready() {
   return 1
 }
 
-# recover starts the daemon again where no daemon of the config runs, and waits two minutes for a replacement.
+# recover starts the daemon again only where a whole scan finds no daemon of the config, and waits two minutes for a
+# replacement. A scan that is not whole starts nothing, since it may have missed a daemon that runs; it is tried for
+# ten seconds.
 recover() {
-  [ -n "$(daemons_of "$config")" ] || again || return 1
+  local list tries=0
+  until list=$(daemons_of "$config"); do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 10 ]; then
+      printf 'nobody can tell whether a daemon of %s runs: no scan of /proc was whole\n' "$config" >&2
+      return 1
+    fi
+    sleep 1
+  done
+  [ -n "$list" ] || again || return 1
   ready 120
 }
 
 # look adds one line to down.jsonl: the time, each legiond of the config that runs, and whether its port answers.
+# Where the scan is not whole, daemons is null: the line then says nothing of the daemons, and the judge counts it
+# as a second nobody looked.
 look() {
-  local at daemons answers=false
+  local at list daemons=null answers=false
   at=$(date +%s.%N)
-  daemons=$(daemons_of "$config" | jq -Rsc 'split("\n") | map(select(. != ""))') || unknown "nobody can list the daemons of $config"
+  if list=$(daemons_of "$config"); then
+    daemons=$(jq -Rsc 'split("\n") | map(select(. != ""))' <<<"$list") || unknown "nobody can list the daemons of $config"
+  fi
   ! curl -fsS --max-time 1 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 || answers=true
   jq -cn --argjson at "$at" --argjson daemons "$daemons" --argjson answers "$answers" \
     '{at: $at, daemons: $daemons, answers: $answers}' >>"$dir/down.jsonl" || unknown "nobody can write $dir/down.jsonl"
@@ -187,8 +264,8 @@ restart_judge='
   def wrong:
     (.killed // 0) as $killed | (.started // 0) as $started | (.answered // 0) as $answered |
     ([$killed - 10] + [.lines[]? | numbers | select(. >= $killed - 10 and . <= $answered + 60)] + [$answered + 60] | sort | widest) as $gap |
-    [.down[]? | objects | select((.at | type) == "number" and .at >= $killed and .at <= $started)] as $down |
-    ([$killed] + [$down[].at] + [$started] | sort | widest) as $blind |
+    [.down[]? | objects | select((.at | type) == "number" and .at >= $killed and .at <= $started)] as $looks |
+    ([$killed] + [$looks[] | select((.daemons | type) == "array") | .at] + [$started] | sort | widest) as $blind |
     [
       (if (.chain | type) != "array" or (.chain | length) < 2 or (.chain[-1].name // "" | startswith("tmux") | not)
         then "UNKNOWN the command of the implementer runs in no tmux pane" else empty end),
@@ -205,7 +282,7 @@ restart_judge='
         elif .killed != null and .started != null and $blind.for > 5
         then "UNKNOWN nobody looked whether the daemon was down for \($blind.for | tenths) seconds, from \($blind.from - $killed | seconds)"
         else empty end),
-      first($down[] | select((.daemons | length) > 0 or .answers != false) |
+      first($looks[] | select((.daemons | length) > 0 or .answers != false) |
         "UNKNOWN the daemon ran again \(.at - $killed | seconds), before the script started it: " +
         (if (.daemons | length) > 0 then "the process \(.daemons | join(", "))" else "its port answered" end)),
       (if .killed != null and .started != null and .started - .killed < 60
@@ -280,6 +357,13 @@ self_test_restart() {
       .down[5].daemons = ["7:1005"]),
     says("UNKNOWN the daemon ran again 30.2 seconds after the kill, before the script started it: its port answered";
       .down[30].answers = true),
+    says(""; .down |= map(if .at > 1020 and .at < 1024 then .daemons = null else . end)),
+    says("UNKNOWN nobody looked whether the daemon was down for 6 seconds, from 19.2 seconds after the kill";
+      .down |= map(if .at > 1020 and .at < 1025 then .daemons = null else . end)),
+    says("UNKNOWN nobody looked whether the daemon was down for 60 seconds, from 0 seconds after the kill";
+      .down |= map(.daemons = null)),
+    says("UNKNOWN the daemon ran again 30.2 seconds after the kill, before the script started it: its port answered";
+      .down[30] |= (.daemons = null | .answers = true)),
     says("UNKNOWN the daemon was down for only 30 seconds, want 60"; .started = 1030),
     says("UNKNOWN no message was sent"; .sent = null),
     says("UNKNOWN the message was sent when the daemon was not down"; .sent.at = 1065),
@@ -298,6 +382,7 @@ later() { sleep "$(awk -v s="$1" -v a="$2" -v n="$(date +%s.%N)" 'BEGIN { d = a 
 # read.json, workflow.json and restart.json, which the judge reads.
 restart_on_tmux() {
   local text scratch end session pid start each killed sent='' received='' mark='' started='' answered='' after=''
+  local sender running
   local reported=false wrong
   local -a alive=()
   port=$(awk -F: '$1 == "port" { gsub(/[ "'\'']/, "", $2); print $2; exit }' "$config")
@@ -349,7 +434,11 @@ restart_on_tmux() {
   : >"$dir/down.jsonl"
   killed=$(date +%s.%N)
   down=yes
-  kill -KILL "$pid" || unknown "the daemon $pid could not be killed"
+  if ! kill -KILL "$pid"; then
+    # A daemon that the signal did not reach is not down by the script's hand, and the exit must not wait for it.
+    [ "$(start_of "$pid")" != "${before#*:}" ] || down=''
+    unknown "the daemon $pid could not be killed"
+  fi
   end=$((SECONDS + 10))
   while [ "$(start_of "$pid")" = "${before#*:}" ]; do
     [ "$SECONDS" -lt "$end" ] || unknown "the daemon $pid still runs 10 seconds after SIGKILL"
@@ -357,14 +446,24 @@ restart_on_tmux() {
   done
   text="agent-restart $issue $(od -An -N6 -tx1 /dev/urandom | tr -d ' \n'): a person writes while the daemon is down. Go on with your task."
   look
-  if dispatch send-to-agent --session "$session" --delivery aside --body "$text" >"$dir/sent.txt" 2>&1; then sent=$(date +%s.%N); fi
+  # The send runs beside the looks, since the command alone can take seconds; it ends within 35 seconds.
+  rm -f -- "$dir/sent.at"
+  (timeout -k 5 30 dispatch send-to-agent --session "$session" --delivery aside --body "$text" >"$dir/sent.txt" 2>&1 &&
+    date +%s.%N >"$dir/sent.at") &
+  sender=$!
   # Until a minute after the kill, one look each second, and a read until the message has reached the agent.
   while awk -v k="$killed" -v n="$(date +%s.%N)" 'BEGIN { exit !(n < k + 60) }'; do
     look
+    [ -n "$sent" ] || [ ! -s "$dir/sent.at" ] || sent=$(<"$dir/sent.at")
     if [ -n "$sent" ] && [ -z "$received" ] && reached "$text"; then received=$(date +%s.%N); fi
     sleep 1
   done
+  wait "$sender" || :
+  [ -n "$sent" ] || [ ! -s "$dir/sent.at" ] || sent=$(<"$dir/sent.at")
   look
+  # Where another process started a daemon in the minute, the run is UNKNOWN, and the script starts none beside it.
+  running=$(daemons_of "$config") || unknown "nobody can tell whether a daemon of $config runs before the script starts it"
+  [ -z "$running" ] || unknown "a daemon of $config runs again before the script started it: $running"
   mark=$(start_of "$BASHPID")
   started=$(date +%s.%N)
   again || unknown "legion start did not run; see $daemon_log"
@@ -523,9 +622,17 @@ runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"
 fault() { env "$AGENT_RESTART_FAULT" "$1" "$case" "$issue"; }
 works() { fault work >"$dir/workflow.json" && jq -e 'any(.attempts[]; .definition.role == "implementer" and (.launches | length) > 0 and .report == null)' "$dir/workflow.json" >/dev/null; }
 
-# reached TEXT: the implementer's conversation holds the person's message TEXT now. A read that fails ends the run.
+# reached TEXT: the implementer's conversation holds the person's message TEXT now. A read that fails, or that does
+# not end within 2 seconds, ends the run, and the exit starts the daemon again. The bound keeps the seconds between
+# two looks under the 5 that the judge allows.
 reached() {
-  fault read >"$dir/read-down.json" || unknown "nobody can read the run while the daemon is down"
+  local status=0
+  timeout -k 1 2 env "$AGENT_RESTART_FAULT" read "$case" "$issue" >"$dir/read-down.json" || status=$?
+  case $status in
+    0) ;;
+    124 | 137) unknown "the read of the run did not end within 2 seconds while the daemon was down" ;;
+    *) unknown "nobody can read the run while the daemon is down" ;;
+  esac
   jq -e --arg text "$1" 'any(.heard[]?; contains($text))' "$dir/read-down.json" >/dev/null
 }
 
