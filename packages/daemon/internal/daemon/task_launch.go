@@ -499,6 +499,18 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
+func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agent) claim.Agent {
+	name := taskSlotName(agent)
+	if !outside {
+		return claim.Agent(name)
+	}
+	if podSlot != "" {
+		return podSlot
+	}
+	sum := sha256.Sum256([]byte(source + "/" + task + "/" + name))
+	return claim.Agent(fmt.Sprintf("task-%x", sum[:12]))
+}
+
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	sup := w.outbox.supervisor
 	tmuxRuntime, _ := sup.deps.Runtime.(*tmux.Runtime)
@@ -513,12 +525,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		podPlacement, podSlot = outsideTaskPodSlot(sup.deps.Runtime, role)
 	}
 	agent := taskAgentKey(snapshot, attempt)
-	name := agent
 	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
 		role = claim.RoleArchitect
 	}
 	moves := w.agentProgramRole != nil && w.agentProgramRole(role)
-	name = taskSlotName(agent)
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
@@ -529,14 +539,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 		issue, tree = outside, team.Tree
-		if podPlacement == nil {
-			sum := sha256.Sum256([]byte(snapshot.Issue + "/" + slot.Key + "/" + name))
-			name = fmt.Sprintf("task-%x", sum[:12])
-		} else {
-			name = string(podSlot)
-		}
 	}
-	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
+	if podPlacement == nil {
+		podSlot = ""
+	}
+	worker, err := claim.AgentToken(w.projectID, issue, taskWorkerName(agent, snapshot.Issue, slot.Key, outsideTask, podSlot))
 	if err != nil {
 		return err
 	}
@@ -1044,7 +1051,11 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
 				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && configuredByCommand(w.agentProgramRole, c) {
-				return m.StartTaskProcess(ctx, "", nil)
+				err := m.StartTaskProcess(ctx, "", nil)
+				if w.waitsForFailedPod(snapshot, err) {
+					return nil
+				}
+				return err
 			}
 			if noDelivery {
 				m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
@@ -1483,10 +1494,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
-	if errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errPodTriesStopped) {
-		if w.taskIssues != nil {
-			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
-		}
+	if w.waitsForFailedPod(snapshot, err) {
 		return nil
 	}
 	if errors.Is(err, runtime.ErrProgramMissing) && w.taskIssues != nil {

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
+import { TabPanel, Tabs as TabRoot } from "@legion/design/ui";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
-import { type TabDefinition, Tabs } from "./Tabs";
+import { type TabDefinition, TabRow, Tabs } from "./Tabs";
 
 const projectTabs = [
   { id: "issues", label: "Issues" },
@@ -182,6 +183,44 @@ test("each tab keeps the id and the aria-controls that tie it to a panel drawn o
       "project-documents-panel"
     );
     expect(screen.getByRole("tabpanel", { name: "Issues" }).textContent).toBe("Issue rows");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a row of tabs stands apart from its panels: the open tab and its panel name each other, and only the open panel is drawn", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <TabRoot defaultValue="issues">
+      <header>
+        <TabRow
+          ariaLabel="Project"
+          tabs={[
+            { count: 3, id: "issues", label: "Issues" },
+            { id: "documents", label: "Documents" },
+          ]}
+        />
+      </header>
+      <TabPanel id="project-issues-panel" value="issues">
+        Issue rows
+      </TabPanel>
+      <TabPanel id="project-documents-panel" value="documents">
+        Documents of the project
+      </TabPanel>
+    </TabRoot>
+  );
+  const controlled = () =>
+    screen.getAllByRole("tab").map((tab) => tab.getAttribute("aria-controls"));
+
+  try {
+    expect(screen.getByRole("tabpanel", { name: "Issues 3" }).textContent).toBe("Issue rows");
+    expect(controlled()).toEqual(["project-issues-panel", null]);
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(
+      screen.getAllByRole("tabpanel", { hidden: true }).map((panel) => panel.textContent)
+    ).toEqual(["Documents of the project"]);
+    expect(screen.getByRole("tabpanel", { name: "Documents" })).toBeTruthy();
+    expect(controlled()).toEqual([null, "project-documents-panel"]);
   } finally {
     view.unmount();
   }
