@@ -186,10 +186,16 @@ export function inboxFilterFields({
     kind: "many",
     label: "Assignee",
     name: "Filter by assignee",
-    onChange: (next) =>
-      chooseAssignees(
-        next.length === 0 ? undefined : next.filter((value) => value !== EVERYONE_FILTER_VALUE)
-      ),
+    // Everyone, always the first row, gives the state of Clear assignee when it is chosen over
+    // people or over the reader's own list; unchecking it goes back to the reader's own list.
+    onChange: (next) => {
+      if (!everyone && next.includes(EVERYONE_FILTER_VALUE)) chooseAssignees([]);
+      else {
+        chooseAssignees(
+          next.length === 0 ? undefined : next.filter((value) => value !== EVERYONE_FILTER_VALUE)
+        );
+      }
+    },
     onClear: () => chooseAssignees([]),
     optionDetail: (value) => {
       if (value === EVERYONE_FILTER_VALUE) return undefined;
@@ -213,8 +219,11 @@ export function inboxFilterFields({
         UNASSIGNED_FILTER_VALUE,
         ...logins.filter((login) => !RESERVED_LOGINS.includes(login)),
       ];
-      if (everyone) return [EVERYONE_FILTER_VALUE, ...listed];
-      return [...listed, ...selection.filter((value) => !listed.includes(value))];
+      return [
+        EVERYONE_FILTER_VALUE,
+        ...listed,
+        ...selection.filter((value) => !listed.includes(value)),
+      ];
     },
     searchLabel: "Search people",
     selected: everyone ? [EVERYONE_FILTER_VALUE] : selection,
