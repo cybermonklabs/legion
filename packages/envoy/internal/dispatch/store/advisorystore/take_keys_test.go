@@ -478,7 +478,8 @@ func TestRepositoryHeadWritesTakeTheirKeysByNumber(t *testing.T) {
 // deploy-program-set keys, exclusive, which an issue-state close takes in another order. A wait for
 // one repository-default-branch key exclusive and another shared is built, and so are an exclusive
 // wait for one repository's key spelled in two cases, which is one key, a shared wait for two
-// deploy-program keys, and an exclusive wait for one deploy-program key and for one
+// deploy-program keys and for two deploy-program-set keys, a wait for one key of either exclusive
+// and another shared, and an exclusive wait for one deploy-program key and for one
 // deploy-program-set key.
 func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 	t.Parallel()
@@ -529,6 +530,9 @@ func TestAStatementOverKeysRefusesKeysItCannotTake(t *testing.T) {
 		{"a wait for one repository-default-branch key exclusive and another shared", func() { WaitKeys(heads, []Mode{Exclusive, Shared}) }},
 		{"an exclusive wait for one repository spelled twice", func() { WaitKeys(spelledTwice, []Mode{Exclusive, Exclusive}) }},
 		{"a shared wait for two deploy-program keys", func() { WaitKeys(programs, []Mode{Shared, Shared}) }},
+		{"a shared wait for two deploy-program-set keys", func() { WaitKeys(programSets, []Mode{Shared, Shared}) }},
+		{"a wait for one deploy-program key exclusive and another shared", func() { WaitKeys(programs, []Mode{Exclusive, Shared}) }},
+		{"a wait for one deploy-program-set key exclusive and another shared", func() { WaitKeys(programSets, []Mode{Exclusive, Shared}) }},
 		{"an exclusive wait for one deploy-program key", func() { WaitKeys(programs[:1], []Mode{Exclusive}) }},
 		{"an exclusive wait for one deploy-program-set key", func() { WaitKeys(programSets[:1], []Mode{Exclusive}) }},
 	} {

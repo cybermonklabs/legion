@@ -197,7 +197,8 @@ The registry times no take that goes through `store`.
   `Close` alone reads the results of a part that holds a statement over keys: their `Exec`, `Query` and `QueryRow`, and the readers of a `QueuedTake` given them, read nothing and answer an error.
   The statement's callback fills its answer (`KeyAnswer`) before the callback of the statement queued after it, so the read that the keys guard, queued right behind it, reads which keys it took.
   `Batch.Send` wraps the callbacks queued before it, and `Batch.Track` the callback of a take: one that fails on the client after it read its result cleanly, such as one that answers `pgx.ErrNoRows`, does not keep the statement from being read.
-  Once such a callback returns, the registry closes the rows it opened through `Query` or `QueryRow` and left open, since in `QueryExecModeExec` a result left open makes the reads after it, the probe's and the statement's among them, read the results before their own; a failure that the callback answered, or that those rows hold, is one the registry cannot tell from the server's (`Batch.QueueKeys`).
+  Once such a callback returns, the registry closes the rows it opened through `Query` or `QueryRow` and left open: in `QueryExecModeExec` a result left open makes the reads after it, the probe's and the statement's among them, fail where rows are left in it, and read the results before their own where only its end is left.
+  A failure that the callback answered, or that those rows hold, is one the registry cannot tell from the server's (`Batch.QueueKeys`).
   The registry times, holds and records the keys as one take of its own in a batch, as it does a take of several owners: one wait for each row of the keys, and, on a connection with the registry's tracer, one hold for each row's keys granted, which the transaction's end or the rollback of a savepoint begun before it ends, and one line on the lock-order record that takes each such row, tried or not.
 
 ## Timing a take in a batch
@@ -228,9 +229,11 @@ A batched owner try that took no key answers no clock, and observes no wait.
 
 A statement over keys (`Batch.QueueKeys`) gets no lift and no save or restore of its own, and its own rows carry the server's clock.
 `Batch.Send` places one probe of the registry's own right before it: the part's `select clock_timestamp()` in a part with takes, and `select 1` elsewhere.
-The probe goes out in the same pipeline as the statement over keys, so it costs no round trip, takes no lock and waits for none, and it runs under the statement_timeout in force, like the statement behind it.
+The probe goes out in the same pipeline as the statement over keys, so it costs no round trip of its own, save in pgx's default mode where the connection's statement cache lacks the probe and nothing else in the part needs preparing: pgx then prepares it in a round trip first.
+It takes no lock and waits for none, and it runs under the statement_timeout in force, like the statement behind it.
 pgx hands a failure on to every read after it, so only the answer to a statement in front of the statement over keys in its pgx batch tells whether Postgres ran it.
 `Batch.QueueKeys` says how the statement over keys answers: `ErrNotRun` where the registry knows it holds no key, `ErrNotRead` where it may have run but cannot be read, and else its own answer.
+A statement over keys in a pgx batch that pgx never sent answers `ErrNotRun` where pgx ran none of that pgx batch's callbacks, as where it cannot encode an argument, or in its default mode where the part's context ended before the send; in `QueryExecModeExec` pgx still runs the callbacks of a pgx batch whose context ended before the send, the probe's among them, which read that ended context, so the statement over keys behind the probe answers `ErrNotRead`, though nothing of it went out.
 One that answers either error observes no wait, starts no hold and adds no take to the recorder, as a take of the registry's in its place.
 The start of a statement over keys is its own statement's start (`statement_timestamp()`), which each of its rows answers, and the clock of each row that answers a grant is that grant's.
 That start is the statement's own in pgx's extended protocol, which binds and executes each statement of a batch on its own; the simple protocol joins the batch into one query, whose start every statement of it answers.

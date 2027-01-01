@@ -8,9 +8,14 @@ body: |-
   the order of the locks' own statements over several keys. The registry sends a probe right before
   the statement, in the same pipeline; to a sender that keeps `advisorystore.Batch.Send`'s rule, as
   store's `SendBatch` does, the statement answers `advisorystore.ErrNotRun` only where the registry
-  knows it holds no key (the probe's own failure of the server's, a closed connection, or a batch
-  pgx never sent), and `advisorystore.ErrNotRead` where it may have run but could not be read.
-  Only closing its batch's results reads a part that holds such a statement.
+  knows it holds no key: a failure of the server's, the probe's own or an earlier statement's that
+  pgx hands on, reaches the probe or stops pgx's reading before it, and no callback of the caller's
+  before it met a failure; the connection is closed; or pgx ran no callback of the statement's pgx
+  batch, which it never sent or in which a statement with no callback failed first.
+  Elsewhere, where it may have run but could not be read, it answers `advisorystore.ErrNotRead`, as
+  it does in pgx's `QueryExecModeExec` where the context ended before the send, since pgx then
+  still runs the batch's callbacks. Only closing its batch's results reads a part that holds such a
+  statement.
 time: 2026-12-31T15:06:38Z
 custom:
     Issue: INFRA-7303
