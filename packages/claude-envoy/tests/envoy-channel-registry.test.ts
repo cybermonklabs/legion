@@ -58,6 +58,7 @@ function relayRemoval(nats: FakeNats, event: string, topics: readonly string[], 
       payload: JSON.stringify({
         issue_key: "DSP-3",
         type: "subscription.removed",
+        created_at: new Date().toISOString(),
         actor: { kind: "user", id: "alice" },
         payload: { session_id: "ses_claude", by: { kind: "user", id: "alice" }, topics },
       }),
