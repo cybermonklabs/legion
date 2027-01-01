@@ -117,7 +117,8 @@ pub trait Plugin {
         false
     }
     /// These units have their end in this pass, and nobody had to run them. It comes as soon as that is so, for whoever shows
-    /// how far the run is. A later pass can decide each of them again, and run it ([`crate::drive::drive`]).
+    /// how far the run is. A later pass can decide each of them again, and run it ([`crate::drive::drive`]). One that is kept once
+    /// more in a run is not named again, but where the result that keeps it then has other outputs.
     fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
         Ok(())
     }
