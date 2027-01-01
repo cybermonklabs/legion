@@ -502,7 +502,7 @@ func (r *runner) announce() {
 	}
 	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
 	if r.turn != nil {
-		state.Turn = r.turn.id
+		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
 	}
 	r.daemon.Changed(state)
 }

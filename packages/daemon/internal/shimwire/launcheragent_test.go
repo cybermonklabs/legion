@@ -67,6 +67,11 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 		{"a token request of a shim", `{"type":"agent-secrets-token","id":"tok-1"}`, AgentSecretsToken{ID: "tok-1"}},
 		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
+		{"a state whose agent is compacted", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-2","compacting":true}}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-2", Compacting: true}}}},
+		{"the end of a compaction", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"completed","at":"2026-12-29T07:00:00Z","compaction":true}}`,
+			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4,
+				Reason: launcherwire.EndReasonCompleted, At: at, Compaction: true}}},
 		{"a state whose agent waits for a task", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","wantsTask":true}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", WantsTask: true}}}},
 		{"an order", `{"type":"launcher_start","id":"start-3","generation":9,"argv":["/bin/sh","-c","exec \"$@\"","legion-start","/opt/adapter"],"env":["A=B"],` +
