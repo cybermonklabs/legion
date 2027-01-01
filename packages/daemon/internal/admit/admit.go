@@ -1313,7 +1313,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			ReadmittedSeq: summary.AncestorReopenSeq, ActiveReopen: true,
 		}, false)
 	}
-	if listedMemberReopen(*stored, summary) {
+	if false && listedMemberReopen(*stored, summary) {
 		reentered, err := a.engine.ReenterReopenedChild(ctx, tx, *stored, summary)
 		if err != nil || reentered {
 			return err
