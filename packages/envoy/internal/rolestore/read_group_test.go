@@ -174,7 +174,9 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 			}
 		}
 		s.connects()
-		s.stops("with older records alone", roles.StopOlder, 2)
+		s.stops("with one older record in both", roles.StopOlder, 2)
+		older := told{said: roles.GroupOlder, why: roles.ErrOlderGroup}
+		s.tells("with one older record in both", false, older, older)
 		s.conn = nil
 		s.findsNothing("without a connection", nil)
 		without := told{said: roles.GroupUnread, why: nats.ErrInvalidConnection}
@@ -228,15 +230,6 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 			s.put(t, copyBucket, key, []byte(`{"v":2,"side":"listener"}`))
 		}
 		s.stops("with a record of a later release", roles.StopNewer, 2)
-	})
-
-	t.Run("with one record in both that is older than one that was read", func(t *testing.T) {
-		s := newReaderScene(t, r, onService(8))
-		s.finds("at first", onService(8))
-		s.writesBoth(onListener(7))
-		s.stops("with the lower number", roles.StopOlder, 8)
-		older := told{said: roles.GroupOlder, why: roles.ErrOlderGroup}
-		s.tells("with the lower number", false, older, older)
 	})
 
 	t.Run("with two records under one number, one after the other", func(t *testing.T) {
