@@ -297,6 +297,7 @@ function environOf(pid: number): Record<string, string> {
   }
 }
 function descendants(root: number): number[] {
+  if (root <= 1) return [];
   const parents = new Map<number, number[]>();
   for (const pid of allPids()) {
     const ppid = ppidOf(pid);
@@ -637,6 +638,7 @@ class Pane {
         projects: { [this.cwd]: { hasTrustDialogAccepted: true } },
       })
     );
+    writeFileSync(join(this.root, "tmux.conf"), "set-option -g remain-on-exit on\n");
     writeFileSync(
       join(this.root, "prompt.txt"),
       "This is a local measurement. Follow each request literally and call no tool unless asked.\n"
@@ -645,7 +647,7 @@ class Pane {
   tmuxCmd(...args: string[]): string {
     const out = spawnSync(
       "env",
-      ["-i", `PATH=${dirname(rig.tmux)}:/usr/bin:/bin`, rig.tmux, "-S", this.sock, "-f", "/dev/null", ...args],
+      ["-i", `PATH=${dirname(rig.tmux)}:/usr/bin:/bin`, rig.tmux, "-S", this.sock, "-f", join(this.root, "tmux.conf"), ...args],
       { encoding: "utf8" }
     );
     if (out.status !== 0) throw new Error(`tmux ${args[0]} failed: ${out.stderr}`);
@@ -718,7 +720,7 @@ class Pane {
     const script = join(this.root, `pane-${n}.sh`);
     writeFileSync(
       script,
-      `#!/bin/sh\nexec 3<>${q(fifo)}\nexec ${command.map(q).join(" ")} <&3 >>${q(out)} 2>>${q(err)}\n`,
+      `#!/bin/sh\nexec 3<>${q(fifo)}\nexec 9</dev/tty\nexec ${command.map(q).join(" ")} <&3 >>${q(out)} 2>>${q(err)}\n`,
       { mode: 0o700 }
     );
     writeFileSync(join(E, "panes", `${this.label}.pane-${n}.sh`), readFileSync(script));
@@ -736,7 +738,10 @@ class Pane {
     return descendants(this.panePid).find((pid) => exeOf(pid) === rig.claude || exeOf(pid).endsWith("/claude"));
   }
   async stop() {
-    const all = [this.serverPid, this.panePid, ...descendants(this.serverPid)];
+    if (this.serverPid <= 1) return;
+    const all = [this.serverPid, this.panePid, ...descendants(this.serverPid)].filter(
+      (pid) => pid > 1 && pid !== process.pid && pid !== process.ppid
+    );
     try {
       this.tmuxCmd("kill-server");
     } catch {}

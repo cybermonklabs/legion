@@ -75,7 +75,8 @@ check=builds
     go build -tags testhooks -ldflags "-X main.buildCommit=$head" -o "$work/bin/dispatch" ./cmd/dispatch &&
     go build $(scripts/nats-server-stamp.sh) -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
     go build -o "$work/bin/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
-    cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion
+    cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion &&
+    go build -o "$work/bin/legiond" ./cmd/legiond
 ) >"$evidence/logs/build-go.log" 2>&1 || fail 'a Go build failed; see build-go.log'
 dispatch_identity_issuer_bin=$work/bin/dev-oidc-issuer
 (cd "$root" && build_nats_server "$root/packages/envoy" v2.15.4 "$work/bin/nats-server") >"$evidence/logs/build-nats.log" 2>&1 ||
