@@ -59,8 +59,6 @@ import { type AnyKind, adoptedByItsKind, kinds, ofKind, type WriteKind } from ".
 import {
   baseOf,
   firstPress,
-  type IssueWriteListener,
-  type IssueWritePhase,
   type RefusedWrite,
   type Write,
   type WriteBase,
@@ -185,7 +183,6 @@ export class Writes {
   readonly #entries = new Map<number, Entry>();
   readonly #groups = new WriteGroups();
   readonly #outcomes = new Set<(outcome: WriteOutcome) => void>();
-  readonly #issueWrites = new Map<string, Set<IssueWriteListener>>();
   readonly #signedOut = new Set<(login: string) => void>();
   #ids = 0;
   #joins = 0;
@@ -230,28 +227,6 @@ export class Writes {
     this.#outcomes.add(listener);
     return () => this.#outcomes.delete(listener);
   };
-
-  readonly onIssueWrite = (issue: string, listener: IssueWriteListener): (() => void) => {
-    let listeners = this.#issueWrites.get(issue);
-    if (listeners === undefined) {
-      listeners = new Set();
-      this.#issueWrites.set(issue, listeners);
-    }
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-      if (listeners.size === 0 && this.#issueWrites.get(issue) === listeners)
-        this.#issueWrites.delete(issue);
-    };
-  };
-
-  writesOutOf(issue: string): readonly Write[] {
-    const out: Write[] = [];
-    for (const entry of this.#entries.values()) {
-      if (entry.out && entry.write.issue === issue) out.push(entry.write);
-    }
-    return out;
-  }
 
   readonly onSignedOut = (listener: (login: string) => void): (() => void) => {
     this.#signedOut.add(listener);
@@ -433,7 +408,6 @@ export class Writes {
     this.#remove(entry);
     kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
     this.#emit({ kind: "discarded", write: entry.write });
-    this.#settleOut(entry, "discarded");
     this.#advance(entry.write.target);
     this.#signOutEnded(entry);
     return true;
@@ -768,7 +742,6 @@ export class Writes {
 
   #join(entry: Entry, from: From): void {
     this.#entries.set(entry.write.id, entry);
-    this.#goOut(entry);
     const settled = Promise.withResolvers<unknown>();
     settled.promise.catch(() => {});
     entry.turn = { from, settled };
@@ -881,7 +854,6 @@ export class Writes {
           const { write } = entry;
           const told = write.sent && issue === write.issue && keyed === write.keyed;
           this.#update(entry, told ? write : { ...write, issue, keyed, sent: true });
-          this.#goOut(entry);
         },
         uploading: (loaded, total) => {
           if (!current() || total <= 0) return;
@@ -962,7 +934,6 @@ export class Writes {
       press?.resolve(null);
       turn?.settled.resolve(null);
       this.#emit({ answer: null, kind: "landed", write: entry.write });
-      this.#settleOut(entry, "landed");
       return;
     }
     const { write } = entry;
@@ -1004,7 +975,6 @@ export class Writes {
       readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
     );
     if (refreshedAll) void this.#client.invalidateQueries();
-    this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
   }
 
@@ -1049,7 +1019,6 @@ export class Writes {
       write,
       ...(readBack === undefined ? {} : { readBack }),
     });
-    this.#settleOut(entry, "refused");
     this.#advance(write.target);
     this.#signOutEnded(entry);
   }
@@ -1127,7 +1096,6 @@ export class Writes {
       this.#forget(entry);
       kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);
       endNamedWrite(entry.write.pressedKey);
-      this.#settleOut(entry, "discarded");
     }
     if (taken.length > 0) this.#publish(taken);
     return new Set(taken.map((entry) => entry.write.target));
@@ -1205,22 +1173,6 @@ export class Writes {
   #emit(outcome: WriteOutcome): void {
     endNamedWrite(outcome.write.pressedKey);
     for (const listener of this.#outcomes) listener(outcome);
-  }
-
-  #goOut(entry: Entry): void {
-    const { issue } = entry.write;
-    if (entry.out || issue === undefined) return;
-    entry.out = true;
-    for (const listener of this.#issueWrites.get(issue) ?? []) listener("out", entry.write, false);
-  }
-
-  #settleOut(entry: Entry, phase: Exclude<IssueWritePhase, "out">, refreshedAll = false): void {
-    const { issue } = entry.write;
-    if (!entry.out || issue === undefined) return;
-    entry.out = false;
-    for (const listener of this.#issueWrites.get(issue) ?? []) {
-      listener(phase, entry.write, refreshedAll);
-    }
   }
 
   #newRow(
