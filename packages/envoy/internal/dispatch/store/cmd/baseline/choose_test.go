@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -94,6 +95,28 @@ func TestTheSourceIsTheNewestCommitOfMainThatEveryDatabaseRanInFull(t *testing.T
 	odd.commit(third.with(crafted{"notes.up.sql": "select 5;\n"}))
 	if _, err := chooseSource(context.Background(), odd.dir, odd.commit(fifth), fifth.load(t), []deployed{ranFiles(t, "production", fifth, a, b, c)}); err == nil || !strings.Contains(err.Error(), "notes.up.sql at ") {
 		t.Errorf("where a commit of main holds a migration with no version, the answer is %v; want that file", err)
+	}
+	const older = "0003_baseline.up.sql"
+	whole := first.with(crafted{older: baselineOver(t, first, a), baseline: baselineOver(t, first, a, b), c: "select 5;\n"})
+	lost := newScratchRepo(t)
+	lost.commit(first)
+	withAll := lost.commit(whole)
+	withLater := whole.with(crafted{later: "select 7;\n"}).without(older)
+	lacksAll := lost.commit(withLater.without(a, b))
+	for _, row := range []struct {
+		name   string
+		ran    []string
+		commit string
+		cut    int
+		files  int
+	}{
+		{"ran every file of a main that lacks the covered files", []string{a, b, c, later}, lacksAll, 7, 4},
+		{"ran the files of a commit with an older baseline that main lost", []string{a, b, c}, withAll, 5, 3},
+	} {
+		chosen, err := chooseSource(context.Background(), lost.dir, lacksAll, withLater.load(t), []deployed{ranFiles(t, "production", withLater, row.ran...)})
+		if want := (sourceChoice{commit: row.commit, cut: row.cut, files: row.files, filesOfMain: 4}); err != nil || !reflect.DeepEqual(chosen, want) {
+			t.Errorf("where a database %s, the choice is %+v, %v; want %+v", row.name, chosen, err, want)
+		}
 	}
 	for _, row := range []struct {
 		name      string
