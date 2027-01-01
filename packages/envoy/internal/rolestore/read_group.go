@@ -42,11 +42,11 @@ type GroupRead struct {
 	Contradict bool
 }
 
-// GroupStoreRead is what one store said of a group. Number is that of a good record. Why says why there is none,
-// and is nil for roles.GroupAbsent. An empty store is roles.GroupOlder once this process has read a record. A
-// store that says roles.GroupUnread does not exist where bus.BucketMissing(Why) holds, is refused by the hub
-// where Why wraps bus.ErrPublishDenied, and waits for whoever installs it where Why wraps ErrGroupsUnwritten.
-// Else it gave no answer that can count.
+// GroupStoreRead is what one store said of a group. Number is that of a good record. Why says why there is none, and
+// is nil for roles.GroupAbsent. Beside a good record it is nil or ErrGroupCovered. An empty store is
+// roles.GroupOlder once this process has read a record. A store that says roles.GroupUnread does not exist where
+// bus.BucketMissing(Why) holds, is refused by the hub where Why wraps bus.ErrPublishDenied, and waits for whoever
+// installs it where Why wraps ErrGroupsUnwritten. Else it gave no answer that can count.
 type GroupStoreRead struct {
 	Said   roles.GroupSaid
 	Number uint64
@@ -86,7 +86,7 @@ func (r *GroupReader) ReadGroup(ctx context.Context, key string) (GroupRead, err
 	}
 	read, joined := r.groupsOn(conn).both(ctx, []string{key})
 	first, second := read[0].records[key], read[1].records[key]
-	answer.Stores, answer.Whole = [2]GroupStoreRead{first.told(), second.told()}, joined[key].Whole
+	answer.Stores, answer.Whole = [2]GroupStoreRead{first.told(), second.told()}, joined[key].Whole && first.why == nil && second.why == nil
 	hasRead := r.hasRead(first, second)
 	if joined[key].Unread {
 		err := fmt.Errorf("read %s: %w", key, errors.Join(first.why, second.why))

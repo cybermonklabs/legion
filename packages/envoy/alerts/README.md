@@ -150,6 +150,7 @@ Each of these rules has the owner `catchup`.
 `envoy_role_group_listeners_differ` fires when two listeners have shown different numbers of the record of one group of roles for a minute.
 Each number is that of the record that says who serves the group, and it rises at each write.
 The listener with the lower number follows an old record: it can serve roles that have moved to the role service, or hand on roles that it should serve.
+But where the one with the higher number shows an age of its read from 10 seconds on, that one waits and the other one is right: `cmd/role-service/README.md`, "What a listener does with a role", says what ends it.
 Read `envoy_listener_role_group_store` of that listener, which names what each of the two buckets last said to it, and its lines `listener has no record that says who serves a group of roles`.
 A server that a listener is connected to and that no longer hears from the others answers with old values: compare `envoy_listener_role_group_read_age_seconds`, and restart that listener once the server is back.
 While a group is on the service and its stores are gone, restart no listener.

@@ -121,6 +121,10 @@ func (noMarks) Standing(context.Context) (map[string]rolelease.Mark, error) {
 // (topology.RoleGroupKeysMetadataKey).
 var ErrGroupsUnwritten = errors.New("has no records of the groups yet")
 
+// ErrGroupCovered says that a value that is no record lies over the last good record of a group, which still counts.
+// Only a reader that writes nothing leaves it there: the role service puts the record back.
+var ErrGroupCovered = errors.New("a value that is no record lies over the last good one")
+
 func unfit(bucket string, config jetstream.StreamConfig) error {
 	outcomes := bucket == bus.RoleOutcomesBucket
 	switch {

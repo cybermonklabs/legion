@@ -69,7 +69,12 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 // With an error that says that the values are spoiled or older, the answer has the newest revision, for a write
 // of a record from elsewhere, and the older value.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
-	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
+	record, _, err := b.last(ctx, key)
+	return record, err
+}
+
+func (b *Bucket) last(ctx context.Context, key string) (record roleservice.Record, covered bool, err error) {
+	record, err = atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
 			judge := b.ask(key)
 			last, newest, err := b.kv.LastGood(ctx, key, func(value []byte) bool { return b.ours(key, value) })
@@ -80,6 +85,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 				return roleservice.Record{Value: last.Value, Revision: newest}, err
 			}
 			if last.Revision == newest || b.looks {
+				covered = last.Kind == bus.LeaderPut && last.Revision != newest
 				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil
 			}
 			var landed bool
@@ -101,7 +107,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 		b.logger.ErrorContext(ctx, "a stored record cannot be read", "bucket", b.kv.Bucket(), "key", key, "error", err)
 		b.signals.UnreadableRecord()
 	}
-	return record, err
+	return record, covered, err
 }
 
 func nobodyKnows(err error) bool {

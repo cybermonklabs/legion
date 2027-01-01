@@ -6,11 +6,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -203,4 +205,34 @@ func TestARefusalNamesTheRolesOfTheSameNameOnWhicheverSideTheyAreHeld(t *testing
 	refused("")
 	rig.takes(t, holder, sidesHolder, sidesRole)
 	refused(named)
+}
+
+func TestAClaimWhoseAnswerIsLostEndsTheKeptListOfRoles(t *testing.T) {
+	t.Parallel()
+	rig := newSidesRig(t, onListener(sidesSmall), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	if before := rig.listedRoles(t, token, sidesHolder); len(before) != 0 {
+		t.Fatalf("before the claim the list names %v, want no role", before)
+	}
+	deaf := &atomic.Bool{}
+	conn, err := natsgo.Connect(rig.url, natsgo.SetCustomDialer(deafDialer{deaf}), natsgo.NoReconnect())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	service := rig.deps.sides.service
+	hears := service.conn
+	service.conn = func() *natsgo.Conn { return conn }
+	rig.atCall(2, func() { deaf.Store(true) })
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
+	}()
+	testwait.Eventually(t, "the service to grant the claim whose answer is lost", func() bool { return rig.lease(t, sidesRole).Holder != nil })
+	rig.harness.sessionClock.Advance(listenerSendRequestBudget)
+	requireLostClaim(t, testwait.Receive(t, "the claim to end with its caller's time", answered), "a claim whose answer is lost")
+	service.conn = hears
+	if after := rig.listedRoles(t, token, sidesHolder); !slices.Equal(after, []string{sidesRole}) {
+		t.Errorf("after the claim that the service granted the list names %v, want %s", after, sidesRole)
+	}
 }

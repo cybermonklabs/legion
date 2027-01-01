@@ -414,7 +414,7 @@ func (s *roleSides) registerSeries(met *metrics.Registry) (tryAgain *metrics.Cou
 		groups(func(key roleKey, _ time.Time) int64 { return int64(key.group.Number) }))
 	met.NewGaugeSetFunc("envoy_listener_role_group_read_age_seconds", "How long ago the read was sent whose answer says who serves a group of roles, by group and side; from 10 seconds on, a call for such a role hears \"try again\"",
 		groups(func(key roleKey, now time.Time) int64 { return int64(now.Sub(key.asked) / time.Second) }))
-	met.NewGaugeSetFunc("envoy_listener_role_group_store", "1 for what each of the two stores last said of a group of roles, by group, store and word: good, absent (it has no record), older, newer, spoiled, missing (the hub has no such store), refused (by the hub's rights), unwritten (its installation is not finished) or unread", func() []metrics.GaugeSample {
+	met.NewGaugeSetFunc("envoy_listener_role_group_store", "1 for what each of the two stores last said of a group of roles, by group, store and word: good, absent (it has no record), older, newer, spoiled (its newest value is no record, whether or not an earlier one still counts), missing (the hub has no such store), refused (by the hub's rights), unwritten (its installation is not finished) or unread", func() []metrics.GaugeSample {
 		if s == nil {
 			return nil
 		}
@@ -438,6 +438,8 @@ func saidOf(store rolestore.GroupStoreRead, counts uint64) string {
 	switch {
 	case store.Said == roles.GroupGood && store.Number < counts:
 		return groupSaid[roles.GroupOlder]
+	case errors.Is(store.Why, rolestore.ErrGroupCovered):
+		return groupSaid[roles.GroupSpoiled]
 	case store.Said != roles.GroupUnread:
 		return groupSaid[store.Said]
 	case bus.BucketMissing(store.Why):

@@ -132,6 +132,7 @@ func (d *listenerDeps) claimPassed(ctx context.Context, w http.ResponseWriter, r
 		return false
 	}
 	granted, err := d.claimAtService(ctx, caller, claim)
+	d.lists.forget()
 	var held *roleHeldAtService
 	switch {
 	case errors.As(err, &held):

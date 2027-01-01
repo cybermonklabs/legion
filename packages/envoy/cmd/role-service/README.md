@@ -230,12 +230,17 @@ The listener's `/metrics` say how it reads:
 | --- | --- |
 | `envoy_listener_role_group_number` | The `number` of the record that it goes by, by `group` and `side`. The alert `envoy_role_group_listeners_differ` fires where listeners of a stack go by different ones. |
 | `envoy_listener_role_group_read_age_seconds` | How long ago that read was sent. From 10 on, the roles of the group hear "try again". |
-| `envoy_listener_role_group_store` | What each of the two buckets last said, by `group`, `store` and `said`. |
+| `envoy_listener_role_group_store` | What each of the two buckets last said, by `group`, `store` and `said`. `spoiled` says that its newest value is no record. Where an earlier good one counts, the roles go on, and this service puts that one back. |
 | `envoy_listener_role_try_again_total` | The answers "try again", by `cause`. A few of `moving` in a move are normal. Every other cause says what is missing. |
 | `envoy_listener_role_sends_too_large_for_service_total` | The sends that this service refuses for their size, by `caller_kind` and `side`. With `side` `listener` they are still delivered, and would not be once the group moves: look at it before a move. |
 
 One line in the listener's log names each change of a side, and one at ERROR says that no record counts.
 
+A listener can wait although both buckets hold a good record.
+It has read a higher `number` before, and the record lacks the later `leases_lost_at` or `restored_at` that it has read since.
+Its `envoy_listener_role_group_number` then stays at the higher number, the age of its read goes past 10 seconds, and `said` is `older` for the buckets.
+A listener that started later follows that record.
+So a record that you write by hand keeps both times of the record before it: write it again with them and with the next `number`, and the waiting listener follows it.
 
 ### The two buckets of the groups' records
 

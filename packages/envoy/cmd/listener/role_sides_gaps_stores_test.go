@@ -111,7 +111,7 @@ func TestOneStoreThatFallsBackOrFallsSilentStopsNoRoleAndGetsNothingFromTheListe
 		{"silent", "unread", false, nil},
 		{"silent", "unread", true, nil},
 		{"spoiled", "spoiled", true, spoiled},
-		{"spoiled over a good record", "good", false, spoiledOnce},
+		{"spoiled over a good record", "spoiled", false, spoiledOnce},
 		{"deleted", "missing", true, deleted},
 	} {
 		for _, bucket := range groupStores {

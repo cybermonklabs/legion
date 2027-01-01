@@ -182,7 +182,7 @@ func (s *groupStore) read(ctx context.Context, keys []string) (groupsRead, error
 }
 
 func (b *Bucket) group(ctx context.Context, key string) (storedGroup, error) {
-	record, err := b.Read(ctx, key)
+	record, covered, err := b.last(ctx, key)
 	stored := storedGroup{text: record.Value, revision: record.Revision, why: err}
 	switch {
 	case errors.Is(err, roles.ErrOlderGroup):
@@ -196,6 +196,9 @@ func (b *Bucket) group(ctx context.Context, key string) (storedGroup, error) {
 	case record.Found:
 		stored.Said = roles.GroupGood
 		if stored.Group, stored.why = roles.DecodeGroup(key, record.Value); stored.why == nil {
+			if covered {
+				stored.why = ErrGroupCovered
+			}
 			break
 		}
 		b.signals.UnreadableRecord()
