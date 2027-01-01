@@ -1,13 +1,23 @@
 /** @stack real writes a priority and a pin, then reloads; the server's refusal; asserts what was
  *  written */
-import { createAsk, createIssue, createMessage, createProject, getIssue } from "./api";
+import { buildIssuePath } from "../web/src/features/refs/page-routes";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createMessage,
+  createProject,
+  getIssue,
+} from "./api";
 import { barAction, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
-import { expectView, openView, viewPanel } from "./issue-views";
+import { expectView, openView, viewPanel, viewTab } from "./issue-views";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Request, test } from "./test";
+import { commentBox } from "./undo-reading";
 import { asUser } from "./users";
 
 const session = {
@@ -240,7 +250,7 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     await expect(page.getByText("Existing message 29")).toBeVisible();
     const tabs = page.getByRole("tablist", { exact: true, name: "Issue detail" });
     const conversation = tabs.getByRole("tab", { name: "Conversation" });
-    const children = tabs.getByRole("tab", { name: "Children" });
+    const next = tabs.getByRole("tab", { exact: true, name: "Spec" });
     const scrolled = () => page.evaluate(() => window.scrollY);
     for (const [place, pressed] of [
       [90, false],
@@ -248,7 +258,7 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     ] as const) {
       if (pressed) {
         await page.evaluate(() => window.scrollTo(0, 0));
-        await children.hover();
+        await next.hover();
         await page.mouse.down();
         await page.mouse.move(4, 4);
         await page.mouse.up();
@@ -257,9 +267,9 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
       await page.evaluate((to) => window.scrollTo(0, to), place);
       await expect.poll(scrolled).toBe(place);
       await page.keyboard.press("ArrowRight");
-      await expect(children).toBeFocused();
+      await expect(next).toBeFocused();
       await page.keyboard.press("Enter");
-      await expect(children).toHaveAttribute("aria-selected", "true");
+      await expect(next).toHaveAttribute("aria-selected", "true");
       await page.keyboard.press("ArrowLeft");
       await page.keyboard.press("Enter");
       await expect(conversation).toHaveAttribute("aria-selected", "true");
@@ -269,6 +279,123 @@ test("a tab left by Enter is at the same scroll place when Enter opens it again,
     await context.close();
   }
 });
+
+// SLOW(>=2s): a long spec, an unsent comment, a load of the spec's first version at a block, a
+// press, a chord and Back.
+test("a press or the chord on the open Spec tab changes nothing: its address with the version and the block, the place read, the page Back goes to and the unsent comment stay", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const lines = Array.from({ length: 60 }, (_, at) => `Line ${at + 1} of the spec.`);
+  const { key } = await createIssue({
+    project: "CORE",
+    spec: `${lines.join("\n\n")}\n\n:::requirement{#r1}\nThe log keeps each write.\n:::\n`,
+    title: "Press the open tab",
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`/issues/${key}/conversation`);
+    await commentBox(page).fill("An unsent thought.");
+    const address = `/issues/${key}/artifacts/spec?v=1#b-r1`;
+    await page.goto(address);
+    await expectView(page, "Spec");
+    await expect(viewPanel(page, "Spec").getByTestId("version-view")).toContainText(
+      "Line 60 of the spec."
+    );
+    const read = () =>
+      page.evaluate(() => ({
+        address: location.pathname + location.search + location.hash,
+        steps: history.length,
+        y: Math.round(window.scrollY),
+      }));
+    const settled = async () => {
+      let now = await read();
+      await expect(async () => {
+        now = await read();
+        await nextFrames(page);
+        expect(await read()).toEqual(now);
+      }).toPass();
+      return now;
+    };
+    await page.evaluate(() => window.scrollTo(0, 400));
+    const before = await settled();
+    expect(before.address).toBe(address);
+    expect(before.y, "the page is scrolled").toBeGreaterThan(0);
+
+    await viewTab(page, "Spec").dispatchEvent("click");
+    expect(await settled(), "after a press on the open Spec tab").toEqual(before);
+    await focusThePage(page);
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
+    expect(await settled(), "after t s on the open Spec tab").toEqual(before);
+
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
+    await expectView(page, "Conversation");
+    await expect(commentBox(page)).toHaveValue("An unsent thought.");
+  } finally {
+    await context.close();
+  }
+});
+
+for (const { hasTouch, width } of [
+  { hasTouch: true, width: 390 },
+  { hasTouch: false, width: 1440 },
+] as const) {
+  // SLOW(>=2s): a document and a thread, each opened at its address and left twice, by a press
+  // and by the chord, with Back after each.
+  test(`at ${width} px ${hasTouch ? "by touch" : "with a mouse"}, a press or the chord on the open Artifacts or Threads tab leaves the opened document or thread for its list, and Back opens it again`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const { key } = await createIssue({ project: "CORE", title: "Leave for the list" });
+    const { artifact } = await createIssueArtifact(key, {
+      content: "# Notes\n\nA document to leave for the list.\n",
+      name: "leave-notes.md",
+    });
+    const thread = await createComment(key, { body: "A thread to leave for the list." });
+    const context = await asUser(browser, "alice", { hasTouch, viewport: { height: 844, width } });
+    try {
+      const page = await context.newPage();
+      const at = () => {
+        const url = new URL(page.url());
+        return url.pathname + url.search;
+      };
+      for (const { letter, list, opened, tab } of [
+        {
+          letter: "a",
+          list: buildIssuePath({ key, kind: "artifacts" }),
+          opened: `/issues/${key}/artifacts/${artifact.slug}`,
+          tab: /^Artifacts/u,
+        },
+        {
+          letter: "t",
+          list: `${buildIssuePath({ key, kind: "threads" })}?threads=1`,
+          opened: `${buildIssuePath({ key, kind: "threads", record: thread.id })}?threads=1`,
+          tab: /^Threads/u,
+        },
+      ]) {
+        await page.goto(opened);
+        const open = page.getByRole("tab", { name: tab });
+        await expect(open).toHaveAttribute("aria-selected", "true");
+        await open.click();
+        await expect.poll(at, `a press on the open tab at ${opened}`).toBe(list);
+        await page.goBack();
+        await expect.poll(at, `Back after the press at ${opened}`).toBe(opened);
+        await focusThePage(page);
+        await page.keyboard.press("t");
+        await page.keyboard.press(letter);
+        await expect.poll(at, `t ${letter} at ${opened}`).toBe(list);
+        await page.goBack();
+        await expect.poll(at, `Back after t ${letter} at ${opened}`).toBe(opened);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 test("a priority the server refuses shows the header's own failure, whether the digit key or the picker sent it", async ({
   browser,

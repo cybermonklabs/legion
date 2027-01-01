@@ -136,7 +136,7 @@ test("each tab keeps the id and the aria-controls that tie it to a panel drawn o
   }
 });
 
-test("a press on any tab, the selected one too, tells onBeforeTabChange the tab it leaves once, before onSelect", async () => {
+test("a press on another tab tells onBeforeTabChange the tab it leaves once, before onSelect; a press on the selected tab, by pointer, Enter, Space held down or a script's click, tells onOpenTabPress alone, once each", async () => {
   const user = userEvent.setup();
   const calls: string[] = [];
   function Pressed() {
@@ -147,6 +147,7 @@ test("a press on any tab, the selected one too, tells onBeforeTabChange the tab 
         ariaLabel="Project"
         idPrefix="project"
         onBeforeTabChange={(current) => calls.push(`leave ${current}`)}
+        onOpenTabPress={(tab) => calls.push(`open ${tab}`)}
         onSelect={(tab) => {
           calls.push(`select ${tab}`);
           setActiveTab(tab);
@@ -163,13 +164,10 @@ test("a press on any tab, the selected one too, tells onBeforeTabChange the tab 
     expect(calls).toEqual(["leave issues", "select documents"]);
     calls.length = 0;
     await user.click(documents);
-    expect(calls).toEqual(["leave documents", "select documents"]);
-    calls.length = 0;
     await user.keyboard("{Enter}");
-    expect(calls).toEqual(["leave documents", "select documents"]);
-    calls.length = 0;
+    await user.keyboard("[Space>5/]");
     act(() => documents.click());
-    expect(calls).toEqual(["leave documents", "select documents"]);
+    expect(calls).toEqual(Array(4).fill("open documents"));
     calls.length = 0;
     await user.keyboard("{ArrowLeft}");
     expect(calls).toEqual([]);
@@ -283,20 +281,6 @@ test("a press released outside the tab selects nothing, and Enter after it still
     act(() => screen.getByRole("tab", { name: "Plan" }).focus());
     await user.keyboard("{Enter}");
     expect(calls).toEqual(["leave spec", "select plan"]);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("Space held down on the selected tab selects it once", async () => {
-  const user = userEvent.setup();
-  const calls: string[] = [];
-  const view = render(drawIssueTabs("spec", calls));
-
-  try {
-    act(() => screen.getByRole("tab", { name: "Spec" }).focus());
-    await user.keyboard("[Space>5/]");
-    expect(calls).toEqual(["leave spec", "select spec"]);
   } finally {
     view.unmount();
   }
