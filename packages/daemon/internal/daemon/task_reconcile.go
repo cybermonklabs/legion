@@ -531,8 +531,21 @@ func (q *taskIssueQueue) applyTaskTreeEvidence(ctx context.Context, snapshot dis
 	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issue whose Dispatch event may move it out of its tree", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
 		return q.work.records.Issue(ctx, tx, hint.Issue)
 	})
-	if err != nil || recorded == nil || claim.IsTreeRoot(recorded.Key, recorded.Tree) || !hint.ParentChanged && !mayLeaveItsTree(*recorded) {
+	if err != nil || recorded == nil || !hint.ParentChanged && !mayLeaveItsTree(*recorded) {
 		return err
+	}
+	if claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		// The record of a root keeps its place in the log, so that what came before the link is still read.
+		// Before a link behind a log that cannot be used nothing can be, and that place would hold every later stop.
+		if !hint.ParentChanged || !recorded.Behind(hint.Revision-1) {
+			return nil
+		}
+		if unusable, err := q.work.rootLogUnusable(ctx, *recorded, hint.Revision); err != nil || !unusable {
+			return err
+		}
+		if err := q.applyRootParent(ctx, snapshot, hint, readEvent); err != nil {
+			return err
+		}
 	}
 	change, fact, err := intake.ReadTaskIssueChange(ctx, readEvent, hint)
 	if err != nil || change.RemovedLabel || !fact.HandedOver || !change.ParentChanged && !fact.AncestorsKnown {
