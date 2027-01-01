@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `GET /api/v2/issue-templates` lists the texts that people saved as templates for new issues, each
+  with its id, title, text and project, and `total`. `project=<key>` keeps one project's templates.
+time: 2027-01-01T17:45:00Z
+custom:
+  Issue: INFRA-10470-guide-trial
