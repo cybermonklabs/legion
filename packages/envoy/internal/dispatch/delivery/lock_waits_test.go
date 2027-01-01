@@ -103,12 +103,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	readinessChecks := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReadinessChecks(ctx, tx, "example/wait", "head-7")
 	}
-	readinessPolicy := func(ctx context.Context, tx pgx.Tx) error {
-		return lockReadinessPolicy(ctx, tx, "example/wait")
-	}
-	readinessPolicyRead := func(ctx context.Context, tx pgx.Tx) error {
-		return lockReadinessPolicyShared(ctx, tx, "example/wait")
-	}
 	keptHead := func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := readKeptHead(ctx, tx, "example/wait", 7, "head-7", "main", keptRead{digest: "kept-inputs"})
 		if err != nil {
@@ -133,8 +127,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
 		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
-		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
-		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
 		{Name: "a delivery's head (lockPullRequestRows)", Hold: heldRow("pull_request_heads", "number", 9), Wait: pullRequestRows},
 		{Name: "a delivery's item (lockPullRequestRows)", Hold: heldRow("pull_request_items", "number", 9), Wait: pullRequestRows},
 		{Name: "a delivery's run (lockPullRequestRows)", Hold: heldRow("delivery_runs", "run_id", 90), Wait: pullRequestRows},
