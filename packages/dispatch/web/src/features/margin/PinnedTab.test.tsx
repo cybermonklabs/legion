@@ -569,9 +569,7 @@ test("a pinned event its reader may no longer see draws no words of it, and the 
   } as unknown as DispatchEvent;
   const tab = openPinnedTab(["event:1", "event:2"], [seen, withheld]);
   try {
-    await waitFor(() =>
-      expect(tab.cards()).toEqual([expect.stringContaining("Issue updated")])
-    );
+    await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining("Issue updated")]));
     expect(tab.root()?.textContent).not.toContain("withheld");
   } finally {
     tab.restore();

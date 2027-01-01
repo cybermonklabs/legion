@@ -141,9 +141,6 @@ const (
 	TestHookNamespace      int32 = 0x484F4F4B
 	ProjectCopiesNamespace int32 = 0x434F5059
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
-	// packages/dispatch/e2e/acceptance/graph-sizing.sh reads its value off this line by pattern
-	// (check C10): keep the name, the type and the hexadecimal literal on one line, with no
-	// comment after it.
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
 	HNSWFreezeWorkNamespace        int32 = 0x46525A45
