@@ -448,6 +448,7 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	}
 	t.Logf("captured before the upgrade: asks %v, markdown:\n%s", captured, capturedMarkdown)
 	stopProcess(t, previous)
+	migrateEventsOfTheBaseRelease(t, ctx, databaseURL)
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)

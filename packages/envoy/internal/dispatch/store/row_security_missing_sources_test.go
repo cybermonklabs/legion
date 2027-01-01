@@ -182,7 +182,7 @@ func TestANoticeOfUndeliveredEventsNamesEveryProject(t *testing.T) {
 					($1, 3, 'comment.delivery', $2, jsonb_build_object('comment_id', $3::text, 'target', 'role:tester', 'attempt', 1, 'state', 'failed'), false)`, issue, outbox, post)
 			}
 			if older {
-				if err := database.Migrate(t.Context()); err != nil {
+				if err := migrateOlderEvents(t.Context(), database); err != nil {
 					t.Fatal(err)
 				}
 				for _, table := range []string{"messages", "comments", "events"} {

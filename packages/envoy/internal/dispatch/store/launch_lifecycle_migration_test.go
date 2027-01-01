@@ -251,7 +251,7 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 	}
 
 	t.Run("a database this text migrated records the text it ran", func(t *testing.T) {
-		if err := db.Migrate(ctx); err != nil {
+		if err := migrateOlderEvents(ctx, db); err != nil {
 			t.Fatalf("migrate to the newest schema: %v", err)
 		}
 		row := recordedVersion(t, ctx, db, launchLifecycleVersion)
@@ -286,7 +286,7 @@ func TestTaskLaunchLifecycleMigrationCompatibility(t *testing.T) {
 			t.Fatalf("the earlier text recorded %s applied as %s, want %s applied as %s", ran.Identity, ran.Applied, file.Replaces[0], earlier.Checksum)
 		}
 		kept := launchCutoffs(t, ctx, before)
-		if err := before.Migrate(ctx); err != nil {
+		if err := migrateOlderEvents(ctx, before); err != nil {
 			t.Fatalf("boot this build on the database the earlier text migrated: %v", err)
 		}
 		if row := recordedVersion(t, ctx, before, launchLifecycleVersion); row != ran {

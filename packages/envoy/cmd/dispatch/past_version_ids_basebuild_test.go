@@ -210,6 +210,7 @@ func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *te
 	t.Logf("the base release %s wrote three versions of %s and the person approved version %d under the review %s",
 		baseCommit, artifactID, approved.version, review.review)
 	stopProcess(t, previous)
+	migrateEventsOfTheBaseRelease(t, ctx, databaseURL)
 
 	current := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: head, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	current.waitHealthy(t)

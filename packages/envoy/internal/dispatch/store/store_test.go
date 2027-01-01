@@ -1249,6 +1249,18 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
+// migrateOlderEvents applies every migration to a database whose events are older than event_delivery_state. Between
+// the two it does what the release before facts.DeliveryStateOnlyVersion does there (facts.CopyDeliveryState).
+func migrateOlderEvents(ctx context.Context, store *Store) error {
+	if _, err := store.MigrateLoaded(ctx, store.migrationSet, pgmigrate.Through(facts.DeliveryStateOnlyVersion-1)); err != nil {
+		return err
+	}
+	if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+		return fmt.Errorf("copy the delivery state of the older events: %w", err)
+	}
+	return store.Migrate(ctx)
+}
+
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
 	return s.prepareVersionTableWith(ctx, s.locking, migrations)
 }
@@ -1279,6 +1291,11 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 		}
 		if migration.Version > maxVersion {
 			break
+		}
+		if migration.Version == facts.DeliveryStateOnlyVersion {
+			if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+				t.Fatalf("copy the delivery state of the older events: %v", err)
+			}
 		}
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
@@ -1795,7 +1812,7 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	seedGraphAt0007(t, store)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderEvents(ctx, store); err != nil {
 		t.Fatalf("migrate through 0009: %v", err)
 	}
 	for _, check := range []struct {
@@ -1856,7 +1873,7 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderEvents(ctx, store); err != nil {
 		t.Fatalf("migrate malformed artifact reference: %v", err)
 	}
 	var count int
@@ -1926,7 +1943,7 @@ func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
 func TestMigrateMarksLegacyNonNotifyingEventsPublished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, latestVersion)
+	store := openMigratedTestStore(t, migrationBefore(t, facts.DeliveryStateOnlyVersion))
 	// A database that stopped at the notify-only outbox: forget the backfill, then record
 	// an event of the kind that outbox never published.
 	if _, err := store.Pool.Exec(ctx, "delete from schema_migrations where version = 4"); err != nil {
@@ -1951,7 +1968,7 @@ func TestMigrateMarksLegacyNonNotifyingEventsPublished(t *testing.T) {
 		select
 			bool_and(published_at is not null) filter (where not notify),
 			bool_and(published_at is not null) filter (where notify)
-		from events
+		from event_delivery
 	`).Scan(&legacyPublished, &notifyingPublished); err != nil {
 		t.Fatalf("read events: %v", err)
 	}
@@ -1986,7 +2003,7 @@ func TestMigrate0031RewritesNullAskOptionsToEmptyArrays(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderEvents(ctx, store); err != nil {
 		t.Fatalf("migrate through 0031: %v", err)
 	}
 	var rowOptions, openedOptions, previousOptions string
@@ -2034,7 +2051,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := migrateOlderEvents(ctx, store); err != nil {
 		t.Fatalf("migrate through 0035: %v", err)
 	}
 	var kind, options, answer string
