@@ -764,10 +764,18 @@ test(ROWS.bodyEdges, async ({ page }) => {
   const edges = await page.getByTestId("issue-column").evaluate((column) => {
     const box = column.getBoundingClientRect();
     const aside = document.querySelector("aside[data-details]")?.getBoundingClientRect();
-    const parts = [...column.children]
-      .flatMap((child) => [child, ...child.children])
-      .map((part) => part.getBoundingClientRect())
-      .filter((part) => part.width > 0 && part.height > 0);
+    const parts: DOMRect[] = [];
+    const range = document.createRange();
+    const texts = document.createTreeWalker(column, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const parent = text.parentElement;
+      if ((text.textContent ?? "").trim() === "" || parent === null) continue;
+      if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+      range.selectNodeContents(text);
+      parts.push(
+        ...[...range.getClientRects()].filter((part) => part.width > 0 && part.height > 0)
+      );
+    }
     const right = Math.min(box.right, aside?.left ?? box.right);
     return {
       left: Math.min(...parts.map((part) => part.left)) - box.left,
