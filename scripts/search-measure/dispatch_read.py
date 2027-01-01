@@ -527,7 +527,8 @@ def _token():
     if path:
         try:
             return read_bearer(path)
-        except UnicodeError:
+        except (OSError, UnicodeError) as error:
+            with_diagnostics(error, Diagnostic("DISPATCH_TOKEN_FILE", "cannot read bearer file"))
             raise
         except ValueError as error:
             raise with_diagnostics(RuntimeError(f"DISPATCH_TOKEN_FILE: {error}"),
