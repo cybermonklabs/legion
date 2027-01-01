@@ -32,7 +32,7 @@ function countedFrom(argv: readonly string[], stdout: string): string[] {
       "The words of an hour before.",
     ],
     "open-asks": [`- ${Math.floor(hours / 24)}d ${hours % 24}h · `],
-    inbox: [`Later left out at ${TOKEN_CUT}`],
+    inbox: [`Snoozed left out at ${TOKEN_CUT}`],
   };
   return (expected[argv[0] ?? ""] ?? []).filter((words) => !stdout.includes(words));
 }

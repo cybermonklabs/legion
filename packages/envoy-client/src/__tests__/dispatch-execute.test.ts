@@ -13896,7 +13896,10 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_doc_read says whom an awaiting approval request waits on", async () => {
-    for (const waitingOn of ["agent", "human"] as const) {
+    for (const [waitingOn, shown] of [
+      ["agent", "agent"],
+      ["human", "person"],
+    ] as const) {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/issues/DSP-42") {
@@ -13941,7 +13944,7 @@ describe("executeDispatchTool", () => {
       });
 
       expect(result.text).toBe(
-        `# Spec\n\nApproval: awaiting, waiting on ${waitingOn} (requested by session-1, ask ask-9)`
+        `# Spec\n\nApproval: awaiting, waiting on ${shown} (requested by session-1, ask ask-9)`
       );
     }
   });
@@ -20705,7 +20708,7 @@ describe("executeDispatchTool", () => {
       [
         "DSP-2 reads the blocked_by edge pointing at it as blocks, and its own child_of as written",
         "DSP-2",
-        ["- blocks issue dispatch://DSP-3 (2026-10-22T00:00:00Z)"],
+        ["- needed by issue dispatch://DSP-3 (2026-10-22T00:00:00Z)"],
         ["- child_of issue dispatch://DSP-1 (2026-10-20T00:00:00Z)"],
       ],
       [
@@ -20713,7 +20716,7 @@ describe("executeDispatchTool", () => {
         "DSP-3",
         ["- mentions from artifact dispatch://DSP-1/spec · to issue DSP-3"],
         [
-          "- blocked_by issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
+          "- needs issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
           "- child_of issue dispatch://DSP-1 (2026-10-21T00:00:00Z)",
         ],
       ],
@@ -20751,7 +20754,7 @@ describe("executeDispatchTool", () => {
           kinds: ["blocked_by"],
           via: toIssue,
         },
-        "- blocks issue dispatch://DSP-45 · to issue DSP-42",
+        "- needed by issue dispatch://DSP-45 · to issue DSP-42",
       ],
       [
         "a mention and a serves pointer of one node under Referenced by as mentions,serves from",
@@ -21840,7 +21843,7 @@ describe("executeDispatchTool", () => {
     ];
     const structuralInLines = [
       "- parent of issue dispatch://DSP-43 (Child work · 2026-09-10T10:00:00Z)",
-      "- blocks issue dispatch://DSP-45 (Waiting work · 2026-09-12T10:00:00Z)",
+      "- needed by issue dispatch://DSP-45 (Waiting work · 2026-09-12T10:00:00Z)",
     ];
     const edgesIn = [...mentionsIn, ...ownContentIn, ...structuralIn];
     const edgesInLines = [...mentionsInLines, ...ownContentInLines, ...structuralInLines];
@@ -22261,7 +22264,7 @@ describe("executeDispatchTool", () => {
       [
         "200 mentions and one blocked_by link older than all of them",
         [...mentionsOfOthers, olderBlock],
-        ["- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)"],
+        ["- needed by issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)"],
       ],
     ];
     // If this test fails because it is brittle, delete it.
@@ -22581,7 +22584,7 @@ describe("executeDispatchTool", () => {
           ...between,
           "Referenced by:",
           ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
-          "- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
+          "- needed by issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
           "- mentions: 50 of 201 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
           ...linksSection,
         ].join("\n")
@@ -23304,8 +23307,8 @@ describe("executeDispatchTool", () => {
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
         "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
-        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
-        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
+        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted statement ${requirementNode}`,
+        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited statement dispatch://requirement/0b7e2a52-4…`,
         `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
         `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
       ].join("\n"),

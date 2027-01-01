@@ -265,7 +265,7 @@ test("dispatch request-approval prints the person for a request it hands back", 
 
   expect(stderr).toBe("");
   expect(code).toBe(0);
-  expect(stdout).toContain("already waits on the human");
+  expect(stdout).toContain("already waits on the person");
   expect(stdout).toContain(`It waits on ${ASSIGNEE}.`);
 });
 

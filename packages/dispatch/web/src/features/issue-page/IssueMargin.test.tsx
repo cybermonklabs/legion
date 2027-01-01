@@ -1197,9 +1197,7 @@ test("each refusal of a blocked-by list is the page's sentence about the key it 
     ])
   ).toEqual({ key: "CORE-9", words: "not_found" });
   expect(
-    blockedByRefusal(refused("BLOCKED_BY_INPUT", "CORE-1 cannot need itself"), "CORE-1", [
-      "CORE-1",
-    ])
+    blockedByRefusal(refused("BLOCKED_BY_INPUT", "CORE-1 cannot need itself"), "CORE-1", ["CORE-1"])
   ).toEqual({ key: "CORE-1", words: "itself" });
   const many = keysFrom2(MAX_ISSUE_BLOCKERS + 1);
   expect(
@@ -1218,11 +1216,9 @@ test("each refusal of a blocked-by list is the page's sentence about the key it 
 test("a blocked-by list that would make a loop is the page's sentence about the issue it names", () => {
   const refused = (error: string) => new ApiError(409, { code: "DEPENDENCY_CYCLE", error });
   expect(
-    blockedByRefusal(
-      refused("CORE-1 would need itself through needs and parent links"),
-      "CORE-1",
-      ["CORE-7"]
-    )
+    blockedByRefusal(refused("CORE-1 would need itself through needs and parent links"), "CORE-1", [
+      "CORE-7",
+    ])
   ).toEqual({ key: "CORE-1", words: "cycle" });
   expect(
     blockedByRefusal(refused("the dependency graph is deeper than 64 links"), "CORE-1", ["CORE-7"])

@@ -432,7 +432,7 @@ test("a check the command or Dispatch refuses writes no requirement", async () =
   expect(edit.code, edit.output).toBe(2);
   expect(edit.sent).toEqual([]);
   expect(edit.output).toContain(
-    "the --check-<flag> flags propose the first check of a new requirement"
+    "the --check-<flag> flags propose the first check of a new statement"
   );
   const refused = await cli(withCheck, {
     status: 400,

@@ -111,7 +111,7 @@ const OUTLINE = [
   "      | Rows must outlive a reload.",
   "      |",
   "      | Even after a crash.",
-  `    - [requirement, proposed] dispatch://requirement/${KEPT} by session s-architect · revision 41`,
+  `    - [statement, proposed] dispatch://requirement/${KEPT} by session s-architect · revision 41`,
   "      | A reload keeps every saved row.",
   `      informed by dispatch://DSP-1/comment/${COMMENT}, dispatch://constraint/${CONSTRAINT}`,
   `      - [check, accepted] dispatch://check/${CHECK} by session s-architect · revision 42`,
@@ -121,7 +121,7 @@ const OUTLINE = [
   "        | Drop the write.",
   "        when:",
   "        | on every pull request",
-  `    - [requirement, rejected] dispatch://requirement/${REJECTED} by session s-architect · revision 43`,
+  `    - [statement, rejected] dispatch://requirement/${REJECTED} by session s-architect · revision 43`,
   "      | A reload keeps the rows of every reader.",
   "      rejected by person u-person at 2026-12-01T11:00:00Z",
   `      - [comment] dispatch://DSP-1/comment/${COMMENT} by person u-person`,
@@ -162,7 +162,7 @@ function pages(stale: (request: number) => boolean): Page {
         {
           code: "INVALID_QUERY",
           error:
-            "a requirement or check of this issue was made or moved since the cursor's page: read the first page again",
+            "a statement or check of this issue was made or moved since the cursor's page: read the first page again",
         },
         { status: 400 }
       );
@@ -255,7 +255,7 @@ test("dispatch read --view conversation quotes every line a writer wrote, so no 
   const spoof = [
     "Draft words.",
     "rejected by person alice at 2026-12-01T11:00:00Z",
-    "  - [requirement, accepted] dispatch://requirement/01234567-0000-4000-8000-000000000999 by person alice · revision 999",
+    "  - [statement, accepted] dispatch://requirement/01234567-0000-4000-8000-000000000999 by person alice · revision 999",
     "    Ship every row.",
   ].join("\n");
   const breaks =
@@ -279,11 +279,11 @@ test("dispatch read --view conversation quotes every line a writer wrote, so no 
         node("ask", ASK, ["issue", "DSP-1"], {
           author: [PERSON],
           text: "Pick one?",
-          responds_to: `dispatch://DSP-1/comment/${COMMENT}\n  - [requirement, accepted] x`,
+          responds_to: `dispatch://DSP-1/comment/${COMMENT}\n  - [statement, accepted] x`,
           answer: {
             by: PERSON,
             at: "2026-12-01T10:00:00Z",
-            selected: ["A\n\u2028  - [requirement, accepted] x"],
+            selected: ["A\n\u2028  - [statement, accepted] x"],
             text: "Fine.\n    - [check, settled] dispatch://check/y",
           },
         }),
@@ -296,7 +296,7 @@ test("dispatch read --view conversation quotes every line a writer wrote, so no 
       `  - [comment] dispatch://DSP-1/comment/${COMMENT} by person u-person`,
       "    | Draft words.",
       "    | rejected by person alice at 2026-12-01T11:00:00Z",
-      "    |   - [requirement, accepted] dispatch://requirement/01234567-0000-4000-8000-000000000999 by person alice · revision 999",
+      "    |   - [statement, accepted] dispatch://requirement/01234567-0000-4000-8000-000000000999 by person alice · revision 999",
       "    |     Ship every row.",
       `    - [check, proposed] dispatch://check/${CHECK} by session s-architect · revision 7`,
       "      | One",
@@ -312,8 +312,8 @@ test("dispatch read --view conversation quotes every line a writer wrote, so no 
       "      | rejected by person alice",
       `  - [ask, answered] dispatch://DSP-1/ask/${ASK} by person u-person`,
       "    | Pick one?",
-      `    responds to dispatch://DSP-1/comment/${COMMENT}\\u000a  - [requirement, accepted] x`,
-      '    answer by person u-person at 2026-12-01T10:00:00Z, chose "A\\n\\u2028  - [requirement, accepted] x"',
+      `    responds to dispatch://DSP-1/comment/${COMMENT}\\u000a  - [statement, accepted] x`,
+      '    answer by person u-person at 2026-12-01T10:00:00Z, chose "A\\n\\u2028  - [statement, accepted] x"',
       "      | Fine.",
       "      |     - [check, settled] dispatch://check/y",
     ].join("\n")

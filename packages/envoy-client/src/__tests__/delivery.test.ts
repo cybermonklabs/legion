@@ -1440,7 +1440,7 @@ describe("renderInbound dispatch events", () => {
       expect(read(node({}))).toMatchObject({
         skip: false,
         content: [
-          `On DSP-1, alice accepted your requirement ${requirement} under ${message}.`,
+          `On DSP-1, alice accepted your statement ${requirement} under ${message}.`,
           `Words: "Writes keep their order."`,
         ].join("\n"),
       });
@@ -1476,7 +1476,7 @@ describe("renderInbound dispatch events", () => {
             author: { kind: "user", id: "alice", act: { session: reader, session_proven: true } },
           })
         ).content.split("\n")[0]
-      ).toBe(`On DSP-1, alice accepted your requirement ${requirement} under ${message}.`);
+      ).toBe(`On DSP-1, alice accepted your statement ${requirement} under ${message}.`);
     });
 
     test("another session's node, also one a person wrote through it, is not the reader's", () => {
@@ -1486,7 +1486,7 @@ describe("renderInbound dispatch events", () => {
         { kind: "user", id: "alice" },
       ]) {
         expect(read(node({ author })).content.split("\n")[0]).toBe(
-          `On DSP-1, alice accepted the requirement ${requirement} under ${message}.`
+          `On DSP-1, alice accepted the statement ${requirement} under ${message}.`
         );
       }
     });
@@ -1494,7 +1494,7 @@ describe("renderInbound dispatch events", () => {
     test("a hidden author reads as the node's, never as the reader's", () => {
       expect(
         read(node({ author: { kind: "system", id: "dispatch" } })).content.split("\n")[0]
-      ).toBe(`On DSP-1, alice accepted the requirement ${requirement} under ${message}.`);
+      ).toBe(`On DSP-1, alice accepted the statement ${requirement} under ${message}.`);
     });
 
     test("an edit or a move that also takes back the accept says the node is no longer accepted", () => {
@@ -1504,14 +1504,14 @@ describe("renderInbound dispatch events", () => {
           .content
       ).toBe(
         [
-          `On DSP-1, alice edited your requirement ${requirement} under ${message}: it is no longer accepted.`,
+          `On DSP-1, alice edited your statement ${requirement} under ${message}: it is no longer accepted.`,
           `Words: "Writes keep the order they were sent in."`,
           `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
       );
       expect(read(node({ ...taken, act: "moved" })).content).toBe(
         [
-          `On DSP-1, alice moved your requirement ${requirement} under ${message}: it is no longer accepted.`,
+          `On DSP-1, alice moved your statement ${requirement} under ${message}: it is no longer accepted.`,
           `Words: "Writes keep their order."`,
         ].join("\n")
       );
@@ -1520,7 +1520,7 @@ describe("renderInbound dispatch events", () => {
           read(node({ act: "moved", state_before: state, state_after: state })).content.split(
             "\n"
           )[0]
-        ).toBe(`On DSP-1, alice moved your requirement ${requirement} under ${message}.`);
+        ).toBe(`On DSP-1, alice moved your statement ${requirement} under ${message}.`);
       }
     });
 
@@ -1533,7 +1533,7 @@ describe("renderInbound dispatch events", () => {
           read(node({ act: "restored", state_before: "gone", state_after: after })).content
         ).toBe(
           [
-            `On DSP-1, alice restored your requirement ${requirement} under ${message}: ${says}.`,
+            `On DSP-1, alice restored your statement ${requirement} under ${message}: ${says}.`,
             `Words: "Writes keep their order."`,
           ].join("\n")
         );
@@ -1576,7 +1576,7 @@ describe("renderInbound dispatch events", () => {
         read(node({ act: "edited", text: "Writes keep the order they were sent in." })).content
       ).toBe(
         [
-          `On DSP-1, alice edited your requirement ${requirement} under ${message}.`,
+          `On DSP-1, alice edited your statement ${requirement} under ${message}.`,
           `Words: "Writes keep the order they were sent in."`,
           `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
@@ -1586,7 +1586,7 @@ describe("renderInbound dispatch events", () => {
     test("a person's reject says where the reason stands and how to propose again under it", () => {
       expect(read(node({ act: "rejected", state_after: "gone" })).content).toBe(
         [
-          `On DSP-1, alice rejected your requirement ${requirement} under ${message}.`,
+          `On DSP-1, alice rejected your statement ${requirement} under ${message}.`,
           `Words: "Writes keep their order."`,
           `The reason, if one was given, stands under the node: ${tree}`,
           "To propose it again, write under the reason: dispatch requirement --issue DSP-1 --under <the reason's address> --text ...",
@@ -1599,7 +1599,7 @@ describe("renderInbound dispatch events", () => {
         read(node({ act: "proposed", state_before: "settled", state_after: "proposed" })).content
       ).toBe(
         [
-          `On DSP-1, alice made your requirement ${requirement} under ${message} a proposal again: it is no longer accepted.`,
+          `On DSP-1, alice made your statement ${requirement} under ${message} a proposal again: it is no longer accepted.`,
           `Words: "Writes keep their order."`,
           `To answer: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
@@ -1612,7 +1612,7 @@ describe("renderInbound dispatch events", () => {
           .content
       ).toBe(
         [
-          `On DSP-1, alice proposed the requirement ${requirement} under ${message}.`,
+          `On DSP-1, alice proposed the statement ${requirement} under ${message}.`,
           `Words: "Writes keep their order."`,
         ].join("\n")
       );
@@ -1622,7 +1622,7 @@ describe("renderInbound dispatch events", () => {
       ] as const) {
         expect(read(node({ act, author: person, state_after: after })).content).toBe(
           [
-            `On DSP-1, alice ${verb} the requirement ${requirement} under ${message}.`,
+            `On DSP-1, alice ${verb} the statement ${requirement} under ${message}.`,
             `Words: "Writes keep their order."`,
           ].join("\n")
         );
@@ -1650,7 +1650,7 @@ describe("renderInbound dispatch events", () => {
           `The reason, if one was given, stands under the node: ${tree}`,
           `To propose it again, write under the reason: dispatch check --issue DSP-1 --serves ${requirement} --under <the reason's address> --text ... --negative-control ...`,
           "",
-          `On DSP-1, alice edited the requirement ${requirement} under ${message}.`,
+          `On DSP-1, alice edited the statement ${requirement} under ${message}.`,
           `Words: "Writes keep" (cut; the whole stands in ${tree})`,
           `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
@@ -1797,7 +1797,7 @@ describe("renderInbound dispatch events", () => {
       const cut = ` (cut; the whole stands in ${tree})`;
       expect(renderInbound(dispatchEvent("node.changed", payload, person), reader).content).toBe(
         [
-          `On DSP-1, alice proposed the requirement ${requirement} under dispatch://ACME-1/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7.`,
+          `On DSP-1, alice proposed the statement ${requirement} under dispatch://ACME-1/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7.`,
           `Words: "Writes keep their order."`,
           "",
           `On DSP-1, alice edited the check ${check} under ${requirement}.`,

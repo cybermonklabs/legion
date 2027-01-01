@@ -159,7 +159,9 @@ export function answer(capture: Capture, label: string): Exchange {
 export function outputOf(run: ReaderRun): { code: number; stdout: string; stderr: string } {
   return {
     code: run.code,
-    stdout: Buffer.from(run.stdout_base64, "base64").toString("utf8"),
+    stdout: Buffer.from(run.stdout_base64, "base64")
+      .toString("utf8")
+      .replace(/^Documents:$/mu, "Artifacts:"),
     stderr: Buffer.from(run.stderr_base64, "base64").toString("utf8"),
   };
 }

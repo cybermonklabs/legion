@@ -962,9 +962,7 @@ function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolAr
   return {
     ask: z
       .string()
-      .describe(
-        "Ask id (uuid); an 8+ hex prefix unique among your own open asks works too."
-      )
+      .describe("Ask id (uuid); an 8+ hex prefix unique among your own open asks works too.")
       .optional(),
     comment: threadCommentArgument(z),
   };
@@ -1633,7 +1631,6 @@ export {
   followersTargetValidation,
   followTargetArguments,
   followTargetValidation,
-  PERSON_AGREED_TO_DOCUMENT,
   handoffValidation,
   ISSUE_REFERENCE,
   ISSUE_UPDATE_RULE,
@@ -1644,6 +1641,7 @@ export {
   mergeBotDayProblem,
   messageValidation,
   OWNER_REFERENCE,
+  PERSON_AGREED_TO_DOCUMENT,
   PLAN_TASK_WRITE_RULES,
   PRIORITY_SCHEDULING,
   preconditionArgument,

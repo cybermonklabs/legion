@@ -1,9 +1,9 @@
 import {
   type DispatchToolSpec,
   documentOwnerValidation,
-  PERSON_AGREED_TO_DOCUMENT,
   ISSUE_REFERENCE,
   OWNER_REFERENCE,
+  PERSON_AGREED_TO_DOCUMENT,
 } from "./shared";
 
 export function dispatch_request_approval() {

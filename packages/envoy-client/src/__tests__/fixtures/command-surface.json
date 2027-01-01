@@ -615,7 +615,7 @@
       "outcome": "result",
       "text": [
         "dispatch://check/01234567-0000-4000-8000-000000000002",
-        "State: gone.",
+        "State: deleted.",
         "Revision: 41"
       ]
     },
@@ -703,7 +703,7 @@
       "outcome": "error",
       "text": [
         "dispatch check was not called: 1 problem",
-        "- --serves names a requirement twice",
+        "- --serves names a statement twice",
         "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
         "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
       ]
@@ -740,7 +740,7 @@
       "outcome": "error",
       "text": [
         "dispatch check was not called: 1 problem",
-        "- --serves is required to create: name each requirement the check proves",
+        "- --serves is required to create: name each statement the check proves",
         "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
         "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
       ]
@@ -781,7 +781,7 @@
       "outcome": "error",
       "text": [
         "dispatch check was not called: 1 problem",
-        "- --serves must name dispatch://requirement/01234567-0000-4000-8000-000000000002, the requirement --under names",
+        "- --serves must name dispatch://requirement/01234567-0000-4000-8000-000000000002, the statement --under names",
         "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
         "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
       ]
@@ -1743,7 +1743,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Following ask 01234567-0000-4000-8000-000000000001: its answer and replies reach this session directly."
+        "Following ask 01234567-0000-4000-8000-000000000001: its answer and replies reach you directly."
       ]
     },
     {
@@ -1757,7 +1757,7 @@
       "outcome": "error",
       "text": [
         "dispatch followers was not called: 1 problem",
-        "- Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+        "- Name exactly one of comment and issue: comment for the agents that follow a comment thread, issue for the agents subscribed to an issue.",
         "- Allowed flags: --comment, --comment-file, --issue, --issue-file, --help, --dry-run",
         "- Example: dispatch followers --comment 01234567-0000-4000-8000-000000000001"
       ]
@@ -2017,7 +2017,7 @@
       ],
       "outcome": "result",
       "text": [
-        "DSP-1: blocked by DSP-2, DSP-7; added DSP-2"
+        "DSP-1: needs DSP-2, DSP-7; added DSP-2"
       ]
     },
     {
@@ -2058,7 +2058,7 @@
       ],
       "outcome": "result",
       "text": [
-        "DSP-1: blocked by DSP-7; removed DSP-2"
+        "DSP-1: needs DSP-7; removed DSP-2"
       ]
     },
     {
@@ -2109,7 +2109,7 @@
       ],
       "outcome": "result",
       "text": [
-        "DSP-1: priority -> P1; rank -> before DSP-2"
+        "DSP-1: priority level -> P1; rank -> before DSP-2"
       ]
     },
     {
@@ -2391,7 +2391,7 @@
       ],
       "outcome": "result",
       "text": [
-        "There are no unanswered asks for this session.",
+        "You have no unanswered asks.",
         "Scope: active open asks you authored on open issues and project documents."
       ]
     },
@@ -2830,10 +2830,10 @@
         "Repository: owner/repo (own)",
         "Due date: none",
         "Progress: none",
-        "Coverage: the spec marks no requirements",
+        "Coverage: the spec marks no statements",
         "External links:",
         "- none",
-        "Documents:",
+        "Artifacts:",
         "- spec-md (spec.md, doc)",
         "- plan-md (plan.md, doc)",
         "Open asks:",
@@ -3019,7 +3019,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Approval requested for spec.md (document id 01234567-0000-4000-8000-00000000000a) at version 1 (ask 01234567-0000-4000-8000-000000000001). The human's Inbox asks: \"Which way should the release go?\". The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent."
+        "Approval requested for spec.md (document id 01234567-0000-4000-8000-00000000000a) at version 1 (ask 01234567-0000-4000-8000-000000000001). The person's Inbox asks: \"Which way should the release go?\". The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the person has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A person's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent."
       ]
     },
     {
@@ -3063,7 +3063,7 @@
       "outcome": "result",
       "text": [
         "dispatch://requirement/01234567-0000-4000-8000-000000000001",
-        "State: gone.",
+        "State: deleted.",
         "Revision: 41"
       ]
     },
@@ -3172,7 +3172,7 @@
       "outcome": "error",
       "text": [
         "dispatch requirement was not called: 1 problem",
-        "- --under is required to create: name the source the requirement stands under",
+        "- --under is required to create: name the source the statement stands under",
         "- Allowed flags: --issue, --issue-file, --under, --under-file, --informed-by, --clear-informed-by, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
         "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
       ]
@@ -3324,7 +3324,7 @@
         "dispatch resolve-ask was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
         "- Allowed flags: --ask, --ask-file, --kind, --kind-file, --reason, --reason-file, --help, --dry-run",
-        "- Example: dispatch resolve-ask --ask 01234567-0000-4000-8000-000000000001 --kind retracted --reason 'A newer question supersedes this one.'"
+        "- Example: dispatch resolve-ask --ask 01234567-0000-4000-8000-000000000001 --kind retracted --reason 'A newer ask supersedes this one.'"
       ]
     },
     {
@@ -3333,7 +3333,7 @@
       "args": {
         "ask": "<id>",
         "kind": "retracted",
-        "reason": "A newer question supersedes this one."
+        "reason": "A newer ask supersedes this one."
       },
       "requests": [
         {
@@ -3356,7 +3356,7 @@
                 "session_title": "Record the command surface"
               }
             },
-            "reason": "A newer question supersedes this one.",
+            "reason": "A newer ask supersedes this one.",
             "state": "retracted"
           }
         }
@@ -3642,7 +3642,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Sent message 01234567-0000-4000-8000-000000000001 to session 01234567-0000-4000-8000-000000000001; it reached that session as aside. dispatch read --message 01234567-0000-4000-8000-000000000001 reads the conversation back."
+        "Sent message 01234567-0000-4000-8000-000000000001 to session 01234567-0000-4000-8000-000000000001; it reached that agent as aside. dispatch read --message 01234567-0000-4000-8000-000000000001 reads the conversation back."
       ]
     },
     {
@@ -3878,7 +3878,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
+        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach you; a reply that mentions you still does, the agent that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and an agent the issue is routed to keeps getting them while the route names it."
       ]
     },
     {
