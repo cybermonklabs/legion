@@ -207,6 +207,7 @@ go_test(
         "reopen_resumes_session_test.go",
         "repairagain_test.go",
         "repoint_test.go",
+        "reportswait_test.go",
         "restart_news_copy_test.go",
         "restored_doubt_test.go",
         "restored_turn_test.go",

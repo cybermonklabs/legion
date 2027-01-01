@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestReadJUnitAcceptsWriterReports checks the outcome of each real-writer report shape.
 // The Bazel fallback adds duration beside time: https://github.com/bazelbuild/bazel/blob/8.9.0/tools/test/generate-xml.sh
@@ -54,15 +57,11 @@ func TestReadJUnitAcceptsWriterReports(t *testing.T) {
 		{"bun_skip", "SKIPPED", `<testsuites name="bun test" tests="1"><testsuite name="src/a.test.ts"><testcase name="later" classname="src/a.test.ts" file="src/a.test.ts" line="20" time="0"><skipped/></testcase></testsuite></testsuites>`},
 		{"playwright_pass", "PASSED", `<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="0" time="2"><testsuite name="a.spec.ts" timestamp="2026-12-25T00:00:00.000Z" hostname="chromium" tests="1" failures="0" skipped="0" time="2" errors="0"><testcase name="a thing works" classname="chromium &gt; a.spec.ts" time="2"><system-out><![CDATA[trace]]></system-out></testcase></testsuite></testsuites>`},
 		{"playwright_fail", "FAILED", `<testsuites tests="1" failures="1"><testsuite name="a.spec.ts" tests="1" failures="1"><testcase name="a thing works" classname="chromium &gt; a.spec.ts" time="2"><failure message="a.spec.ts:7:1 a thing works" type="FAILURE"><![CDATA[Error: expect failed]]></failure></testcase></testsuite></testsuites>`},
-		// Playwright 1.67.0-next includeRetries uses Surefire-style history with per-attempt time.
-		// https://github.com/microsoft/playwright/blob/d74760e6110eb759716911078d3d76b860a040bf/tests/playwright-test/reporter-junit.spec.ts#L727
 		{"playwright_recovered_retry", "PASSED", `<testsuites tests="1" failures="0"><testsuite name="a.test.js" tests="1" failures="0"><testcase name="one" classname="a.test.js" time="0.01"><system-out><![CDATA[passed on retry]]></system-out><flakyFailure message="assertion" type="FAILURE" time="0.02"><stackTrace><![CDATA[assertion]]></stackTrace></flakyFailure><flakyFailure message="assertion" type="FAILURE" time="0.01"><stackTrace><![CDATA[assertion]]></stackTrace></flakyFailure></testcase></testsuite></testsuites>`},
 		{"playwright_exhausted_retry", "FAILED", `<testsuites tests="1" failures="1"><testsuite name="a.test.js" tests="1" failures="1"><testcase name="one" classname="a.test.js" time="0.02"><rerunFailure message="assertion" type="FAILURE" time="0.01"><stackTrace><![CDATA[assertion]]></stackTrace></rerunFailure><failure message="assertion" type="FAILURE"><![CDATA[first attempt]]></failure></testcase></testsuite></testsuites>`},
 		{"pytest_skip", "SKIPPED", `<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="0" skipped="1" tests="1" time="0.01" timestamp="2026-12-25T00:00:00" hostname="h"><testcase classname="t_mod" name="test_a" time="0.001"><skipped type="pytest.skip" message="why">a.py:3: why</skipped></testcase></testsuite></testsuites>`},
 		{"pytest_pass_properties", "PASSED", `<testsuites><testsuite name="pytest" tests="1"><testcase classname="t_mod" name="test_a" time="0.001"><properties><property name="marker" value="slow"/></properties></testcase></testsuite></testsuites>`},
-		{"pytest_tracking_attribute", "PASSED", `<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.017" timestamp="2026-12-26T07:29:17.537214+00:00" hostname="example.invalid"><testcase classname="test_ticket" name="test_ticket" file="test_ticket.py" line="0" xmlns:tracking="urn:review:ticket-tracking" tracking:status="open" time="0.008" /></testsuite></testsuites>`},
 		{"surefire_pass", "PASSED", `<testsuite name="S" time="0.1" tests="1" errors="0" skipped="0" failures="0"><properties><property name="java.version" value="21"/></properties><testcase name="t" classname="S" time="0.01"><system-out><![CDATA[out]]></system-out></testcase></testsuite>`},
-		// Surefire 3.5.4: https://maven.apache.org/components/surefire-archives/surefire-3.5.4/maven-surefire-plugin/examples/rerun-failing-tests.html
 		{"surefire_grouped_pass", "PASSED", `<?xml version="1.0" encoding="UTF-8"?>
 <testsuite xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://maven.apache.org/surefire/maven-surefire-plugin/xsd/surefire-test-report-3.0.xsd" version="3.0.2" name="example.GroupTest" time="0.01" tests="1" errors="0" skipped="0" failures="0">
   <testcase name="groupedCase" group="smoke" classname="example.GroupTest" time="0.01"/>
@@ -84,5 +83,13 @@ func TestReadJUnitAcceptsWriterReports(t *testing.T) {
 		default:
 			t.Logf("%-28s want %-8s got %s", row.name, row.want, got[0].Status)
 		}
+	}
+}
+
+func TestReadJUnitRefusesUnsupportedTrackingStatus(t *testing.T) {
+	const report = `<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1" time="0.017" timestamp="2026-12-26T07:29:17.537214+00:00" hostname="example.invalid"><testcase classname="test_ticket" name="test_ticket" file="test_ticket.py" line="0" xmlns:tracking="urn:review:ticket-tracking" tracking:status="open" time="0.008" /></testsuite></testsuites>`
+	cases, err := readJUnit([]byte(report))
+	if len(cases) != 0 || err == nil || !strings.Contains(err.Error(), `status="open"`) {
+		t.Fatalf("read %+v, %v; want a gap identifying the unsupported status", cases, err)
 	}
 }
