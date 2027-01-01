@@ -17,7 +17,7 @@ import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
-import { type EndAction, reasonCode } from "../run-states";
+import { type EndAction, reasonCode, signInEnded } from "../run-states";
 import { valueName } from "./call-values";
 import { closeOpenMarks } from "./open-marks";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
@@ -72,6 +72,7 @@ import {
 } from "./run-store";
 import { loadRunView, runViewLoaded, useRunView } from "./run-view-store";
 import {
+  BOUND_CODES,
   errorWords,
   failureKept,
   RECONNECTING_WORDS,
@@ -241,6 +242,7 @@ interface Start {
   readonly after?: Promise<string | undefined>;
   readonly from?: Ticket;
   readonly key?: string;
+  readonly level?: RunLevel;
   readonly lostPlan?: boolean;
   readonly line: LineOf;
   readonly place?: RunPlace;
@@ -319,6 +321,7 @@ interface Status {
   readonly moved?: boolean;
   readonly notKept?: string | undefined;
   readonly reply: string | undefined;
+  readonly signIn?: boolean;
   readonly undo: UndoAnswer | undefined;
   readonly waits: boolean;
 }
@@ -327,7 +330,7 @@ function statusOf(
   phase: RunPhase,
   plan: ChangePlan | undefined,
   local: RunLocal,
-  { failure, moved = false, notKept, reply, undo, waits }: Status
+  { failure, moved = false, notKept, reply, signIn = false, undo, waits }: Status
 ): string {
   if (local.note !== undefined) return local.note;
   switch (phase) {
@@ -344,6 +347,7 @@ function statusOf(
         : ["Making the changes", notMadeSentence(plan.rows ?? [], plan)].filter(Boolean).join(". ");
     case "result":
       if (plan === undefined) return undo === undefined ? "" : hiddenUndoneWords(undo);
+      if (signIn && undo === undefined && failure !== undefined) return failure;
       return undo === undefined
         ? [resultWords(plan), notMadeSentence(plan.rows ?? [], plan)].filter(Boolean).join(". ")
         : undoneWords(plan.rows ?? [], plan, undo);
@@ -488,7 +492,11 @@ const BACK_TO_WORDS: BarHint = { enter: true, words: "to go back to your words" 
 
 const FINISH_TITLE: BarHint = { enter: true, words: "to finish the title" };
 
-const REJECT_HINT: BarHint = { enter: true, words: "to reject" };
+const CONTINUE_IN_DEEP = "Continue in Deep";
+
+const RETRY = "Retry";
+
+const REJECT_HINT: BarHint = { enter: true, words: "to discard" };
 
 function focusHint(
   focus: Focus,
@@ -678,6 +686,10 @@ function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined
   return phase === "question" && asksBack(run.reply ?? "") ? "Waits for your answer" : "Done";
 }
 
+function stoppedAtBound(run: ChangeRun | undefined): true | undefined {
+  return BOUND_CODES[reasonCode(run?.stop_reason ?? "")] === true ? true : undefined;
+}
+
 function endedAtOf(run: ChangeRun | undefined): number | undefined {
   const at = run?.finished_at == null ? Number.NaN : Date.parse(run.finished_at);
   return Number.isNaN(at) ? undefined : at;
@@ -690,6 +702,13 @@ export function restingModel(
   turns: readonly string[]
 ): RunModel {
   const { local, plan, run } = live;
+  const restingStatus: Status = {
+    failure: live.failure?.text,
+    reply: live.reply,
+    signIn: signInEnded(run?.stop_reason ?? ""),
+    undo: live.undo,
+    waits: false,
+  };
   return {
     approve: live.approve,
     asker: login,
@@ -710,7 +729,7 @@ export function restingModel(
     failure:
       live.failure === undefined
         ? undefined
-        : { action: undefined, own: live.own, text: live.failure.text },
+        : { action: undefined, bound: stoppedAtBound(run), own: live.own, text: live.failure.text },
     foot: footOf(run, live.phase),
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
@@ -725,11 +744,8 @@ export function restingModel(
     answer: local.answer,
     blocks: local.blocks,
     reply: live.reply,
-    spoken:
-      local.undo === undefined
-        ? ""
-        : statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
-    status: statusOf(live.phase, plan, local, { reply: live.reply, undo: live.undo, waits: false }),
+    spoken: local.undo === undefined ? "" : statusOf(live.phase, plan, local, restingStatus),
+    status: statusOf(live.phase, plan, local, restingStatus),
     replaced: local.undo === undefined && replacedRun(run),
     running: local.running,
     steps: local.steps,
@@ -1085,6 +1101,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     earlier,
     from,
     key = newSendKey(),
+    level: levelAsked,
     line,
     lostPlan = false,
     place = input.place,
@@ -1136,7 +1153,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             context: place.context,
             continues: continued,
             key,
-            level,
+            level: levelAsked ?? level,
             line,
             mode: chosenMode,
             words,
@@ -1644,6 +1661,23 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                             failure.action === "new" ? everyTurn : (run?.words ?? ticket.words),
                         }),
                     },
+              bound: stoppedAtBound(run),
+              deep:
+                failure.continueInDeep && phase !== "result"
+                  ? {
+                      label: CONTINUE_IN_DEEP,
+                      run: () =>
+                        next({
+                          choices: carryable(),
+                          place: shown.place,
+                          continues: id,
+                          level: "deep",
+                          line: runLineOr(run, ticket.line),
+                          said: resent,
+                          words: run?.words ?? ticket.words,
+                        }),
+                    }
+                  : undefined,
               own: live.own,
               text:
                 shown.lostPlan &&
@@ -1727,9 +1761,25 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       moved: live.changed.size > 0,
       notKept,
       reply: live.reply,
+      signIn: signInEnded(run?.stop_reason ?? ""),
       undo: live.undo,
       waits: kept,
     }),
+    retry:
+      shownPhase === "question" && run?.state === "done" && plan === undefined
+        ? {
+            label: RETRY,
+            run: () =>
+              next({
+                choices: carryable(),
+                place: shown.place,
+                continues: id,
+                line: runLineOr(run, ticket.line),
+                said: resent,
+                words: run?.words ?? ticket.words,
+              }),
+          }
+        : undefined,
     running: local.running,
     steps: local.steps,
     ticks: live.ticks,
