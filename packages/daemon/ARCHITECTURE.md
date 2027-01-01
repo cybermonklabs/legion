@@ -656,7 +656,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The stop is no failed build, also when the pod itself is stopped in order.
   The launcher leaves the record and the locks where the record names no build of that run of the agent, and it leaves a lease that names another run or none.
   A build that dies with its container or its pod leaves the lease, the record and the locks behind, and so does the build of a task's working copy at a stop.
-  CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
+
+- CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
   Another process soon has the ID of a dead build, since each role of a gVisor pod and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
   So each warm-up in a pod that has the lease first removes every lock that nobody holds.
   A lock that a running CodeGraph holds stays where the warm-up sees that process, whatever the age of the lease.
@@ -858,7 +859,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon reads the ends of these tasks from the issue's task attempts at each task reconcile (`taskEnds`), and an issue that it has not read yet holds the pod.
   A role that the launcher runs sends no activity report, so it gets no hold for background work.
   Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
-  A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
+
+- A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
   So the daemon replaces such a pod before any launch goes into it, wherever nothing holds the pod (`roundPodEnds`).
   The project's pause holds it.
   The sweep makes that replacement after its walk, through the runtime's `ReplaceIssuePod` (`replaceIssuePodForRound`), which ends the round's own pod of the issue's Sandbox as `ReplacePod` ends a pod, and replaces nothing where the issue has no Sandbox, where the Sandbox is suspended, or where it holds another pod.
