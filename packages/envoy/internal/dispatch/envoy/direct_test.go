@@ -212,7 +212,7 @@ func TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		sessions := &slowPresence{standInSessions: &standInSessions{err: &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}}}
-		if _, err := NewDirect(New(""), sessions, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
+		if _, err := NewDirect(New(""), sessions, nil, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
 			t.Errorf("err = %v, want ErrUnavailable", err)
 		}
 		if sessions.cut {

@@ -42,7 +42,7 @@ func CallRefusal(machineID, authority string) error {
 	if err != nil {
 		return err
 	}
-	_, err = native.ValidateRoleAuthority(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: machineID}, stated, &scope)
+	_, _, err = native.ValidateRoleAuthority(native.RoleServiceCaller{Kind: native.RoleCallerDispatch, Identity: machineID}, stated, &scope)
 	return err
 }
 
