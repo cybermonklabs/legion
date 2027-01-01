@@ -1,5 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import type { Agent, AskFollower, AskRead, Subscriber } from "@legion/contracts";
+import type { Agent, AskFollower, AskRead } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -17,6 +17,7 @@ import {
   askFollowerRequest,
   NetworkError,
   REQUEST_DEADLINE_MS,
+  type SubscriberList,
   unsubscribeIssueRequest,
   type WriteBounds,
 } from "../../api/client";
@@ -51,7 +52,7 @@ function agent(sessionId: string, title: string): Agent {
 
 test("AskRecipients names the count in its heading and lists every session at once, with no fold", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const view = render(
@@ -352,9 +353,9 @@ test.each([
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   let removed = false;
-  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
-    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
-  );
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: action === "Unsubscribe" && removed ? await reread.promise : [subscriber("bob", "Bob")],
+  }));
   const remove = async () => {
     await write.promise;
     removed = true;
@@ -419,9 +420,9 @@ test.each([
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   let removed = false;
-  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () =>
-    action === "Unsubscribe" && removed ? reread.promise : [subscriber("bob", "Bob")]
-  );
+  const read = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
+    rows: action === "Unsubscribe" && removed ? await reread.promise : [subscriber("bob", "Bob")],
+  }));
   const remove = async () => {
     try {
       await write.promise;
@@ -529,9 +530,9 @@ test.each(
       if (error !== undefined) throw error;
     };
     const mocks = [
-      spyOn(api, "getIssueSubscribers").mockImplementation(() => {
+      spyOn(api, "getIssueSubscribers").mockImplementation(async () => {
         const rows = [subscriber("bob", "Bob")];
-        return action === "Unsubscribe" ? listed(rows) : Promise.resolve(rows);
+        return { rows: action === "Unsubscribe" ? await listed(rows) : rows };
       }),
       spyOn(api, "listAgents").mockResolvedValue([]),
       spyOn(api, "unsubscribeIssueSession").mockImplementation(remove),
@@ -725,12 +726,12 @@ test("an Unsubscribe confirmed keeps the focus through its write and the read af
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(unsubscribed).toHaveLength(1);
 
-    const reread = Promise.withResolvers<Subscriber[]>();
+    const reread = Promise.withResolvers<SubscriberList>();
     page.getIssueSubscribers.mockImplementationOnce(() => reread.promise);
     await act(async () => out.resolve());
     await afterFrameAndTasks();
     expect(where()).toBe("the Unsubscribe pressed");
-    await act(async () => reread.resolve([]));
+    await act(async () => reread.resolve({ rows: [] }));
     await waitFor(() =>
       expect(
         within(section).queryByRole("list", { name: "Via issue subscription" })
@@ -792,11 +793,13 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
 
 test("AskRecipients draws no Reaches count while the subscriber read is out, and counts at once with none to read", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const held = Promise.withResolvers<Subscriber[]>();
+  const held = Promise.withResolvers<SubscriberList>();
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
     () => held.promise
   );
-  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
+  const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue({
+    rows: [],
+  });
   const draw = (owner: AskRecipientsProps["owner"]) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -827,7 +830,9 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
       ).not.toBeInTheDocument();
       expect(within(section).getByRole("heading", { name: "Recipients" })).toBeTruthy();
 
-      await act(async () => held.resolve([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]));
+      await act(async () =>
+        held.resolve({ rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")] })
+      );
       expect(await within(section).findByRole("heading", { name: "Reaches 3" })).toBeTruthy();
     } finally {
       view.unmount();
@@ -843,7 +848,7 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
       unowned.unmount();
     }
   } finally {
-    held.resolve([]);
+    held.resolve({ rows: [] });
     listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
     getArtifactSubscribers.mockRestore();
@@ -852,9 +857,9 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
 
 test("the card's closed Reaches names no number while the ask's own read is out or failed, though the subscribers are read, and counts once both are read", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
-    subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
-  ]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const ask = issueAsk({ id: "ask-1" });
@@ -974,7 +979,9 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
     expect(alert).toHaveTextContent("Subscribers unavailable — Envoy listener unreachable.");
     expect(page.getIssueSubscribers).toHaveBeenCalledTimes(1);
 
-    page.getIssueSubscribers.mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
+    page.getIssueSubscribers.mockResolvedValue({
+      rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
     await page.user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(within(section).getByRole("heading", { name: /^Reaches/ }).textContent).toBe(
@@ -1039,7 +1046,9 @@ test("the card's closed Reaches keeps no count of an earlier read of the subscri
       "opening again reads the subscribers again: a refused read leaves no fresh answer"
     ).toHaveBeenCalledTimes(3);
 
-    page.getIssueSubscribers.mockResolvedValue([subscriber("b0b0b0b0b0b0b0b0", "Platform PO")]);
+    page.getIssueSubscribers.mockResolvedValue({
+      rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+    });
     await act(async () => {
       await page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] });
     });
@@ -1153,9 +1162,9 @@ test("Escape on the open Reaches list closes it and puts the focus on Reaches be
 
 test("the card's closed Reaches reads the subscribers only for an ask the reader stays on: none when the card goes in the task that drew it, one when it stays", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([
-    subscriber("b0b0b0b0b0b0b0b0", "Platform PO"),
-  ]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({
+    rows: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const card = (
@@ -1418,7 +1427,7 @@ test("AskRecipients reads a project document's subscribers for a document-owned 
 
 test("AskRecipients never asks for subscribers unless the signed-in principal is a user", async () => {
   const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
