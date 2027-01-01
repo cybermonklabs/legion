@@ -139,12 +139,15 @@ func (p taskLifecyclePayload) changesPriority() bool {
 	})
 }
 
-// ListedTaskStatusReplay returns a history with multiple status moves, or a move after label
-// removal, when the worker can take a stop or a todo in it. Otherwise the listing decides the todo.
+// ListedTaskStatusReplay returns a complete history with multiple status moves, or a move after
+// label removal, when the worker can take a stop or a todo in it. An incomplete replay can write
+// an earlier todo before finding the gap, leaving later stops unable to pass that gap. In that
+// case the listing decides the todo.
 func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, through int64, child bool) ([]IssueHint, error) {
 	var hints []IssueHint
 	var moves int
 	var removedLabel, movedAfterRemoval, workerDecides bool
+	last, complete := after, true
 	for _, raw := range events {
 		var event dispatchEvent
 		if err := json.Unmarshal(raw, &event); err != nil {
@@ -156,6 +159,8 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 		if event.Seq <= after {
 			continue
 		}
+		complete = complete && event.Seq == last+1
+		last = event.Seq
 		switch event.Type {
 		case StopReachedEventType:
 			workerDecides = true
@@ -196,7 +201,7 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 		}
 		after = hint.Revision
 	}
-	if !workerDecides {
+	if !workerDecides || !complete || last != through {
 		return nil, nil
 	}
 	return hints, nil
